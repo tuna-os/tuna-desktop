@@ -689,7 +689,7 @@ confirmation, and no other member or signal does.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `FindRecipients` | `ss → a(sss)` | People and groups of the server of the file at the first argument that match the second: kind, id, display name |
-| `ListShareIds` | `s → a(ssss)` | As `ListShares`, with each share's id first. An id is not a link token |
+| `ListShareIds` | `s → a(ssssssx)` | The file's shares: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token |
 | `RequestShare` | `ssss → ()` | Path, `person`, `group` or `public-link`, recipient id (empty for a link), `view` or `edit` |
 | `RequestShareChange` | `sss → ()` | Path, share id, `view` or `edit` |
 | `RequestShareRemoval` | `ss → ()` | Path, share id |
@@ -703,6 +703,15 @@ confirmation, and no other member or signal does.
   shared is the server's content; otherwise `UnsyncedChanges`.
 - `FindRecipients` tells names from the server's directory to any program that
   may call the service. It takes at least 2 characters and gives at most 20.
+- Changes and removals take only shares with a person or a group of this server
+  and public links (`shareType` 0, 1 and 3). Any other, including a person on
+  another server (6, which `ListShares` gives as `person`), a mail or a chat
+  room, is `UnsupportedShare`: the dialog cannot say who it is for. The person
+  uses the server's own page.
+- New errors: `Declined`, `Busy`, `NoConfirmation`, `Changed`,
+  `UnsupportedShare` and `CheckShare`. `CheckShare` means a request may have
+  reached the server and what the server holds is not known to be what was
+  confirmed.
 
 *The path to the person.* The shell, not the service, shows the dialog. It can
 draw above every client and knows whether the session is locked; a window of the
@@ -713,19 +722,43 @@ service could be covered or imitated. The shell would serve
 | --- | --- | --- |
 | `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button |
 | `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
-| `ShowLink` | `s → ()` | Offer to copy a new public link |
+| `ShowLink` | `s → ()` | Offer to copy a new public link; returns once the offer is shown |
+| `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server |
 
 - **The answer is the reply to the service's own call.** There is nothing for a
   bus caller to call or emit to answer it. The service accepts a reply only to
   its pending call and only from the unique name it sent that call to, and checks
   both itself.
-- The service resolves the owner of the name, then checks that its process runs
-  the installed `tuna-shell-gtk`: the same file as the one beside the service's
-  own executable, owned by root and not writable by group or others. Then it
-  calls that unique name, never the well-known one. It does not start a prompter.
-  Tests replace the check in code; the binary has no switch or variable that does.
-- The shell accepts the three calls only from the current owner of
-  `org.tuna.CloudDrive`, so no other program can show this dialog through it.
+- *Which connection is the shell.* The service asks the compositor for the
+  unique names the supervised shell declared to it (`DeclareBusName`,
+  [ADR 0010](0010-same-uid-trusted-identity.md)), and calls the owner of
+  `org.tuna.Shell.SharePrompter` only if it is one of them. It calls that unique
+  name, never the well-known one, and starts no prompter. So a genuine
+  `tuna-shell-gtk` that a program started on a compositor of its own, to press
+  the button there, is not accepted: it declared nothing to this session's
+  compositor.
+- The compositor does not give these names to other programs today. It would
+  serve `org.tuna.Shell.Identity1.ListShellNames` (`() → as`) under the name
+  `org.tuna.Shell.Identity`, held from session start and not replaceable. The
+  service calls the unique name that owns it, after checking that it runs the
+  installed `tuna-compositor`.
+- *Executables.* The service checks the compositor and the prompter, and the
+  shell checks that the caller of its four members runs the installed
+  `tuna-clouddrive` and owns `org.tuna.CloudDrive`. Installed means the same
+  file as the one of that name beside the checker's own executable, owned by
+  root and not writable by group or others. The process is read through the
+  `ProcessFD` of `GetConnectionCredentials`: it must name the reported PID, and
+  be alive before and after `/proc/<pid>/exe` is read. A bus without
+  `ProcessFD` (dbus-daemon before 1.15.8) gives only a PID that may have been
+  reused, so there the check fails and no share can be changed.
+- A check that fails means `NoConfirmation` in the service, and a refused call in
+  the shell. Tests replace the checks in code; the binaries have no switch or
+  variable that does.
+- The shell takes `Cancel` only from the connection whose dialog is open, and
+  one `ShowLink` only from the connection whose public link it has just
+  confirmed. It checks the address itself, by the rules of `GetWebUrl`: an
+  absolute `https` address with a host, no user name or password, and no
+  whitespace or control characters.
 
 *What the person sees.* A system-modal dialog, titled for the operation (share,
 change access, remove access), with:
@@ -734,7 +767,12 @@ change access, remove access), with:
   host name;
 - who gets or loses access: the person or group by display name **and** server
   id, as two people can have one display name, or "Anyone with the link";
-- the access, "can view" or "can edit"; for a change, both before and after;
+- for a change or a removal, who made the share (display name and id), as one
+  person can have several shares of a file. For a public link also its label, or
+  that it has none, and when it was made, to the second. If another link of the
+  file has the same label, creator and time, the request is `UnsupportedShare`;
+- the access, "can view" or "can edit"; for a change, both before and after. A
+  share with a person or group that also lets them share the file on says so;
 - that the program asking is unknown, so to confirm only what they just asked
   for;
 - Cancel, which has the focus and is what Escape does, and Share, Change Access
@@ -755,44 +793,96 @@ reorder text show as `�`. A path with such characters shows the same way.
 | Cancel, Escape or the dialog closed | `Declined` |
 | No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
 | The session is locked, or locks while the dialog is open | No dialog or it closes: `Declined` |
-| No prompter, one that fails the check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
+| No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
 | The prompter leaves the bus or replies with an error or another type | `NoConfirmation` |
-| The caller leaves the bus, or the drive is closed | `Cancel`; nothing is sent |
-| Another confirmation is open, or one was declined in the last 10 seconds | `Busy`, without a dialog |
+| The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
+| Another confirmation is open, or a dialog closed without a confirmation in the last 10 seconds | `Busy`, without a dialog |
+
+The 10 seconds start after every dialog that closes without a confirmation,
+whatever closed it: the person, the timeout, the lock, the caller leaving, the
+drive closing or an error. Otherwise a program could show one recipient, leave,
+and at once put a dialog for another in the same place. The shell keeps the same
+pause itself, so restarting the service does not end it.
 
 *After a yes.* Just before sending, the service reads the file's id and the share
-again. If the file, the recipient or the access is not what the dialog showed, it
-sends nothing and the call is `Changed`. Otherwise it sends one request with
-exactly the confirmed values. Nothing is queued, retried or stored, so a restart
-or being offline loses the request, never repeats it. A confirmation is used
-once. If the server's answer to a new share grants edit access that was not
-confirmed, or the right to share on to a person or group, the service removes
-that share and the call is `Failed`; if the removal fails too, the dialog's owner
-is told to check the share on the server.
+again. If the file, or anything the dialog showed of the share or the recipient,
+is different, it sends nothing and the call is `Changed`. Otherwise it sends one
+request with exactly the confirmed values. Nothing is queued, retried or stored,
+so a restart or being offline loses the request, never repeats it. A
+confirmation is used once.
+
+*After sending.* The call succeeds only if the server's state is what was
+confirmed. After a `POST` or a `PUT` the service reads the share and compares
+the file, the kind, the recipient and the permissions (view is 1, edit is 3; the
+right to share on, which the server may give a public link, is not compared for
+a link). After a `DELETE` it lists the shares and requires the id to be gone.
+
+| What happened | What the service does |
+| --- | --- |
+| The request never left, as the server could not be reached | `Offline`; nothing changed |
+| The server refused it | `Failed` if reading again shows no change, else `CheckShare` |
+| A new share grants more than was confirmed: another file, kind or recipient, or a permission that was not confirmed | Removes that share: `Failed`. If removing fails or is unclear, `CheckShare` |
+| A new share differs in any other way, or a changed one differs at all | `CheckShare`. It changes nothing more, as that change was not confirmed |
+| No clear answer (timeout, lost connection, server error, unreadable answer), or the check after it cannot be made | `CheckShare`. The request is not sent again |
+| A new public link has no usable address, or `ShowLink` fails or does not reply in 10 seconds | Removes the link, as nobody has been given it: `Failed`. If removing fails or is unclear, `CheckShare` |
+
+Once a request is sent, the caller leaving or the drive closing does not stop
+these checks. For every `CheckShare` the service also calls `Warn`, so that the
+person is told even if the caller has gone or ignores the error. If the prompter
+has gone too, only the caller is told.
 
 *The link.* A new public link is never returned to the caller, logged or stored.
 The service gives it only to `ShowLink` of the prompter that confirmed it, and
-only an `https` address that passes the checks of `GetWebUrl`.
+only if it passes the checks of `GetWebUrl`, which the shell repeats.
 
 *What this does not stop.* A native program of the same user can do without the
-dialog (GOA's password), or forge it: by injecting code into the shell
-(`LD_PRELOAD`, or `ptrace` where allowed) or by pressing the button over
-AT-SPI. [ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+dialog (GOA's password). It can also get around or forge it:
+
+- by injecting code into the shell, the service or the compositor
+  (`LD_PRELOAD`, or `ptrace` where allowed);
+- by pressing the button over AT-SPI;
+- by passing an executable check: it connects to the bus, hands the connection
+  to a child, and replaces itself with the genuine binary, which `ProcessFD`
+  then truthfully names. While the service is not running, which is the default
+  today, it can so own `org.tuna.CloudDrive`, show a dialog with made-up
+  content and offer any `https` address to copy. That changes no share by
+  itself, but can mislead. The prompter is not open to this, as its name must
+  also be a declared one;
+- where no Tuna compositor runs, by owning `org.tuna.Shell.Identity` that way
+  and naming its own prompter. So `NoConfirmation` on another desktop holds only
+  against programs that do not do this.
+
+[ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
 programs out of scope. The review has to accept this, and check that a sandboxed
 app's accessibility access cannot press the button *(to verify)*. A program that
 controls remote input with the person's consent can press it too. The server can
-lie about names, ids and what a share grants.
+lie about names, ids, labels and what a share grants.
 
 *Open for the review:* the 1 and 10 second delays; how a real Nextcloud reports
 permissions and applies its own link defaults (password, expiry), which may make
-a request fail *(to verify)*; and the race in which another client replaces the
-file between the last read and the request.
+a request fail or end in `CheckShare` *(to verify)*; and the race in which
+another client replaces the file or changes the share between the last read and
+the request.
 
-*Tests an implementation owes,* against the WebDAV test server and a stand-in
-prompter: each row of the table sends no request; a reply or signal from another
-connection changes nothing; a prompter that fails the check gets no call; the
-request sent equals what the dialog was given; no link or name is in output. The
-shell's dialog needs its own tests for the focus, Escape, the delay and the lock.
+*Tests an implementation owes,* against the WebDAV test server, a stand-in
+compositor and a stand-in prompter:
+
+- each row of the first table sends no request, and each row of the second has
+  its stated result, requests and `Warn`;
+- after each way of closing a dialog without a confirmation, including the
+  caller leaving and the timeout, the next request is `Busy` for 10 seconds, in
+  the service and in the shell;
+- a reply or signal from another connection changes nothing;
+- a prompter whose name was not declared, or that fails the executable check,
+  gets no call, also on a bus without `ProcessFD`;
+- the shell refuses a caller that fails its check, a `ShowLink` that follows no
+  confirmation and every address `GetWebUrl` would refuse;
+- shares of other kinds and indistinguishable links are refused;
+- the request sent equals what the dialog was given; no link or name is in
+  output.
+
+The shell's dialog needs its own tests for the focus, Escape, the delay and the
+lock.
 
 *Review outcome:* not reviewed yet.
 
