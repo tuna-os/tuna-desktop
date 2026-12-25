@@ -7,6 +7,9 @@
 #[path = "../src/wellbeing.rs"]
 mod wellbeing;
 
+/// The shell whose log it would be.
+const NAME: &str = "wellbeing-tests";
+
 use std::path::{Path, PathBuf};
 
 use gio::prelude::*;
