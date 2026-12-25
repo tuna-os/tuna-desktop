@@ -1103,7 +1103,9 @@ window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 [P-A11Y-06](../parity/P-A11Y-06.md)). Run a Command and the lock screen, up to
 typing in the unlock prompt, are compared with run 51635268514. GDM is a stub
 there and no unlock is recorded ([P-A11Y-06](../parity/P-A11Y-06.md) lists the
-limits). The Log Out dialog is recorded too, but not yet compared with any gate.
+limits). The Log Out dialog is compared with run 51836873284, which opened it
+over D-Bus with stub services, so the power-menu row is not compared. The keyring
+dialog is not recorded.
 The recording is a reference and qualifies nothing by itself.
 
 `G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches

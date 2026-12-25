@@ -24,8 +24,8 @@ use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
 use crate::engine::{
-    Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, RemoteItem, Revision,
-    SearchHit, Share, ShareKind, Version,
+    Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, Recipient, RemoteItem,
+    Revision, SearchHit, Share, ShareKind, Version,
 };
 use crate::tree::Exactly;
 
@@ -470,6 +470,37 @@ fn listed_share(element: Node) -> Result<ListedShare, EngineError> {
         creator: creator.to_owned(),
         created,
     })
+}
+
+/// The people and groups of the `data` of a sharee search, those that match
+/// exactly first. Other kinds are left out.
+fn recipients(data: Node) -> Result<Vec<Recipient>, EngineError> {
+    let malformed = || other("the server's search for recipients is malformed");
+    let exact = field(data, "exact").ok_or_else(malformed)?;
+    let mut found = Vec::new();
+    for (parent, list) in [
+        (exact, "users"),
+        (exact, "groups"),
+        (data, "users"),
+        (data, "groups"),
+    ] {
+        let list = field(parent, list).ok_or_else(malformed)?;
+        for element in list.children().filter(Node::is_element) {
+            let value = field(element, "value").ok_or_else(malformed)?;
+            let text = |node, name| field(node, name).map(|child| child.text().unwrap_or_default());
+            let kind = match text(value, "shareType").ok_or_else(malformed)?.trim() {
+                "0" => ShareKind::Person,
+                "1" => ShareKind::Group,
+                _ => continue,
+            };
+            found.push(Recipient {
+                kind,
+                id: text(value, "shareWith").ok_or_else(malformed)?.to_owned(),
+                name: text(element, "label").ok_or_else(malformed)?.to_owned(),
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// The decoded path of an `href`.
@@ -982,6 +1013,42 @@ impl WebDav {
         }
     }
 
+    /// Nextcloud's sharee search, asked with one `GET` for people and groups
+    /// of this server only, and never a global lookup (ADR 0020).
+    fn sharees(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        // The same forms of address as for listing shares.
+        match &self.collection[entry + 1..] {
+            [dav, files, _, ..] if dav == b"dav" && files == b"files" => {}
+            [webdav, ..] if webdav == b"webdav" => {}
+            _ => return Ok(None),
+        }
+        let address = format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/sharees?search={}&itemType=file\
+             &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20",
+            self.origin,
+            encode(&self.collection[..entry]),
+            utf8_percent_encode(query, COMPONENT),
+        );
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &address, &headers, ())?;
+        match response.status().as_u16() {
+            200 => {}
+            // Without the sharing app, or without Nextcloud.
+            404 => return Ok(None),
+            _ => return Err(refusal("GET", &response)),
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        match document.as_ref().and_then(ocs) {
+            Some(("200", data)) => recipients(data).map(Some),
+            _ => Err(other("the server's search for recipients is malformed")),
+        }
+    }
+
     /// Creates the folders above `path` that do not exist. Never the collection
     /// itself: if that is gone, the account is.
     fn create_parents(&self, path: &str) -> Result<(), EngineError> {
@@ -1163,6 +1230,10 @@ impl Engine for WebDav {
 
     fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
         self.share_list(path, listed_share)
+    }
+
+    fn find_recipients(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        self.sharees(query)
     }
 
     /// Nextcloud restores a version that is moved into `restore/target`. The

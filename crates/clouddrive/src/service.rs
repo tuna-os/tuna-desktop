@@ -24,7 +24,7 @@ use zbus::Connection;
 
 use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{Access, EngineError, ListedShare, Share, ShareKind, Version};
+use crate::engine::{Access, EngineError, ListedShare, Recipient, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
@@ -112,7 +112,10 @@ impl From<DriveError> for Error {
             DriveError::WebOnly => Self::WebOnly(text),
             DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
-            DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
+            DriveError::Held
+            | DriveError::BadQuery
+            | DriveError::Engine(_)
+            | DriveError::Local(_) => Self::Failed(text),
         }
     }
 }
@@ -148,14 +151,18 @@ fn wire_reason(reason: Option<Reason>) -> &'static str {
     }
 }
 
-/// (kind, access, recipient's name, empty if it has none).
-fn wire_share(share: Share) -> (String, String, String) {
-    let kind = match share.kind {
+fn wire_kind(kind: ShareKind) -> &'static str {
+    match kind {
         ShareKind::Person => "person",
         ShareKind::Group => "group",
         ShareKind::PublicLink => "public-link",
         ShareKind::Other => "other",
-    };
+    }
+}
+
+/// (kind, access, recipient's name, empty if it has none).
+fn wire_share(share: Share) -> (String, String, String) {
+    let kind = wire_kind(share.kind);
     let access = match share.access {
         Access::View => "view",
         Access::Edit => "edit",
@@ -749,6 +756,28 @@ impl CloudDrive {
             .on_drive(path, emitter, |drive, path, _| drive.shares(path))
             .await?;
         Ok(shares.into_iter().map(wire_share).collect())
+    }
+
+    /// People and groups of the server of the file's drive that match `query`:
+    /// (`person` or `group`, id, display name), at most 20, exact matches
+    /// first. Surrounding whitespace and invisible characters are
+    /// dropped; the rest has at least 2 visible characters and no control characters. Changes nothing.
+    async fn find_recipients(
+        &self,
+        path: String,
+        query: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let found = self
+            .on_drive(path, emitter, move |drive, path, _| {
+                drive.recipients(path, &query)
+            })
+            .await?;
+        let wire = |found: Recipient| {
+            let kind = wire_kind(found.kind);
+            (kind.to_owned(), found.id, found.name)
+        };
+        Ok(found.into_iter().map(wire).collect())
     }
 
     /// The shares of the file, to name one in a change: (id, kind, access,
