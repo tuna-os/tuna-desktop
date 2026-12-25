@@ -19,6 +19,8 @@ pub const WIGGLE_MS: u64 = 4 * 65;
 pub struct Auth {
     machine: AuthMachine,
     view: LockView,
+    /// The time a parent allows is up: nothing typed is taken.
+    limited: bool,
 }
 
 /// Runs the machine's requests on the socket for the length of one call.
@@ -63,6 +65,7 @@ impl Default for Auth {
         Self {
             machine: AuthMachine::new(factor),
             view: LockView::default(),
+            limited: false,
         }
     }
 }
@@ -114,6 +117,27 @@ impl Auth {
         timers
     }
 
+    pub fn limited(&self) -> bool {
+        self.limited
+    }
+
+    /// The time a parent allows is up, or no longer. What was typed goes. True when the question has
+    /// to [`start_over`](Self::start_over).
+    pub fn limit(&mut self, reached: bool) -> bool {
+        let changed = std::mem::replace(&mut self.limited, reached) != reached;
+        self.view.clears += u32::from(changed && self.view.prompt);
+        changed && !reached && self.view.prompt
+    }
+
+    /// Asks again, with nothing left of the last question.
+    pub fn start_over(&mut self, control: &mut ControlClient) -> Timers {
+        self.drive(control, |m, host| {
+            m.stop(host);
+            m.show_prompt(host, false);
+            false
+        })
+    }
+
     /// Whether a command is the lock screen's.
     pub fn takes(cmd: &Cmd) -> bool {
         use Cmd::*;
@@ -128,12 +152,14 @@ impl Auth {
         if let Cmd::ShowPrompt(_) = cmd {
             self.view.prompt = true;
         }
+        let limited = self.limited;
         self.drive(control, |m, host| {
             match cmd {
-                Cmd::ShowPrompt(typing) => m.show_prompt(host, typing),
+                Cmd::ShowPrompt(typing) => m.show_prompt(host, typing && !limited),
                 Cmd::PromptTyped(some) => m.text_changed(some),
-                Cmd::Choose(key) => m.choose(host, key),
-                Cmd::ClosePrompt => return m.cancel(host),
+                Cmd::Choose(key) if !limited => m.choose(host, key),
+                // Behind the shield no question shows that one could go back to.
+                Cmd::ClosePrompt => return m.cancel(host) || limited,
                 _ => {}
             }
             false
@@ -142,7 +168,7 @@ impl Auth {
 
     /// Passes on what was typed, if a question is open.
     pub fn answer(&mut self, control: &mut ControlClient, typed: Typed) -> Timers {
-        if !self.view.prompt || !self.view.open {
+        if !self.view.prompt || !self.view.open || self.limited {
             return Vec::new();
         }
         self.drive(control, |m, host| {
@@ -270,14 +296,31 @@ pub(crate) mod tests {
             self.auth.answer(&mut self.control, typed);
         }
 
-        /// Has PAM ask something.
-        pub(crate) fn asks(&mut self, sequence: u32, question: &str, secret: bool) {
+        /// The number of the last conversation there was to begin.
+        fn begun(&mut self) -> u64 {
             self.listen();
             let service = AuthService::Password;
             let begun = |(id, kind): &(u64, CommandKind)| {
                 (*kind == CommandKind::BeginVerification { service }).then_some(*id)
             };
-            let request = self.heard.iter().rev().find_map(begun).unwrap();
+            self.heard.iter().rev().find_map(begun).unwrap()
+        }
+
+        /// Ends every conversation, as the compositor does when they are cancelled.
+        fn end_all(&mut self) {
+            self.listen();
+            for (id, kind) in std::mem::take(&mut self.heard) {
+                if let CommandKind::BeginVerification { .. } = kind {
+                    self.auth.result(&mut self.control, id, false);
+                }
+                self.heard.push((id, kind));
+            }
+        }
+
+        /// Has PAM ask something.
+        pub(crate) fn asks(&mut self, sequence: u32, question: &str, secret: bool) {
+            let service = AuthService::Password;
+            let request = self.begun();
             let event = AuthEvent::Query {
                 sequence,
                 question: question.into(),
@@ -314,5 +357,37 @@ pub(crate) mod tests {
         c.execute(Cmd::ClosePrompt);
         c.answer(typed());
         assert_eq!(c.answers(), [(1, "hunter2".to_owned())]);
+    }
+
+    #[test]
+    fn nothing_is_answered_once_the_time_a_parent_allows_is_up() {
+        let typed = || Typed::from(SecretString::from("hunter2"));
+        let mut c = Compositor::new();
+        c.execute(Cmd::ShowPrompt(false));
+        c.asks(1, "Password: ", true);
+        let clears = c.auth.view().clears;
+        assert!(!c.auth.limit(true));
+        assert!(c.auth.view().clears > clears, "what was typed goes");
+        c.answer(typed());
+        c.execute(Cmd::ShowPrompt(true));
+        c.answer(typed());
+        c.execute(Cmd::ClosePrompt);
+        assert!(!c.auth.view().prompt, "the clock is back");
+        assert!(c.answers().is_empty());
+        // An unlock that the compositor never made would not end it either.
+        c.auth.forget();
+        assert!(c.auth.limited());
+
+        c.execute(Cmd::ShowPrompt(false));
+        assert!(c.auth.limit(false) && !c.auth.limit(false));
+        let ended = c.begun();
+        c.auth.start_over(&mut c.control);
+        // The compositor ends the last ones, and only then there is another.
+        assert_eq!(c.begun(), ended);
+        c.end_all();
+        assert_ne!(c.begun(), ended);
+        c.asks(7, "Password: ", true);
+        c.answer(typed());
+        assert_eq!(c.answers(), [(7, "hunter2".to_owned())]);
     }
 }

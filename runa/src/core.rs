@@ -227,6 +227,10 @@ struct Core {
     battery_low: bool,
     /// Ends the count of the screen time.
     screen_time: Option<Rc<dyn Fn()>>,
+    /// Asks a parent for more time.
+    more_time: Option<Rc<dyn Fn()>>,
+    /// Whether a parent has set limits, reached or not.
+    limited: Option<Rc<dyn Fn() -> bool>>,
     lockdown: Option<gio::Settings>,
     /// `org.gnome.ScreenSaver`, which other programs lock the session with.
     screensaver: Option<Rc<screensaver::Service>>,
@@ -400,6 +404,8 @@ fn run(
         switch_user_timer: None,
         battery_low: false,
         screen_time: None,
+        more_time: None,
+        limited: None,
         lockdown: settings("org.gnome.desktop.lockdown"),
         screensaver: None,
         ending: None,
@@ -442,6 +448,7 @@ fn run(
     };
     core.borrow_mut().services = Some(services);
     start_extras(&core);
+    start_prompts(&core);
     start_own_notices(&core);
     start_recording(&core);
     start_thunderbolt(&core);
@@ -451,7 +458,6 @@ fn run(
     follow_tray(&core);
     start_extensions(&core);
 
-    start_prompts(&core);
     let input = {
         let core = core.clone();
         Input::start(move || {
@@ -626,11 +632,16 @@ fn take(core: &Shared, answer: Answer) {
         Answer::Unlock(typed) => {
             authenticate(core, |auth, control| auth.answer(control, typed));
         }
-        Answer::Prompt { id, values, check } => {
+        Answer::Prompt {
+            id,
+            values,
+            check,
+            options,
+        } => {
             // Their answers come back to the core.
             let prompts = core.borrow().prompts.clone();
             if let Some(prompts) = prompts {
-                prompts.reply(id, values, check);
+                prompts.reply(id, values, check, &options);
             }
         }
     }
@@ -695,6 +706,9 @@ fn follow_lock(core: &Shared) {
         date: logic::lock_date_text(now.date()),
         name: logic::real_name(),
         hint: c.session.lock.hint,
+        limit: c.auth.limited(),
+        // It stays until the agent, which hears of the lock later, says otherwise.
+        approval: c.session.lock.approval.take(),
         ..c.auth.view().clone()
     };
     if lock.prompt {
@@ -777,6 +791,7 @@ fn refresh(core: &Shared) {
         if known {
             prompts.lock(locked);
         }
+        core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
     }
     let c = &mut *core.borrow_mut();
     if let Some(recording) = &c.recording {
@@ -1442,7 +1457,15 @@ fn start_own_notices(core: &Shared) {
         }
     };
     let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
-    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
+    let media = {
+        let prompts = core.borrow().prompts.clone();
+        let board = prompts.map(|p| p.board().clone());
+        board.and_then(|board| {
+            let operation =
+                move |volume: &_, dialog| ShellMountOperation::new(&board, volume, dialog);
+            RemovableMedia::start(operation, notify.clone())
+        })
+    };
     captive_portal::start(notify);
     let shell = core.borrow().shell.clone();
     if let Some(shell) = &shell {
@@ -1667,17 +1690,50 @@ fn start_screen_time(core: &Shared) {
                 })
         }
     };
+    let limit = {
+        let core = core.clone();
+        move |reached| {
+            let c = &mut *core.borrow_mut();
+            // The next tick tries again.
+            let Some(control) = c.control.as_mut() else {
+                return false;
+            };
+            control
+                .reconcile_parental_lock(reached)
+                .unwrap_or_else(|e| {
+                    eprintln!("runa-tuna: wellbeing: parental lock send failed: {e}");
+                    false
+                })
+        }
+    };
+    let shield = {
+        let core = core.clone();
+        move |reached| {
+            if core.borrow().auth.limited() == reached {
+                return;
+            }
+            if core.borrow_mut().auth.limit(reached) {
+                authenticate(&core, Auth::start_over);
+            }
+            refresh(&core);
+        }
+    };
     let own = core.borrow().own.clone();
-    let end = screen_time::start(
+    let parent = screen_time::start(
         own,
         screen_time::Means {
             countdown: Box::new(countdown),
             countdown_ends: Box::new(countdown_ends),
             lock: Box::new(lock),
             effects: Box::new(effects),
+            limit: Box::new(limit),
+            shield: Box::new(shield),
         },
     );
-    core.borrow_mut().screen_time = Some(end);
+    let c = &mut *core.borrow_mut();
+    c.screen_time = Some(parent.shutdown);
+    c.more_time = Some(parent.request_extension);
+    c.limited = Some(parent.session_limits_enabled);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -2175,6 +2231,8 @@ fn execute(core: &Shared, cmd: Cmd) {
     let cmd = match (cmd, prompts) {
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
+        (Cmd::Pick(id, choice), Some(p)) => return p.choose(id, choice),
+        (Cmd::Instead(id), Some(p)) => return p.instead(id),
         (cmd, _) => cmd,
     };
     let extensions = core.borrow().extensions.clone();
@@ -2183,6 +2241,11 @@ fn execute(core: &Shared, cmd: Cmd) {
         None => Some(cmd),
     };
     let Some(cmd) = left else { return };
+    if let Cmd::MoreTime = cmd {
+        let more = core.borrow().more_time.clone();
+        let more = more.filter(|_| core.borrow().auth.limited());
+        return more.iter().for_each(|more| more());
+    }
     if let Cmd::CompleteRun(line) = cmd {
         return complete(core, line);
     }
@@ -2457,7 +2520,9 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::Run(line, terminal), _) => {
-            c.session.run = match commands::run(&line, terminal) {
+            // GNOME has no words of its own for a child.
+            let internal = !c.limited.as_ref().is_some_and(|limited| limited());
+            c.session.run = match commands::run(&line, terminal, internal) {
                 Ok(()) => None,
                 Err(error) => Some(RunCommand {
                     error: Some(error),

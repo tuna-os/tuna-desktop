@@ -19,6 +19,7 @@ has Plug(name, locked), which adds a USB drive that the session may
 mount, and Unplug(). A locked one asks for a password, and isn't mounted
 without. It logs "mount NAME", "mounted NAME" and "refused NAME".
 """
+import base64
 import sys
 from pathlib import Path
 
@@ -98,6 +99,10 @@ class Portal:
         invocation.return_value(None)
 
 
+# What opens a locked drive.
+PASSPHRASE = b"opens the stick"
+
+
 class Volumes:
     name, path, xml = VOLUMES, "/org/gtk/Private/RemoteVolumeMonitor", VOLUMES_XML
     iface = "org.gtk.Private.RemoteVolumeMonitor"
@@ -164,12 +169,18 @@ class Volumes:
         elif method.startswith("MountOpReply") and self.asked:
             invocation.return_value(None)
             asked, self.asked = self.asked, None
-            # 0 is "handled". No password is looked at.
-            if args[1] == 0:
+            # 0 is "handled". GVfs sends the password in Base64, with the zero at its end.
+            if args[1] != 0:
+                self.refuse(asked)
+            elif base64.b64decode(args[4]).rstrip(b"\0") == PASSPHRASE:
                 self.mount_it(bus)
                 asked.return_value(None)
             else:
-                self.refuse(asked)
+                note(f"wrong passphrase for {self.plugged}")
+                # As UDisks says it.
+                asked.return_error_literal(
+                    Gio.io_error_quark(), Gio.IOErrorEnum.FAILED,
+                    "Error unlocking /dev/proof: Failed to activate device: Incorrect passphrase")
             return
         invocation.return_value(answer)
 

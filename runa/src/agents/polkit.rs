@@ -15,13 +15,19 @@
 //! Harnesses point `TUNA_POLKIT_HELPER` at a stand-in helper, which then
 //! replaces both.
 //!
-//! [`crate::polkit_dialog`] draws the dialog; it knows nothing of polkit.
+//! The agent follows the session's lock ([`crate::polkit_requests`]): while the session is locked
+//! only a parent's approval of more screen time is asked for, on the lock screen, and answering it
+//! unlocks nothing. Every other request waits, unanswered and unseen, for the unlock.
+//!
+//! [`crate::prompts`] shows the dialog; it knows nothing of polkit.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
+
+use crate::polkit_requests::{Asked, Begun, LockChange, Place, Requests};
 
 const AGENT_PATH: &str = "/org/tuna/PolkitAgent";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -349,14 +355,23 @@ pub fn restart_at_once(answered: bool) -> bool {
     answered
 }
 
-/// One authentication in progress.
+/// What it takes to ask for one authentication and answer polkit.
 struct Request {
-    cookie: String,
+    message: String,
+    uid: u32,
+    /// The login and display names of `uid`.
+    login: String,
+    display: String,
     invocation: gio::DBusMethodInvocation,
-    user: String,
-    session: Option<HelperSession>,
-    /// The current session has the user's answer.
-    answered: bool,
+}
+
+impl Request {
+    fn cancelled(self) {
+        self.invocation.return_dbus_error(
+            "org.freedesktop.PolicyKit1.Error.Cancelled",
+            "The user cancelled the authentication",
+        );
+    }
 }
 
 /// The dialog, whose state is the agent's. The password only ever comes
@@ -381,7 +396,11 @@ pub struct PolkitAgent {
     dialog: Box<dyn Dialog>,
     /// An error is showing.
     error: Cell<bool>,
-    request: RefCell<Option<Request>>,
+    requests: RefCell<Requests<Request>>,
+    /// The shown request's conversation with the helper.
+    session: RefCell<Option<HelperSession>>,
+    /// That session has the user's answer.
+    answered: Cell<bool>,
     /// The helper is waiting for the password.
     awaiting: Cell<bool>,
 }
@@ -392,7 +411,9 @@ impl PolkitAgent {
         Rc::new_cyclic(|weak| Self {
             dialog: make(weak.clone()),
             error: Cell::new(false),
-            request: RefCell::new(None),
+            requests: RefCell::new(Requests::new()),
+            session: RefCell::new(None),
+            answered: Cell::new(false),
             awaiting: Cell::new(false),
         })
     }
@@ -405,18 +426,12 @@ impl PolkitAgent {
     /// polkit's BeginAuthentication.
     fn begin(
         self: &Rc<Self>,
+        action_id: &str,
         message: &str,
         cookie: &str,
         identities: &[u32],
         invocation: gio::DBusMethodInvocation,
     ) {
-        if self.request.borrow().is_some() {
-            invocation.return_dbus_error(
-                "org.freedesktop.PolicyKit1.Error.Failed",
-                "an authentication is already in progress",
-            );
-            return;
-        }
         let own = rustix::process::getuid().as_raw();
         let Some(uid) = pick_identity(identities, own) else {
             invocation.return_dbus_error("org.freedesktop.PolicyKit1.Error.Failed", "no identity");
@@ -426,30 +441,97 @@ impl PolkitAgent {
             invocation.return_dbus_error("org.freedesktop.PolicyKit1.Error.Failed", "unknown user");
             return;
         };
+        let begun = self.requests.borrow_mut().begin(Asked {
+            action_id: action_id.to_owned(),
+            cookie: cookie.to_owned(),
+            request: Request {
+                message: message.to_owned(),
+                uid,
+                login,
+                display,
+                invocation,
+            },
+        });
+        match begun {
+            Begun::Show => self.show(),
+            Begun::Deferred => eprintln!("runa-tuna: a polkit request waits for the unlock"),
+            Begun::Busy(request) => request.invocation.return_dbus_error(
+                "org.freedesktop.PolicyKit1.Error.Failed",
+                "an authentication is already in progress",
+            ),
+        }
+    }
+
+    /// Asks for the request that is to be shown.
+    fn show(self: &Rc<Self>) {
         self.set_error(None);
         self.dialog.set_info(None);
-        *self.request.borrow_mut() = Some(Request {
-            cookie: cookie.to_owned(),
-            invocation,
-            user: login,
-            session: None,
-            answered: false,
-        });
-        let user = if uid == 0 { "Administrator" } else { &display };
-        self.dialog.present(message, user, uid == 0);
+        {
+            let requests = self.requests.borrow();
+            let Some(Asked { request, .. }) = &requests.shown else {
+                return;
+            };
+            let administrator = request.uid == 0;
+            let user = match administrator {
+                true => "Administrator",
+                false => &request.display,
+            };
+            self.dialog.present(&request.message, user, administrator);
+        }
         self.start_helper();
+    }
+
+    /// The request that shows is one for the lock screen, and the session is locked.
+    pub fn on_lock_screen(&self) -> bool {
+        self.requests.borrow().shown_place() == Some(Place::LockScreen)
+    }
+
+    /// Follows the compositor's lock. A question that is open waits then, and starts over after the
+    /// unlock, except for a parent's approval: that ends with the unlock.
+    pub fn set_locked(self: &Rc<Self>, locked: bool) {
+        let change = self.requests.borrow_mut().set_locked(locked);
+        match change {
+            LockChange::Nothing => {}
+            LockChange::Suspended => {
+                eprintln!("runa-tuna: a polkit request waits for the unlock");
+                self.stop_helper();
+                self.dialog.hide();
+            }
+            // Its helper goes on; only the dialog is another one, which is empty.
+            LockChange::Moved => self.dialog.clear(),
+            LockChange::Cancelled(request) => {
+                self.stop_helper();
+                self.dialog.hide();
+                request.cancelled();
+            }
+        }
+        if !locked {
+            self.show_next();
+        }
+    }
+
+    /// The oldest request that waited for the unlock, if one can be shown.
+    fn show_next(self: &Rc<Self>) {
+        let shown = self.requests.borrow_mut().show_next();
+        if shown {
+            self.show();
+        }
+    }
+
+    /// Ends the conversation with the helper.
+    fn stop_helper(&self) {
+        self.session.take();
+        self.answered.set(false);
+        self.awaiting.set(false);
     }
 
     /// Start a session with polkit's helper for the request's user.
     fn start_helper(self: &Rc<Self>) {
-        let (user, cookie) = match self.request.borrow_mut().as_mut() {
-            Some(r) => {
-                r.session = None;
-                r.answered = false;
-                (r.user.clone(), r.cookie.clone())
-            }
+        let (user, cookie) = match &self.requests.borrow().shown {
+            Some(a) => (a.request.login.clone(), a.cookie.clone()),
             None => return,
         };
+        self.stop_helper();
         let weak = Rc::downgrade(self);
         let started = HelperSession::start(&Endpoints::system(), &user, &cookie, move |ev| {
             if let Some(agent) = weak.upgrade() {
@@ -457,11 +539,7 @@ impl PolkitAgent {
             }
         });
         match started {
-            Ok(session) => {
-                if let Some(r) = self.request.borrow_mut().as_mut() {
-                    r.session = Some(session);
-                }
-            }
+            Ok(session) => *self.session.borrow_mut() = Some(session),
             Err(e) => {
                 if let StartError::Spawn(e) = &e {
                     eprintln!("tuna-shell-gtk: polkit helper: {e}");
@@ -495,14 +573,11 @@ impl PolkitAgent {
             }
             SessionEvent::Completed(true) => self.finish(true),
             SessionEvent::Completed(false) => {
-                let answered = match self.request.borrow_mut().as_mut() {
-                    Some(r) => {
-                        r.session = None;
-                        r.answered
-                    }
-                    None => return,
-                };
-                self.awaiting.set(false);
+                if self.requests.borrow().shown.is_none() {
+                    return;
+                }
+                let answered = self.answered.get();
+                self.stop_helper();
                 self.dialog.clear();
                 self.dialog.set_open(true);
                 // GNOME keeps a PAM error that is already showing.
@@ -522,67 +597,53 @@ impl PolkitAgent {
 
     /// Authenticate was pressed with this in the entry.
     pub fn submit(self: &Rc<Self>, password: &str) {
-        let idle = self
-            .request
-            .borrow()
-            .as_ref()
-            .is_some_and(|r| r.session.is_none());
-        if idle {
+        if self.requests.borrow().shown.is_none() {
+            return;
+        }
+        if self.session.borrow().is_none() {
             // The last helper failed without asking: start over.
             self.dialog.clear();
             self.set_error(None);
             self.start_helper();
             return;
         }
-        if !self.awaiting.get() {
+        if !self.awaiting.get() || password.is_empty() {
             return;
         }
-        if password.is_empty() {
-            return;
-        }
-        let mut req = self.request.borrow_mut();
-        let Some(r) = req.as_mut() else { return };
-        let Some(session) = r.session.as_ref() else {
-            return;
-        };
         self.awaiting.set(false);
-        r.answered = true;
+        self.answered.set(true);
         self.dialog.set_open(false);
         self.set_error(None);
         self.dialog.set_info(None);
-        session.response(password);
-        drop(req);
+        if let Some(session) = self.session.borrow().as_ref() {
+            session.response(password);
+        }
         self.dialog.clear();
     }
 
-    /// End the request: authorized, or cancelled by the user.
-    pub fn finish(&self, authorized: bool) {
+    /// End the shown request: authorized, or cancelled by the user.
+    pub fn finish(self: &Rc<Self>, authorized: bool) {
         self.dialog.hide();
-        self.dialog.clear();
-        self.awaiting.set(false);
-        let Some(request) = self.request.borrow_mut().take() else {
+        self.stop_helper();
+        let Some(request) = self.requests.borrow_mut().finish() else {
             return;
         };
-        drop(request.session);
         if authorized {
             request.invocation.return_value(None);
         } else {
-            request.invocation.return_dbus_error(
-                "org.freedesktop.PolicyKit1.Error.Cancelled",
-                "The user cancelled the authentication",
-            );
+            request.cancelled();
         }
+        self.show_next();
     }
 
     /// polkit's CancelAuthentication.
-    fn cancel(&self, cookie: &str) {
-        let ours = self
-            .request
-            .borrow()
-            .as_ref()
-            .is_some_and(|r| r.cookie == cookie);
-        if ours {
-            self.finish(false);
+    fn cancel(self: &Rc<Self>, cookie: &str) {
+        if self.requests.borrow().is_shown(cookie) {
+            return self.finish(false);
+        }
+        let waiting = self.requests.borrow_mut().cancel_deferred(cookie);
+        if let Some(request) = waiting {
+            request.cancelled();
         }
     }
 }
@@ -633,10 +694,11 @@ pub fn start(agent: Rc<PolkitAgent>) {
             conn.register_object(AGENT_PATH, &info)
                 .method_call(move |_, _, _, _, method, params, invocation| match method {
                     "BeginAuthentication" => {
+                        let action_id: String = params.child_value(0).get().unwrap_or_default();
                         let message: String = params.child_value(1).get().unwrap_or_default();
                         let cookie: String = params.child_value(4).get().unwrap_or_default();
                         let users = unix_users(&params.child_value(5));
-                        calls.begin(&message, &cookie, &users, invocation);
+                        calls.begin(&action_id, &message, &cookie, &users, invocation);
                     }
                     "CancelAuthentication" => {
                         let cookie: String = params.child_value(0).get().unwrap_or_default();

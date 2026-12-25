@@ -13,8 +13,10 @@ use tuna_auth_prompt::Ask;
 
 use crate::guard::{self, Thread};
 use crate::logic;
+use crate::prompt::PromptUi;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
+use crate::shield;
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
 const MONITORS: usize = 8;
@@ -30,12 +32,15 @@ pub struct LockScreen {
     /// What is being typed: masked unless the question says otherwise, wiped when it goes, and in
     /// no log or accessibility tree.
     answer: Entry,
+    /// A parent's approval of more time, over all of it.
+    pub(crate) approval: PromptUi,
 }
 
 impl LockScreen {
     pub fn new(cmds: Cmds) -> Self {
         Self {
             session: Arc::default(),
+            approval: PromptUi::new(cmds.clone()),
             cmds,
             answer: Entry::default(),
         }
@@ -58,12 +63,29 @@ impl LockScreen {
                 false => Entry::plain(""),
             };
         }
-        let focus = new.prompt && new.open && (opened || !old.open || new.clears != old.clears);
+        let again = opened || !old.open || new.clears != old.clears;
+        let focus = new.prompt && new.open && (again || shield::gone(old, new));
         self.session = session;
         if !self.session.reveal {
             self.answer.set_revealed(false);
         }
-        focus
+        shield::follow(self, focus)
+    }
+
+    /// What gets the keys then.
+    pub fn first(&self) -> String {
+        match self.approval.shown {
+            true => self.approval.first(),
+            false => "answer".into(),
+        }
+    }
+
+    pub(crate) fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    pub(crate) fn send(&self, cmd: Cmd) {
+        self.cmds.send(cmd);
     }
 
     fn view(&self) -> &LockView {
@@ -71,13 +93,16 @@ impl LockScreen {
     }
 
     fn submit(&mut self) {
-        if self.view().open {
+        if self.view().open && !self.view().limit {
             self.cmds.answer(Answer::Unlock(self.answer.answer()));
         }
     }
 
     /// Does what a key does that nothing else has taken. `nowhere`: nothing has the keys.
     pub fn key(&mut self, key: &KeyEvent, nowhere: bool) -> bool {
+        if let Some(taken) = shield::key(self, key, nowhere) {
+            return taken;
+        }
         let v = self.view();
         if !v.prompt {
             let typed = typed(key);
@@ -106,7 +131,7 @@ impl LockScreen {
     }
 }
 
-fn typed(key: &KeyEvent) -> Option<&str> {
+pub(crate) fn typed(key: &KeyEvent) -> Option<&str> {
     let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.cmd;
     match &key.key {
         Key::Text(text) if plain => Some(text),
@@ -118,13 +143,17 @@ fn typed(key: &KeyEvent) -> Option<&str> {
 pub fn key(l: &mut LockScreen, key: &KeyEvent, tx: &mut Tx) -> bool {
     let nowhere = tx.focused().is_none();
     let taken = l.key(key, nowhere);
-    if taken && l.view().prompt && typed(key).is_some() {
+    if taken && l.view().prompt && !shield::up(l) && typed(key).is_some() {
         tx.focus("answer", false);
     }
     taken
 }
 
 pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
+    page(l, cx).children(shield::approval(l, cx.window_size()))
+}
+
+fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
     shell::focus_ring(cx);
     let (width, height) = cx.window_size();
     let v = l.view();
@@ -168,6 +197,11 @@ pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
 fn question(l: &LockScreen) -> El {
     let v = l.view();
     let name = shell::line(&*v.name, shell::type_scale(TITLE, 400.0));
+    if v.limit {
+        let name = name.mt(24.0).mb(20.0);
+        let who = col().w(WIDTH).items_center().child(shell::avatar(160.0));
+        return who.child(name).child(shield::view());
+    }
     let back = match v.back {
         true => shell::round_button("back", "Back", "go-previous-symbolic")
             .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::ClosePrompt)),
@@ -353,7 +387,7 @@ impl Locker {
             screen.update(move |l: &mut LockScreen, tx| {
                 let turned = l.view().prompt != s.lock.prompt;
                 if l.set(s) {
-                    tx.focus_when_shown("answer", false);
+                    tx.focus_when_shown(l.first(), false);
                 }
                 if turned {
                     tx.animated();

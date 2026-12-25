@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Has other programs ask Runa for passwords and permission, in a headless session.
 #
-# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|interrupted|network|keyring|permissions]
+# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|interrupted|network|keyring|mounts|permissions]
 #
 # The programs are the stand-ins the GTK shell is proven with (scripts/lib), on a
 # system bus of their own, so nothing here touches the machine's polkit, network,
@@ -18,7 +18,7 @@ if [ $# = 2 ]; then
     # One after the other: there is room for few programs with the PAM wrapper at a time.
     { ok=0; run "$1" "$2" polkit || ok=1; run "$1" "$2" interrupted || ok=1; exit "$ok"; } &
     parts+=($!)
-    for part in network keyring permissions; do
+    for part in network keyring mounts permissions; do
         run "$1" "$2" "$part" &
         parts+=($!)
     done
@@ -134,20 +134,20 @@ agent start --bin-dir "$work/bin" >/dev/null 2>&1
 unset LD_PRELOAD PAM_WRAPPER PAM_WRAPPER_SERVICE_DIR
 check "the bar has its buttons" shows 'button "Activities"'
 
-# begin NAME: polkit asks for an administrator's right.
+# begin NAME [ACTION MESSAGE]: polkit asks for an administrator's right.
 begin() {
     local at path
     read -r at path <"$work/polkit-agent.log"
     system --timeout 300 --dest "$at" --object-path "$path" \
         --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
-        org.tuna.proof "Change the time zone" "" "{}" "cookie-$1" \
+        "${2:-org.tuna.proof}" "${3:-Change the time zone}" "" "{}" "cookie-$1" \
         "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$work/polkit-$1.log" 2>&1 &
     asked=$!
 }
 # The question is there and its field takes text, as it does once polkit's helper has asked.
 asks() {
     local tree
-    tree=$(agent snapshot) && grep -qF "Change the time zone" <<<"$tree" &&
+    tree=$(agent snapshot) && grep -qF "${1:-Change the time zone}" <<<"$tree" &&
         grep -F 'password text "Password"' <<<"$tree" | grep -qvF '[disabled]'
 }
 # right: a new password, which polkit's helper takes from now on.
@@ -200,13 +200,37 @@ begin lock
 sleep 1
 hides "Change the time zone" || fail "no question shows while locked"
 echo "ok: no question shows while locked"
+# But for a parent's approval of more time. Answering it unlocks nothing.
+local waits=$asked parent
+extend() { begin "$1" org.freedesktop.Malcontent.SessionLimits.Extend "Extend the screen time"; }
+extend parent
+check "a parent's approval does" asks "Extend the screen time"
+hides "Change the time zone" || fail "the other one still waits"
+right; parent=$password
+answer "$parent"
+check "it is answered there" hides "Extend the screen time"
+wait "$asked" || fail "polkit is told of the approval"
+sleep 1
+locked true || fail "that doesn't unlock"
+echo "ok: that doesn't unlock"
+clean "after a parent's approval"
+extend left
+check "it can be asked for again" asks "Extend the screen time"
+fresh
+agent type "$password" >/dev/null
+agent key Escape >/dev/null
+check "Escape is no" hides "Extend the screen time"
+wait "$asked" 2>/dev/null && fail "polkit is told of that no"
+locked true || fail "nor does that unlock"
+echo "ok: nor does that unlock"
+asked=$waits
 unlock
 check "it shows afterwards" asks
 right
 answer "$password"
 check "and can be answered" hides "Change the time zone"
 wait "$asked" || fail "polkit is told that it was right after the lock"
-check "polkit's helper got that one too" received "$wrong" "$first" "$password"
+check "polkit's helper got that one too" received "$wrong" "$first" "$parent" "$password"
 clean "after a question that waited for the lock"
 }
 
@@ -361,6 +385,100 @@ check "it can't be read on the bus" heard isolation '^monitor-clean'
 check "nor deciphered" heard isolation '^monitor-cannot-decrypt'
 }
 
+mounts() {
+local app wrong tag=0
+# ask METHOD ARGUMENTS: a file manager asks, as GVfs has it do. The answer is in mounts.log.
+ask() { tag=$((tag + 1)); printf 'a%s\t%s\t%s\n' "$tag" "$1" "$2" >>"$work/mounts"; }
+replied() { grep -qxF -- "a$tag $1" "$work/mounts.log"; }
+unlocks() { replied "0 {\"hidden_volume\": ${4:-false}, \"password\": \"$1\", \"password_save\": ${2:-0}, \"pim\": ${3:-0}, \"system_volume\": false}"; }
+touch "$work/mounts" "$work/mounts.log"
+agent run "$python" "$lib/tuna-mount-handler-client.py" "$work/mounts" "$work/mounts.log" >"$work/mount-client.log" 2>&1 &
+drive='"op", "Authentication Required\nThe passphrase of “STICK”", "", "", ""'
+ask AskPassword "[$drive, 1]"
+check "a drive asks for its passphrase" shows "The passphrase of “STICK”"
+fresh; wrong=$password
+agent type "$wrong" >/dev/null
+revealed
+agent click button:Unlock >/dev/null
+check "the mount gets it" unlocks "$wrong"
+clean "after a mount got one"
+ask AskPassword "[$drive, 1]"
+check "a wrong one is asked for again" shows "Sorry, that didn’t work. Please try again."
+fresh
+answer "$password"
+check "the mount gets the next one" unlocks "$password"
+ask Close '[]'
+check "the question ends with it" hides "STICK"
+clean "after the mount was done"
+ask AskPassword "[$drive, 1]"
+check "a drive asks again" shows "The passphrase of “STICK”"
+fresh
+agent type "$password" >/dev/null
+agent key Escape >/dev/null
+check "Escape is no" replied '1 {}'
+! grep -qF "$password" "$work/mounts.log" || fail "the mount doesn't get a cancelled one"
+echo "ok: the mount doesn't get a cancelled one"
+check "and the question is over" hides "STICK"
+clean "after a mount's question was cancelled"
+# VeraCrypt's, which can be remembered: 1 needs a password, 8 can save it, 32 is VeraCrypt.
+ask AskPassword "[$drive, 41]"
+check "a VeraCrypt volume has more to ask" shows 'password text "PIM Number"'
+agent click "check box:Hidden Volume" >/dev/null
+agent click "check box:Remember Password" >/dev/null
+agent click "password text:PIM Number" >/dev/null
+agent type 12ab >/dev/null
+agent click "password text:Password" >/dev/null
+fresh
+answer "$password"
+check "a PIM is a number" shows "The PIM must be a number or empty"
+! grep -q "^a$tag " "$work/mounts.log" || fail "the mount hears nothing of it"
+agent click "password text:PIM Number" >/dev/null
+agent type 485 >/dev/null
+agent click button:Unlock >/dev/null
+check "the mount gets all of it" unlocks "$password" 2 485 true
+ask Close '[]'
+check "that question is over" hides "STICK"
+clean "after a VeraCrypt volume"
+has_not() { ! shows "$1"; }
+ask AskPassword "[$drive, 41]"
+check "a volume can use keyfiles" shows 'check box "Uses Keyfiles"'
+agent click "check box:Uses Keyfiles" >/dev/null
+check "which are for another program" shows "to unlock a volume that uses keyfiles"
+has_not 'button "Unlock"' || fail "there is nothing to unlock here"
+agent key Escape >/dev/null
+check "so that one ends" replied '1 {}'
+# Questions.
+agent run sh -c 'mkdir -p "$XDG_DATA_HOME/applications"
+    printf "[Desktop Entry]\nName=Proof Files\nType=Application\nExec=/bin/true\n" \
+        >"$XDG_DATA_HOME/applications/proof-files.desktop"'
+# Marked as GLib marks an app that it starts.
+agent run sh -c 'echo $$ >"$1"; GIO_LAUNCHED_DESKTOP_FILE_PID=$$ \
+    GIO_LAUNCHED_DESKTOP_FILE=$XDG_DATA_HOME/applications/proof-files.desktop exec sleep 300' \
+    sh "$work/app" &
+check "an app runs" [ -s "$work/app" ]
+app=$(cat "$work/app")
+ask AskQuestion '["op", "Mount anyway?\nIt was not unmounted", "", ["Mount", "Cancel"]]'
+check "a mount can ask" shows "Mount anyway?"
+agent key Return >/dev/null
+check "the last choice has the keys" replied '0 {"choice": 1}'
+check "a question is over with it" hides "Mount anyway?"
+ask ShowProcesses "[\"op\", \"Volume is busy\\nIt is in use\", \"\", [$app], [\"Cancel\", \"Unmount Anyway\"]]"
+check "a busy volume says so" shows "Volume is busy"
+check "with the app that uses it" shows "Proof Files"
+busy=$tag
+ask ShowProcesses "[\"op\", \"Volume is still busy\", \"\", [$app], [\"Cancel\", \"Unmount Anyway\"]]"
+check "and again" shows "Volume is still busy"
+sleep 1
+grep -qxF "a$busy 2 {}" "$work/mounts.log" || fail "the first call ends then"
+agent click "button:Unmount Anyway" >/dev/null
+check "a choice is told" replied '0 {"choice": 1}'
+ask AskQuestion '["op", "Mount anyway?", "", ["Cancel", "Mount"]]'
+check "it asks once more" shows "Mount anyway?"
+agent key Escape >/dev/null
+check "Escape chooses nothing" replied '1 {}'
+kill "$app" 2>/dev/null || true
+}
+
 permissions() {
 # Where the user is.
 agent run "$python" "$lib/tuna-permission-store-stub.py" "$work/shortcuts.json" >"$work/store.log" 2>&1 &
@@ -410,7 +528,7 @@ kill "$client"
 
 case $3 in
 keyring) keyrings ;;
-polkit | interrupted | network | permissions) "$3" ;;
+polkit | interrupted | network | mounts | permissions) "$3" ;;
 *) fail "there is no part $3" ;;
 esac
 

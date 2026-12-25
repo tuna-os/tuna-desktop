@@ -25,8 +25,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
-| Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
-| Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
+| Lock screen | Clock, password, messages, one per monitor, [the time a parent allows](#screen-time-and-breaks) | [Security review](lock-screen.md), power menu, login options, notifications |
+| Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | [Security review](prompts.md), the user's picture |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
@@ -282,10 +282,11 @@ GNOME Settings' Wellbeing panel is in effect. The rules, and the history in
 - Runa ends the count when the compositor goes. When Runa itself is ended first, the
   time until the next login may count as use. That is so in the GTK shell too.
 
-**Missing: what a parent allows** (malcontent's limits for a child's account). Such a limit covers the
-session with a shield that asks for the parent's permission. That belongs to the lock screen, which is
-still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
-time spent in it isn't reported to malcontent.
+What a parent allows (malcontent's limits for a child's account) is kept with the GTK shell's files
+`malcontent.rs` and `malcontent_usage.rs`: the time spent is reported to malcontent, also without a
+history, there is a warning a minute before, and then the session locks and
+[the lock screen says why](lock-screen.md#the-time-a-parent-allows). While such limits are on, `r` and
+`restart` in the run dialog are ordinary commands, as in GNOME.
 
 ## Microphone, camera and sound switches
 
@@ -312,7 +313,7 @@ stream is found. The camera itself stays, and works again with the switch. A pro
 
 This was tested with made-up devices, not with a real microphone or camera.
 
-`runa/wellbeing` checks this and the section above.
+`runa/wellbeing` checks this and the section above, and `runa/parent` what a parent allows.
 
 ## Settings the compositor carries out
 
@@ -388,8 +389,8 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 
 - A window that asks for attention is ready; a click goes to it.
 - A network with a login page. A click opens GNOME's portal helper, where that is installed.
-- A drive that was mounted, with the apps for what is on it. Missing: the dialogs that ask for the
-  password of an encrypted drive, which stays locked, and that ask anything else about a mount.
+- A drive that was mounted, with the apps for what is on it. An encrypted one [asks for its
+  password](prompts.md) first.
 - The welcome, once for a user who isn't root and where GNOME's tour is installed.
 
 What is louder than 100 % is turned down when the shell starts and when the user doesn't allow it
@@ -416,7 +417,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
 | `com.canonical.Unity.LauncherEntry` | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
-| `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
+| `org.gtk.MountOperationHandler` | The same code as the GTK shell, under [dialogs of Runa's](prompts.md) |
 | `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | `org.freedesktop.impl.portal.Lockdown`, the camera, microphone and sound switches for portals | The same code as the GTK shell |
 

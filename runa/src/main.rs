@@ -61,11 +61,17 @@ mod shared {
     pub mod location;
     pub mod logic;
     pub mod magnifier_sync;
+    #[cfg_attr(test, allow(unused_imports))]
+    pub mod malcontent;
+    pub mod malcontent_usage;
     pub mod monitor_switch_rules;
+    pub mod mount_handler;
+    pub mod mount_rules;
     pub mod mpris;
     pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
+    pub mod polkit_requests;
     pub mod printers;
     pub mod privacy;
     pub mod privacy_enforcer;
@@ -118,8 +124,9 @@ use shared::{
     consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
     hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
     kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, layout_tour,
-    location, logic, magnifier_sync, monitor_switch_rules, mpris, network_secrets, pad_diagram,
-    pad_osd_dbus, printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    location, logic, magnifier_sync, malcontent, malcontent_usage, monitor_switch_rules,
+    mount_handler, mount_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, polkit_requests,
+    printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
     remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
     screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
     shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
@@ -278,66 +285,11 @@ mod lock_notifications {
         Next,
     }
 }
-/// What a parent allows, for `wellbeing`: nothing is known of it. The limit of a parent locks the
-/// session until they allow more, which the lock screen has to say.
-#[cfg(not(test))]
-mod malcontent {
-    use std::rc::Rc;
-
-    use crate::wellbeing::{ClockSample, MalcontentTimerSnapshot};
-
-    pub struct MalcontentFeed;
-
-    impl MalcontentFeed {
-        pub fn start(_: impl Fn(MalcontentTimerSnapshot) + 'static) -> Rc<Self> {
-            Rc::new(Self)
-        }
-
-        pub fn session_limits_enabled(&self) -> bool {
-            false
-        }
-
-        pub fn next_wakeup_secs(&self) -> Option<i64> {
-            None
-        }
-
-        pub fn usage_polled(&self, _: ClockSample, _: bool) {}
-        pub fn clock_switched(&self, _: ClockSample) {}
-        pub fn clock_reached(&self, _: i64) {}
-        pub fn limit_released(&self) {}
-        pub fn request_extension(&self) {}
-        pub fn shutdown(&self, _: ClockSample) {}
-    }
-}
 mod messages;
 mod mobile;
 mod monitors;
 mod motion;
-/// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
-/// one; this answers no question, so that such a drive stays locked.
-mod mount_operation {
-    use std::rc::Rc;
-
-    pub struct PasswordDialog;
-
-    pub struct ShellMountOperation(gio::MountOperation);
-
-    impl ShellMountOperation {
-        pub fn new() -> Rc<Self> {
-            Rc::new(Self(gio::MountOperation::new()))
-        }
-
-        pub fn mount_op(&self) -> &gio::MountOperation {
-            &self.0
-        }
-
-        pub fn borrow_dialog(&self) -> Option<Rc<PasswordDialog>> {
-            None
-        }
-
-        pub fn close(&self) {}
-    }
-}
+mod mount_operation;
 mod notices;
 mod notify;
 mod overview;
@@ -365,6 +317,7 @@ mod services;
 mod session;
 mod sharing;
 mod sheet;
+mod shield;
 mod shortcuts;
 mod spot;
 mod strip;

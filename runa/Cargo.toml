@@ -37,7 +37,8 @@ tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio
 aes = "0.9"
 async-channel = "2"
 cbc = "0.2"
-gio = "0.22"
+# From 2.58 on GMountOperation knows VeraCrypt.
+gio = { version = "0.22", features = ["v2_58"] }
 glib = "0.22"
 glib-unix = "0.22"
 hkdf = "0.13"
