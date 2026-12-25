@@ -5,7 +5,7 @@ name: Runa on a GPU
 # Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
 # Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, on
-# a computer without Vulkan, and its password dialogs, permissions and lock screen.
+# a computer without Vulkan, with extensions, and its password dialogs, permissions and lock screen.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
 # dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
@@ -56,10 +56,11 @@ jobs:
       - if: matrix.shell == 'gtk'
         run: |
           cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host
+          cargo build --release --locked -p tuna-extension -p tuna-extension-ports --bins
           cargo build --release --locked -p tuna-compositor --example shortcut-inhibit-client
           mkdir -p bin/examples
           cp target/release/examples/shortcut-inhibit-client bin/examples/
-          cp target/release/tuna-compositor target/release/tuna-shell-gtk target/release/tuna-ibus-bridge /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
+          cp target/release/tuna-compositor target/release/tuna-shell-gtk target/release/tuna-ibus-bridge target/release/tuna-extension-hello target/release/tuna-ext-{valent,command-menu,budslink,tailscale} /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
       - if: matrix.shell == 'runa'
         run: |
           mkdir bin
@@ -120,9 +121,9 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
       - run: /usr/bin/python3 scripts/lib/runa-parity-tests.py
-      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/examples/*
+      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/tuna-ext* bin/examples/*
       - name: Without Vulkan
         env: &programs
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
@@ -143,6 +144,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/notices bin bin/runa-tuna
+      - name: Extensions
+        if: '!cancelled()'
+        env: *programs
+        run: runa/extensions bin bin/runa-tuna bin
       - name: With an image's defaults
         if: '!cancelled()'
         env: *programs

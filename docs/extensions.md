@@ -593,7 +593,8 @@ more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
 
 Code: `crates/extension/src/decoration.rs` (allowlist, tones, badges,
 ownership), `crates/extension/src/broker.rs` (validation),
-`crates/shell-gtk/src/extensions/mod.rs` (rendering).
+`crates/shell-gtk/src/extensions/mod.rs` and `runa/src/ext_view.rs`
+(rendering).
 
 ### System status
 

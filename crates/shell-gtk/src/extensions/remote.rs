@@ -24,6 +24,7 @@ use tuna_extension::sandbox::Status;
 use tuna_extension::supervisor::Decision;
 use tuna_extension::Capability;
 
+use super::host::SHELL;
 use super::registry::{Registry, State};
 
 /// How long one attempt waits for the broker's socket before it counts
@@ -203,7 +204,7 @@ impl Remote {
         };
         let mut frame = Vec::new();
         if let Err(error) = write_frame(&mut frame, message) {
-            eprintln!("tuna-shell-gtk: extension broker: message not sent: {error}");
+            eprintln!("{SHELL}: extension broker: message not sent: {error}");
             return false;
         }
         if out.try_send(frame).is_err() {
@@ -426,7 +427,7 @@ pub fn connect(socket: &Path, report: impl Fn(LinkEvent) -> bool + Send + 'stati
             report(LinkEvent::Lost(why));
         });
     if let Err(error) = spawned {
-        eprintln!("tuna-shell-gtk: extension broker link: {error}");
+        eprintln!("{SHELL}: extension broker link: {error}");
     }
 }
 

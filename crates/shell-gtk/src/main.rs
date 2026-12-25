@@ -265,6 +265,7 @@ mod thunderbolt;
 mod thunderbolt_indicator;
 mod transient;
 mod tray;
+mod tray_identity;
 mod tray_switch;
 mod uninstall;
 mod updates;

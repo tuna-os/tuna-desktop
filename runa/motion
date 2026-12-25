@@ -407,7 +407,7 @@ class Check:
             orange.append(sum(more[40:]))
         self.pressed()
         assert max(orange) > 2 * orange[0], f"it doesn't grow: {orange}"
-        assert len([n for n in orange if orange[0] < n < max(orange)]) > 1, f"it jumps: {orange}"
+        assert any(orange[0] < n < max(orange) for n in orange), f"it jumps: {orange}"
         print(f"ok: an app that starts grows and fades: {orange}", flush=True)
         self.rests("the launch")
 

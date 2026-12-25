@@ -1,6 +1,7 @@
 //! The toggles of quick settings in the user's order, without those they hid, and the editor that
 //! changes both. It takes the place of the toggles (`org.tuna.shell.quick-settings`).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use adw::shell;
@@ -8,12 +9,14 @@ use gio::prelude::*;
 use rune::{El, LiveRegion, Tx, col};
 
 use crate::core::has;
+use crate::ext::{self, Item};
 use crate::panel::MenuState;
 use crate::quick_layout::{self as rules, QS_CATEGORIES, QsMove};
 use crate::services::{mobile_name, power_mode_name, wifi_name, wired_name};
 use crate::session::{Cmd, Quick, Session};
 use crate::words::{tr, trs};
 use crate::{caffeine, cloud_state, kbd_backlight, layout_mode, rfkill, sensors, updates};
+use tuna_extension::broker::Contribution;
 
 pub const SCHEMA: &str = "org.tuna.shell.quick-settings";
 /// The button that opens the editor and closes it.
@@ -49,22 +52,29 @@ impl Tiles {
         }
     }
 
-    fn after(&self, id: &str, way: QsMove) -> Option<Vec<String>> {
-        let known = ALL.map(|t| (t.id.to_owned(), t.category));
+    fn after(&self, id: &str, way: QsMove, others: &ext::Shown) -> Option<Vec<String>> {
+        let own = ALL.iter().map(|t| (t.id.to_owned(), t.category));
+        let others = others.toggles().map(|i| (i.tile(), OTHERS));
+        let known: Vec<_> = own.chain(others).collect();
         rules::quick_settings_move(&known, &self.layout, id, way)
     }
 
-    /// Moves a toggle one place within its group, unless it is at the end of it.
-    pub fn shift(&mut self, id: &str, way: QsMove) {
-        if let Some(layout) = self.after(id, way) {
+    /// Moves a toggle one place within its group, unless it is at the end of it. `others` are
+    /// those of extensions.
+    pub fn shift(&mut self, id: &str, way: QsMove, others: &ext::Shown) {
+        if let Some(layout) = self.after(id, way, others) {
             self.layout = layout;
         }
     }
 
     /// Which toggle of its group it is, and how many there are.
-    fn place(&self, id: &str) -> Option<(usize, usize)> {
-        let category = |id: &str| ALL.iter().find(|t| t.id == id).map(|t| t.category);
-        let order = rules::quick_settings_order(&ids(), &self.layout, &[]);
+    fn place(&self, id: &str, others: &ext::Shown) -> Option<(usize, usize)> {
+        let category = |id: &str| {
+            let own = ALL.iter().find(|t| t.id == id);
+            own.map_or(OTHERS, |t| t.category)
+        };
+        let known = ids(others.toggles().map(|i| i.tile()));
+        let order = rules::quick_settings_order(&known, &self.layout, &[]);
         let group = order.iter().filter(|other| category(other) == category(id));
         let group: Vec<_> = group.collect();
         let at = group.iter().position(|other| *other == id)?;
@@ -82,8 +92,36 @@ impl Tiles {
     }
 }
 
+/// A toggle that is there: one of the shell's, or an extension's.
+#[derive(Clone, Debug)]
+pub enum Tile {
+    Own(Box<Quick>),
+    Extension(Arc<Item>),
+}
+
+impl Tile {
+    /// What its menu is opened by.
+    pub fn key(&self) -> Cow<'static, str> {
+        match self {
+            Self::Own(q) => Cow::Borrowed(q.key),
+            Self::Extension(item) => Cow::Owned(item.tile()),
+        }
+    }
+
+    /// What the settings call it.
+    fn id(&self) -> Option<Cow<'static, str>> {
+        match self {
+            Self::Own(q) => {
+                let known = ALL.iter().find(|t| t.key == q.key)?;
+                Some(Cow::Borrowed(known.id))
+            }
+            Self::Extension(_) => Some(self.key()),
+        }
+    }
+}
+
 /// A toggle quick settings can have.
-struct Tile {
+struct Known {
     /// What the settings call it.
     id: &'static str,
     /// [`Quick::key`].
@@ -91,18 +129,20 @@ struct Tile {
     category: &'static str,
 }
 
-const fn tile(id: &'static str, key: &'static str, category: usize) -> Tile {
+const fn tile(id: &'static str, key: &'static str, category: usize) -> Known {
     let category = QS_CATEGORIES[category];
-    Tile { id, key, category }
+    Known { id, key, category }
 }
 
 const CONNECTIVITY: usize = 0;
 const DEVICE: usize = 1;
 const PERSONALIZATION: usize = 2;
 const PRIVACY: usize = 3;
+/// Where those of extensions are, after the shell's own.
+const OTHERS: &str = QS_CATEGORIES[PERSONALIZATION];
 
 /// In the order they have until the user changes it.
-const ALL: [Tile; 16] = [
+const ALL: [Known; 16] = [
     tile("wifi", "wifi", CONNECTIVITY),
     tile("wired", "wired", CONNECTIVITY),
     tile("bluetooth", "bluetooth", CONNECTIVITY),
@@ -143,16 +183,22 @@ fn title(id: &str) -> &'static str {
     }
 }
 
-fn ids() -> [String; ALL.len()] {
-    ALL.map(|t| t.id.to_owned())
+fn ids(others: impl Iterator<Item = String>) -> Vec<String> {
+    let own = ALL.iter().map(|t| t.id.to_owned());
+    own.chain(others).collect()
 }
 
 /// `all` in the order to show, without the hidden ones.
-pub fn arranged(all: Vec<Quick>, tiles: &Tiles) -> Vec<Quick> {
-    let ids = rules::quick_settings_grid_ids(&ids(), tiles.editable, &tiles.layout, &tiles.hidden);
-    let place = |q: &Quick| {
-        let tile = ALL.iter().find(|t| t.key == q.key)?;
-        ids.iter().position(|id| id == tile.id)
+pub fn arranged(all: Vec<Tile>, tiles: &Tiles) -> Vec<Tile> {
+    let others = all.iter().filter_map(|t| match t {
+        Tile::Extension(item) => Some(item.tile()),
+        Tile::Own(_) => None,
+    });
+    let ids = ids(others);
+    let ids = rules::quick_settings_grid_ids(&ids, tiles.editable, &tiles.layout, &tiles.hidden);
+    let place = |tile: &Tile| {
+        let id = tile.id()?;
+        ids.iter().position(|other| *other == id)
     };
     let mut shown: Vec<_> = all
         .into_iter()
@@ -163,8 +209,9 @@ pub fn arranged(all: Vec<Quick>, tiles: &Tiles) -> Vec<Quick> {
 }
 
 /// How high the editor is.
-pub fn height() -> f32 {
-    shell::quick_editor_height(QS_CATEGORIES.len(), ALL.len())
+pub fn height(s: &Session) -> f32 {
+    let tiles = ALL.len() + s.extensions.toggles().count();
+    shell::quick_editor_height(QS_CATEGORIES.len(), tiles)
 }
 
 /// The button in the first row of quick settings.
@@ -177,34 +224,48 @@ pub fn button(m: &MenuState) -> El {
 }
 
 /// Shows a change at once; the settings follow.
-fn change(m: &mut MenuState, cmd: Cmd, edit: impl Fn(&mut Tiles)) {
-    edit(&mut Arc::make_mut(&mut m.session).tiles);
+fn change(m: &mut MenuState, cmd: Cmd, edit: impl Fn(&mut Tiles, &ext::Shown)) {
+    let session = Arc::make_mut(&mut m.session);
+    edit(&mut session.tiles, &session.extensions);
     m.cmds.send(cmd);
 }
 
 pub fn editor(s: &Session) -> El {
     let tiles = &s.tiles;
-    let order = rules::quick_settings_order(&ids(), &tiles.layout, &[]);
+    let others = &s.extensions;
+    let order = ids(others.toggles().map(|i| i.tile()));
+    let order = rules::quick_settings_order(&order, &tiles.layout, &[]);
+    let own = |id: &str| ALL.iter().find(|t| t.id == id);
     let row = |id: &String| {
-        let id = ALL.iter().find(|t| t.id == *id)?.id;
-        let title = title(id);
-        let shown = !tiles.hidden.iter().any(|other| other == id);
-        let check = shell::quick_edit_check(&format!("show-{id}"), title, shown).on_press(
+        let title = match own(id) {
+            Some(tile) => title(tile.id).to_owned(),
+            None => match &others.toggles().find(|i| i.tile() == *id)?.shows {
+                Contribution::Toggle { title, .. } => title.clone(),
+                _ => return None,
+            },
+        };
+        let shown = !tiles.hidden.contains(id);
+        let hides = id.clone();
+        let check = shell::quick_edit_check(&format!("show-{id}"), &title, shown).on_press(
             move |m: &mut MenuState| {
-                change(m, Cmd::HideTile(id, shown), |t| t.hide(id, shown));
+                let cmd = Cmd::HideTile(hides.clone(), shown);
+                change(m, cmd, |t, _| t.hide(&hides, shown));
             },
         );
         let shift = |way, words: &str, word: &str| {
             let key = format!("{word}-{id}");
             let name = format!("Move {title} {word}");
-            let there = tiles.after(id, way).is_some();
+            let there = tiles.after(id, way, others).is_some();
+            let (id, title) = (id.clone(), title.clone());
             let button = shell::quick_edit_button(&key, &name, words, there);
             button.on_press(move |m: &mut MenuState, tx: &mut Tx| {
                 if there {
-                    change(m, Cmd::MoveTile(id, way), |t| t.shift(id, way));
+                    let cmd = Cmd::MoveTile(id.clone(), way);
+                    change(m, cmd, |t, others| t.shift(&id, way, others));
                     // It keeps the keyboard, so it stays in view.
                     tx.scroll_into_view(key.clone());
-                    if let Some((at, of)) = m.session.tiles.place(id) {
+                    let s = &m.session;
+                    if let Some((at, of)) = s.tiles.place(&id, &s.extensions) {
                         tx.announce(format!("{title}, {at} of {of}"), LiveRegion::Polite);
                     }
                 }
@@ -215,7 +276,7 @@ pub fn editor(s: &Session) -> El {
         Some(shell::quick_edit_row(check, [up, down]).key(format!("tile-{id}")))
     };
     let groups = QS_CATEGORIES.map(|category| {
-        let of = |id: &&String| ALL.iter().any(|t| t.id == **id && t.category == category);
+        let of = |id: &&String| own(id).map_or(OTHERS, |t| t.category) == category;
         (
             trs(category),
             order.iter().filter(of).filter_map(row).collect(),
@@ -243,8 +304,15 @@ mod tests {
     }
 
     fn keys(all: &[&'static str], tiles: &Tiles) -> Vec<&'static str> {
-        let all = all.iter().map(|key| quick(key)).collect();
-        arranged(all, tiles).iter().map(|q| q.key).collect()
+        let all = all
+            .iter()
+            .map(|key| Tile::Own(Box::new(quick(key))))
+            .collect();
+        let key = |t: Tile| match t {
+            Tile::Own(q) => q.key,
+            Tile::Extension(_) => panic!("there are none"),
+        };
+        arranged(all, tiles).into_iter().map(key).collect()
     }
 
     fn edited(layout: &[&str], hidden: &[&str]) -> Tiles {
@@ -272,18 +340,19 @@ mod tests {
 
     #[test]
     fn hiding_and_moving_keep_what_isnt_known() {
+        let none = ext::Shown::default();
         let mut tiles = edited(&["extension:a:b", "wired", "wifi"], &["extension:a:b"]);
         tiles.hide("wifi", true);
         tiles.hide("wifi", true);
         assert_eq!(tiles.hidden, ["extension:a:b", "wifi"]);
         tiles.hide("wifi", false);
         assert_eq!(tiles.hidden, ["extension:a:b"]);
-        tiles.shift("wifi", QsMove::Up);
+        tiles.shift("wifi", QsMove::Up, &none);
         assert_eq!(tiles.layout[..3], ["extension:a:b", "wifi", "wired"]);
-        assert_eq!(tiles.place("wifi"), Some((1, 6)));
-        assert_eq!(tiles.place("wired"), Some((2, 6)));
+        assert_eq!(tiles.place("wifi", &none), Some((1, 6)));
+        assert_eq!(tiles.place("wired", &none), Some((2, 6)));
         let same = tiles.clone();
-        tiles.shift("wifi", QsMove::Up);
+        tiles.shift("wifi", QsMove::Up, &none);
         assert_eq!(tiles, same, "it is the first of its group");
     }
 
@@ -308,17 +377,17 @@ mod tests {
         ] {
             assert!(read.contains(name), "{name} is missing from {read}");
         }
-        let hides = [Cmd::HideTile("wifi", true)];
+        let hides = [Cmd::HideTile("wifi".into(), true)];
         assert_eq!(menu.click("show-wifi"), hides);
-        let shows = [Cmd::HideTile("wifi", false)];
+        let shows = [Cmd::HideTile("wifi".into(), false)];
         assert_eq!(menu.click("show-wifi"), shows);
         assert_eq!(menu.click("up-wifi"), [], "it is the first already");
-        let moves = [Cmd::MoveTile("wifi", QsMove::Down)];
+        let moves = [Cmd::MoveTile("wifi".into(), QsMove::Down)];
         menu.runtime.take_announcements();
         assert_eq!(menu.click("down-wifi"), moves);
         let said = menu.runtime.take_announcements();
         assert_eq!(said[0].0, format!("{}, 2 of 6", title("wifi")));
-        let back = [Cmd::MoveTile("wifi", QsMove::Up)];
+        let back = [Cmd::MoveTile("wifi".into(), QsMove::Up)];
         assert_eq!(menu.click("up-wifi"), back);
         menu.click(EDIT);
         assert!(menu.runtime.find("dark").is_some());

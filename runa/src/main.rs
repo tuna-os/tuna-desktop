@@ -33,6 +33,15 @@ mod shared {
     pub mod consent;
     pub mod end_session;
     pub mod events;
+    /// The host of extensions, whose checks are in here and in `crates/extension`.
+    pub mod extensions {
+        pub mod crash_guard;
+        pub mod dev;
+        pub mod host;
+        pub mod registry;
+        pub mod remote;
+        pub mod watch;
+    }
     pub mod folders;
     pub mod gradia;
     pub mod hotplug_sniffer;
@@ -77,6 +86,7 @@ mod shared {
     pub mod strip_position;
     pub mod switcheroo;
     pub mod thunderbolt;
+    pub mod tray_identity;
     pub mod tray_switch;
     pub mod uninstall;
     pub mod updates;
@@ -122,15 +132,15 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, end_session, events, folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock,
-    input_aid_rules, introspect_forward, kbd_backlight, keybindings, keyring_exchange,
+    consent, end_session, events, extensions, folders, gradia, hotplug_sniffer, i18n, ibus_lookup,
+    idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings, keyring_exchange,
     launcher_entries, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
     network_secrets, pad_diagram, pad_osd_dbus, printers, privacy, providers, quick_layout,
     remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
     screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
     shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position,
-    switcheroo, thunderbolt, tray_switch, uninstall, updates, user_switch, weather, welcome_rules,
-    wellbeing, window_attention, wwan,
+    switcheroo, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
+    welcome_rules, wellbeing, window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -160,6 +170,8 @@ mod dock;
 mod dots;
 mod drag;
 mod engine_menu;
+mod ext;
+mod ext_view;
 mod extras;
 mod font;
 mod gauge;

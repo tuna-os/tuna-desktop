@@ -89,3 +89,7 @@ uninstall	92-uninstall	460,230,360,340	=	7.3
 screen-time-limit	85-screen-time-limit	370,32,540,115	=	5.4
 screen-time-gray	86-screen-time-gray	0,32,1280,768	=	0.8
 break	87-break	370,32,540,115	=	6.9
+extension-toggle	97-extension-toggle	890,226,178,50	=	5.0
+extension-search	98-extension-search	450,96,446,118	475,96,446,118	4.0
+# Only the lower rows: the GTK shell leaves out the style of a heading, a second line and a choice in the top bar.
+extension-menu	96-extension-menu	10,203,210,115	10,208,210,115	5.5
