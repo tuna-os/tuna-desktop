@@ -102,7 +102,7 @@ pub fn password_reply(answer: &PasswordResponse) -> glib::Variant {
         } => reply(
             HANDLED,
             &[
-                ("password", password.to_variant()),
+                ("password", password.expose().to_variant()),
                 ("password_save", save_value(*remember).to_variant()),
                 ("hidden_volume", hidden_volume.to_variant()),
                 ("system_volume", system_volume.to_variant()),
@@ -350,7 +350,7 @@ impl Handler {
         dialog.set_response(Some(Rc::new(move |answer| {
             waiting.finish(&password_reply(&answer));
             // A cancel ends the prompt; an unlock leaves the dialog up for a re-ask.
-            if answer == PasswordResponse::Cancel {
+            if matches!(answer, PasswordResponse::Cancel) {
                 if let Some(me) = me.upgrade() {
                     let gone = me.entries.borrow_mut().remove(&key.0, &key.1);
                     if let Some(entry) = gone {
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn unlock_returns_the_gvfs_detail_keys() {
         let v = password_reply(&PasswordResponse::Unlock {
-            password: "hunter2".into(),
+            password: crate::network_secrets::Secret::new("hunter2".into()),
             remember: true,
             hidden_volume: false,
             system_volume: true,
@@ -636,6 +636,20 @@ mod tests {
         assert_eq!(d.lookup::<u32>("password_save").unwrap(), Some(2));
         assert_eq!(d.lookup::<bool>("system_volume").unwrap(), Some(true));
         assert_eq!(d.lookup::<u32>("pim").unwrap(), Some(485));
+    }
+
+    /// Whatever prints an answer leaves the password out.
+    #[test]
+    fn a_printed_answer_has_no_password() {
+        let answer = PasswordResponse::Unlock {
+            password: crate::network_secrets::Secret::new("hunter2".into()),
+            remember: true,
+            hidden_volume: false,
+            system_volume: false,
+            pim: 0,
+        };
+        let printed = format!("{answer:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
     }
 
     #[test]
