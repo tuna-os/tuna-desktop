@@ -12,6 +12,7 @@ the state to take each from, where it is, and the largest share of pixels that m
 runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR           # DIR/compare has the pairs
 runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --check   # fails over a limit
 runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --score-only  # only compares again
+runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --scale 2     # the same desktop at scale 2
 ```
 
 `DIR/failures.txt` has a line for everything that went wrong: a state that didn't come, an
@@ -103,7 +104,11 @@ What is left:
 - **Quick settings** have Dark Style before Night Light, which the GTK shell has after it, so Do Not
   Disturb is compared.
 
-Not compared: blur, which needs a newer GTK than the comparison was made with, scale 2, light style, high contrast, hovering and pressing (other than previews),
+Scale 2 is captured and reported, but not yet held to limits: the limits were measured at scale 1.
+CI's Runa workflow keeps the pairs as `runa-parity-2x`. It is the same 1280×800 logical desktop on a
+2560×1600 screen. `--score-only` needs the `--scale` of its screenshots.
+
+Not compared: blur, which needs a newer GTK than the comparison was made with, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
 
 ## Improving an element
