@@ -5,6 +5,7 @@ import copy
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,10 +19,12 @@ import vm_notify_app as app
 import vm_notify_settings as gate
 
 FAST = {"POLL": 0, "SETTLE": 0, "WRITE_TIMEOUT": 0.05, "SWITCH_TIMEOUT": 0.05, "LOCK_TIMEOUT": 0.05,
-        "LOCK_SHOW_TIMEOUT": 0.05, "TAB_LIMIT": 5}
+        "LOCK_SHOW_TIMEOUT": 0.05, "TAB_LIMIT": 5, "REGISTER_TIMEOUT": 0.5}
 APP_FAST = {"POLL": 0, "SETTLE": 0, "SHOW_TIMEOUT": 0.05, "GONE_TIMEOUT": 0.05, "WATCH": 0.01,
             "MENU_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.05}
 WINDOW = [100, 50, 900, 600]
+# The probe's error for a tree read before the application is on the bus.
+UNREGISTERED = "RuntimeError: RuntimeError: the application's accessibility root is not unique"
 KEYS = ("enable", "show-banners", "show-in-lock-screen")
 
 
@@ -37,6 +40,7 @@ class Session:
         self.policy = {role: dict.fromkeys(KEYS, "true") for role in ("plain", "forced")}
         self.inputs, self.queue, self.listed, self.locked_sources = [], [], [], {}
         self.dumps, self.stopped, self.key = 0, 0, None
+        self.tree_reads = 0
 
     def name(self, role):
         return f"App {role} {self.key[:8]}"
@@ -121,6 +125,14 @@ class Session:
             return {"pid": 7}
         if operation == "tree":
             assert self.settings
+            self.tree_reads += 1
+            if self.fault == "never-registers":
+                return {"gates_error": UNREGISTERED}
+            if self.fault == "registers-late" and self.tree_reads <= 3:
+                time.sleep(0.03)  # together longer than SWITCH_TIMEOUT
+                return {"gates_error": UNREGISTERED}
+            if self.fault == "settings-exits":
+                return {"gates_error": "RuntimeError: 0 Settings processes, not one"}
             return {"nodes": self.settings_nodes(),
                     "scene": {"focused": 3, "windows": [{"id": 3, "app_id": "org.gnome.Settings", "rect": WINDOW}]}}
         if operation == "observe":
@@ -208,6 +220,20 @@ class Drive(unittest.TestCase):
         self.assertEqual(gate.problems(written), [])
         self.assertIn(("tab",), session.inputs)
         self.assertEqual((session.stopped, session.settings, session.locked, session.menu), (1, False, False, False))
+
+    def test_settings_late_on_the_accessibility_bus_is_waited_for(self):
+        session = Session("registers-late")
+        records, _, error = drive(session)
+        self.assertIsNone(error)
+        self.assertEqual([row[:2] for row in records], [("V-NOTIFY-SETTINGS", True)], records)
+
+    def test_settings_never_on_the_accessibility_bus_fails_with_the_probes_error(self):
+        session, _, _ = self.fails("never-registers", "accessibility root is not unique")
+        self.assertGreater(session.tree_reads, 1)
+
+    def test_any_other_tree_read_error_fails_at_once(self):
+        session, _, _ = self.fails("settings-exits", "0 Settings processes, not one")
+        self.assertEqual(session.tree_reads, 1)
 
     def test_a_row_that_opens_no_page_fails(self):
         self.fails("row-dead", "did not open")
@@ -307,6 +333,17 @@ class Guest(app_tests.Guest):
         self.assertIn("org.freedesktop.Notifications.CloseNotification", self.calls[-1])
         self.assertEqual(self.panel("stop"), {"restored": True, "errors": []})
         self.assertEqual(self.settings, self.original)
+
+    def test_the_tree_read_reports_the_inner_dumps_own_error(self):
+        self.panel("start")
+        self.guest.settings_pid = lambda: 7
+        self.guest.scene = lambda: {"focused": None}
+        error = "RuntimeError: the application's accessibility root is not unique"
+        real = self.guest.call_user
+        self.guest.call_user = lambda *command, **options: json.dumps({"gates_error": error}) \
+            if "--a11y-dump-all" in command else real(*command, **options)
+        with self.assertRaisesRegex(RuntimeError, "accessibility root is not unique"):
+            self.panel("tree")
 
     def test_settings_is_only_for_this_gates_started_fixtures(self):
         with self.assertRaises(RuntimeError):
