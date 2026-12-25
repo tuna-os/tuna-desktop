@@ -624,6 +624,12 @@ unplugged, then the session unlocks through a real PAM stack (pam_wrapper
 serving `tuna-lock` from a private password file, typed on the uinput
 keyboard); the clients must draw on A again and Super open the overview.
 
+`H-SCROLL-ORIGIN` then plugs B and C, makes B the primary to the right of
+A and turns scroll mode on with Super+Shift+T: the state's `strips` must
+name B, and its first column must start at B's left edge once the view
+offset is undone. It turns the mode off again, makes A primary and unplugs
+C and B.
+
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
 intuos-pro-m`) on the desktop and presses its upper button, which a private

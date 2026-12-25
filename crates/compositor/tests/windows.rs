@@ -8649,6 +8649,157 @@ fn strip_columns_resize_on_primary_output_failover_without_losing_focus() {
     assert_eq!(f.manager.model().active_workspace(), workspace);
 }
 
+/// ADR 0019 slice 1: the strip follows the primary's position, not only its
+/// size, and the view moves with the columns to a new primary.
+#[test]
+fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    assert_eq!(f.manager.strip_offset(), offset, "the view survives");
+    let first = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(first.loc.x, 1280 + 16 - offset as i32);
+    // Half of the new primary's work area inside the gaps.
+    assert_eq!((first.size.w, first.size.h), (488, 704));
+
+    assert!(f
+        .manager
+        .scroll_strip_view(&mut f.comp.state, -f64::from(offset as i32)));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
+
+    // Entering the strip with that primary starts there too.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
+}
+
+/// The overview's miniatures show a strip on a primary away from the
+/// origin as they do one at it (ADR 0019 slice 1): its windows and their
+/// dialogs are measured from the primary, not from the global origin.
+#[test]
+fn overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards() {
+    for fullscreen in [false, true] {
+        check_strip_miniatures_away_from_the_origin(fullscreen);
+    }
+}
+
+fn check_strip_miniatures_away_from_the_origin(fullscreen: bool) {
+    use tuna_compositor::overview::{
+        app_grid_layout_directed, layout_directed, Arrangement, OverviewLayout,
+    };
+    let mut f = three_windows();
+    let qh = f.queue_a.handle();
+    let compositor = f.client_a.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    xdg.get_toplevel(&qh, ())
+        .set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.window_ids().count(), 4);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // gamma on a second workspace, so that each has a strip.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert!(f.manager.move_focused_relative(&mut f.comp.state, 1));
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    // alpha's column covers its output, with its dialog over it.
+    if fullscreen {
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, true));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+
+    // The runtime lays the overview out on a primary-sized output at (0, 0).
+    let layouts = |manager: &WindowManager| -> Vec<OverviewLayout> {
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let windows = manager.overview_windows();
+        let workspaces = manager.model().workspaces().to_vec();
+        let mut out = Vec::new();
+        for active in [0, 1] {
+            for rtl in [false, true] {
+                for mode in [SessionMode::Scroll, SessionMode::Gnome] {
+                    let arrangement = Arrangement::of(mode, rtl);
+                    out.push(layout_directed(
+                        output,
+                        32,
+                        &workspaces,
+                        active,
+                        &windows,
+                        true,
+                        arrangement,
+                    ));
+                }
+                out.push(app_grid_layout_directed(
+                    output,
+                    32,
+                    &workspaces,
+                    active,
+                    &windows,
+                    true,
+                    rtl,
+                ));
+            }
+        }
+        out
+    };
+    let at_origin = layouts(&f.manager);
+    for layout in &at_origin {
+        assert!(layout
+            .previews
+            .iter()
+            .any(|p| p.clip.is_some_and(|clip| clip.overlaps(p.rect))));
+    }
+
+    f.comp.state.add_output("secondary", None, 1280, 800);
+    f.comp.state.set_output_location("secondary", (1280, 100));
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    // The next tick's reconcile puts the dialog back on its column.
+    f.manager.reconcile(&mut f.comp.state);
+    for window in f.manager.overview_windows() {
+        assert!(window.geometry.loc.x >= 1280, "{window:?}");
+    }
+    for (away, origin) in layouts(&f.manager).iter().zip(&at_origin) {
+        assert_eq!(away.previews, origin.previews);
+    }
+}
+
+/// A fullscreen column is in the strip like any other: it is on the
+/// primary, and moves with the strip to a new one (ADR 0019 slice 1).
+#[test]
+fn strip_fullscreen_column_follows_the_primary() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    // The third column is scrolled off, over the other output.
+    let off = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(off.loc.x, 1280);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_c, true));
+    let primary = Rectangle::new((0, 0).into(), (1280, 800).into());
+    assert_eq!(f.manager.geometry(f.id_c), Some(primary));
+
+    let before = f.comp.state.output_slices();
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    let secondary = Rectangle::new((1280, 0).into(), (1024, 768).into());
+    assert_eq!(f.manager.geometry(f.id_c), Some(secondary));
+}
+
 /// Direct scanout keeps a window's dmabuf hint for as long as this holds
 /// (#1045), whether or not the window shows.
 #[test]
@@ -13057,6 +13208,22 @@ fn strip_edge_preview_shows_the_off_screen_column_at_the_edge() {
         Some((a, (0, 345, 92, 110)))
     );
     assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+#[test]
+fn strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin() {
+    let mut f = edge_preview_strip();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    // Below the primary's right half, so neither side edge has a neighbour.
+    f.comp.state.set_output_location("tuna-0", (0, 768));
+    f.comp.state.set_output_location("secondary", (640, 0));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let c = f.id_c;
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 1168.0)),
+        Some((c, (1188, 1113, 92, 110)))
+    );
 }
 
 #[test]

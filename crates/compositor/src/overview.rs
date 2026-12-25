@@ -78,6 +78,11 @@ pub struct OverviewWindow {
     pub workspace: u32,
     /// Its desktop geometry (global logical space).
     pub geometry: Rectangle<i32, Logical>,
+    /// Where its monitor's content starts in `geometry`'s space, beyond the
+    /// layout's `output`: the primary's position for a scroll-mode strip
+    /// window and its dialogs, else zero. Workspace miniatures measure
+    /// from here; the [`transition`] does not.
+    pub origin: Point<i32, Logical>,
     /// Where the desktop draws it: `geometry`, or its slot in Mosaic's
     /// stash. Only the open and close [`transition`] starts from here.
     pub drawn: Rectangle<i32, Logical>,
@@ -86,6 +91,13 @@ pub struct OverviewWindow {
     pub shown: bool,
     /// Its place in the desktop's paint order, bottom to top.
     pub depth: usize,
+}
+
+impl OverviewWindow {
+    /// `geometry` as a workspace miniature places it.
+    fn in_miniature(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.geometry.loc - self.origin, self.geometry.size)
+    }
 }
 
 /// A workspace drawn as a card.
@@ -2530,18 +2542,18 @@ pub fn layout_directed(
             settled: rect.size,
         });
         for w in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(w.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = w.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(w.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             let size = (
-                (f64::from(w.geometry.size.w) * scale).round() as i32,
-                (f64::from(w.geometry.size.h) * scale).round() as i32,
+                (f64::from(geometry.size.w) * scale).round() as i32,
+                (f64::from(geometry.size.h) * scale).round() as i32,
             );
             out.previews.push(Preview {
                 id: w.id,
                 rect: Rectangle::new((x, y).into(), size.into()),
-                exact: in_card(rect, w.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2683,21 +2695,21 @@ fn thumbnails(
             settled: rect.size,
         });
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        ((f64::from(win.geometry.size.w) * scale).round() as i32).max(1),
-                        ((f64::from(win.geometry.size.h) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.w) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.h) * scale).round() as i32).max(1),
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, scale_xy),
+                exact: in_card(rect, geometry, output, work_top, scale_xy),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -3006,21 +3018,21 @@ pub fn app_grid_layout_directed(
         }
         let scale = sw / f64::from(output.size.w.max(1));
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        (f64::from(win.geometry.size.w) * scale).round() as i32,
-                        (f64::from(win.geometry.size.h) * scale).round() as i32,
+                        (f64::from(geometry.size.w) * scale).round() as i32,
+                        (f64::from(geometry.size.h) * scale).round() as i32,
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -3108,6 +3120,7 @@ mod tests {
             id,
             workspace: ws,
             geometry,
+            origin: (0, 0).into(),
             drawn: geometry,
             shown: true,
             depth: 0,

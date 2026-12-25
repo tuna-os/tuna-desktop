@@ -45,6 +45,8 @@ back. After every step it gates on the compositor state
              Session.Closed and the portal session's Closed arrive, the
              PipeWire node goes, nothing renders B again, and a new cast
              of A streams (meta-stream-monitor.c on_monitors_changed)
+  H-SCROLL-ORIGIN  in scroll mode, with B primary to the right of A, the
+             strip starts on B (ADR 0019 slice 1)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -863,6 +865,52 @@ def run(args):
                     f"Session.Closed, portal Closed at {portal_at - unplugged:.2f}s, node gone, 0 phantom renders; "
                     f"new cast of {A} (node {node_a}) streamed 3 buffers")
 
+        def scroll_origin():
+            """H-SCROLL-ORIGIN: in scroll mode the strip is on the primary
+            where the primary is, here B to the right of A (ADR 0019 slice
+            1). All three connected, so the windows are back on their own
+            outputs before and after; A alone again at the end."""
+            plug(1, {0, 1}, f"scroll origin: plug {B}")
+            plug(2, {0, 1, 2}, f"scroll origin: plug {C}")
+            wa, wb = max_scale(A)[1], max_scale(B)[1]
+            row = [(B, wa, 1.0), (C, wa + wb, 1.0)]
+            apply([(A, 0, 1.0, False)] + [(n, x, scale, n == B) for n, x, scale in row])
+            check(f"scroll origin: {B} primary right of {A}", [A, B, C],
+                  (f"{B} primary at x={wa}",
+                   lambda: outputs().get(B, {}).get("primary") is True and outputs()[B]["rect"][0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def first_column():
+                """(strip output, the first column's x in the strip, B's rectangle)."""
+                snapshot = state()
+                rects = {w["id"]: w["rect"] for w in snapshot.get("windows", [])}
+                for strip in snapshot.get("strips", []):
+                    if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]:
+                        x = rects[strip["columns"][0][0]][0] + round(strip["offset"])
+                        return strip["output"], x, outputs()[B]["rect"]
+                return None
+
+            def on_b():
+                found = first_column()
+                # A gap inside B's left edge, once the view offset is undone.
+                return found and found[0] == B and 0 <= found[1] - found[2][0] < 64 and found
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-ORIGIN: scroll mode", lambda: state().get("session_mode") == "scroll")
+                try:
+                    _, x, rect = wait_for(f"H-SCROLL-ORIGIN: the strip starts on {B}", on_b)
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; strip and {B}: {first_column()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-ORIGIN: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            apply([(A, 0, 1.0, True)] + [(n, x_, scale, False) for n, x_, scale in row])
+            check(f"scroll origin: {A} primary again", [A, B, C])
+            plug(2, {0, 1}, f"scroll origin: unplug {C}")
+            plug(1, {0}, f"scroll origin: unplug {B}")
+            return f"with {B} primary at x={rect[0]}, right of {A}, the strip's first column started at x={x}"
+
         def start_tablet():
             """The emulated tablet, its pen resting on it with its settings read."""
             nonlocal tablet
@@ -997,6 +1045,10 @@ def run(args):
             assertions["H-LOCK-HOTPLUG"] = [True, lock_hotplug()]
         except RuntimeError as error:
             assertions["H-LOCK-HOTPLUG"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-ORIGIN"] = [True, scroll_origin()]
+        except RuntimeError as error:
+            assertions["H-SCROLL-ORIGIN"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug
