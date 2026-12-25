@@ -490,6 +490,15 @@ class TransientCloseWaitsForDrawnMenu(unittest.TestCase):
         end = text.index('pass G-TRANSIENT-CLOSE-CLOCK', start)
         return text[start:end].splitlines()
 
+    def test_the_pixel_checks_run_over_a_plain_backdrop(self):
+        # The predicted frame holds only over a flat background (#3112), and
+        # earlier gates leave windows with text behind the date menu.
+        text = proof_text()
+        up = text.index('menu_backdrop_up\n', text.index('# BoxPointer.close (#501)'))
+        self.assertLess(up, text.index('menu_close_grab before'))
+        self.assertGreater(text.index('menu_backdrop_down\n', up),
+                           text.index('tuna-menu-close-pixels.py" check-open'))
+
     def test_menu_drawn_waits_for_a_retained_menu(self):
         body = '\n'.join(self.gate())
         match = re.search(r'^menu_drawn\(\) \{\n(.*?)^\}', body,
