@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** niri's `color` and `gradient` options are not exposed; the rest of niri's interactive move is tracked in #1672.
+**Owner:** niri's `color` and `gradient` options are not exposed; niri's longer start distance and rubber band are not followed.
 
 **Tests:**
 
@@ -28,6 +28,13 @@
 - cargo:strip_touch_mod_drag_vertical_first_moves_the_window
 - cargo:strip_touch_mod_drag_under_the_threshold_only_focuses
 - cargo:strip_touch_mod_drag_ends_cleanly_when_interrupted
+- proof:G-SCROLL-TOUCH-FLOAT
+- cargo:strip_touch_move_second_finger_floats_a_column
+- cargo:strip_touch_move_second_finger_tiles_a_floating_window
+- cargo:strip_touch_move_second_finger_twice_returns_to_the_strip
+- cargo:strip_touch_move_second_finger_then_cancel_or_escape_restores
+- cargo:strip_touch_move_second_finger_reaches_no_client
+- cargo:strip_touch_move_second_finger_is_inert_without_a_strip_move
 
 **Evidence:**
 
@@ -35,3 +42,4 @@ A window dragged along the strip shows niri 26.04's 300px insert hint (`insert_h
 `org.tuna.shell.strip insert-hint` turns it off live.
 By default (`org.tuna.shell.strip move-leaves-layout`) the window leaves the strip once dragged 8px: the other columns close up, the drop goes by the closed-up columns, and Escape restores the layout and the view. With the setting off, the window keeps its slot until the drop.
 A finger on a tiled window with the window-action modifier held scrolls the view 1:1 when it goes sideways first, and otherwise moves the window (`strip_touch_motion`, `crates/compositor/src/windows.rs`).
+During a touch move, begun by Mod+drag or by the client's header bar, a second finger's tap switches the drop between the strip and the floating layer (`toggle_move_target`); no client hears that finger.

@@ -13,9 +13,10 @@
   [design](../design/remote-assist.md)
 
 Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
-`tuna-identityd`, are built. Step 3, the LAN service, ships in parts, and only the libraries in
-`crates/assisted` are built, the transport (3a) and mDNS discovery (3b-i): nothing is installed or
-visible to a user, and with no `tuna-assisted` binary the signing method refuses every caller. The
+`tuna-identityd`, are built. Step 3, the LAN service, ships in parts; in `crates/assisted` the
+transport (3a), mDNS discovery (3b-i) and the host side of the service (3b-ii-a) are built.
+Nothing is installed or visible to a user, and with no installed `tuna-assisted` the signing
+method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -327,7 +328,13 @@ configuration.
      and a copied identifier included), the service name and advertise settings, and that
      announcing stops in each ended state. They do not show what reaches a network.
    - **3b-ii. The service**, with `org.tunaos.Assist1`, the local subnets and signing through
-     `tuna-identityd`.
+     `tuna-identityd`. It is too large for one pull request, so it ships in two:
+     - **3b-ii-a. The host side** (built; not installed): the `tuna-assisted` binary, which
+       starts, cancels and reports one invitation for the connection that asked. Tests, on a
+       private bus with stand-ins for `org.tunaos.Identity1` and mDNS: a pairing over loopback,
+       no account, a second start, another connection, a caller that leaves, a signing failure,
+       and the filter on interfaces and addresses.
+     - **3b-ii-b. The helper side**: browse, choose and pair.
    - **3c. Installation and the proof on an isolated network**: two instances pair and a wrong code
      does not. A packet capture shows no relay, unicast DNS or gateway traffic, only requirement 6's
      fields in the host's mDNS records, no record once the invitation stops waiting, and only
@@ -343,6 +350,21 @@ configuration.
 - **Early data.** A server connection taken after its handshake does not say which streams began
   as early data. The host relies on never taking a connection before then: the data of a replayed
   handshake is never read.
+
+### Limits of step 3b-ii-a
+
+- **It is tested with stand-ins.** No test shows what reaches a network, or a signature from the
+  real `tuna-identityd`, which admits only the installed binary (step 3c).
+- **Any session-bus client can invite.** The service admits any connection that can reach
+  `org.tunaos.Assist1`, and gives it the code. A pairing is still not consent.
+- **Addresses are read at the start.** A network that changes while an invitation waits is not
+  followed. Only private and link-local IPv4 and unique local IPv6 addresses are used, so a
+  network with public addresses only gets no invitation. A virtual bridge that is up, as for
+  containers or virtual machines, counts as a local network.
+- **mDNS picks its own interfaces.** The filter limits what the endpoint listens on and so what is
+  announced, not where the mDNS crate sends.
+- **The reply holding the code is not wiped.** The service wipes its own copy; the D-Bus
+  library's message buffer is not wiped.
 
 ### Limits of step 3b-i
 

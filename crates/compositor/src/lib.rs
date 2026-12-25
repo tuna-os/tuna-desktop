@@ -155,6 +155,7 @@ pub mod menu_close;
 pub mod minimize;
 pub mod modal_dim;
 pub mod monitors;
+pub mod mosaic_events;
 pub mod mosaic_layout;
 pub mod motion_coalesce;
 pub mod mutter;

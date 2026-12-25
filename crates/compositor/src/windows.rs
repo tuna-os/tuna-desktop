@@ -2511,14 +2511,14 @@ impl WindowManager {
         );
     }
 
-    /// niri's right click during an interactive move: toggle whether the
-    /// window held with the left button drops into the strip or into the
-    /// floating layer (#1668). The move goes on either way. False when no
-    /// such move of a window with that choice ([`Self::strip_floated`])
-    /// holds the pointer.
-    fn toggle_move_target(&mut self, state: &mut State) -> bool {
+    /// niri's right click or second-finger tap during an interactive move:
+    /// toggle whether the window held with the left button (with `touch`,
+    /// by a finger) drops into the strip or into the floating layer (#1668,
+    /// #1672). The move goes on either way. False when no such move of a
+    /// window with that choice ([`Self::strip_floated`]) is held.
+    fn toggle_move_target(&mut self, state: &mut State, touch: bool) -> bool {
         const LEFT: u32 = crate::focus_policy::BUTTON_LEFT;
-        if self.touch_grab.is_some() {
+        if self.touch_grab.is_some() != touch {
             return false;
         }
         match self.grab {
@@ -2533,14 +2533,14 @@ impl WindowManager {
             }
             Some(PointerGrab::Move {
                 id,
-                button: Some(LEFT),
+                button,
                 layout_start,
                 floating_start,
                 pointer_start,
                 loc_start,
                 keyboard: false,
                 ..
-            }) if self.strip_floated(id) == Some(true) => {
+            }) if (touch || button == Some(LEFT)) && self.strip_floated(id) == Some(true) => {
                 let Some((workspace, size)) = self
                     .model
                     .window(id)
@@ -5923,7 +5923,10 @@ impl WindowManager {
                 WindowRequest::Move(serial, origin) if self.grab.is_none() => {
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
-                            manager.begin_move_owned(state, id, origin, None);
+                            // A strip move is owned by a button: a finger
+                            // counts as the left one.
+                            let button = Some(crate::focus_policy::BUTTON_LEFT);
+                            manager.begin_move_owned(state, id, origin, button);
                         });
                     } else if state.seat.get_pointer().is_some_and(|p| p.has_grab(serial)) {
                         self.begin_move_from(state, id, origin);
@@ -7654,6 +7657,13 @@ impl WindowManager {
         } = grab
         {
             self.move_edges = None;
+            // A click, even one that wobbles, or a keyboard move is no drag,
+            // and a touch the device cancelled did not end in a drop.
+            let travel = point - pointer_start;
+            let dragged = travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+            if !keyboard && !cancelled && dragged {
+                self.note_mosaic_drop(id);
+            }
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored: on
@@ -8632,7 +8642,7 @@ impl WindowManager {
         // click is the compositor's, whichever button is let go first.
         if button == crate::focus_policy::BUTTON_RIGHT {
             if pressed {
-                self.move_toggle_held = self.toggle_move_target(state);
+                self.move_toggle_held = self.toggle_move_target(state, false);
                 if self.move_toggle_held {
                     return;
                 }
@@ -9096,6 +9106,13 @@ impl WindowManager {
         // A finger coming down ends any long press in progress; the only
         // one, on the bare wallpaper, begins its own below.
         self.background.cancel();
+        // A second finger during a touch move is the compositor's when it
+        // toggles where the window drops.
+        if self.touch_grab.is_some_and(|held| held != slot) && self.toggle_move_target(state, true)
+        {
+            self.touch_swallowed.insert(slot);
+            return;
+        }
         if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
                 self.touch_swallowed.insert(slot);

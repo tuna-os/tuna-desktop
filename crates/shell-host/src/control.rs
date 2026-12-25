@@ -5000,6 +5000,31 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer).len(), 1);
     }
 
+    /// Blur my Shell's refraction shape (#1946): a compositor without the
+    /// feature is sent nothing.
+    #[test]
+    fn a_compositor_without_refraction_shape_is_sent_nothing() {
+        use tuna_shell_control::features::refraction_shape::RefractionShape;
+        let shape = RefractionShape::default();
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&shape),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["refraction_sampling"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&shape).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["refraction_shape"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&shape).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
     /// Blur my Shell's refraction lighting (#1946): a compositor without
     /// the feature is sent nothing.
     #[test]
