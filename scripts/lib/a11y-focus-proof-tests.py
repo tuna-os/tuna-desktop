@@ -307,5 +307,44 @@ a11y_high_contrast_proof 3>&1 2>&1
                 self.assertLess(gate, text.index("then a11y_menu_restart_proof; fi"))
 
 
+class TextSizeGate(unittest.TestCase):
+    def run_gate(self, large):
+        """The gate around a dump tool that, like the real one, prints its
+        node count on stdout; the hint is `large` high at text 1.5."""
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(["/bin/sh", "-c", '''
+set -eu
+. "$1"
+ARTIFACTS="$2" ROOT=/r PY=dump LARGE="$3" RUN_DIALOG_LAYER=x
+dump() {
+    height=15 nodes=32
+    case "$3" in *-large.json) height="$LARGE" nodes=37 ;; esac
+    echo "[{\\"name\\":\\"Press ESC to close\\",\\"showing\\":true,\\"bounds\\":[0,0,352,$height]}]" >"$3"
+    echo "tuna-a11y-dump: $nodes nodes from $2"
+}
+xdotool() { :; }
+scrot() { :; }
+tuna_gsettings_set() { :; }
+tuna_gsettings_reset() { :; }
+sleep() { :; }
+cstate() { :; }
+a11y_layer() { :; }
+a11y_shell_pid() { echo 7; }
+pass() { echo "PASS $1 $2"; }
+fail() { echo "FAIL $1 $2"; exit 1; }
+a11y_text_size_proof
+''', "sh", str(LIBRARY), directory, str(large)], text=True, capture_output=True, timeout=10)
+
+    def test_text_that_grows_passes(self):
+        result = self.run_gate(22)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("(352 15 to 352 22)", result.stdout)
+
+    def test_text_that_stays_fails(self):
+        result = self.run_gate(15)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not grow at 1.5 (352 15 then 352 15)", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,11 +54,47 @@ A session has mutter 51's deprecated read-only `CapsLockState` and
 and Num Lock modifiers. Only the owner of an unrevoked session reads them, and
 only while unlocked; anyone else gets AccessDenied from Get, and GetAll leaves
 them out. A change is sent as `PropertiesChanged` to the owner alone, within the
-100 ms registry scan and without blocking the compositor loop. `SetKeymap`,
-`SetKeymapLayoutIndex`, `KeymapCapabilities` and `CurrentKeymap` are not
-implemented. The reads and signals are proven by unit tests on a private bus;
-the remote-security lane proves only that a foreign caller is refused
-(R-REMOTE-LOCKSTATE).
+100 ms registry scan and without blocking the compositor loop. The reads and
+signals are proven by unit tests on a private bus; the remote-security lane
+proves only that a foreign caller is refused (R-REMOTE-LOCKSTATE).
+
+### Session keymaps
+
+A session has mutter 51's `KeymapCapabilities`, `SetKeymap`,
+`SetKeymapLayoutIndex` and `CurrentKeymap`, gated as its other calls: the
+owning unique name, unrevoked, unlocked.
+
+- `KeymapCapabilities`: keymap type 0 (XKB) and format 1 (XKB_TEXT_V1).
+  Format 2, which mutter also names, is `NotSupported`.
+- `SetKeymap` takes `keymap-type`, `xkb-keymap-format`, `xkb-keymap`,
+  `xkb-keymap-layout-index` and `lock-keymap`. Without `keymap-type` it
+  restores the user's keymap. The descriptor must be a regular file or memfd of
+  at most 1 MiB; it is read on its own thread (one per session) with a 2 s
+  wait, and compiled with no include paths. A refused request leaves the seat
+  as it was.
+- `SetKeymapLayoutIndex` works only while the seat has the keymap this session
+  set ("Invalid current keymap" otherwise).
+- `CurrentKeymap` is `name` (the active layout's name) and `source` (1 for a
+  keymap this session set, else 0). `PropertiesChanged` goes to the owner,
+  within the 100 ms scan.
+- With `lock-keymap`, other sessions get "Keymap locked by other owner", and
+  keyboard settings and input source switching wait until the owner sets an
+  unlocked keymap, resets, or ends. The source chosen meanwhile then applies.
+  Without it, a settings change or a switch to another source takes the keymap
+  back.
+- Live EIS keyboards are replaced with the new keymap. The keymap's layouts are
+  not reported to the shell and are never written to user settings.
+
+Where Tuna Desktop differs from mutter 51.0
+(`meta-remote-desktop-session.c`, `meta-seat-impl.c`): the user's keymap returns
+when the session stops, is revoked or loses its owner, and on lock, where mutter
+keeps the remote one; a `keymap-type` other than 0 and a layout index the keymap
+lacks are `InvalidArgs`; and the descriptor limits above are ours.
+
+Proven by unit tests on a private bus and against seat state. The
+remote-security lane proves only that a foreign caller is refused `SetKeymap`
+and `CurrentKeymap` (R-REMOTE-KEYMAP). Nothing here is proven with
+gnome-remote-desktop or on a booted Marlin image.
 
 The registry checks caller/backend loss and lock every 100 ms; the EIS worker
 checks revocation on its 20 ms dispatch loop. Runtime input also checks lock and
