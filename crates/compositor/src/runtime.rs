@@ -1178,6 +1178,11 @@ pub struct Runtime {
             Option<tuna_shell_control::features::refraction_sampling::RefractionSampling>,
         >,
     >,
+    /// The `refraction_shape` feature the shell sent, until the next tick
+    /// takes it.
+    refraction_shape_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::refraction_shape::RefractionShape>>,
+    >,
     /// The `static_blur` feature the shell sent, until the next tick
     /// applies it.
     static_blur_asked:
@@ -1984,6 +1989,12 @@ impl Runtime {
             asked.set(Some(lighting));
             tuna_shell_control::CommandStatus::Applied
         });
+        let refraction_shape_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = refraction_shape_asked.clone();
+        control.on_feature(move |shape, _locked| {
+            asked.set(Some(shape));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2349,6 +2360,7 @@ impl Runtime {
             overview_window_blur_asked,
             refraction_sampling_asked,
             refraction_lighting_asked,
+            refraction_shape_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
@@ -8709,6 +8721,12 @@ impl Runtime {
                 .protocols
                 .background_effects
                 .set_lighting(lighting);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
+        if let Some(shape) = self.refraction_shape_asked.take() {
+            eprintln!("tuna-compositor: refraction shape: {shape:?}");
+            self.state.protocols.background_effects.set_shape(shape);
             // Repaint an idle desktop.
             self.active_at = Instant::now();
         }
