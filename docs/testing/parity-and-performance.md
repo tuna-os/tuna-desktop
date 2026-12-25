@@ -191,8 +191,11 @@ window, title and close button the same way.
 `scripts/tuna-overview-hover-panel-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
 The panel background is not captured: St runs that CSS transition on a timeline
-private to `StWidget`, which a script cannot pause or seek. This capture has not
-been run yet and no reference is committed.
+private to `StWidget`, which a script cannot pause or seek. Where the pointer
+starts no transition, the sampler calls the preview's `showOverlay` or
+`hideOverlay`, and the reference records `input` as `signal`, not `pointer`. The
+first run (51712503001) timed out before any transition; no reference is
+committed yet.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
