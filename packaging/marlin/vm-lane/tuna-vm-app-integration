@@ -8,6 +8,7 @@ DisplayConfig, the compositor's own state snapshot and xdg-desktop-portal-gnome.
 It never synthesizes input: the lane sends real keyboard and pointer input
 through QEMU.
 """
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import zlib
 
 OWNER = pwd.getpwnam("tuna-test")
 RUNTIME = pathlib.Path(f"/run/user/{OWNER.pw_uid}")
@@ -727,6 +729,94 @@ def x11_app(action, role, key):
     raise ValueError("unknown X11 app action")
 
 
+# V-CAPTURE-SCREENSHOT's windows: size and the colours of the left and right
+# halves (vm_app_integration SHOT_TITLES, SHOT_HALVES).
+SHOT_WINDOWS = {"target": ((360, 240), ((1.0, 0.0, 1.0), (0.0, 1.0, 0.0))),
+                "front": ((480, 320), ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)))}
+
+
+def shot_window_path(kind, key):
+    return RUNTIME / f"tuna-vm-shot-window-{kind}-{key}.json"
+
+
+def shot_window_worker(kind, key):
+    """Session user: an undecorated two-colour window to take pictures of."""
+    (width, height), (left, right) = SHOT_WINDOWS[kind]
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gio, GLib, Gtk
+
+    signal.alarm(300)
+    path = shot_window_path(kind, nonce(key))
+    state = {"role": "wayland", "pid": os.getpid(), "app_id": f"org.tuna.VmShot.n{key}.{kind}",
+             "mapped": False, "size": [0, 0]}
+
+    def publish():
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def paint(_area, cr, across, down):
+        for colour, x in ((left, 0), (right, across / 2)):
+            cr.set_source_rgb(*colour)
+            cr.rectangle(x, 0, across / 2, down)
+            cr.fill()
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title=f"Tuna VM shot {kind}")
+        window.set_decorated(False)
+        window.set_default_size(width, height)
+        area = Gtk.DrawingArea()
+        area.set_draw_func(paint)
+        window.set_child(area)
+
+        def sync():
+            current = {"mapped": bool(window.get_mapped()), "size": [window.get_width(), window.get_height()]}
+            if any(state[k] != v for k, v in current.items()):
+                state.update(current)
+                publish()
+            return GLib.SOURCE_CONTINUE
+        GLib.timeout_add(50, sync)
+        window.present()
+
+    publish()
+    application = Gtk.Application(application_id=state["app_id"], flags=Gio.ApplicationFlags.NON_UNIQUE)
+    application.connect("activate", activate)
+    application.run([])
+
+
+def shot_window(action, kind, key):
+    if kind not in SHOT_WINDOWS:
+        raise ValueError("unknown shot window")
+    path = shot_window_path(kind, nonce(key))
+    if action == "start":
+        if path.exists():
+            raise RuntimeError("shot window fixture already exists")
+        spawn_user(sys.executable, __file__, "--shot-window", kind, key, extra=("GDK_BACKEND=wayland",))
+
+        def ready():
+            if not path.exists():
+                return None
+            client, current = owned_json(path), scene()
+            window = scale_client_window(client, current)
+            if window is None or client["size"] == [0, 0] or current["focused"] != window["id"]:
+                return None
+            return {"client": client, "window": window}
+        return wait_for(ready, 40, f"the {kind} window did not map and take focus")
+    if action == "stop":
+        if not path.exists():
+            return {"stopped": None}
+        client = owned_json(path)
+        if pathlib.Path(f"/proc/{client['pid']}").exists():
+            os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the shot window did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown shot window action")
+
+
 def screenshots_dir():
     out = as_user("xdg-user-dir", "PICTURES", check=False).stdout.strip()
     pictures = pathlib.Path(out) if pathlib.Path(out).is_absolute() else pathlib.Path(OWNER.pw_dir, "Pictures")
@@ -1355,6 +1445,27 @@ def screenshot_colors(path):
     return {"size": [width, height], "colors": min(len(colors), 16)}
 
 
+def screenshot_pixels(path):
+    """Size of a PNG and its RGB bytes, deflated; none for a picture larger
+    than any area or window the lane asks for."""
+    import gi
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk
+    texture = Gdk.Texture.new_from_filename(path)
+    width, height = texture.get_width(), texture.get_height()
+    if width * height > 640 * 480:
+        return {"size": [width, height], "rgb": None}
+    downloader = Gdk.TextureDownloader.new(texture)
+    downloader.set_format(Gdk.MemoryFormat.R8G8B8A8)
+    data, stride = downloader.download_bytes()
+    pixels = data.get_data()
+    rgba = b"".join(pixels[y * stride:y * stride + width * 4] for y in range(height))
+    rgb = bytearray(width * height * 3)
+    for channel in range(3):
+        rgb[channel::3] = rgba[channel::4]
+    return {"size": [width, height], "rgb": base64.b64encode(zlib.compress(bytes(rgb))).decode()}
+
+
 def screenshot_request(action, *args):
     if action == "tree":
         # The screenshot UI is the shell's own window.
@@ -1385,7 +1496,7 @@ def screenshot_request(action, *args):
     if action == "state":
         client_pid(client["pid"], "tuna-vm-app-integration")
         return client
-    if action == "picture":
+    if action in ("picture", "pixels"):
         # The returned picture, decoded as the session user, then removed.
         uri = urllib.parse.urlparse(client["uri"] or "")
         picture_path = pathlib.Path(urllib.parse.unquote(uri.path))
@@ -1395,7 +1506,8 @@ def screenshot_request(action, *args):
         info = picture_path.lstat()
         if info.st_uid != OWNER.pw_uid or picture_path.is_symlink():
             raise RuntimeError("the screenshot is not the session user's own file")
-        result = json.loads(as_user(sys.executable, __file__, "--screenshot-colors", str(picture_path)).stdout)
+        decode = "--screenshot-colors" if action == "picture" else "--screenshot-pixels"
+        result = json.loads(as_user(sys.executable, __file__, decode, str(picture_path)).stdout)
         picture_path.unlink()
         return {"name": picture_path.name, **result}
     if action == "stop":
@@ -2401,6 +2513,12 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-app":
         screenshot_request_worker(sys.argv[2])
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--shot-window":
+        shot_window_worker(sys.argv[2], sys.argv[3])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-pixels":
+        print(json.dumps(screenshot_pixels(sys.argv[2])))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-colors":
         print(json.dumps(screenshot_colors(sys.argv[2])))
         return
@@ -2457,6 +2575,8 @@ def main():
         result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-screencast-"):
         result = screencast(action.removeprefix("app-screencast-"), *sys.argv[2:3])
+    elif action.startswith("app-shot-window-"):
+        result = shot_window(action.removeprefix("app-shot-window-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-screenshot-request-"):
         result = screenshot_request(action.removeprefix("app-screenshot-request-"), *sys.argv[2:3])
     elif action.startswith("app-screenshots-"):
