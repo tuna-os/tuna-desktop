@@ -170,7 +170,7 @@ start. They have no effect on an installed session.
 | `TUNA_REQUIRE_PAM_WRAPPER` | Turns the PAM tests' "pam_wrapper not installed" skip into a failure. CI sets it; see [running tests locally](testing/ci-lanes.md#before-opening-a-pr). | `crates/compositor/tests/pam_unlock.rs:25-31`, `crates/compositor/tests/pam_helper.rs:465-471` |
 | `TUNA_REQUIRE_LOCKDOWN_SCHEMA` | Fails the lockdown test when GNOME's lockdown schema is missing instead of skipping. | `crates/shell-gtk/tests/lockdown.rs:34-38` |
 | `TUNA_REQUIRE_AUTH_OWNER_RUNTIME` | Fails the auth-owner runtime test when there is no `DISPLAY`. | `crates/compositor/tests/auth_owner_runtime.rs:342-347` |
-| `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy test instead of skipping it. | `crates/shell-gtk/src/privacy.rs:1737-1742` |
+| `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy tests instead of skipping them. | `crates/shell-gtk/src/privacy.rs:1845` |
 | `TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR` | Runs the top bar's Stop Screen Sharing button and recording icon test instead of skipping it. | `crates/shell-gtk/src/remote_access.rs:300-307` |
 | `TUNA_REQUIRE_SCREENSHOT_REQUEST` | Runs the test of an app's interactive screenshot request on the real screenshot UI instead of skipping it. | `crates/shell-gtk/src/screenshot_ui.rs:1872-1875` |
 | `TUNA_REQUIRE_CLOSE_DIALOG_GTK` | Runs the "not responding" dialog's scale-in and scale-out tests instead of skipping them. They need a private X display. | `crates/shell-gtk/src/close_dialog.rs` |
@@ -182,7 +182,7 @@ start. They have no effect on an installed session.
 | `TUNA_PAM_TEST_CHILD`, `TUNA_PRIVATE_PAM_TEST_CHILD`, `TUNA_NIGHT_LIGHT_TZ_CHILD`, `TUNA_AUTH_OWNER_CLIENT` | Set by a test for a copy of itself that it runs as a child process. | `crates/compositor/tests/pam_unlock.rs:18`, `crates/compositor/tests/pam_helper.rs:14`, `crates/compositor/src/night_light.rs:3232`, `crates/compositor/tests/auth_owner_runtime.rs:12` |
 | `TUNA_AUTH_OWNER_ROOT`, `TUNA_AUTH_OWNER_TEST_BIN`, `TUNA_AUTH_OWNER_PROBE_BIN`, `TUNA_AUTH_OWNER_ARTIFACTS` | Fixture paths for `scripts/tuna-auth-owner-ci-proof`. | `crates/compositor/examples/native-auth-owner-probe.rs:18-23`, `crates/compositor/tests/auth_owner_runtime.rs:98`, `crates/compositor/tests/auth_owner_runtime.rs:350`, `crates/compositor/tests/auth_owner_runtime.rs:589` |
 | `TUNA_MEDIA_FIXTURE_ROOT`, `TUNA_MEDIA_BARRIER_HELPER` | Fixture directory and helper script for `scripts/tuna-media-completion-proof`. | `crates/shell-gtk/src/media_keys.rs:537`, `crates/shell-gtk/src/media_keys.rs:662` |
-| `TUNA_NATIVE_NODE`, `TUNA_NATIVE_SERIAL`, `TUNA_NATIVE_COOKIE`, `TUNA_NATIVE_MUTED`, `TUNA_NATIVE_EXPECTED` | Inputs to the PipeWire privacy test's child process. | `crates/shell-gtk/src/privacy.rs:1725-1730` |
+| `TUNA_NATIVE_NODE`, `TUNA_NATIVE_SERIAL`, `TUNA_NATIVE_COOKIE`, `TUNA_NATIVE_ACTION` | Inputs to the PipeWire privacy test's child process. | `crates/shell-gtk/src/privacy.rs:1827-1830` |
 | `TUNA_A11Y_TEST_SCHEMA_DIR`, `TUNA_A11Y_RECEIPT` | Schema fixture and receipt file for `scripts/tuna-gtk-accessibility-proof`. | `crates/shell-gtk/src/accessibility.rs:381`, `crates/shell-gtk/src/accessibility.rs:439` |
 | `TUNA_SCREENSHOT_LIFECYCLE_RECEIPT` | Receipt file the screenshot UI test writes when it passes. | `crates/shell-gtk/src/screenshot_ui.rs:1840-1846` |
 | `TUNA_XIM_PROBE_OWNER_FIXTURE`, `TUNA_XIM_PROBE_PID_FILE` | IBus XIM ownership test fixture. | `crates/compositor/src/ime.rs:391-402` |

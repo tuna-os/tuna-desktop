@@ -20,8 +20,8 @@ Settings leaves the app grid. `cargo build` makes both programs, with one copy o
 
 ## Run it
 
-It needs Rust 1.99, GLib's headers, `libxkbcommon-x11`, a Vulkan driver (Mesa's lavapipe will do),
-and the Adwaita icons and Adwaita Sans font.
+It needs Rust 1.99, the headers of GLib and PipeWire, libclang, `libxkbcommon-x11`, a Vulkan driver
+(Mesa's lavapipe will do), and the Adwaita icons and Adwaita Sans font.
 
 ```sh
 cargo build -p tuna-compositor         # in the repository's root
@@ -67,7 +67,7 @@ runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past th
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
-runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks
+runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
@@ -84,6 +84,24 @@ runa/card target/release runa/target/release/runa-tuna    # on a virtual card (C
 takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
 what it reports. See
 [parity.md](../docs/spec/runa/parity.md) and [gpu.md](../docs/spec/runa/gpu.md).
+
+## Move to a newer Rune
+
+Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two move together:
+
+1. Choose a rune-adwaita revision whose `Cargo.toml` pins the Rune you want. Moving Rune alone
+   doesn't work: `runa/setup` stops when the two differ.
+2. In `runa/Cargo.toml`, change every Rune and rune-adwaita revision: `rune`, `adw` and
+   `tuna-settings`.
+3. Run `runa/setup`. It applies every `rune-adwaita/patches/rune-*.patch`, not only the one for
+   popup menus, in the order of their names.
+4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
+   `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
+   and commit that there. If Rune now does what a patch added, delete the patch. Then go back to
+   step 1 with the new rune-adwaita revision. Don't edit the checkouts in `.deps/`: the next move of a pin
+   overwrites them.
+5. Refresh `runa/Cargo.lock`: `cd runa && cargo update -p rune -p rune-adwaita -p tuna-settings`.
+6. Run `cd runa && cargo test`, then `runa/parity` as under [Check it](#check-it).
 
 ## Where things are
 

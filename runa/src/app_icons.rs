@@ -1,0 +1,65 @@
+//! An app's icon, with something to show when its own comes out empty.
+
+use std::cmp::Reverse;
+use std::path::PathBuf;
+
+use rune::Pixels;
+
+/// What stands for an app that has no icon to show.
+const GENERIC: &str = "application-x-executable";
+
+/// The icon `name` of an app, a name in the icon theme or a file. Rune leaves text out of SVG
+/// icons, so that one like mini.xterm's comes out transparent: it counts as missing. Then come
+/// the hicolor PNG of the name, the icon without `mini.`, and the generic one. `load` reads a name
+/// or a file, and the PNGs are looked for in `data_dirs`.
+pub fn find(
+    name: &str,
+    load: impl Fn(&str) -> Option<Pixels>,
+    data_dirs: &[PathBuf],
+) -> Option<Pixels> {
+    let seen = |name: &str| load(name).filter(|p| p.rgba().chunks(4).any(|pixel| pixel[3] > 0));
+    let themed = |name: &str| {
+        seen(name).or_else(|| {
+            let pngs = hicolor_pngs(name, data_dirs);
+            pngs.iter().find_map(|file| seen(file.to_str()?))
+        })
+    };
+    let own = match name.starts_with('/') {
+        true => seen(name),
+        false => themed(name).or_else(|| themed(name.strip_prefix("mini.")?)),
+    };
+    own.or_else(|| themed(GENERIC))
+}
+
+/// The PNGs of the icon `name` in the hicolor theme, the largest first.
+fn hicolor_pngs(name: &str, data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    // Some desktop files name the file rather than the icon.
+    let plain = [".png", ".svg", ".xpm"]
+        .iter()
+        .find_map(|e| name.strip_suffix(e));
+    let file = format!("apps/{}.png", plain.unwrap_or(name));
+    let mut found = Vec::new();
+    for data in data_dirs {
+        let Ok(sizes) = std::fs::read_dir(data.join("icons/hicolor")) else {
+            continue;
+        };
+        for size in sizes.flatten() {
+            // `48x48`, or `48x48@2` with twice the pixels.
+            let folder = size.file_name();
+            let Some((side, rest)) = folder.to_str().and_then(|f| f.split_once('x')) else {
+                continue;
+            };
+            let scale = rest.split_once('@').map_or("1", |(_, scale)| scale);
+            let (Ok(side), Ok(scale)) = (side.parse::<u32>(), scale.parse::<u32>()) else {
+                continue;
+            };
+            let png = size.path().join(&file);
+            if png.is_file() {
+                found.push((side.saturating_mul(scale), png));
+            }
+        }
+    }
+    // Stable: of two of a size, the one in the earlier data directory.
+    found.sort_by_key(|(pixels, _)| Reverse(*pixels));
+    found.into_iter().map(|(_, png)| png).collect()
+}

@@ -23,6 +23,7 @@ use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
 
+use crate::app_icons;
 use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::battery_gauge_rules::Look;
@@ -530,6 +531,8 @@ fn run(
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
+    // It ends with the process.
+    let _ = crate::privacy_portal::start();
     watch_shortcuts(&core);
     join_session_bus(&core);
     tick_clock(&core);
@@ -3514,7 +3517,10 @@ pub const GNOME_SETTINGS: &str = "org.gnome.Settings";
 
 /// Big enough for search results, and for the dash on a screen of twice the density.
 fn app_icon(name: &str) -> Option<rune::Pixels> {
-    adw::icon::picture(name, 96, 2, adw::shell::overview_text())
+    let load = |name: &str| adw::icon::picture(name, 96, 2, adw::shell::overview_text());
+    let mut data_dirs = vec![glib::user_data_dir()];
+    data_dirs.extend(glib::system_data_dirs());
+    app_icons::find(name, load, &data_dirs)
 }
 
 /// Lists the applications now and whenever one is installed or removed.

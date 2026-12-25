@@ -74,13 +74,6 @@ recording.
 (`crates/shell-gtk/src/launcher_entries.rs`): a count, a progress and whether it is urgent, until
 the app leaves the bus.
 
-## Microphone and camera switches
-
-Those of Settings aren't enforced by Runa yet. The GTK shell does it through PipeWire (`privacy.rs`,
-which has no GTK in it) and tells the camera portal (`privacy_portal.rs`). Runa needs the `pipewire`
-crate, the calls into the first that the GTK shell makes in `services.rs`, and the second without
-GTK.
-
 ## Dock
 
 `org.tuna.shell.dock`, the settings of Dash to Dock that the GTK shell reads, make the dash a dock
@@ -257,7 +250,32 @@ session with a shield that asks for the parent's permission. That belongs to the
 still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
 time spent in it isn't reported to malcontent.
 
-`runa/wellbeing` checks this.
+## Microphone, camera and sound switches
+
+GNOME Settings has these switches under Privacy; neither GNOME 51 nor the GTK shell has them in quick
+settings, and Runa doesn't either. The bar shows what uses a microphone or a camera. When one is
+switched off, Runa does what the GTK shell does, with its files (`privacy.rs`, `privacy_enforcer.rs`,
+`privacy_portal.rs`; [the rules](../../privacy-enforcement.md)): it tells portals, and it mutes
+microphones or sound outputs and mutes them again when a program turns them on. Turning the switch back
+unmutes only what it had muted.
+
+What it muted is also written to `runa-tuna-muted` in the session's runtime folder, so that a Runa that
+crashed and started again still unmutes exactly that. After such a restart the GTK shell leaves it
+muted.
+
+A muted microphone goes on giving silence to who listens. For a moment between a program's turning it
+on and Runa's muting it again, it can be heard. Not muted at all are sources that programs make up
+(`Audio/Source/Virtual`), what a sound output plays when it is recorded, and a program that uses ALSA
+without PipeWire.
+
+When the camera is switched off, an app that uses it through PipeWire loses it as if it had been
+unplugged, and so does one that starts later. That one can get pictures for the moment until its
+stream is found. The camera itself stays, and works again with the switch. A program that opens
+`/dev/video0` itself isn't stopped.
+
+This was tested with made-up devices, not with a real microphone or camera.
+
+`runa/wellbeing` checks this and the section above.
 
 ## Settings the compositor carries out
 
@@ -291,6 +309,9 @@ What an engine offers is only taken from the `ibus-daemon` of the `PATH`, only f
 use, and never while the screen is locked (`runa/src/ibus_properties.rs`). The GTK shell has a button
 of its own for it; Runa puts it in the input source menu, as GNOME does. A menu in a submenu is a
 part of the submenu.
+
+`runa/methods` checks, with a stand-in engine, that pinyin composes in the overview's search and in a
+field of a GTK app, and that no password goes to it.
 
 ## Right to left
 
@@ -337,7 +358,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
-| The portal for the camera and microphone switches | Missing. It is about consent to capture |
+| `org.freedesktop.impl.portal.Lockdown`, the camera, microphone and sound switches for portals | The same code as the GTK shell |
 
 ## Extensions
 

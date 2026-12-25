@@ -190,7 +190,7 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/motion bin bin/runa-tuna
-      - name: Screen time and breaks
+      - name: Screen time, breaks, and the microphone and camera switches
         if: '!cancelled()'
         env: *programs
         run: runa/wellbeing bin bin/runa-tuna

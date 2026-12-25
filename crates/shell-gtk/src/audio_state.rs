@@ -184,7 +184,7 @@ impl AudioState {
     }
 
     /// Fold the current graph against the privacy kill-switches:
-    /// which nodes must read muted, which camera nodes/streams must
+    /// which nodes must read muted, what a camera feeds and must
     /// not exist, and which nodes are muted right now. A video
     /// capture stream counts as camera capture only while linked to
     /// a `Video/Source` node — an unlinked stream captures nothing,
@@ -226,12 +226,13 @@ impl AudioState {
                 if required {
                     scan.mute_required.insert(id);
                 }
-            } else if policy.camera_disabled
-                && (self.is_camera_node(object)
-                    || (class == "Stream/Input/Video" && self.video_stream_captures_camera(id)))
-            {
+            } else if policy.camera_disabled && self.video_stream_captures_camera(id) {
+                // Whatever class it says it has.
                 scan.destroy.push(id);
-            } else if policy.camera_disabled && is_video_source(class) {
+            } else if policy.camera_disabled
+                && is_video_source(class)
+                && !self.is_camera_node(object)
+            {
                 scan.unclassified_video_sources.push(id);
             }
         }
@@ -1082,7 +1083,7 @@ mod tests {
             camera_disabled: true,
             ..PrivacyPolicy::default()
         });
-        assert_eq!(scan.destroy, vec![41, 42, 60]);
+        assert_eq!(scan.destroy, vec![60]);
         assert_eq!(
             scan.unclassified_video_sources,
             vec![50, 51, 52, 55, 56, 57]
@@ -1090,17 +1091,25 @@ mod tests {
     }
 
     #[test]
-    fn privacy_scan_destroys_cameras_but_not_screen_shares() {
-        let s = privacy_graph();
+    fn privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares() {
+        let mut s = privacy_graph();
+        feed(
+            &mut s,
+            json!([
+                {"id":65,"info":{"state":"running","props":{"media.class":"Video/Filter","node.name":"effects"}}},
+                {"id":72,"info":{"state":"active","output-node-id":64,"input-node-id":65}}
+            ]),
+        );
         let scan = s.privacy_scan(&PrivacyPolicy {
             camera_disabled: true,
             ..PrivacyPolicy::default()
         });
         assert!(scan.mute_required.is_empty());
-        // Both camera flavors plus the stream fed by the camera; the
-        // stream fed by the video producer and the producer itself
-        // are not camera capture.
-        assert_eq!(scan.destroy, vec![60, 61, 64]);
+        // What the cameras feed, whatever class it has. The cameras stay, or
+        // they would be missing once the switch is turned back; the stream fed
+        // by the video producer and the producer itself are not camera capture.
+        assert_eq!(scan.destroy, vec![61, 65]);
+        assert!(scan.unclassified_video_sources.is_empty());
     }
 
     #[test]
@@ -1129,7 +1138,7 @@ mod tests {
             camera_disabled: true,
             ..PrivacyPolicy::default()
         });
-        assert_eq!(scan.destroy, vec![60, 61]);
+        assert_eq!(scan.destroy, vec![61]);
     }
 
     #[test]

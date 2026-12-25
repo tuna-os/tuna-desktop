@@ -220,6 +220,7 @@ mod preview_chrome;
 mod printers;
 mod printers_menu;
 mod privacy;
+mod privacy_enforcer;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
@@ -6669,7 +6670,10 @@ fn main() -> glib::ExitCode {
     // VFS initialization before this worker can construct dconf settings.
     // Otherwise GTK can own the VFS once-init and wait for GIO's module
     // mutex while dconf owns that mutex and waits for the same VFS once-init.
-    app.connect_startup(privacy_portal::start);
+    app.connect_startup(|app| {
+        let stop = privacy_portal::start();
+        app.connect_shutdown(move |_| stop());
+    });
     app.connect_activate(build);
     let code = app.run_with_args::<&str>(&[]);
     if run_dialog::restart_requested() {
