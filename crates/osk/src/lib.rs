@@ -131,4 +131,15 @@ mod tests {
             "keyboard icons not bundled: {missing:?}"
         );
     }
+
+    /// glib-build-tools registers the manifest as a build-script input, so one
+    /// the script has just written makes the next cargo command rebuild (#3190).
+    #[test]
+    fn osk_resource_manifests_leave_the_build_fresh() {
+        for name in ["osk-layouts.gresource.xml", "osk-icons.gresource.xml"] {
+            let path = std::path::Path::new(env!("OUT_DIR")).join(name);
+            let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+            assert_eq!(modified, std::time::UNIX_EPOCH, "{name}");
+        }
+    }
 }

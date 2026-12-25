@@ -27,7 +27,7 @@ fn main() {
     xml.push_str("  </gresource>\n</gresources>\n");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let manifest = Path::new(&out).join("osk-layouts.gresource.xml");
-    write_if_changed(&manifest, &xml);
+    write_manifest(&manifest, &xml);
     glib_build_tools::compile_resources(
         &[root],
         manifest.to_str().expect("utf-8"),
@@ -66,7 +66,7 @@ fn bundle_icons(out: &str) {
     }
     xml.push_str("  </gresource>\n</gresources>\n");
     let manifest = Path::new(out).join("osk-icons.gresource.xml");
-    write_if_changed(&manifest, &xml);
+    write_manifest(&manifest, &xml);
     glib_build_tools::compile_resources(
         &[root],
         manifest.to_str().expect("utf-8"),
@@ -74,12 +74,16 @@ fn bundle_icons(out: &str) {
     );
 }
 
-/// Cargo reruns this script and rebuilds the crate when a file it compiles
-/// from is newer than the last build, so an unchanged manifest keeps its
-/// mtime: no-op builds stay no-ops and don't replace a running binary.
-fn write_if_changed(path: &Path, contents: &str) {
-    if std::fs::read_to_string(path).is_ok_and(|old| old == contents) {
-        return;
-    }
+/// Writes a GResource manifest dated to the epoch. glib-build-tools registers
+/// it as an input of this script, and Cargo reruns a script (rebuilding the
+/// crate) on the next command when an input is newer than the script's start,
+/// as a manifest it has just written is. Its contents come from files and
+/// lists that Cargo watches anyway.
+fn write_manifest(path: &Path, contents: &str) {
     std::fs::write(path, contents).expect("write manifest");
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+        .expect("date manifest");
 }
