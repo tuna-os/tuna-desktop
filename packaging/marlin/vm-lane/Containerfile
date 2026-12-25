@@ -216,7 +216,9 @@ RUN mkdir -p /usr/share/tuna-vm \
          '# CI-only anonymous overview action-to-scanout trace, capped at 64 actions.' \
          'TUNA_PERF_TRACE=1' \
          '# Fixed public-query/catalog diagnostics only in this controlled CI session.' \
-         'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' >> /usr/share/tuna-vm/environment.conf \
+         'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' \
+         '# The gates assert motion, which a software-rendered guest otherwise turns off.' \
+         'TUNA_FORCE_ANIMATIONS=1' >> /usr/share/tuna-vm/environment.conf \
     && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service \
     && systemctl enable tuna-vm-health.service tuna-vm-fresh-accounts.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \

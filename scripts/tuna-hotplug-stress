@@ -75,6 +75,9 @@ import subprocess
 import sys
 import time
 
+# A software-rendered DRM session draws no animations unless forced (#1542).
+os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from drm_hw_cursor import cursor_plane_lines  # noqa: E402
