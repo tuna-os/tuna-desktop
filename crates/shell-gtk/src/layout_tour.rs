@@ -493,7 +493,40 @@ impl Tour {
         .into_iter()
         .flatten()
         .collect();
-        Some(format!("{}: {}", step.ask, ways.join("; or ")))
+        let mut prompt = format!("{}: {}", step.ask, ways.join("; or "));
+        if step.done == MosaicEvent::WindowDropped.into() && !chords.is_empty() {
+            prompt.push_str(&self.way_to_a_tile(entries));
+        }
+        Some(prompt)
+    }
+
+    /// The step before leaves the focus on the window that did not fit, where
+    /// the swap keys do nothing, and with `new-workspace` overflow the view on
+    /// that window's workspace: the keys back to a tiled one.
+    fn way_to_a_tile(&self, entries: &[Entry]) -> String {
+        let keys = |rows: &[&str]| {
+            let chords: Vec<String> = rows
+                .iter()
+                .filter_map(|row| chord(entries, row, self.layout))
+                .collect();
+            (!chords.is_empty()).then(|| chords.join(" or "))
+        };
+        let mut way = String::new();
+        if let Some(focus) = keys(&[
+            "Focus the window on the left",
+            "Focus the window on the right",
+            "Focus the window above",
+            "Focus the window below",
+        ]) {
+            way = format!(". To swap by keyboard, focus a tiled window first: {focus}");
+        }
+        if let Some(back) = keys(&["Move to workspace on the left"]) {
+            way.push_str(&format!(
+                ". If the window that did not fit took you to another workspace, \
+                 go back before that: {back}"
+            ));
+        }
+        way
     }
 }
 
@@ -1069,6 +1102,19 @@ impl Guide {
         let Some(layout) = self.tour_layout() else {
             return false;
         };
+        // The compositor writes the setting as it leaves a layout, and may not
+        // have yet: the last step's restore or next part written now would be
+        // lost under it. [`Self::layout_changed`] goes on once it has moved.
+        if event.left(layout)
+            && layout_mode::current(&self.settings) == layout
+            && self
+                .running
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.tour.leaving())
+        {
+            return false;
+        }
         // What the practice windows and the switch to them did is not the
         // user's doing.
         let preparing = self
@@ -1138,7 +1184,7 @@ impl Guide {
         let now = layout_mode::current(&self.settings);
         let was = self.last.replace(now);
         if self.tour_layout().is_some_and(|layout| layout != now) {
-            // The setting may be heard of before the compositor's report.
+            // At the last step the report alone does not end the part.
             let done = self
                 .running
                 .borrow()
@@ -1331,6 +1377,26 @@ mod tests {
         Guide::new(settings)
     }
 
+    /// Report `event` as the compositor does: one that leaves the layout at
+    /// the last step is followed by its write of the layout it went to. True
+    /// when the tour went on or ended.
+    fn report(guide: &Guide, event: impl Into<Reported>) -> bool {
+        let event = event.into();
+        let before = (guide.tour_layout(), guide.step());
+        if guide.handle(event) {
+            return true;
+        }
+        if let Some(layout) = before.0.filter(|layout| event.left(*layout)) {
+            let to = match layout {
+                Layout::Mosaic => Layout::Scrolling,
+                Layout::Scrolling | Layout::Windowed => Layout::Windowed,
+            };
+            layout_mode::set(&guide.settings, to);
+            guide.layout_changed(true);
+        }
+        (guide.tour_layout(), guide.step()) != before
+    }
+
     fn wm_fixture() -> SettingsFixture {
         SettingsFixture::new(include_str!(
             "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
@@ -1399,7 +1465,7 @@ mod tests {
         // The last step's own event ends it.
         for step in &SCROLLING {
             assert!(guide.step().is_some());
-            assert!(guide.handle(step.done));
+            assert!(report(&guide, step.done));
         }
         assert_eq!(guide.step(), None);
     }
@@ -1883,7 +1949,7 @@ mod tests {
         let (guide, asked) = practising(&fixture, Layout::Windowed);
         guide.observe(opened_desktop());
         for step in &SCROLLING {
-            assert!(guide.handle(step.done), "{:?}", step.done);
+            assert!(report(&guide, step.done), "{:?}", step.done);
         }
         assert_eq!(take(&asked), back, "finished");
 
@@ -2134,7 +2200,7 @@ mod tests {
         let mut events = desktop.into_iter().chain(scrolling);
         while guide.part() != Some((part, 3)) {
             let event = events.next().unwrap();
-            assert!(guide.handle(event), "{event:?}");
+            assert!(report(guide, event), "{event:?}");
         }
     }
 
@@ -2178,7 +2244,7 @@ mod tests {
                 switch(&guide, Layout::Windowed, true);
                 assert!(!guide.handle(Event::LayoutLeft));
             } else {
-                assert!(guide.handle(Event::LayoutLeft));
+                assert!(report(&guide, Event::LayoutLeft));
             }
             assert_eq!(guide.part(), Some((3, 3)), "{setting_first}");
             assert_eq!(guide.step(), Some((1, 5)));
@@ -2332,7 +2398,7 @@ mod tests {
             {
                 assert!(!guide.handle(other), "{other:?} at {expected:?}");
             }
-            assert!(guide.handle(expected));
+            assert!(report(&guide, expected));
         }
         assert_eq!(guide.step(), None);
     }
@@ -2436,6 +2502,24 @@ mod tests {
     }
 
     #[test]
+    fn the_mosaic_swap_step_says_how_to_reach_a_tiled_window() {
+        // The window that did not fit has the focus, and no place to swap.
+        let mut tour = Tour::new(Layout::Mosaic);
+        for event in &MOSAIC_EVENTS[..3] {
+            assert!(tour.handle(*event));
+        }
+        let prompt = tour.prompt(&entries(&defaults()), swipes()).unwrap();
+        assert!(
+            prompt.ends_with(
+                ". To swap by keyboard, focus a tiled window first: Super+Ctrl+← or \
+                 Super+Ctrl+→ or Super+Ctrl+↑ or Super+Ctrl+↓. If the window that did \
+                 not fit took you to another workspace, go back before that: Super+Page Up"
+            ),
+            "{prompt}"
+        );
+    }
+
+    #[test]
     fn a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere() {
         // The compositor leaves a chord the user bound to the shell.
         let mut sources = defaults();
@@ -2471,13 +2555,17 @@ mod tests {
             for event in &MOSAIC_EVENTS[..4] {
                 assert!(guide.handle(*event));
             }
-            layout_mode::set(&guide.settings, Layout::Scrolling);
             if reported_first {
-                assert!(guide.handle(MosaicEvent::LayoutLeft));
+                // The compositor's write of the setting is still to come: a
+                // restore now would be lost under it.
+                assert!(!guide.handle(MosaicEvent::LayoutLeft));
+                assert_eq!(layout_mode::current(&guide.settings), Layout::Mosaic);
             }
+            layout_mode::set(&guide.settings, Layout::Scrolling);
             guide.layout_changed(true);
             assert_eq!(guide.step(), None);
             assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
+            assert!(!guide.handle(MosaicEvent::LayoutLeft));
             guide.layout_changed(true);
             assert_eq!(guide.offering(), None, "{reported_first}");
         }
