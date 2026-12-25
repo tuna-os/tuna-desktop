@@ -954,6 +954,33 @@ fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
 }
 
 #[test]
+fn recipients_of_a_webdav_drive_are_found_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_sharees(&[(1, "staff", "Staff", false), (0, "bob", "Bob", true)]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let path = session.path("docs/a.txt");
+    let before = server.requests().len();
+
+    let found: Shares = session
+        .call("FindRecipients", &(path.clone(), "bo"))
+        .unwrap();
+    let expected = wire_shares(&[("person", "bob", "Bob"), ("group", "staff", "Staff")]);
+    assert_eq!(found, expected);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    let error = session
+        .call::<_, Shares>("FindRecipients", &(path, "b"))
+        .unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.Failed: "),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), before + 1);
+}
+
+#[test]
 fn a_refused_listing_of_shares_is_named_over_the_bus() {
     let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
     session.remote.set_shares(

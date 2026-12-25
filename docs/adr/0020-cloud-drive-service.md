@@ -61,6 +61,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
 | `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server that the file's drive is on which match the second argument (at least 2 characters): kind (`person` or `group`), id, display name; at most 20, exact matches first (Share, below) |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -85,7 +86,8 @@ paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
 root of a folder that can be removed; any other is `InvalidPath`.
 `UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
 files, and nothing was moved. `Pin`,
-`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds` and `ListShares`
+`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds`,
+`FindRecipients` and `ListShares`
 take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
@@ -699,7 +701,7 @@ Later slices of #1979:
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
-**Share (#1979).** Only listing is implemented (`ListShares` and `ListShareIds`). **Creating, changing and
+**Share (#1979).** Only reading is implemented (`ListShares`, `ListShareIds` and `FindRecipients`). **Creating, changing and
 removing shares are not implemented**. The design of their confirmation passed
 two [security reviews](#security-review) with required changes; the code needs
 its own. The design is for Nextcloud's OCS Share API, at
@@ -715,7 +717,7 @@ engine. Every request there has the header `OCS-APIRequest: true`.
 | Remove a share | `DELETE shares/<share id>` | Not implemented |
 
 - *People.* A recipient is a person or a group of the server, found by the
-  server's sharee search (`GET .../sharees`, not implemented) and chosen from its
+  server's sharee search (`GET .../sharees`, `FindRecipients`) and chosen from its
   answer, so that a typed name never picks somebody by accident. The search asks
   only for `shareType` 0 and 1, with `lookup=false`, and a recipient is accepted
   only when both its kind and its id equal those of the request. Sharing with a
@@ -753,7 +755,8 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
+text below. Of it, only `ListShareIds` and `FindRecipients`, which change nothing,
+the compositor's
 `org.tuna.Shell.Identity` and the shell's logic
 (`crates/shell-host/src/share_prompt.rs`) are implemented. That logic is when a
 dialog may show and count as a yes, the checks of a request, the dialog's content
@@ -764,7 +767,8 @@ creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
-*Requests.* The service would get these members (only `ListShareIds` exists). None of them answers a
+*Requests.* The service would get these members (only `FindRecipients` and
+`ListShareIds` exist; nothing changes shares). None of them answers a
 confirmation, and no other member or signal does.
 
 | Member | Signature | Meaning |
@@ -787,6 +791,13 @@ confirmation, and no other member or signal does.
   times. `FindRecipients` takes at least 2 characters and gives at most 20, only
   people and groups of this server (the search asks only for `shareType` 0 and
   1), and never asks a global lookup server (`lookup=false`).
+  It sends one `GET` with `itemType=file` and `perPage=20`, and returns exact
+  matches first, without duplicates. A name over 1024 bytes or with a control
+  character or line or paragraph separator fails the whole call, as does an id
+  that is empty, over 1024 bytes or holds one of these or a format or
+  default-ignorable character. A shorter query is `Failed` and nothing is sent.
+  A file that cannot be shared is refused as by `ListShares`; as the request
+  does not name the file, one that the drive does not know is `NotFound`.
   Neither member gives a link, a token or a share's address.
 - A share id is 1 to 20 ASCII digits; anything else from a caller or the server
   is refused before it can reach an address. A change or removal takes only a
