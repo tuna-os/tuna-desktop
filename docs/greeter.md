@@ -552,9 +552,11 @@ What the greeter itself reads, on the system bus unless noted:
   closes them at once, for focus and the accessible tree, and the
   compositor draws the last frame fading out, moving 6 px back toward the
   button and shrinking to 96% over 150 ms, under the same settings
-  (`crates/compositor/src/menu_close.rs`). The popups of the login
-  screen's on-screen keyboard still close at once, where GNOME (and the
-  shell's session keyboard) animates the close.
+  (`crates/compositor/src/menu_close.rs`). The extended-key popups of the
+  login screen's on-screen keyboard close the same way, dropping toward
+  their key, as GNOME's and the shell's session keyboard's do. Another menu
+  taking over never makes that close fade-only (Reduced Motion still does).
+  The prompt keyboard has no language menu.
 - **Banner and logo** follow `org.gnome.login-screen` live: the banner
   shows `banner-message-text`, or with `banner-message-source` `file` the
   contents of `banner-message-path` (re-read when it changes); the logo is
