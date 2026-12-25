@@ -4942,6 +4942,7 @@ fn build(app: &adw::Application) {
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
                 // chord that fires then is spurious (G-PANEL-FOCUS).
                 if panel_held_keys.get() && !keybindings::runs_while_panel_held(action, mode) {
+                    eprintln!("tuna-shell-gtk: accelerator ignored, panel held: {action:?}");
                     return;
                 }
                 let toggle = |button: &gtk::MenuButton| {
@@ -5446,6 +5447,7 @@ fn build(app: &adw::Application) {
                     &accels,
                     Rc::new(move |i, mode| {
                         if let Some(action) = actions.get(i) {
+                            eprintln!("tuna-shell-gtk: accelerator runs {action:?}, mode {mode}");
                             if let Some((accelerator, _, _)) = accels_for_run.get(i) {
                                 *fired_accelerator.borrow_mut() = accelerator.clone();
                             }

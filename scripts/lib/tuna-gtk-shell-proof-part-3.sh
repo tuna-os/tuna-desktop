@@ -3834,18 +3834,23 @@ xdotool key super+shift+t
 tour_gone "Super+Shift+T" "$tour_count"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
+# A failure keeps where Super+? got to (#3084): the compositor's grab, the
+# shell's binding, the overlay.
+tour_overlay_fail() {
+    scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
+    grep -E 'accelerator|keybindings:|shortcuts overlay|session mode now' "$LOG" |
+        tail -40 >"$ARTIFACTS/scroll-tour-overlay-keys.log" || true
+    cat "$ARTIFACTS/scroll-tour-overlay-keys.log" >&2
+    fail G-SCROLL-TOUR "$1"
+}
 tour_from_overlay() {
     xdotool key super+question
     # Apart from the button (#3084): a key that opened nothing is another fault.
-    cstate 'any(.layers[]; .namespace == "tuna-shortcuts")' "shortcuts overlay for the tour" || {
-        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
-        fail G-SCROLL-TOUR "Super+? did not open the shortcuts overlay"
-    }
+    cstate 'any(.layers[]; .namespace == "tuna-shortcuts")' "shortcuts overlay for the tour" ||
+        tour_overlay_fail "Super+? did not open the shortcuts overlay"
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
-        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' || {
-        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
-        fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
-    }
+        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' ||
+        tour_overlay_fail "the shortcuts overlay does not show Take the Scrolling Tour"
     xdotool key shift+Tab
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
         'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||

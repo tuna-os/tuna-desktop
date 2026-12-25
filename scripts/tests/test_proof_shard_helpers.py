@@ -49,20 +49,32 @@ class TourFromOverlay(unittest.TestCase):
     """G-SCROLL-TOUR's failure says what was missing (#3084)."""
 
     def failure(self, mapped):
-        """What the gate fails with when the button is never read."""
-        script = f"""
-ARTIFACTS=/nonexistent
+        """What the gate fails with, and the key's trail it keeps."""
+        with tempfile.TemporaryDirectory() as artifacts:
+            log = Path(artifacts) / "nested.log"
+            log.write_text("tuna-compositor: accelerator 7 fired, mode 1\n"
+                           "tuna-compositor: phase=render_end monotonic_us=1\n"
+                           "tuna-shell-gtk: accelerator 7 dropped: in no grab table\n")
+            script = f"""
+ARTIFACTS={artifacts}
+LOG={log}
 xdotool() {{ :; }}
 scrot() {{ echo "scrot $*" >&2; }}
 cstate() {{ {"true" if mapped else "false"}; }}
 a11y_until() {{ false; }}
 fail() {{ echo "$1: $2"; exit 1; }}
+{function("tour_overlay_fail", PARTS[3])}
 {function("tour_from_overlay", PARTS[3])}
 tour_from_overlay
 """
-        run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
-        self.assertEqual(run.returncode, 1, run.stderr)
-        self.assertIn("scrot ", run.stderr, "a failure keeps a screenshot")
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("scrot ", run.stderr, "a failure keeps a screenshot")
+            trail = (Path(artifacts) / "scroll-tour-overlay-keys.log").read_text()
+            self.assertIn("accelerator 7 fired", trail)
+            self.assertIn("accelerator 7 dropped", trail)
+            self.assertNotIn("phase=", trail)
+            self.assertIn("accelerator 7 dropped", run.stderr, "the job log shows it too")
         return run.stdout.strip()
 
     def test_an_overlay_that_never_opens(self):

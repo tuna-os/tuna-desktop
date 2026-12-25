@@ -1811,8 +1811,9 @@ impl ShortcutsOverlay {
         self.fade.present();
         self.search.grab_focus();
         eprintln!(
-            "tuna-shell-gtk: keyboard shortcuts overlay open: {} shortcuts",
-            self.entries.borrow().len()
+            "tuna-shell-gtk: keyboard shortcuts overlay open: {} shortcuts, tour footer visible: {}",
+            self.entries.borrow().len(),
+            self.footer.get_visible()
         );
     }
 
