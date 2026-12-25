@@ -202,6 +202,8 @@ def keyring_problems(report):
         return [f"login keyring never observed: {', '.join(missing)}"]
     states = [row["keyring"] for step in KEYRING_STEPS for row in rows[step]]
     daemons = [state["daemon"] for state in states]
+    if None in daemons:
+        return ["no process owned the secrets service around the fingerprint unlock"]
     if any(type(daemon[key]) is not int for daemon in daemons for key in ("pid", "start_ticks")):
         return [f"malformed keyring observations: the secrets daemon {daemons}"]
     found = []

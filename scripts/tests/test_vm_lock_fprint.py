@@ -106,6 +106,8 @@ class Session:
             row["locked"] = True
         elif self.fault == "keyring-missing":
             row |= {"exists": False, "locked": None}
+        elif self.fault == "keyring-unowned":
+            row |= {"daemon": None, "exists": False, "locked": None}
         elif unlocked and self.fault == "keyring-daemon-restarts":
             row["daemon"] |= {"pid": 1600, "start_ticks": 99}
         elif unlocked and self.fault == "keyring-prompts":
@@ -250,6 +252,7 @@ class Drive(unittest.TestCase):
     def test_a_keyring_that_a_fingerprint_unlock_does_not_leave_open_fails(self):
         for fault, text in (("keyring-locks", "the login keyring was locked"),
                             ("keyring-missing", "the login collection did not exist"),
+                            ("keyring-unowned", "no process owned the secrets service"),
                             ("keyring-daemon-restarts", "the same secrets daemon"),
                             ("keyring-prompts", "a keyring prompt"),
                             ("keyring-unreadable", "keyring-state: CalledProcessError")):
