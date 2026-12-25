@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: the Scrolling tour's pointer-only completion proof.
+**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty.
 
 **Tests:**
 
@@ -21,6 +21,8 @@
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
+- proof:G-SCROLL-TOUR-POINTER
+- cargo:a_drag_or_resize_is_reported_once_when_it_ends
 - proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-OFFER
 - proof:G-MOSAIC-TOUR-END
@@ -135,6 +137,9 @@ Finishing a tour's last step turns the layout from before the tour back on, also
 G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
 G-MOSAIC-TOUR-POINTER starts it from the Window Layout menu and takes all 5 steps with the pointer alone, sending no key: it opens apps from the overview's dash, closes a practice window with its title bar's button, drags a tiled window's title bar to another tile and chooses Windowed in Quick Settings; the end is checked as above.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+G-SCROLL-TOUR-POINTER starts the Scrolling tour from the Window Layout menu and takes all 12 steps with the pointer alone, sending no key, then checks the end as above.
+A view slid by holding a dragged title bar at the screen's edge is reported while it is held, since the drop can put the view back or move the column.
+The row stays partial because its proofs run nested, not on the installed Marlin desktop.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
