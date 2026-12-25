@@ -3647,6 +3647,39 @@ fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
     }
 }
 
+/// A first login's window opens behind the modal welcome dialog (#3102): the
+/// keys are the dialog's until it goes, and the window's from then on.
+#[test]
+fn a_window_gets_the_keyboard_once_the_welcome_dialog_goes() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let mut dialog = shell_layer(
+        &mut f.comp,
+        WELCOME_NAMESPACE,
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let tap = |f: &mut Fixture, dialog: &mut ShellLayer| {
+        f.client_a.keys.clear();
+        dialog.2.keys.clear();
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        release(&mut f.manager, &mut f.comp, KEY_A);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+    };
+    let typed = [(KEY_A, true), (KEY_A, false)];
+    tap(&mut f, &mut dialog);
+    assert_eq!(dialog.2.keys, typed);
+    assert!(f.client_a.keys.is_empty());
+
+    dialog.4.destroy();
+    dialog.3.destroy();
+    sync_client(&mut f.comp, &dialog.0, &mut dialog.1, &mut dialog.2);
+    f.manager.reconcile(&mut f.comp.state);
+    tap(&mut f, &mut dialog);
+    assert_eq!(f.client_a.keys, typed);
+}
+
 /// GNOME's app folder dialog takes Escape and the overview stays: the folder
 /// has the keyboard while it is open, and only then.
 #[test]

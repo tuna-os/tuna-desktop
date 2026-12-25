@@ -706,6 +706,26 @@ impl Drive {
     /// files, is not counted, and neither are stand-ins.
     pub fn unsynced_files(&self) -> Option<usize> {
         let _operation = lock(&self.operation);
+        self.unsynced().map(|paths| paths.len())
+    }
+
+    /// Lets `take` have the folder of a drive that was closed, with its
+    /// [unsynced files](Self::unsynced_files), sorted, after the running
+    /// operation and before any other. If `take` succeeds, the folder is gone
+    /// and the drive stores nothing any more.
+    pub(crate) fn retire<E>(
+        &self,
+        take: impl FnOnce(Option<Vec<String>>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut store = lock(&self.operation);
+        take(self.unsynced())?;
+        *store = None;
+        Ok(())
+    }
+
+    /// The paths that [`unsynced_files`](Self::unsynced_files) counts. Call it
+    /// with the operation lock held.
+    fn unsynced(&self) -> Option<Vec<String>> {
         if self.rejected_store.is_some() || !self.tree.is_at(&self.root) {
             return None;
         }
@@ -713,7 +733,7 @@ impl Drive {
         if !scan.problems.is_empty() {
             return None;
         }
-        let mut unsynced = 0;
+        let mut unsynced = Vec::new();
         for path in scan.files {
             // `None`: deleted since the scan.
             if let Some(local) = self.tree.digest(&path).ok()? {
@@ -722,9 +742,12 @@ impl Drive {
                 }
                 let records = lock(&self.records);
                 let base = records.get(&path).and_then(|record| record.base.as_ref());
-                unsynced += usize::from(base.is_none_or(|base| base.digest != local));
+                if base.is_none_or(|base| base.digest != local) {
+                    unsynced.push(path.as_str().to_owned());
+                }
             }
         }
+        unsynced.sort();
         Some(unsynced)
     }
 

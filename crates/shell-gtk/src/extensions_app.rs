@@ -1102,6 +1102,62 @@ mod tests {
     use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::Manifest;
 
+    fn scrolled_windows(root: &gtk::Widget, out: &mut Vec<gtk::ScrolledWindow>) {
+        if let Some(scroller) = root.downcast_ref::<gtk::ScrolledWindow>() {
+            out.push(scroller.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            scrolled_windows(&widget, out);
+            child = widget.next_sibling();
+        }
+    }
+
+    /// P-A11Y-05 (#351): the window's page shows a bar of its own with
+    /// overlay scrolling off. CI runs it alone under Xvfb; else it skips.
+    #[test]
+    fn actual_gtk_window_scrollbar_follows_overlay_scrolling() {
+        if std::env::var("TUNA_REQUIRE_SCROLLBARS").as_deref() != Ok("1") {
+            eprintln!("skipping: needs TUNA_REQUIRE_SCROLLBARS=1");
+            return;
+        }
+        adw::init().expect("actual GTK display required");
+        let app = adw::Application::builder()
+            .application_id("org.tuna.ExtensionsScrollbarProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let window = build(&app);
+        window.set_default_size(360, 294);
+        window.present();
+        let settings = gtk::Settings::default().unwrap();
+        for overlay in [true, false] {
+            settings.set_gtk_overlay_scrolling(overlay);
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < end {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let mut scrollers = Vec::new();
+            scrolled_windows(window.upcast_ref(), &mut scrollers);
+            scrollers.retain(|s| {
+                let a = s.vadjustment();
+                s.is_mapped() && a.upper() > a.page_size() + 1.0
+            });
+            assert!(!scrollers.is_empty(), "nothing overflows");
+            for scroller in scrollers {
+                let bar = scroller.vscrollbar();
+                assert_eq!(bar.has_css_class("overlay-indicator"), overlay);
+                if !overlay {
+                    assert!(bar.is_mapped() && bar.width() > 0);
+                    assert!(scroller.child().unwrap().width() < scroller.width());
+                }
+            }
+        }
+        window.destroy();
+        println!("EXTENSIONS-SCROLLBAR pass the Extensions window's page shows a bar beside overflowing content with overlay scrolling off");
+    }
+
     #[test]
     fn sandbox_needs_are_rendered_in_the_expanded_row() {
         let initialized_elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();

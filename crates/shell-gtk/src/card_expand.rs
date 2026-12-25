@@ -219,6 +219,90 @@ mod tests {
         assert_eq!(body_height(20, 25, 0.5), 22, "whole pixels, rounded down");
     }
 
+    /// The card gnome-shell 51.2 expanded and collapsed
+    /// (`tests/gnome-reference/message-motion.js`), at each sampled time.
+    #[test]
+    fn a_card_expands_and_collapses_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/message-motion-reference.json"
+        ))
+        .unwrap();
+        for (name, expanded) in [("card-expand", true), ("card-collapse", false)] {
+            let family = &reference["families"][name];
+            let eased: Vec<_> = family["transitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    assert_eq!(t["duration_ms"], BANNER_MS, "{name}: {t}");
+                    assert_eq!(t["delay_ms"], 0, "{name}: {t}");
+                    (
+                        t["actor"].as_str().unwrap(),
+                        t["property"].as_str().unwrap(),
+                        t["mode"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                eased,
+                [
+                    ("body", "@layout.expansion", "EASE_OUT_QUAD"),
+                    ("action", "scale-y", "EASE_OUT_QUAD"),
+                    ("button", "rotation-angle-z", "EASE_OUT_CUBIC"),
+                ],
+                "{name}"
+            );
+            let samples = family["samples"].as_array().unwrap();
+            let times: Vec<_> = samples
+                .iter()
+                .map(|s| s["t_ms"].as_f64().unwrap())
+                .collect();
+            assert_eq!(times, [0.0, 50.0, 100.0, 150.0, 200.0], "{name}");
+            let height = |s: &serde_json::Value, actor: &str| s[actor]["size"][1].as_f64().unwrap();
+            let (shut, open) = if expanded {
+                (&samples[0], &samples[4])
+            } else {
+                (&samples[4], &samples[0])
+            };
+            let one_line = height(shut, "body") as i32;
+            let full = height(open, "body") as i32;
+            // GNOME's action area keeps its padding at scale 0 (the card
+            // is that much taller as soon as it shows): only the rest of
+            // its height eases, as the whole of Tuna's does.
+            let padding = height(shut, "action");
+            let area = height(open, "action") - padding;
+            for (sample, ms) in samples.iter().zip(times) {
+                let near = |what: &str, tuna: f64, gnome: f64, tolerance: f64| {
+                    assert!(
+                        (tuna - gnome).abs() <= tolerance,
+                        "{name} at {ms} ms: {what} {tuna}, GNOME {gnome}"
+                    );
+                };
+                let t = progress(ms, BANNER_MS, true);
+                let f = frame(CardFrame::rest(!expanded), expanded, t);
+                let body = body_height(one_line, full, f.expansion);
+                near("body", f64::from(body), height(sample, "body"), 0.0);
+                let scale = |axis: usize| sample["action"]["scale"][axis].as_f64().unwrap();
+                near("actions x", 1.0, scale(0), 0.0);
+                near("actions y", f.actions, scale(1), 0.001);
+                let turned = sample["button"]["rotation"].as_f64().unwrap();
+                near("angle", f.angle, turned, 0.001);
+                // Whole pixels: `set_unfold` rounds the area's share up,
+                // GNOME down.
+                let share = (area * f.actions - 1e-6).ceil();
+                near(
+                    "actions height",
+                    share,
+                    height(sample, "action") - padding,
+                    1.0,
+                );
+                let card = height(shut, "card") + f64::from(body - one_line) + share;
+                near("card", card, height(sample, "card"), 1.0);
+                assert_eq!(sample["card"]["opacity"], 255, "{name} at {ms} ms");
+            }
+        }
+    }
+
     #[test]
     fn a_reversed_card_starts_from_its_drawn_frame() {
         let drawn = frame(CardFrame::rest(false), true, 0.25);
@@ -236,59 +320,5 @@ mod tests {
             frame(CardFrame::rest(false), true, t),
             CardFrame::rest(true)
         );
-    }
-
-    /// A notification card gnome-shell 51.2 expanded and collapsed
-    /// (`tests/gnome-reference/message-motion.js`).
-    #[test]
-    fn a_card_moves_as_in_the_gnome_51_capture() {
-        let reference: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/gnome-reference/message-motion-reference.json"
-        ))
-        .unwrap();
-        for (name, expanded) in [("card-expand", true), ("card-collapse", false)] {
-            let gnome = &reference["families"][name];
-            let eased: Vec<_> = gnome["transitions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| {
-                    assert_eq!(t["duration_ms"], BANNER_MS, "{name}: {t}");
-                    assert_eq!(t["delay_ms"], 0, "{name}: {t}");
-                    [&t["actor"], &t["property"], &t["mode"]].map(|v| v.as_str().unwrap())
-                })
-                .collect();
-            assert_eq!(
-                eased,
-                [
-                    ["body", "@layout.expansion", "EASE_OUT_QUAD"],
-                    ["action", "scale-y", "EASE_OUT_QUAD"],
-                    ["button", "rotation-angle-z", "EASE_OUT_CUBIC"],
-                ],
-                "{name}"
-            );
-            let samples = gnome["samples"].as_array().unwrap();
-            let times: Vec<_> = samples
-                .iter()
-                .map(|s| s["t_ms"].as_f64().unwrap())
-                .collect();
-            assert_eq!(times, [0.0, 50.0, 100.0, 150.0, 200.0], "{name}");
-            let height = |i: usize| samples[i]["body"]["size"][1].as_f64().unwrap() as i32;
-            let (one, full) = (height(0).min(height(4)), height(0).max(height(4)));
-            for (i, (sample, ms)) in samples.iter().zip(times).enumerate() {
-                let t = progress(ms, BANNER_MS, true);
-                let drawn = frame(CardFrame::rest(!expanded), expanded, t);
-                assert_eq!(
-                    body_height(one, full, drawn.expansion),
-                    height(i),
-                    "{name} at {ms} ms"
-                );
-                near(
-                    drawn.actions,
-                    sample["action"]["scale"][1].as_f64().unwrap(),
-                );
-                near(drawn.angle, sample["button"]["rotation"].as_f64().unwrap());
-            }
-        }
     }
 }

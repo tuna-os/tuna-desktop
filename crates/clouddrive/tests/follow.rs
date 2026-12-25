@@ -3,8 +3,9 @@
 
 mod support;
 
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use futures_lite::{future, StreamExt};
@@ -27,6 +28,15 @@ struct Machine {
     state: PathBuf,
     bus: Bus,
     _dir: tempfile::TempDir,
+}
+
+struct Trash(PathBuf);
+
+impl Trash {
+    fn take(&self, folder: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.0)?;
+        std::fs::rename(folder, self.0.join(folder.file_name().unwrap()))
+    }
 }
 
 /// A service that follows the accounts.
@@ -58,11 +68,32 @@ impl Machine {
     }
 
     fn run(&self, schedule: Schedule, settle: Duration) -> Running {
+        let trash = self.trash();
+        self.run_with_trash(schedule, settle, move |folder| trash.take(folder))
+    }
+
+    /// A trash of the test's own, beside the home folder.
+    fn trash(&self) -> Trash {
+        Trash(self.home.with_file_name("trash"))
+    }
+
+    fn run_with_trash(
+        &self,
+        schedule: Schedule,
+        settle: Duration,
+        trash: impl Fn(&Path) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Running {
         let builder = service::serve(connect(&self.bus.address), Vec::new());
         zbus::block_on(async {
             let service = builder.build().await.unwrap();
             let syncing = service::start_syncing(&service, schedule).await.unwrap();
-            let following = accounts::follow(&service, &self.home, &self.state, settle);
+            let following = accounts::follow_with_trash(
+                &service,
+                &self.home,
+                &self.state,
+                settle,
+                Arc::new(trash),
+            );
             Running {
                 following: following.await.unwrap(),
                 syncing,
@@ -546,4 +577,246 @@ fn following_ends_when_the_connection_closes() {
     machine.wait_for_folders(&["Nextcloud"]);
     goa.remove("a");
     machine.wait_for_folders(&[]);
+}
+
+/// Calls about the folder of an account that is gone.
+impl Machine {
+    fn root(&self, folder: &str) -> String {
+        self.home.join(folder).to_str().unwrap().to_owned()
+    }
+
+    fn unsynced(&self, root: &str) -> Result<Vec<String>, String> {
+        call(&self.client, "ListUnsynced", &(root,))
+    }
+
+    fn remove_folder(&self, root: &str, unsynced: &[String]) -> Result<(), String> {
+        call(&self.client, "RemoveFolder", &(root, unsynced))
+    }
+
+    fn pause(&self, paused: bool) {
+        call::<_, ()>(&self.client, "SetPaused", &(paused,)).unwrap();
+    }
+
+    fn stored(&self) -> (String, bool) {
+        let names = std::fs::read_to_string(self.state.join("folders.json")).unwrap();
+        (names, self.state.join("drive-a.json").exists())
+    }
+}
+
+#[track_caller]
+fn refused<T: std::fmt::Debug>(result: Result<T, String>, error: &str) {
+    let found = result.expect_err("a refusal");
+    let name = format!("org.tuna.CloudDrive.Error.{error}:");
+    assert!(found.starts_with(&name), "{found}");
+}
+
+/// Account `a` with a folder, on a service that syncs often.
+fn with_folder(files: &[(&str, &str)]) -> (Machine, DavServer, Goa, Running) {
+    let machine = Machine::new();
+    let server = DavServer::with(files);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    (machine, server, goa, running)
+}
+
+#[test]
+fn removal_moves_a_synced_folder_and_the_account_starts_over() {
+    let (machine, server, goa, _running) = with_folder(&[]);
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&server, "a.txt", "one");
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+
+    let root = machine.root("Nextcloud");
+    assert_eq!(machine.unsynced(&root), Ok(Vec::new()));
+    assert_eq!(machine.remove_folder(&root, &[]), Ok(()));
+    assert!(!Path::new(&root).exists());
+    let trashed = machine.trash().0.join("Nextcloud/a.txt");
+    assert_eq!(std::fs::read_to_string(trashed).unwrap(), "one");
+    let (names, store) = machine.stored();
+    assert!(!names.contains("Nextcloud") && !store, "{names}");
+    refused(machine.unsynced(&root), "InvalidPath");
+    refused(machine.remove_folder(&root, &[]), "InvalidPath");
+
+    goa.switch_files("a", true);
+    machine.wait_for_folders(&["Nextcloud"]);
+    refused(machine.remove_folder(&root, &[]), "InvalidPath");
+    machine.write("Nextcloud/b.txt", "two");
+    wait_for_upload(&server, "b.txt", "two");
+    assert_eq!(server.paths(), ["a.txt", "b.txt"]);
+    assert!(!server.requests().iter().any(|r| r.starts_with("DELETE")));
+    assert!(machine.all_stores_are_trusted());
+}
+
+#[test]
+fn removal_moves_unsynced_files_only_as_listed() {
+    let (machine, server, goa, _running) = with_folder(&[]);
+    machine.pause(true);
+    machine.write("Nextcloud/b.txt", "two");
+    machine.write("Nextcloud/a.txt", "one");
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+
+    let root = machine.root("Nextcloud");
+    let file = |name: &str| format!("{root}/{name}");
+    let listed = machine.unsynced(&root).unwrap();
+    assert_eq!(listed, [file("a.txt"), file("b.txt")]);
+    for wrong in [
+        vec![],
+        vec![file("a.txt")],
+        vec![file("a.txt"), file("a.txt")],
+        vec![file("a.txt"), file("b.txt"), file("c.txt")],
+        vec![file("a.txt"), "/elsewhere/b.txt".to_owned()],
+    ] {
+        refused(machine.remove_folder(&root, &wrong), "UnsyncedChanged");
+    }
+    // Saved after the list was read.
+    machine.write("Nextcloud/c.txt", "three");
+    refused(machine.remove_folder(&root, &listed), "UnsyncedChanged");
+    assert_eq!(machine.names("Nextcloud"), ["a.txt", "b.txt", "c.txt"]);
+
+    let mut listed = machine.unsynced(&root).unwrap();
+    listed.reverse();
+    assert_eq!(machine.remove_folder(&root, &listed), Ok(()));
+    assert!(!Path::new(&root).exists());
+    for (name, content) in [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")] {
+        let trashed = machine.trash().0.join("Nextcloud").join(name);
+        assert_eq!(std::fs::read_to_string(trashed).unwrap(), content);
+    }
+    assert_eq!(server.paths(), [""; 0]);
+}
+
+#[test]
+fn removal_is_refused_if_the_unsynced_files_cannot_be_told() {
+    use std::os::unix::ffi::OsStrExt;
+    let (machine, _server, goa, _running) = with_folder(&[]);
+    machine.pause(true);
+    let name = std::ffi::OsStr::from_bytes(b"\xff");
+    std::fs::write(machine.home.join("Nextcloud").join(name), "one").unwrap();
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+    let root = machine.root("Nextcloud");
+    let before = machine.stored();
+    refused(machine.unsynced(&root), "Failed");
+    refused(machine.remove_folder(&root, &[]), "Failed");
+    assert!(Path::new(&root).join(name).exists());
+    assert_eq!(machine.stored(), before);
+}
+
+#[test]
+fn removal_that_cannot_use_the_trash_changes_nothing() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let works = Arc::new(AtomicBool::new(false));
+    let (trash, working) = (machine.trash(), works.clone());
+    let _running = machine.run_with_trash(FAST, SHORT, move |folder| {
+        if working.load(Ordering::SeqCst) {
+            trash.take(folder)
+        } else {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    });
+    machine.wait_for_folders(&["Nextcloud"]);
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&server, "a.txt", "one");
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+
+    let root = machine.root("Nextcloud");
+    let before = machine.stored();
+    assert_eq!(machine.unsynced(&root), Ok(Vec::new()));
+    refused(machine.remove_folder(&root, &[]), "Failed");
+    assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
+    assert_eq!(machine.stored(), before);
+    works.store(true, Ordering::SeqCst);
+    assert_eq!(machine.remove_folder(&root, &[]), Ok(()));
+}
+
+#[test]
+fn removal_is_only_of_a_folder_closed_for_a_removed_or_disabled_account() {
+    let (machine, _server, goa, _running) = with_folder(&[]);
+    let root = machine.root("Nextcloud");
+    let not_removable = |root: &str| {
+        refused(machine.unsynced(root), "InvalidPath");
+        refused(machine.remove_folder(root, &[]), "InvalidPath");
+    };
+    // Open.
+    not_removable(&root);
+    not_removable(machine.home.to_str().unwrap());
+    // Closed for another reason, also if the account goes later.
+    goa.change("a", |account| account.attention_needed = true);
+    machine.wait_for_folders(&[]);
+    not_removable(&root);
+    goa.change("a", |account| account.attention_needed = false);
+    machine.wait_for_folders(&["Nextcloud"]);
+    // Switched on again.
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+    assert_eq!(machine.unsynced(&root), Ok(Vec::new()));
+    goa.switch_files("a", true);
+    machine.wait_for_folders(&["Nextcloud"]);
+    not_removable(&root);
+    assert!(Path::new(&root).is_dir());
+}
+
+#[test]
+fn removal_under_way_holds_back_an_account_that_is_switched_on_again() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let (entered, moving) = mpsc::channel();
+    let (finish, finished) = mpsc::channel::<()>();
+    let finished = std::sync::Mutex::new(finished);
+    let trash = machine.trash();
+    let _running = machine.run_with_trash(FAST, SHORT, move |folder| {
+        entered.send(()).unwrap();
+        let _ = finished.lock().unwrap().recv();
+        trash.take(folder)
+    });
+    machine.wait_for_folders(&["Nextcloud"]);
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+    let root = machine.root("Nextcloud");
+    std::thread::scope(|scope| {
+        let removal = scope.spawn(|| machine.remove_folder(&root, &[]));
+        moving.recv_timeout(LIMIT).unwrap();
+        goa.switch_files("a", true);
+        give_it_time();
+        assert_eq!(machine.folders(), [""; 0]);
+        finish.send(()).unwrap();
+        assert_eq!(removal.join().unwrap(), Ok(()));
+    });
+    machine.wait_for_folders(&["Nextcloud"]);
+    assert!(Path::new(&root).is_dir());
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&server, "a.txt", "one");
+}
+
+#[test]
+fn removal_waiting_for_a_transfer_is_refused_once_the_account_is_back() {
+    let machine = Machine::new();
+    let servers = [DavServer::with(&[]), DavServer::with(&[])];
+    let goa = machine.goa(&[Account::nextcloud("a", &servers[0])]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    let (uploading, finish) = hold_next_upload(&servers[0]);
+    machine.write("Nextcloud/a.txt", "one");
+    uploading.recv_timeout(LIMIT).unwrap();
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+    let root = machine.root("Nextcloud");
+    std::thread::scope(|scope| {
+        let removal = scope.spawn(|| machine.remove_folder(&root, &[]));
+        give_it_time();
+        goa.switch_files("a", true);
+        // Shows that the change was seen.
+        goa.add(&Account::nextcloud("b", &servers[1]));
+        machine.wait_for_folders(&["Nextcloud 2"]);
+        finish.send(()).unwrap();
+        refused(removal.join().unwrap(), "InvalidPath");
+    });
+    machine.wait_for_folders(&["Nextcloud 2", "Nextcloud"]);
+    assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
 }
