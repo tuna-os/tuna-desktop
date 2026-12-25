@@ -2267,7 +2267,8 @@ jobs:
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
       # returns to the runner's user and makes a user namespace. Neither has a
-      # link to the runner's network.
+      # link to the runner's network. Then the hostile cases: a peer that offers
+      # canary addresses to iroh's NAT traversal before it proves the code.
       - name: Verify attended-help pairing on an isolated network
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         timeout-minutes: 15
@@ -2287,6 +2288,8 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-RECORDS pass The mDNS records of the host carry only the invitation identifier, its endpoint key and its addresses: no user name, host name, Matrix ID or identity key'
             printf '%s\n' 'G-ASSIST-NET-STOPPED pass The capture holds no host record after the invitation stopped waiting, while the helper still queried'
             printf '%s\n' 'G-ASSIST-NET-QUERIES pass The mDNS traffic of the helper is queries only'
+            printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
+            printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()

@@ -15,7 +15,8 @@
 Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
 `tuna-identityd`, are built. Step 3, the LAN service, ships in parts; in `crates/assisted` the
 transport (3a), mDNS discovery (3b-i), both sides of the service (3b-ii) and the proof on an
-isolated network (3c-i) are built.
+isolated network (3c-i) are built, as is the check of NAT traversal against a hostile peer that installation waits
+for.
 Nothing is installed or visible to a user, and with no installed `tuna-assisted` the signing
 method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
@@ -348,13 +349,14 @@ configuration.
        also their gateway and DNS server, and a wrong code does not pair. A packet capture shows no
        relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's mDNS records,
        no record once the invitation stops waiting, and only queries from the helper.
-     - **3c-ii. Installation** (not built). Before it, the check of NAT traversal against a
-       malicious peer (see "Limits of step 3a") must be done; it is still open.
+     - **3c-ii. Installation** (not built). The check it waited for, NAT traversal against a
+       malicious peer, is in `scripts/tuna-assist-net-proof` (IPv4; see "Limits of step 3a").
+       What that check measured still needs the security review's acceptance.
 
 ### Limits of step 3c-i
 
-- **One run with honest peers, on IPv4.** No peer offers further addresses to probe, so the capture
-  says nothing about iroh's NAT traversal. The links have no IPv6 address: the mDNS crate also joins
+- **One run with honest peers, on IPv4.** In this case no peer offers further addresses to probe;
+  the hostile cases under "Limits of step 3a" do. The links have no IPv6 address: the mDNS crate also joins
   the IPv6 group, and the proof does not show what it would send there.
 - **A stand-in identity service.** The signature does not come from the real `tuna-identityd`, which
   admits only the installed binary.
@@ -367,9 +369,39 @@ configuration.
 
 - **NAT traversal stays on.** iroh 1.7.0 ignores a request for fewer than 8 traversal addresses, so
   it cannot be switched off. A peer on a connection, before it has proved the code, can give the
-  other side addresses to probe, and requirement 13's filter does not see them. This comes from
-  reading the source; no test covers it. A capture with such a peer must check it before step 3c-ii,
-  and the review of 3a must say whether it is acceptable.
+  other side addresses to probe, and requirement 13's filter does not see them.
+  - **How, from the source** (iroh 1.7.0, noq-proto 1.7.0). The server (the host) sends
+    `ADD_ADDRESS`, and the client (the helper) probes those addresses
+    (`ClientState::initiate_nat_traversal_round` in `n0_nat_traversal.rs`). The client sends
+    `REACH_OUT`, and the server probes those (`ServerState::handle_reach_out`). A probe is a
+    `PATH_CHALLENGE` in a datagram of its own. iroh's public `Endpoint::add_external_addr` is
+    enough to offer any address.
+  - **What keeps probes on the subnet.** A probe names no source address, so iroh sends it only
+    from a socket whose subnet holds the destination, or from the default-route socket
+    (`Transports::poll_send` in `socket/transports.rs`), and otherwise drops it. `tuna-assisted`
+    binds each socket to a local subnet with no default route (`wire::endpoint_on`). The library's
+    `PairingHost::bind` and `pair` do not, when given no address; the service uses neither.
+  - **Proved on IPv4** by `scripts/tuna-assist-net-proof`, with a hostile helper against the built
+    host and a hostile host against the built helper. Each offers two addresses on the subnet that
+    are neither peer's, and two off it (one public, one private). No packet of the real side leaves
+    the subnet. The same offer to the library with a default route does produce probes off the
+    subnet, so the offer arrives and the capture would see them.
+  - **Measured on the subnet.** Each probe is a UDP datagram of 35 bytes. The host sent 10 to each
+    offered address over 4.1 s (9 of one round, and 1 of a round the helper replaced at once). The
+    helper sent 18 to each over 9.1 s: a second round starts after 5 s, until the run's 10 s limit
+    ends the connection.
+  - **Bound, from the source and not measured.** A round has at most 32 addresses
+    (`MAX_QNT_ADDRESSES`) and at most 9 datagrams to each. The peer under attack does not limit the
+    number of rounds: a peer with its own QUIC code can start new ones for as long as its connection
+    lives, at most 10 s before the code is proved, and can connect again while the invitation waits.
+  - **Proposed for the security review:** that this is acceptable for LAN use. A hostile peer can
+    name any address and port on a subnet the other side listens on, its gateway included.
+- **Replies are not held to the subnet.** A datagram that names a source address is sent from that
+  socket wherever it goes, so iroh answers a sender whose address is off the subnet, routed there
+  or spoofed (`IpConfig::is_valid_send_addr` in `socket/transports/ip.rs`). This comes from reading
+  the source and no test covers it. It is not an address offered for NAT traversal, and it is also
+  for the review.
+- **IPv6 is not proved.** The network proof's links have no IPv6 address.
 - **Early data.** A server connection taken after its handshake does not say which streams began
   as early data. The host relies on never taking a connection before then: the data of a replayed
   handshake is never read.
