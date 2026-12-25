@@ -14,6 +14,7 @@
 mod support;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -388,8 +389,130 @@ fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
         "{refused}"
     );
     assert_eq!(session.state("docs/a.gdoc"), "web-only");
-    // Not even the folder a download would create.
-    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    // Nothing but the stand-in.
+    assert_eq!(names(&session.path("docs")), ["a.gdoc.tuna-web"]);
+}
+
+fn names(folder: &str) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Keeps what it is asked to show.
+struct Notifications(mpsc::Sender<String>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Notifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app: &str,
+        _replaces: u32,
+        _icon: &str,
+        summary: &str,
+        body: &str,
+        _actions: Vec<String>,
+        _hints: HashMap<String, zbus::OwnedVariant>,
+        _timeout: i32,
+    ) -> u32 {
+        let _ = self.0.send(format!("{app}|{summary}|{body}"));
+        1
+    }
+}
+
+/// Runs `tuna-clouddrive open` with a `gio` of the test's own, and returns how
+/// it ended, what it wrote to stderr and the arguments `gio` got.
+fn open_with_fake_gio(session: &Session, path: &str) -> (ExitStatus, String, Option<String>) {
+    let bin = session.dir.path().join("bin");
+    let log = session.dir.path().join("gio.log");
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display());
+    std::fs::write(bin.join("gio"), script).unwrap();
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("gio"), executable).unwrap();
+    let search = std::env::var("PATH").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .args(["open", path])
+        .current_dir(&session.root)
+        .env("PATH", format!("{}:{search}", bin.display()))
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    (output.status, errors, std::fs::read_to_string(log).ok())
+}
+
+/// A service whose drive has listed `docs/a.gdoc`, with a web address, and
+/// `docs/b.gdoc`, without one, both web-only.
+fn with_web_only_items(url: &str) -> Session {
+    let mut session = Session::start(&[("docs/a.gdoc", "bytes"), ("docs/b.gdoc", "bytes")]);
+    session.remote.set_web_url("docs/a.gdoc", url);
+    for path in ["docs/a.gdoc", "docs/b.gdoc"] {
+        session.remote.set_web_only(path);
+    }
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+    session
+}
+
+#[test]
+fn a_stand_in_opens_in_the_browser_over_the_bus() {
+    let url = "https://drive.example/document/d/1/edit?a=1&b=$(id)";
+    let session = with_web_only_items(url);
+    let path = session.path("docs/a.gdoc.tuna-web");
+    let (status, errors, opened) = open_with_fake_gio(&session, &path);
+    assert!(status.success(), "{errors}");
+    assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
+    assert_eq!(errors, "");
+    // A path relative to the current folder names the same file.
+    let (status, errors, opened) = open_with_fake_gio(&session, "docs/a.gdoc.tuna-web");
+    assert!(status.success(), "{errors}");
+    assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
+    // Nothing was downloaded.
+    assert_eq!(session.remote.fetches(), 0);
+    assert_eq!(
+        names(&session.path("docs")),
+        ["a.gdoc.tuna-web", "b.gdoc.tuna-web"]
+    );
+}
+
+#[test]
+fn a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus() {
+    let mut session = with_web_only_items("https://drive.example/a");
+    let (shown, notifications) = mpsc::channel();
+    let _server = zbus::block_on(
+        connect(&session.bus.address)
+            .name("org.freedesktop.Notifications")
+            .serve_at("/org/freedesktop/Notifications", Notifications(shown))
+            .build(),
+    )
+    .unwrap();
+    let told =
+        "Cloud Drives|Cannot open this item|Its page on the storage service could not be opened.";
+    // No web address, and then no service, which is not started.
+    for (name, stop) in [
+        ("docs/b.gdoc.tuna-web", false),
+        ("docs/a.gdoc.tuna-web", true),
+    ] {
+        let path = session.path(name);
+        if stop {
+            session.stop();
+        }
+        let (status, errors, opened) = open_with_fake_gio(&session, &path);
+        assert_eq!(status.code(), Some(1), "{errors}");
+        assert_eq!(opened, None);
+        assert_eq!(errors, "tuna-clouddrive: cannot open this item\n");
+        let notification = notifications.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(notification, told);
+    }
 }
 
 #[test]
@@ -444,7 +567,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
 
     // Nothing was downloaded.
     assert_eq!(states(), before);
-    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    assert_eq!(names(&session.root), ["b.gdoc.tuna-web"]);
 }
 
 #[test]
@@ -541,7 +664,7 @@ fn the_files_menu_lists_shares_over_the_bus() {
 
 #[test]
 fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
-    let session = Session::start(&[("taken.txt", "theirs")]);
+    let session = Session::start(&[("taken.txt", "theirs"), ("photos/a.jpg", "theirs")]);
     let outside = tempfile::tempdir().unwrap();
     let manifest = env!("CARGO_MANIFEST_DIR");
     let send = |name: &str| {
@@ -575,9 +698,14 @@ fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
     let refused = send("taken.txt");
     assert!(refused.contains("already taken"), "{refused}");
     assert_eq!(entries(Path::new(&session.root)), 0);
+    // So is the name of a folder that is only online.
+    assert_eq!(session.state("photos"), "folder");
+    let refused = send("photos");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
 
     let said = send("new.txt");
-    assert!(said.contains("will upload at a later sync"), "{said}");
+    assert!(said.contains("uploads at a later sync"), "{said}");
     assert_eq!(session.remote.read("new.txt"), None);
     assert_eq!(entries(Path::new(&session.root)), 1);
 
