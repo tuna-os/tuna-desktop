@@ -309,6 +309,9 @@ use, and never while the screen is locked (`runa/src/ibus_properties.rs`). The G
 of its own for it; Runa puts it in the input source menu, as GNOME does. A menu in a submenu is a
 part of the submenu.
 
+`runa/methods` checks, with a stand-in engine, that pinyin composes in the overview's search and in a
+field of a GTK app, and that no password goes to it.
+
 ## Right to left
 
 The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears

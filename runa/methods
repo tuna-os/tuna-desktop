@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Types passwords while an input method is in use, in a headless session: it must not get them.
+# Types in a headless session with an input method in use: it composes in ordinary fields, among
+# them the overview's search and an app's, and gets no password.
 #
 # Usage: runa/methods GTK_BIN_DIR RUNA_BINARY
 #
@@ -7,7 +8,7 @@
 # field, whatever the field is for. Needs ibus, its bindings for Python and libpam-wrapper, and
 # tuna-ibus-bridge in GTK_BIN_DIR.
 set -euo pipefail
-[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 lib=$root/scripts/lib
 first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
@@ -171,3 +172,40 @@ agent key alt+F4 >/dev/null
 agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 composes "after the app"
 check "the input method is in use again" uses tuna-test
+
+# Pinyin, in the overview's search and in an app. The space takes the first candidate, 你.
+agent key super >/dev/null
+check "the overview has a search field" shows 'text box "Search"'
+sleep 1
+keys ni
+check "the input method shows candidates in the overview" shows '尼'
+agent key space >/dev/null
+searches() { agent snapshot | grep -qE -- "text box \"Search\".*: \"$1\""; }
+check "what it composed is searched for" searches 你
+agent key Escape >/dev/null
+agent key Escape >/dev/null
+check "the overview is gone" hides 'text box "Search"'
+
+cat >"$work/plain.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Composed")
+def start(app):
+    entry = Gtk.Entry()
+    entry.connect("changed", lambda e: open(sys.argv[1], "w").write(e.get_text()))
+    window = Gtk.ApplicationWindow(application=app, title="Plain app", child=entry)
+    window.present()
+app.connect("activate", start)
+app.run([])
+EOF
+agent open "$python" "$work/plain.py" "$work/composed" >/dev/null
+check "an app with an ordinary field opens" shows '"Plain app"'
+sleep 1
+keys ni
+check "the input method shows candidates in the app" shows '尼'
+agent key space >/dev/null
+check "the app gets what it composed" grep -qx 你 "$work/composed"
+agent key alt+F4 >/dev/null
+check "that app is gone" hides '"Plain app"'

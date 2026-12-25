@@ -406,6 +406,21 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
 
+/// What an input method composes is searched for when it is committed, not before.
+#[test]
+fn composed_text_searches() {
+    let mut search = search();
+    let preedit = |text: &str| rune::Ime::Preedit(text.into(), None, Vec::new());
+    search.runtime.ime(preedit("ni"));
+    search.settle();
+    assert_eq!(search.commands(), []);
+    search.runtime.ime(preedit(""));
+    search.runtime.ime(rune::Ime::Commit("你".into()));
+    search.settle();
+    assert_eq!(search.commands(), finds("你"));
+    assert!(search.read().contains("你"), "{}", search.read());
+}
+
 #[test]
 fn clearing_the_search_keeps_the_caret() {
     let mut search = search();
