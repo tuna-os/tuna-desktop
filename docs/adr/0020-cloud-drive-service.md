@@ -1830,13 +1830,16 @@ running, reads a file after the service was killed and restarted.
 
 ### Sub-slices
 
-Each is one pull request, leaves the default unchanged, and adds its gate to the
-parity ledger. Tests of a real mount are marked
-`#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]`, so a plain
-`cargo test` names why it skipped them. CI runs them with `--ignored` in a new
-job of the `desktop-proofs` lane, pinned to a hosted `ubuntu-24.04` runner with
-`fuse3` installed, where a missing `/dev/fuse` fails the job. That the hosted
-runner allows the mount is *unverified*.
+Each is one pull request, leaves the default unchanged, and adds its gate to
+the parity ledger. Tests of a real mount need `/dev/fuse` and `fusermount3`, so
+they are in a test target of their own, `crates/clouddrive/tests/mount.rs`,
+built only with the `mount-tests` feature. A plain `cargo test` or `cargo
+clippy --all-targets` leaves it out without saying so. Run it with `cargo test
+-p tuna-clouddrive --features mount-tests --test mount`. They are not marked
+`#[ignore]`: the `ratchet` check counts those against a budget. The
+`clouddrive-mount` job of the `desktop-proofs` lane lints the target and runs
+it, on a hosted `ubuntu-24.04` runner with `fuse3` installed, where the mounts
+work and a missing `/dev/fuse` fails the job.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |

@@ -3,6 +3,7 @@
 //! it.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::tree::RelPath;
@@ -74,8 +75,13 @@ impl Catalogue {
     /// The items directly in `folder` (`None` for the root), by name.
     pub fn children(&self, folder: Option<&RelPath>) -> Vec<(String, CatalogueEntry)> {
         let prefix = folder.map_or_else(String::new, |folder| format!("{}/", folder.as_str()));
+        // What is below a folder sorts together, soon after the folder.
+        let after = folder.map_or(Bound::Unbounded, Bound::Excluded);
+        let below = |path: &RelPath| path.as_str().starts_with(&prefix);
         self.0
-            .iter()
+            .range::<RelPath, _>((after, Bound::Unbounded))
+            .skip_while(|(path, _)| !below(path))
+            .take_while(|(path, _)| below(path))
             .filter_map(|(path, entry)| {
                 let name = path.as_str().strip_prefix(&prefix)?;
                 (!name.contains('/')).then(|| (name.to_owned(), entry.clone()))
@@ -86,5 +92,53 @@ impl Catalogue {
     /// Sorted by path, so a folder comes before what is in it.
     pub fn entries(&self) -> Vec<CatalogueEntry> {
         self.0.values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn children_are_the_items_directly_in_the_folder() {
+        // Some of these sort between `docs` and what is in it, some after.
+        let paths = [
+            "docs",
+            "docs b",
+            "docs-old",
+            "docs-old/x",
+            "docs.txt",
+            "docs/a",
+            "docs/sub",
+            "docs/sub/b",
+            "docs/z",
+            "docs0",
+        ];
+        let listed = paths.map(|path| {
+            let item = Listed {
+                kind: CatalogueKind::File,
+                size: None,
+                modified: None,
+            };
+            (RelPath::new(path).unwrap(), item)
+        });
+        let mut catalogue = Catalogue::default();
+        catalogue.update(listed.into_iter().collect());
+        let names = |folder: Option<&str>| {
+            let folder = folder.map(|folder| RelPath::new(folder).unwrap());
+            let children = catalogue.children(folder.as_ref());
+            children
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(None),
+            ["docs", "docs b", "docs-old", "docs.txt", "docs0"]
+        );
+        assert_eq!(names(Some("docs")), ["a", "sub", "z"]);
+        assert_eq!(names(Some("docs/sub")), ["b"]);
+        assert!(names(Some("docs0")).is_empty());
+        assert!(names(Some("gone")).is_empty());
     }
 }
