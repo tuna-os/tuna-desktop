@@ -1,0 +1,10 @@
+//! The service side of the requests a Tuna Desktop shell answers (ADR 0024):
+//! the D-Bus objects, their rules and queues, and what goes on the wire.
+//! Each shell draws its own dialogs. GLib and GIO only; never a toolkit or a
+//! display connection (`.crate-boundaries.toml`).
+
+mod keyring_exchange;
+pub mod keyring_prompter;
+mod secret;
+
+pub use secret::Secret;

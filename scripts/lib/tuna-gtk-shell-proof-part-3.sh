@@ -4529,7 +4529,11 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the focused window is on screen"
-xdotool mousemove --window "$WID" "$sp_x" "$sp_y" click --repeat 2 --delay 100 1
+# Each press is held, as a hand holds it: the window asks for the resize only
+# once it gets the press, and after the release it is too late
+# (`xdotool click` releases at once).
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y" sleep 0.3 \
+    mousedown 1 sleep 0.15 mouseup 1 sleep 0.08 mousedown 1 sleep 0.15 mouseup 1
 cstate ".focused_rect[2] != $sp_width" "width cycled by double click" ||
     mtp_fail "double-clicking the window's edge did not change its width from $sp_width"
 
@@ -6479,8 +6483,13 @@ cast_differing() {
 # cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
 # still picture, raw gray.
 cast_region() {
-    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
-        tail -c $(($2 * $3)) >"$6"
+    # Every frame to a file, then the last from it: uutils tail (Ubuntu
+    # 26.04) can give more than asked from a pipe. A failed decode leaves a
+    # short crop, which pointer_compare names.
+    : >"$6.all"
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo -y "$6.all" || true
+    tail -c $(($2 * $3)) "$6.all" >"$6"
+    rm -f "$6.all"
 }
 # pointer_toggle GATE on|off TREE: turn Show Pointer so in the open screenshot
 # UI, whose accessible tree TREE holds.

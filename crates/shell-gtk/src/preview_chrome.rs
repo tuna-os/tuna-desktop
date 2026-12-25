@@ -101,9 +101,14 @@ struct OverlayFades(HashMap<u64, OverlayFade>);
 
 impl OverlayFades {
     /// Of the `present` previews, those in `shown` fade in and any other
-    /// overlay fades out. Returns what started: whether it fades in, and
-    /// from which opacity.
-    fn sync(&mut self, present: &[u64], shown: &[u64], policy: MotionPolicy) -> Vec<(bool, f64)> {
+    /// overlay fades out. Returns what started: the window, whether it
+    /// fades in, and from which opacity.
+    fn sync(
+        &mut self,
+        present: &[u64],
+        shown: &[u64],
+        policy: MotionPolicy,
+    ) -> Vec<(u64, bool, f64)> {
         self.0.retain(|id, _| present.contains(id));
         for &id in shown.iter().filter(|id| present.contains(id)) {
             self.0.entry(id).or_insert(OverlayFade {
@@ -119,7 +124,7 @@ impl OverlayFades {
             let show = shown.contains(id);
             let to = if show { 1.0 } else { 0.0 };
             if fade.to != to {
-                started.push((show, fade.drawn));
+                started.push((*id, show, fade.drawn));
                 fade.from = fade.drawn;
                 fade.to = to;
                 fade.start_us = None;
@@ -132,11 +137,11 @@ impl OverlayFades {
         started
     }
 
-    /// Draw the frame at `now_us`. Returns the fades that landed: true
-    /// for one that faded in, false for one that is gone.
-    fn step(&mut self, now_us: i64, policy: MotionPolicy) -> Vec<bool> {
+    /// Draw the frame at `now_us`. Returns the fades that landed, by
+    /// window: true for one that faded in, false for one that is gone.
+    fn step(&mut self, now_us: i64, policy: MotionPolicy) -> Vec<(u64, bool)> {
         let mut landed = Vec::new();
-        self.0.retain(|_, fade| {
+        self.0.retain(|id, fade| {
             if fade.drawn == fade.to {
                 return true;
             }
@@ -148,7 +153,7 @@ impl OverlayFades {
                 fade.from + (fade.to - fade.from) * eased
             };
             if fade.drawn == fade.to {
-                landed.push(fade.to > 0.0);
+                landed.push((*id, fade.to > 0.0));
             }
             fade.to > 0.0 || fade.drawn > 0.0
         });
@@ -277,9 +282,10 @@ struct Traveller {
 }
 
 /// The `grid-anim` trace's record of the overlay fades.
-fn trace_overlay(shown: bool, what: std::fmt::Arguments) {
+fn trace_overlay(window: u64, shown: bool, what: std::fmt::Arguments) {
     let way = if shown { "in" } else { "out" };
-    crate::grid_animation::trace("preview-overlay", format_args!("{way} {what}"));
+    let record = format_args!("{way} {what} window={window}");
+    crate::grid_animation::trace("preview-overlay", record);
 }
 
 /// What one preview shows: its window's title and app icon.
@@ -664,12 +670,12 @@ impl PreviewChrome {
             .filter(|id| hovered == Some(*id) || focused == Some(*id))
             .collect();
         let policy = crate::motion::current();
-        for (show, from) in self.fades.borrow_mut().sync(&present, &shown, policy) {
+        for (id, show, from) in self.fades.borrow_mut().sync(&present, &shown, policy) {
             let ms = policy.adjust_ms(OVERLAY_FADE_MS);
             if policy.allows_fades() && ms > 0.0 {
-                trace_overlay(show, format_args!("start from={from:.4} ms={ms:.0}"));
+                trace_overlay(id, show, format_args!("start from={from:.4} ms={ms:.0}"));
             } else {
-                trace_overlay(show, format_args!("instant"));
+                trace_overlay(id, show, format_args!("instant"));
             }
         }
         let drawn: Vec<u64> = present
@@ -897,11 +903,11 @@ impl PreviewChrome {
                     widget.set_opacity(opacity);
                 }
             }
-            for &shown in &landed {
-                trace_overlay(shown, format_args!("done"));
+            for &(id, shown) in &landed {
+                trace_overlay(id, shown, format_args!("done"));
             }
             // A faded-out overlay's widgets go, outside this frame.
-            if landed.contains(&false) {
+            if landed.iter().any(|&(_, shown)| !shown) {
                 let weak = Rc::downgrade(&chrome);
                 glib::idle_add_local_once(move || {
                     if let Some(chrome) = weak.upgrade() {
@@ -1076,6 +1082,23 @@ mod tests {
             }
             now += 1_000_000;
         }
+    }
+
+    /// The `preview-overlay` trace says whose overlay each fade is (#3146).
+    #[test]
+    fn a_hover_that_moves_names_both_windows() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut fades = OverlayFades::default();
+        assert_eq!(fades.sync(&[1, 2], &[1], full), [(1, true, 0.0)]);
+        fades.step(0, full);
+        assert_eq!(fades.step(200_000, full), [(1, true)]);
+        let mut started = fades.sync(&[1, 2], &[2], full);
+        started.sort_by_key(|(window, ..)| *window);
+        assert_eq!(started, [(1, false, 1.0), (2, true, 0.0)]);
+        fades.step(300_000, full);
+        let mut landed = fades.step(500_000, full);
+        landed.sort();
+        assert_eq!(landed, [(1, false), (2, true)]);
     }
 
     #[test]

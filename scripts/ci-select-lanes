@@ -184,6 +184,10 @@ CODE_OWNED = [
     # G-SCROLL-STRIP-DBUS (#2014): the strip's session-bus interface, on a
     # private bus; in a live session G-SCROLL-SCRIPTING, in gtk-shell.
     ("crates/compositor/src/strip_dbus.rs", ["desktop-proofs", "gtk-shell"]),
+    # G-CLOUDDRIVE-SHELL-IDENTITY (#3174): the bus names of the supervised
+    # shell, for the cloud drive service's share confirmation.
+    ("crates/compositor/src/shell_identity_dbus.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/shell_identity_runtime.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
@@ -378,6 +382,9 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
+    # The keyring prompter's service (G-KEYRING-*): gtk-shell and the
+    # installed journey drive it, and its dialog is read by orca-speech.
+    ("crates/shell-agents/*", ["gtk-shell", "journey", "orca-speech"]),
     # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
     ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
