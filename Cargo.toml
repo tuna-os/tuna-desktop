@@ -22,6 +22,7 @@ members = [
     "crates/osk",
     "crates/output",
     "crates/portal-accounts",
+    "crates/shell-agents",
     "crates/shell-control-schema",
     "crates/shell-host",
     "crates/shell-gtk",

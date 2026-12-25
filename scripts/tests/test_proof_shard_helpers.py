@@ -115,6 +115,26 @@ class CastPointer(unittest.TestCase):
         for one, other in (([], []), (still, []), ([], still), (still, still[:100])):
             self.assertEqual(self.differing(one, other), "unreadable")
 
+    def test_a_region_is_the_last_frame_alone(self):
+        # uutils tail (Ubuntu 26.04) can give more than asked from a pipe:
+        # three frames for one, which compared as "unreadable" (#3146).
+        with tempfile.TemporaryDirectory() as td:
+            script = function("cast_region", PARTS[3]) + f"""
+ffmpeg() {{
+    for out; do :; done
+    [ "$out" != - ] || out=/dev/stdout
+    printf 'aaaabbbbcccc' >"$out"
+}}
+tail() {{
+    if [ $# = 2 ]; then cat; else command tail "$@"; fi
+}}
+cast_region video 2 2 0 0 {td}/out
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual((Path(td) / "out").read_text(), "cccc")
+            self.assertEqual([f.name for f in Path(td).iterdir()], ["out"])
+
     def compare(self, on_bytes):
         """pointer_compare with the crop at the pointer of the "on" recording that long."""
         with tempfile.TemporaryDirectory() as td:
@@ -144,7 +164,7 @@ pointer_compare G-X {td}/cast webm
 class PreviewHoverLeave(unittest.TestCase):
     """G-OVERVIEW-HOVER-FADE's early-hide failure says what it saw (#3146)."""
 
-    def leave(self, hovered, shell_says=""):
+    def leave(self, hovered, on_leave="", on_hover=""):
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / "state.json"
             state.write_text('{"previews": [{"id": 4, "rect": [0, 0, 100, 100]}], "preview_hovered": %s}' % hovered)
@@ -156,7 +176,10 @@ pass() {{ echo "$1 pass"; }}
 pc_glide() {{ :; }}
 pc_log_wait() {{ :; }}
 cstate() {{ :; }}
-xdotool() {{ printf '%s' '{shell_says}' >>"$LOG"; }}
+xdotool() {{
+    if [ -z "${{hovered_once:-}}" ]; then hovered_once=1; printf '%b' '{on_hover}' >>"$LOG"
+    else printf '%b' '{on_leave}' >>"$LOG"; fi
+}}
 pc_hover_fade 4
 """
             run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
@@ -164,10 +187,21 @@ pc_hover_fade 4
 
     def test_the_failure_names_what_was_early(self):
         early = ("G-OVERVIEW-HOVER-FADE: leaving a preview hid its overlay before the 750 ms idle timeout "
-                 "(read N ms after the pointer left: the window is 4, hovered preview %s, fade-outs traced %s)")
-        self.assertEqual(self.leave("null"), early % ("null", 0))
-        self.assertEqual(self.leave(4, "grid-anim preview-overlay out start\\n"), early % (4, 1))
+                 "(read N ms after the pointer left: the window is 4, hovered preview %s, fade-outs traced %s; "
+                 "overlay trace since the hover began: %s)")
+        out = "tuna-shell-gtk: grid-anim preview-overlay out start from=1.0000 ms=200 window=4\\n"
+        self.assertEqual(self.leave("null"), early % ("null", 0, "none"))
+        self.assertEqual(self.leave(4, out),
+                         early % (4, 1, "out start from=1.0000 ms=200 window=4"))
         self.assertEqual(self.leave(4), "G-OVERVIEW-HOVER-FADE pass")
+
+    def test_the_failure_shows_the_overlays_hovered_before_the_leave(self):
+        said = "tuna-shell-gtk: grid-anim preview-overlay %s\\n"
+        message = self.leave(4, said % "out start from=1.0000 ms=200 window=9",
+                             said % "in done window=9" + "unrelated\\n")
+        self.assertTrue(message.endswith(
+            "overlay trace since the hover began: in done window=9 | out start from=1.0000 ms=200 window=9)"),
+            message)
 
 
 class TextSizeRead(unittest.TestCase):
