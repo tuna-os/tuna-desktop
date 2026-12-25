@@ -20,16 +20,21 @@ use tuna_clouddrive::engine::{
 };
 use tuna_clouddrive::schedule::Schedule;
 
+/// So long that the file watch starts no sync.
+const NEVER_QUIET: Duration = Duration::from_secs(3600);
+
 /// Many syncs a second.
 pub const FAST: Schedule = Schedule {
     shortest: Duration::from_millis(10),
     longest: Duration::from_millis(50),
+    quiet: NEVER_QUIET,
 };
 
 /// The first sync, and then none that a test could see.
 pub const ONCE: Schedule = Schedule {
     shortest: Duration::from_secs(3600),
     longest: Duration::from_secs(3600),
+    quiet: NEVER_QUIET,
 };
 
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

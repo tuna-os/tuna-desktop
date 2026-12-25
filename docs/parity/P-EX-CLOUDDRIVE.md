@@ -28,6 +28,16 @@
 - proof:G-CLOUDDRIVE-RESTORE
 - proof:G-CLOUDDRIVE-WEBDAV-RESTORE
 - proof:G-CLOUDDRIVE-STATUS
+- proof:G-CLOUDDRIVE-WATCH
+- cargo:a_saved_file_is_uploaded_long_before_the_timer
+- cargo:files_in_new_and_moved_in_folders_are_uploaded
+- cargo:a_change_does_not_end_a_pause
+- cargo:a_change_does_not_shorten_the_wait_after_a_failed_sync
+- cargo:what_a_sync_writes_itself_starts_no_further_sync
+- cargo:what_is_left_out_of_a_sync_or_deleted_starts_none
+- cargo:the_watches_are_released_when_syncing_ends
+- cargo:changes_wake_after_the_quiet_period_but_not_before_the_earliest_time
+- cargo:writing_puts_the_sync_off_but_not_past_the_timer
 - proof:G-CLOUDDRIVE-SCHEDULE
 - proof:G-CLOUDDRIVE-AUTO-PAUSE
 - proof:G-CLOUDDRIVE-ACCOUNT
@@ -328,7 +338,7 @@
 
 The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
-The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; there is no file watch.
+The service can sync its drives by itself on a timer, which backs off after failures and respects the pause. A file watch brings the next sync forward after a local change, once the drive has been quiet for 5 seconds, without overriding a pause, a backoff or the rest after a long sync (`G-CLOUDDRIVE-WATCH`); it has **not been tried with real applications**.
 A service binary, `tuna-clouddrive`, runs all of this for one person, and has a user unit (`share/systemd/user/tuna-clouddrive.service`). The packages ship both, but nothing enables or starts the service; `G-CLOUDDRIVE-DEB` checks this on a clean install of the `.deb`. The built binary is tested as a child process on a private bus against stand-ins, not against a real GOA, a real Nextcloud or a real systemd user session.
 The service can also pause by itself on a metered connection and in power-saver mode, gives the reason over D-Bus, and lets a person override it until the reason ends. This is tested only against stand-ins for NetworkManager and the power profiles service. The shell's tile names the metered connection or power saver as the reason and can override the pause, proved only against a stand-in for the service.
 The service opens a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. A running service follows accounts that are added, switched off or on, changed or removed, without a restart, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.

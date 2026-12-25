@@ -211,9 +211,9 @@ fn within<T>(
         if let Poll::Ready(result) = call.as_mut().poll(&mut Context::from_waker(&waker)) {
             return result.ok();
         }
-        match alarm.wait(Some(due)) {
+        match alarm.wait(Some(due), None) {
             Woken::Stopped | Woken::Due => return None,
-            Woken::Watched | Woken::Resumed => {}
+            Woken::Watched | Woken::Resumed | Woken::Changed => {}
         }
     }
 }

@@ -2041,8 +2041,12 @@ jobs:
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
             an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 35 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
-            cat "$RUNNER_TEMP/clouddrive/test.log"
+            && grep -q '^test result: ok. 35 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
+            && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log"; then
+            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2070,8 +2074,10 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
+            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" || true
             exit 1
           fi
       # The service's search for the shell's overview (#1978), on the same

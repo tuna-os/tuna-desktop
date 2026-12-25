@@ -1,9 +1,14 @@
 //! When a drive syncs by itself: the delays, and the wait between two syncs.
-//! `service::start_syncing` runs it.
+//! `service::start_syncing` runs it, and the file watch ([`crate::watch`]) wakes
+//! it early after a local change.
 
+use std::collections::BTreeSet;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::Wake;
 use std::time::{Duration, Instant};
+
+use crate::tree::RelPath;
 
 /// A sync reads and hashes every file of the drive, so the delay is this many
 /// times what the last one took: at most a twentieth of the time is spent on
@@ -13,6 +18,8 @@ const REST: u32 = 20;
 /// How long a drive waits after a sync has ended before it starts the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Schedule {
+    /// How long after the last local change the file watch starts a sync.
+    pub quiet: Duration,
     /// The delay after a short sync without failures.
     pub shortest: Duration,
     /// The longest delay, after a long sync or repeated failures.
@@ -24,6 +31,7 @@ impl Default for Schedule {
         Self {
             shortest: Duration::from_secs(5 * 60),
             longest: Duration::from_secs(60 * 60),
+            quiet: Duration::from_secs(5),
         }
     }
 }
@@ -40,6 +48,17 @@ impl Schedule {
         };
         delay.min(self.longest)
     }
+
+    /// How long after a sync the file watch may not start the next: the time
+    /// in proportion to what the sync took, or all of the `delay` if
+    /// something `failed`.
+    pub(crate) fn rest(&self, delay: Duration, took: Duration, failed: bool) -> Duration {
+        if failed {
+            delay
+        } else {
+            took.saturating_mul(REST).min(delay)
+        }
+    }
 }
 
 /// Why a wait ended.
@@ -52,6 +71,9 @@ pub(crate) enum Woken {
     Watched,
     /// [`Alarm::resume`]: syncing was resumed, or a drive is gone.
     Resumed,
+    /// Files changed, and the quiet period after that is over.
+    /// [`Alarm::take_changes`] tells which.
+    Changed,
     /// The time is over.
     Due,
 }
@@ -61,6 +83,36 @@ struct Signals {
     stopped: bool,
     watched: bool,
     resumed: bool,
+    changes: Changes,
+    /// When the last change was, if there are any.
+    changed_at: Option<Instant>,
+    /// Written to when stopping: the file watch waits for it.
+    watch: Option<Arc<OwnedFd>>,
+}
+
+/// The files the file watch told of.
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    pub(crate) files: BTreeSet<RelPath>,
+    /// Which files is not known.
+    pub(crate) unknown: bool,
+}
+
+/// The most files that are kept by name.
+const CHANGES: usize = 1000;
+
+fn end_watch(watch: &OwnedFd) {
+    // Fails only if it was written to very often, and then it has ended.
+    let _ = rustix::io::write(watch, &1_u64.to_ne_bytes());
+}
+
+/// The wait of a worker for changes.
+#[derive(Clone, Copy)]
+pub(crate) struct Quiet {
+    /// How long after the last change.
+    pub(crate) period: Duration,
+    /// Not before this.
+    pub(crate) earliest: Instant,
 }
 
 /// What ends the wait of a thread early: of one drive's worker, or of the one
@@ -79,8 +131,54 @@ impl Alarm {
 
     /// For good.
     pub(crate) fn stop(&self) {
-        self.signals().stopped = true;
+        let mut signals = self.signals();
+        signals.stopped = true;
+        if let Some(watch) = signals.watch.take() {
+            end_watch(&watch);
+        }
         self.given.notify_all();
+    }
+
+    /// Lets [`stop`](Self::stop) end a file watch too, also one that was
+    /// stopped before.
+    pub(crate) fn stops(&self, watch: Arc<OwnedFd>) {
+        let mut signals = self.signals();
+        if signals.stopped {
+            end_watch(&watch);
+        } else {
+            signals.watch = Some(watch);
+        }
+    }
+
+    pub(crate) fn changed(&self, files: impl IntoIterator<Item = RelPath>) {
+        let mut signals = self.signals();
+        signals.changes.files.extend(files);
+        if signals.changes.files.len() > CHANGES {
+            signals.changes.files.clear();
+            signals.changes.unknown = true;
+        }
+        signals.changed_at = Some(Instant::now());
+        self.given.notify_all();
+    }
+
+    pub(crate) fn changed_unknown(&self) {
+        let mut signals = self.signals();
+        signals.changes.unknown = true;
+        signals.changed_at = Some(Instant::now());
+        self.given.notify_all();
+    }
+
+    /// Starts the quiet period again, if there are changes.
+    pub(crate) fn still_changing(&self) {
+        if let Some(changed_at) = &mut self.signals().changed_at {
+            *changed_at = Instant::now();
+        }
+    }
+
+    pub(crate) fn take_changes(&self) -> Changes {
+        let mut signals = self.signals();
+        signals.changed_at = None;
+        std::mem::take(&mut signals.changes)
     }
 
     pub(crate) fn resume(&self) {
@@ -88,8 +186,9 @@ impl Alarm {
         self.given.notify_all();
     }
 
-    /// Waits for a signal, or until `due` if there is one.
-    pub(crate) fn wait(&self, due: Option<Instant>) -> Woken {
+    /// Waits for a signal, or until `due` if there is one, or for changes if
+    /// there is a `quiet`. Changes never make it wait longer than `due`.
+    pub(crate) fn wait(&self, due: Option<Instant>, quiet: Option<Quiet>) -> Woken {
         let mut signals = self.signals();
         loop {
             if signals.stopped {
@@ -101,16 +200,24 @@ impl Alarm {
             if std::mem::take(&mut signals.resumed) {
                 return Woken::Resumed;
             }
-            signals = match due {
+            let settled = quiet.and_then(|quiet| {
+                let settled = signals.changed_at?.checked_add(quiet.period)?;
+                Some(settled.max(quiet.earliest))
+            });
+            let now = Instant::now();
+            if due.is_some_and(|due| due <= now) {
+                return Woken::Due;
+            }
+            if settled.is_some_and(|settled| settled <= now) {
+                return Woken::Changed;
+            }
+            signals = match due.into_iter().chain(settled).min() {
                 None => self
                     .given
                     .wait(signals)
                     .unwrap_or_else(PoisonError::into_inner),
-                Some(due) => {
-                    let left = due.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Woken::Due;
-                    }
+                Some(until) => {
+                    let left = until.saturating_duration_since(now);
                     let waited = self.given.wait_timeout(signals, left);
                     waited.unwrap_or_else(PoisonError::into_inner).0
                 }
@@ -171,12 +278,69 @@ mod tests {
     fn a_signal_given_before_the_wait_is_not_lost() {
         let alarm = Alarm::default();
         alarm.resume();
-        assert_eq!(alarm.wait(None), Woken::Resumed);
+        assert_eq!(alarm.wait(None, None), Woken::Resumed);
         // Once only.
-        assert_eq!(alarm.wait(Some(Instant::now())), Woken::Due);
+        assert_eq!(alarm.wait(Some(Instant::now()), None), Woken::Due);
         alarm.resume();
         alarm.stop();
-        assert_eq!(alarm.wait(None), Woken::Stopped);
-        assert_eq!(alarm.wait(None), Woken::Stopped);
+        assert_eq!(alarm.wait(None, None), Woken::Stopped);
+        assert_eq!(alarm.wait(None, None), Woken::Stopped);
+    }
+
+    #[test]
+    fn the_watch_may_shorten_the_shortest_delay_but_not_the_rest_or_a_backoff() {
+        let schedule = Schedule::default();
+        let second = Duration::from_secs(1);
+        assert_eq!(schedule.rest(5 * MINUTE, second, false), 20 * second);
+        assert_eq!(
+            schedule.rest(60 * MINUTE, Duration::MAX, false),
+            60 * MINUTE
+        );
+        assert_eq!(schedule.rest(10 * MINUTE, second, true), 10 * MINUTE);
+    }
+
+    #[test]
+    fn changes_wake_after_the_quiet_period_but_not_before_the_earliest_time() {
+        let alarm = Alarm::default();
+        let path = || RelPath::new("a").unwrap();
+        let period = Duration::from_millis(20);
+        let started = Instant::now();
+        let quiet = |earliest| Some(Quiet { period, earliest });
+        alarm.changed([path()]);
+        assert_eq!(alarm.wait(None, quiet(started)), Woken::Changed);
+        assert!(started.elapsed() >= period);
+        // They stay until they are taken.
+        let later = started + 3 * period;
+        assert_eq!(alarm.wait(None, quiet(later)), Woken::Changed);
+        assert!(Instant::now() >= later);
+        assert!(alarm.take_changes().files.contains(&path()));
+        let soon = Instant::now() + period;
+        assert_eq!(alarm.wait(Some(soon), quiet(started)), Woken::Due);
+    }
+
+    #[test]
+    fn writing_puts_the_sync_off_but_not_past_the_timer() {
+        let alarm = Alarm::default();
+        // Nothing to put off.
+        alarm.still_changing();
+        let started = Instant::now();
+        let quiet = Some(Quiet {
+            period: MINUTE,
+            earliest: started,
+        });
+        let due = started + Duration::from_millis(20);
+        alarm.changed([RelPath::new("a").unwrap()]);
+        alarm.still_changing();
+        assert_eq!(alarm.wait(Some(due), quiet), Woken::Due);
+        assert!(started.elapsed() < MINUTE);
+    }
+
+    #[test]
+    fn many_changes_are_not_kept_by_name() {
+        let alarm = Alarm::default();
+        let paths = (0..=CHANGES).map(|n| RelPath::new(&n.to_string()).unwrap());
+        alarm.changed(paths);
+        let changes = alarm.take_changes();
+        assert!(changes.unknown && changes.files.is_empty());
     }
 }
