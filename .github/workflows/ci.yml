@@ -544,6 +544,8 @@ jobs:
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
+      # What G-TUNA-TOUR says when its Scrolling part fails (#3214).
+      - run: python3 scripts/tests/test_tuna_tour_scrolling.py
       # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
       - run: python3 scripts/tests/test_search_provider_settings.py
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
