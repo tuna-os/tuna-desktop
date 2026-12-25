@@ -225,7 +225,7 @@ NOTIFY_LOCK_RUN = pathlib.Path("/run")
 NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
                     "forced": ("force-expanded", "true")}
 # V-NOTIFY-SETTINGS: the app whose Settings page is used, and a control.
-NOTIFY_PANEL_ROLES = {"plain": None, "forced": ("force-expanded", "true")}
+NOTIFY_PANEL_ROLES = {"plain": None, "control": None}
 # V-NOTIFY-PERSIST: V-NOTIFY-APP's apps, and a record of the user's values
 # that V-RESTART's reboot keeps.
 NOTIFY_PERSIST_DIR = pathlib.Path("/var/lib")
@@ -2145,8 +2145,10 @@ def notify_lock(action, key, *args, kind="lock"):
                 raise RuntimeError(dump["gates_error"])
             return {"nodes": dump["nodes"], "scene": scene()}
         return {"settings": {role: {name: setting("get", paths[role], name)
-                                    for name in ("enable", "show-banners", "show-in-lock-screen")}
-                             for role in roles}}
+                                    for name in ("enable", "enable-sound-alerts", "show-banners", "force-expanded",
+                                                 "show-in-lock-screen")}
+                             for role in roles},
+                "global": {"show-banners": setting("get", NOTIFY_SCHEMA, "show-banners")}}
     if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
