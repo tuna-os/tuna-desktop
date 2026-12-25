@@ -26,6 +26,13 @@ impl<B: Backend> Accounts<B> {
     }
 }
 
+/// Waits until `conn`'s bus goes away, which ends the service: nobody is left
+/// to call it, and a portal that outlived its session would keep whatever it
+/// inherited open (#1881).
+pub async fn until_bus_closes(conn: &zbus::Connection) {
+    conn.closed().await;
+}
+
 fn to_fdo(e: PortalError) -> fdo::Error {
     match e {
         PortalError::Denied => fdo::Error::AccessDenied(e.to_string()),
@@ -94,7 +101,45 @@ impl<B: Backend> Accounts<B> {
 mod tests {
     use super::*;
     use crate::core::tests::Fake;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+    use zbus::connection::Builder;
     use zbus::object_server::Interface;
+
+    #[test]
+    fn the_service_ends_when_its_bus_closes_and_not_before() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (portal, bus) = futures_lite::future::block_on(futures_lite::future::try_zip(
+            Builder::unix_stream(ours)
+                .p2p()
+                .serve_at(OBJECT_PATH, Accounts::new(Fake::default()))
+                .build(),
+            Builder::unix_stream(theirs)
+                .server(zbus::Guid::generate())
+                .p2p()
+                .build(),
+        ))
+        .unwrap();
+        // Waits on its own thread, so a wait that never ends fails the test
+        // instead of hanging it.
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            futures_lite::future::block_on(until_bus_closes(&portal));
+            let _ = ended.send(());
+        });
+        assert_eq!(
+            end.recv_timeout(Duration::from_millis(300)),
+            Err(RecvTimeoutError::Timeout),
+            "the service ended while its bus was connected"
+        );
+        drop(bus);
+        assert_eq!(
+            end.recv_timeout(Duration::from_secs(10)),
+            Ok(()),
+            "the service outlived its bus"
+        );
+    }
 
     #[test]
     fn sign_in_takes_a_url_and_a_hint_and_returns_nothing() {

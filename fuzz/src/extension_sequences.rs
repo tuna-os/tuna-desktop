@@ -83,7 +83,7 @@ pub struct FuzzSettings {
     pub enabled: [bool; IDS.len()],
     pub disable_user_extensions: bool,
     /// Bit `n` revokes `Capability::ALL[n]` for each extension.
-    pub revoked: [u8; IDS.len()],
+    pub revoked: [u16; IDS.len()],
 }
 
 #[derive(Debug, Clone, Arbitrary)]
@@ -161,6 +161,8 @@ pub enum FuzzMenuItemKind {
     Slider,
     Segment,
     Gauge,
+    Switch,
+    Progress,
 }
 
 #[derive(Debug, Clone, Arbitrary)]
@@ -177,6 +179,9 @@ pub struct FuzzMenuItem {
     pub parent: String,
     /// A slider's or a gauge's level.
     pub value: u8,
+    pub subtitle: String,
+    /// A progress row's fraction, out of range and NaN included.
+    pub fraction: Option<f64>,
 }
 
 impl From<FuzzArea> for IndicatorArea {
@@ -210,6 +215,8 @@ impl From<FuzzMenuItemKind> for MenuItemKind {
             FuzzMenuItemKind::Slider => MenuItemKind::Slider,
             FuzzMenuItemKind::Segment => MenuItemKind::Segment,
             FuzzMenuItemKind::Gauge => MenuItemKind::Gauge,
+            FuzzMenuItemKind::Switch => MenuItemKind::Switch,
+            FuzzMenuItemKind::Progress => MenuItemKind::Progress,
         }
     }
 }
@@ -229,6 +236,8 @@ impl From<&FuzzMenuItem> for MenuItem {
             value: item.value,
             copy: String::new(),
             show_applications: false,
+            subtitle: item.subtitle.clone(),
+            fraction: item.fraction,
         }
     }
 }
@@ -252,6 +261,7 @@ impl From<&FuzzRequest> for Request {
                 label: label.clone(),
                 tooltip: tooltip.clone(),
                 area: (*area).into(),
+                tone: Default::default(),
             },
             FuzzRequest::SetPanelMenu {
                 key,
@@ -270,6 +280,7 @@ impl From<&FuzzRequest> for Request {
                     panel_box: p.panel_box,
                     position: p.position,
                 }),
+                tone: Default::default(),
             },
             FuzzRequest::SetToggle {
                 key,
@@ -287,6 +298,7 @@ impl From<&FuzzRequest> for Request {
                 active: *active,
                 menu_title: menu_title.clone(),
                 items: items.iter().map(MenuItem::from).collect(),
+                tone: Default::default(),
             },
             FuzzRequest::Remove { key } => Request::Remove { key: key.clone() },
             FuzzRequest::Notify { title, body, icon } => Request::Notify {
@@ -486,7 +498,7 @@ impl Model {
         };
         let frame = serde_json::to_vec(&hello).expect("hello serializes");
         match session.handle_frame(&frame, self.now) {
-            Ok(Outcome::Welcome(Event::Welcome { api, granted })) => {
+            Ok(Outcome::Welcome(Event::Welcome { api, granted, .. })) => {
                 assert_eq!(api, API_VERSION);
                 let expected: BTreeSet<Capability> = manifest
                     .capabilities
@@ -571,7 +583,13 @@ impl Model {
                 assert!(valid_text(&body, MAX_BODY, true));
                 assert!(icon.is_empty() || valid_icon_name(&icon));
             }
-            Ok(Outcome::Nothing | Outcome::Reply(_) | Outcome::Welcome(_)) => {}
+            Ok(
+                Outcome::Nothing
+                | Outcome::Subscribed
+                | Outcome::SearchResults(_)
+                | Outcome::Reply(_)
+                | Outcome::Welcome(_),
+            ) => {}
             Err(fault) => {
                 let actions = self.registry.failed(id, generation, &fault, self.now);
                 self.apply(actions, 0);
@@ -788,6 +806,8 @@ fn check_items(items: &[MenuItem]) {
         assert!(valid_text(&item.detail, MAX_TEXT, false));
         assert!(item.icon.is_empty() || valid_icon_name(&item.icon));
         assert!(item.detail_icon.is_empty() || valid_icon_name(&item.detail_icon));
+        assert!(valid_text(&item.subtitle, MAX_TEXT, false));
+        assert!(item.fraction.is_none_or(|f| (0.0..=1.0).contains(&f)));
         assert!(item.value <= 100, "a slider or gauge level is 0 to 100");
         if !matches!(item.kind, MenuItemKind::Header | MenuItemKind::Separator) {
             assert!(valid_key(&item.id), "menu row ids are valid keys");
@@ -864,6 +884,8 @@ mod tests {
                             detail_icon: String::new(),
                             parent: String::new(),
                             value: 0,
+                            subtitle: String::new(),
+                            fraction: None,
                         }],
                         placement: Some(FuzzPlacement {
                             panel_box: PanelBox::Right,

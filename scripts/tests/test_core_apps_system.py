@@ -530,6 +530,10 @@ class WriteEntryFocusControls(unittest.TestCase):
         def keys(*pressed):
             if pressed == ("ctrl", "a"):
                 return
+            if pressed == ("backspace",):
+                if window_focused:
+                    entry["text"] = ""
+                return
             raise AssertionError("unexpected keys %r" % (pressed,))
 
         def type_ascii(value):
@@ -723,12 +727,13 @@ class DisksControls(unittest.TestCase):
 
     @staticmethod
     def entry_desktop(kept):
+        state = {"text": "stale"}
         desktop = SimpleNamespace()
         desktop.click_path = lambda actor, path: None
-        desktop.keys = lambda *chord: None
-        desktop.type_ascii = lambda text: None
+        desktop.keys = lambda *chord: chord == ("backspace",) and state.update(text="")
+        desktop.type_ascii = lambda text: state.update(text=kept)
         desktop.tree = lambda actor: {"nodes": [
-            {"path": [1], "role": "text", "name": "", "text": kept,
+            {"path": [1], "role": "text", "name": "", "text": state["text"],
              "focused": True, "editable": True, "showing": True}]}
 
         def await_state(label, read, predicate, timeout=10):
@@ -779,11 +784,15 @@ class DisksControls(unittest.TestCase):
 
         def type_ascii(text):
             if state["clicks"] >= focus_lands_on_click:
-                state["text"] = text
+                state["text"] += text
+
+        def keys(*chord):
+            if chord == ("backspace",) and state["clicks"] >= focus_lands_on_click:
+                state["text"] = ""
 
         desktop = SimpleNamespace(
             click_path=lambda actor, path: state.__setitem__("clicks", state["clicks"] + 1),
-            keys=lambda *chord: None, type_ascii=type_ascii, tree=tree, await_state=await_state)
+            keys=keys, type_ascii=type_ascii, tree=tree, await_state=await_state)
         return desktop, state
 
     def test_write_entry_clicks_once_when_the_click_lands(self):
@@ -853,6 +862,265 @@ class DisksControls(unittest.TestCase):
             core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")
         self.assertEqual(state["typed"], [])
         self.assertEqual(state["text"], "tcsel")
+
+    @staticmethod
+    def captured_desktop(focus_lands_on_click):
+        """System Monitor's search as `select_process` finds it again: the
+        entry holds the last query, the window has keyboard focus, and the
+        search bar appends keys typed anywhere in the window. Only an entry
+        that is itself focused takes Ctrl+A and Backspace."""
+        state = {"clicks": 0, "text": "tcsel", "selected": False, "typed": []}
+
+        def focused():
+            return state["clicks"] >= focus_lands_on_click
+
+        def keys(*chord):
+            if chord == ("ctrl", "a"):
+                state["selected"] = focused()
+            elif chord == ("backspace",) and focused():
+                state["text"] = "" if state["selected"] else state["text"][:-1]
+                state["selected"] = False
+
+        def type_ascii(text):
+            state["typed"].append(text)
+            state["text"] = text if state["selected"] else state["text"] + text
+            state["selected"] = False
+
+        def await_state(label, read, predicate, timeout=10):
+            if timeout not in (10, 30, 180):
+                raise ValueError("readiness budget must be explicitly designed")
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        return SimpleNamespace(
+            click_path=lambda actor, path: state.update(clicks=state["clicks"] + 1),
+            state=lambda: {"native_keyboard_windows": [{"window_id": 32, "actual_keyboard_focus": True}]},
+            tree=lambda actor: {"nodes": [
+                {"path": [1], "role": "text", "name": "", "text": state["text"],
+                 "focused": focused(), "editable": True, "showing": True}]},
+            keys=keys, type_ascii=type_ascii, await_state=await_state), state
+
+    def write_again(self, desktop):
+        return core_apps_system._write_entry(
+            desktop, {"id": "org.gnome.SystemMonitor", "window_id": 32}, {"path": [1]}, "tcsel")
+
+    def test_write_entry_repeating_the_held_query_leaves_one_copy(self):
+        desktop, state = self.captured_desktop(1)
+        self.assertEqual(self.write_again(desktop)["text"], "tcsel")
+        # Cleared and typed again, not skipped because it already matched.
+        self.assertEqual((state["typed"], state["clicks"]), (["tcsel"], 1))
+
+    def test_write_entry_clears_again_when_the_first_clear_is_lost(self):
+        # Run 49951040899 read the query twice over in the entry.
+        desktop, state = self.captured_desktop(2)
+        self.assertEqual(self.write_again(desktop)["text"], "tcsel")
+        self.assertEqual((state["typed"], state["clicks"]), (["tcsel"], 2))
+
+    def test_write_entry_types_nothing_when_the_entry_never_clears(self):
+        desktop, state = self.captured_desktop(99)
+        with self.assertRaisesRegex(RuntimeError, "entry could not be cleared"):
+            self.write_again(desktop)
+        self.assertEqual((state["typed"], state["text"], state["clicks"]), ([], "tcsel", 2))
+
+
+class SearchBarReopenControls(unittest.TestCase):
+    """Run 51315164782: System Monitor's search entry never emptied. Closing
+    and reopening its search bar clears and focuses the entry, for that app
+    only and once."""
+
+    QUERY = "tcsel5467e424"
+    ACTOR = {"id": "org.gnome.SystemMonitor", "window_id": 32}
+
+    def desktop(self, closes=True, reopened_text=""):
+        """Clicks never focus the entry; only a reopened search bar does."""
+        state = {"open": True, "focused": False, "text": self.QUERY, "chords": [], "typed": [],
+                 "clicks_after_reopen": 0}
+
+        def keys(*chord):
+            state["chords"].append(chord)
+            if chord == ("ctrl", "f") and closes:
+                state["open"] = not state["open"]
+                state["focused"] = state["open"]
+                state["text"] = reopened_text
+
+        def click_path(actor, path):
+            state["clicks_after_reopen"] += ("ctrl", "f") in state["chords"]
+
+        def type_ascii(text):
+            state["typed"].append(text)
+            state["text"] += text
+
+        def tree(actor):
+            nodes = [{"path": [0], "role": "panel", "name": "Processes", "text": None,
+                      "focused": not state["focused"], "editable": False, "showing": True}]
+            if state["open"]:
+                nodes.append({"path": [1], "role": "text", "name": "", "text": state["text"],
+                              "focused": state["focused"], "editable": True, "showing": True})
+            return {"nodes": nodes}
+
+        def await_state(label, read, predicate, timeout=10):
+            assert timeout == 10
+            observed = read()
+            if predicate(observed):
+                return observed
+            expired = TimeoutError("actual readiness absolute deadline expired: " + label)
+            expired.last_observation = observed
+            raise expired
+
+        return SimpleNamespace(
+            state=lambda: {"native_keyboard_windows": [{"window_id": 32, "actual_keyboard_focus": True}]},
+            click_path=click_path, keys=keys, type_ascii=type_ascii, tree=tree, await_state=await_state,
+            ime=lambda actor, name, field_path: state.update(focused=True) or "composed"), state
+
+    def reopens(self, state):
+        return state["chords"].count(("ctrl", "f"))
+
+    def test_reopened_search_bar_takes_the_query_without_another_click(self):
+        desktop, state = self.desktop()
+        found = core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual(found["text"], self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["clicks_after_reopen"]),
+                         ([self.QUERY], 2, 0))
+
+    def test_ime_restore_write_recovers_too(self):
+        desktop, state = self.desktop()
+        core_apps_system._ime_search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual((state["typed"], self.reopens(state)), ([self.QUERY] * 2, 4))
+
+    def pointer_desktop(self, keyboard="ignored", opens=True, closes=True, toggles=1):
+        """Neither Ctrl+A nor Ctrl+F repairs the entry; the header bar's Search
+        toggle does. `keyboard="closes"` lets the first Ctrl+F close the bar."""
+        desktop, state = self.desktop(closes=False)
+        state["toggle_clicks"], plain_tree, plain_click = 0, desktop.tree, desktop.click_path
+
+        def keys(*chord):
+            state["chords"].append(chord)
+            if chord == ("ctrl", "f") and keyboard == "closes":
+                state["open"] = False
+
+        def tree(actor):
+            return {"nodes": plain_tree(actor)["nodes"] + [
+                {"path": [2, index], "role": "toggle button", "name": "Search", "text": None, "focused": False,
+                 "editable": False, "showing": True, "sensitive": True} for index in range(toggles)]}
+
+        def click_path(actor, path):
+            if path != [2, 0]:
+                plain_click(actor, path)
+                return
+            state["toggle_clicks"] += 1
+            if opens if not state["open"] else closes:
+                state["open"] = not state["open"]
+                state["focused"], state["text"] = state["open"], ""
+        desktop.keys, desktop.tree, desktop.click_path, desktop.scale = keys, tree, click_path, 1.25
+        return desktop, state
+
+    def test_pointer_reopens_the_bar_ctrl_f_never_reached(self):
+        desktop, state = self.pointer_desktop()
+        found = core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual(found["text"], self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"], state["clicks_after_reopen"]),
+                         ([self.QUERY], 1, 2, 0))
+
+    def test_pointer_opens_an_already_closed_bar_with_one_click(self):
+        desktop, state = self.pointer_desktop(keyboard="closes")
+        core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"]), ([self.QUERY], 2, 1))
+
+    def test_both_fallbacks_failing_types_nothing_and_names_each_stage(self):
+        for options, stages, clicks in (
+                ({"closes": False}, "Ctrl+F close wait expired, pointer close wait expired", 1),
+                ({"opens": False}, "Ctrl+F close wait expired, pointer reopen wait expired", 2),
+                ({"keyboard": "closes", "opens": False},
+                 "Ctrl+F reopen wait expired, pointer reopen wait expired", 1),
+                ({"toggles": 0}, "Ctrl+F close wait expired, pointer found 0 Search toggle buttons, expected one", 0),
+                ({"toggles": 2}, "Ctrl+F close wait expired, pointer found 2 Search toggle buttons, expected one", 0)):
+            desktop, state = self.pointer_desktop(**options)
+            with self.subTest(options), self.assertRaises(RuntimeError) as caught:
+                core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+            message = str(caught.exception)
+            self.assertIn("did not close and reopen empty: " + stages + "; compositor reports "
+                          "actual_keyboard_focus for this window: yes; display scale 1.25; first 1 visible", message)
+            self.assertNotIn(self.QUERY, message)
+            self.assertEqual((state["typed"], state["toggle_clicks"]), ([], clicks))
+            self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_keyboard_focus_facts_never_replace_the_failure(self):
+        for windows, said in (([], "window: no;"), (RuntimeError("gone"), "window: unknown (RuntimeError);")):
+            desktop, _ = self.pointer_desktop(toggles=0)
+            calls = []
+
+            def state(windows=windows, calls=calls):
+                calls.append(1)
+                if isinstance(windows, Exception):
+                    raise windows
+                return {"native_keyboard_windows": windows}
+            node = core_apps_system._editable_entries(desktop.tree(None))[0]
+            desktop.state = state
+            with self.subTest(said), self.assertRaisesRegex(RuntimeError, "could not be cleared") as caught:
+                core_apps_system._clear_entry(desktop, self.ACTOR, node, reopen_search=True)
+            self.assertIn(said, str(caught.exception))
+            self.assertEqual(calls, [1])
+
+    def test_other_apps_never_get_the_pointer_fallback(self):
+        desktop, state = self.pointer_desktop()
+        with self.assertRaisesRegex(RuntimeError, "could not be cleared"):
+            core_apps_system._search(desktop, {"id": "org.gnome.Logs", "window_id": 32}, self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state), state["toggle_clicks"]), ([], 0, 0))
+
+    def test_failed_recovery_types_nothing_and_is_not_repeated(self):
+        for options, reopens in (({"closes": False}, 1), ({"reopened_text": "stale"}, 2)):
+            desktop, state = self.desktop(**options)
+            with self.subTest(options), self.assertRaisesRegex(
+                    RuntimeError, "^native entry could not be cleared before typing: .*search bar did not") as caught:
+                core_apps_system._search(desktop, self.ACTOR, self.QUERY, reopen_search=True)
+            self.assertEqual((state["typed"], self.reopens(state)), ([], reopens))
+            self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_other_apps_never_send_the_extra_ctrl_f(self):
+        desktop, state = self.desktop()
+        with self.assertRaises(RuntimeError) as caught:
+            core_apps_system._search(desktop, {"id": "org.gnome.Logs", "window_id": 32}, self.QUERY)
+        self.assertEqual((state["typed"], self.reopens(state)), ([], 0))
+        # The failure says what it saw, never the entry's text.
+        self.assertEqual(str(caught.exception), "native entry could not be cleared before typing: "
+                         "1 visible editable entries, text lengths [13]; focused: panel 'Processes'")
+        self.assertEqual(caught.exception.last_observation, desktop.tree(None))
+
+    def test_a_clear_failure_without_a_tree_says_so(self):
+        desktop, _ = self.desktop()
+
+        def await_state(label, read, predicate, timeout=10):
+            if label == "write-entry-focused":
+                return read()
+            raise TimeoutError("no read: " + label)
+        desktop.await_state = await_state
+        with self.assertRaisesRegex(RuntimeError, "before typing: no tree was read: no read: write-entry-cleared"):
+            core_apps_system._write_entry(desktop, self.ACTOR, {"path": [1]}, self.QUERY)
+
+    def test_only_system_monitor_opts_in(self):
+        class Reached(Exception):
+            pass
+        guest = {"selected": {"nice": 0, "comm": "tcsel"}, "unselected": {"nice": 0, "comm": "tcneg"},
+                 "token": "TOKEN", "absent": "ABSENT"}
+        payload = {"nodes": [{"path": [0], "role": "list", "name": "", "showing": True},
+                             {"path": [0, 0], "role": "label", "name": "TOKEN producer-payload", "showing": True}]}
+        desktop = mock.MagicMock()
+        desktop.guest.return_value = guest
+        for journey, expected in ((core_apps_system._monitor, {"reopen_search": True}),
+                                  (core_apps_system._logs, {})):
+            with self.subTest(journey.__name__), \
+                    mock.patch.object(core_apps_system, "_ime_search") as ime, \
+                    mock.patch.object(core_apps_system, "_copy_entry"), \
+                    mock.patch.object(core_apps_system, "_click"), \
+                    mock.patch.object(core_apps_system, "_await_text", return_value=payload), \
+                    mock.patch.object(core_apps_system, "_search", side_effect=Reached) as search:
+                with self.assertRaises(Reached):
+                    journey(desktop)
+                self.assertEqual(ime.call_args.kwargs, expected)
+                self.assertEqual(search.call_args.kwargs, expected)
 
 
 class FocusedEntry(unittest.TestCase):
@@ -943,6 +1211,179 @@ class RemoveConfirmationRetry(unittest.TestCase):
             core_apps_system._remove_confirmation(desktop, {"id": "org.gnome.Software"},
                                                   "software-remove-confirmation")
         self.assertEqual(state["clicks"], 2)
+
+
+class SettledRemoveClick(unittest.TestCase):
+    """Run 51460800990: 00501-software-installed-uninstall-control.json shows
+    a sensitive Uninstall and the next read, 00502-guest-desktop-tree.json,
+    only "Loading App Details"; that single look aborted the system leg."""
+
+    ACTOR = {"id": "org.gnome.Software"}
+
+    @staticmethod
+    def button(name, *path):
+        return {"name": name, "role": "button", "path": list(path), "showing": True, "sensitive": True}
+
+    def setUp(self):
+        self.now = 0.0
+        clock = mock.patch.object(core_apps_system.time, "monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.back = self.button("Go back", 0, 9)
+        self.page = [self.back, self.button("Uninstall", 0, 1)]
+        self.loading = [self.back, {"name": "Loading App Details", "role": "label", "path": [0, 1],
+                                    "showing": True, "sensitive": True}]
+        dialog = {"name": "Uninstall gitg?", "role": "dialog", "path": [0, 5], "showing": True}
+        self.dialog = [*self.page, dialog, dict(self.button("Cancel", 0, 5, 0), focused=True),
+                       self.button("Uninstall", 0, 5, 1)]
+
+    def desktop(self, pages, on_click=None):
+        """A desktop reading `pages` in turn, the last one for good. Its
+        await_state keeps the real one's deadline, one second a read."""
+        pages, clicks, budgets = list(pages), [], []
+
+        class Desktop:
+            def tree(desktop, actor):
+                return {"nodes": pages.pop(0) if len(pages) > 1 else pages[0]}
+
+            def click_path(desktop, actor, path):
+                if on_click is not None:
+                    on_click(pages)
+                clicks.append(path)
+
+            def await_state(desktop, label, read, predicate, timeout=10):
+                budgets.append((label, timeout))
+                deadline, observed = self.now + timeout, None
+                while self.now < deadline:
+                    observed = read()
+                    if predicate(observed):
+                        return observed
+                    self.now += 1
+                expired = TimeoutError("actual readiness absolute deadline expired: " + label)
+                expired.last_observation = observed
+                raise expired
+        return Desktop(), clicks, budgets
+
+    def confirm(self, desktop):
+        core_apps_system._remove_confirmation(desktop, self.ACTOR, "software-remove-confirmation")
+
+    def press_final(self, desktop):
+        return core_apps_system._click_settled(desktop, self.ACTOR, "software-remove-confirmed",
+                                               "Uninstall", "Remove", roles=("push button", "button"))
+
+    def test_control_absent_for_one_read_is_clicked_once(self):
+        desktop, clicks, _ = self.desktop([self.page, self.loading, self.page],
+                                          on_click=lambda pages: pages.__setitem__(slice(None), [self.dialog]))
+        desktop.await_state("software-installed-uninstall-control", lambda: desktop.tree(self.ACTOR),
+                            lambda tree: any(n["name"] == "Uninstall" for n in tree["nodes"]), timeout=30)
+        self.confirm(desktop)
+        self.assertEqual(clicks, [[0, 1]])
+
+    def test_control_that_never_returns_fails_in_bound_naming_step_and_buttons(self):
+        desktop, clicks, _ = self.desktop([self.loading])
+        with self.assertRaises(TimeoutError) as caught:
+            self.confirm(desktop)
+        self.assertEqual((clicks, self.now), ([], 30))
+        self.assertRegex(str(caught.exception),
+                         "software-remove-confirmation-control.*found 0; buttons on screen: button 'Go back'$")
+        self.assertEqual(caught.exception.last_observation, {"nodes": self.loading})
+
+    def test_two_ambiguous_controls_still_fail(self):
+        desktop, clicks, _ = self.desktop([[*self.page, self.button("Remove", 0, 2)]])
+        with self.assertRaisesRegex(TimeoutError, "found 2; .*button 'Uninstall', button 'Remove'"):
+            self.confirm(desktop)
+        self.assertEqual(clicks, [])
+
+    def test_insensitive_control_is_not_clicked(self):
+        desktop, clicks, _ = self.desktop([[dict(self.page[1], sensitive=False)]])
+        with self.assertRaisesRegex(TimeoutError, r"button 'Uninstall' \(insensitive\)"):
+            self.confirm(desktop)
+        self.assertEqual(clicks, [])
+
+    def test_refused_click_is_read_again_within_the_same_bound(self):
+        refusals = [1, 1]
+
+        def on_click(pages):
+            if refusals:
+                refusals.pop()
+                self.now += 4
+                raise core_apps_system.PointerTargetGone("gone")
+        desktop, clicks, _ = self.desktop([self.dialog], on_click)
+        self.press_final(desktop)
+        self.assertEqual(clicks, [[0, 5, 1]])
+
+        def always(pages):
+            self.now += 4
+            raise core_apps_system.PointerTargetGone("gone")
+        desktop, clicks, _ = self.desktop([self.dialog], always)
+        began = self.now
+        with self.assertRaisesRegex(TimeoutError, "software-remove-confirmed.*gone.*buttons on screen: "):
+            self.press_final(desktop)
+        self.assertEqual(clicks, [])
+        self.assertLess(self.now - began, 30 + 4 + 1)
+
+    def test_final_confirmation_is_scoped_to_the_dialog_and_pressed_once(self):
+        desktop, clicks, _ = self.desktop([self.dialog])
+        self.press_final(desktop)
+        self.assertEqual(clicks, [[0, 5, 1]])
+
+    def test_failure_after_a_possible_press_is_never_pressed_again(self):
+        presses = []
+
+        def on_click(pages):
+            presses.append(1)
+            raise RuntimeError("QMP lost after button down")
+        desktop, _, _ = self.desktop([self.dialog], on_click)
+        with self.assertRaisesRegex(RuntimeError, "QMP lost"):
+            self.press_final(desktop)
+        self.assertEqual(len(presses), 1)
+
+    def test_late_dialog_is_not_confirmed_by_the_second_press(self):
+        # The dialog shows only after its own wait expired: the retry must
+        # not press the dialog's Uninstall, which removes the app.
+        desktop, clicks, _ = self.desktop([self.page] * 11 + [self.dialog])
+        self.confirm(desktop)
+        self.assertEqual(clicks, [[0, 1]])
+
+    def test_spent_leg_budget_keeps_its_own_failure(self):
+        spent = core_apps_system.LegBudgetExhausted("native Core leg budget of 2400 s exhausted")
+        desktop = SimpleNamespace(tree=lambda actor: {"nodes": self.loading},
+                                  await_state=mock.Mock(side_effect=spent))
+        with self.assertRaises(core_apps_system.LegBudgetExhausted) as caught:
+            self.press_final(desktop)
+        self.assertIs(caught.exception, spent)
+
+    def test_removal_after_restart_presses_the_final_confirmation_once(self):
+        # The journey itself, from its restart phase: details page control,
+        # then the dialog's own button, each once.
+        args = {"installed": True, "commit": "c", "permissions_sha256": "p", "verified_signatures": True,
+                "runtime_commit": "r", "current_commit": "c", "previous_commit": "c", "allow_updates": False,
+                "flatpakref": "f", "default_handler": "d", "xdg_mime_default": "d",
+                "configured_default": {"desktop_id": "d"}}
+        row = [{"name": "", "role": "list item", "path": [1], "showing": True},
+               {"name": "Flathub", "role": "label", "path": [1, 0], "showing": True},
+               {"name": "User", "role": "label", "path": [1, 1], "showing": True}]
+        desktop = mock.MagicMock()
+        reads = iter([args | {"installed": False}])
+        desktop.guest.side_effect = lambda domain, operation, **_: (
+            next(reads, args) if operation == "flatpak-read" else args)
+        desktop.tree.return_value = {"nodes": row}
+        desktop.await_state.return_value = {"nodes": [
+            {"name": name, "role": "page tab", "path": [2], "showing": True} for name in ("Explore", "Installed")]
+            } | args
+        with mock.patch.multiple(core_apps_system, _shown=mock.DEFAULT, _ime_search=mock.DEFAULT,
+                                 _copy_entry=mock.DEFAULT, _await_text=mock.DEFAULT, _click=mock.DEFAULT,
+                                 _search=mock.DEFAULT, _record=mock.DEFAULT, _remove_confirmation=mock.DEFAULT,
+                                 _click_settled=mock.DEFAULT) as calls:
+            core_apps_system._software(desktop)
+            restart_probe = desktop.crosscut.call_args.kwargs["restart_probe"]
+            for call in calls.values():
+                call.reset_mock()
+            restart_probe(self.ACTOR, "restart")
+        self.assertEqual(calls["_remove_confirmation"].call_count, 1)
+        calls["_click_settled"].assert_called_once_with(
+            desktop, self.ACTOR, "software-remove-confirmed", "Uninstall", "Remove", roles=("push button", "button"))
+        self.assertEqual([call.args[2:] for call in calls["_click"].call_args_list], [("gitg",)])
 
 
 if __name__ == "__main__":

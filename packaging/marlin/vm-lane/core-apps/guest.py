@@ -294,6 +294,9 @@ def error_receipt(error, arguments):
         value = getattr(error, name, None)
         if type(value) is int and -4095 <= value <= 4095:
             result[name] = value
+    # web.py's bounded record of the tile, cache entry and response it rejected.
+    if isinstance(getattr(error, 'map_tiles', None), dict):
+        result['map_tiles'] = error.map_tiles
     stderr = getattr(error, 'stderr', None)
     if isinstance(stderr, bytes):
         stderr = stderr.decode(errors='replace')

@@ -23,7 +23,7 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_surface::WlSurface,
     },
-    Connection, Dispatch, EventQueue, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::{
@@ -35,6 +35,13 @@ use wayland_protocols::wp::{
     relative_pointer::zv1::client::{
         zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+    },
+    tablet::zv2::client::{
+        zwp_tablet_manager_v2::ZwpTabletManagerV2,
+        zwp_tablet_pad_v2::ZwpTabletPadV2,
+        zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
+        zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
+        zwp_tablet_v2::ZwpTabletV2,
     },
     text_input::zv3::client::{
         zwp_text_input_manager_v3::ZwpTextInputManagerV3,
@@ -70,6 +77,7 @@ const ROUNDS: usize = 20;
 struct Client {
     compositor: Option<WlCompositor>,
     seat: Option<WlSeat>,
+    seat_name: Option<u32>,
     wm: Option<XdgWmBase>,
     text_input_manager: Option<ZwpTextInputManagerV3>,
     input_method_manager: Option<ZwpInputMethodManagerV2>,
@@ -78,6 +86,10 @@ struct Client {
     vk_manager_name: Option<u32>,
     vk: Option<ZwpVirtualKeyboardV1>,
     keyboard_keys: Vec<(u32, wl_keyboard::KeyState)>,
+    /// `keyboard_keys` with the version of the wl_keyboard that heard each.
+    versioned_keys: Vec<(u32, u32, wl_keyboard::KeyState)>,
+    /// wl_keyboard.repeat_info per binding version: (version, rate, delay).
+    keyboard_repeat_info: Vec<(u32, i32, i32)>,
     relative_manager: Option<ZwpRelativePointerManagerV1>,
     constraints: Option<ZwpPointerConstraintsV1>,
     pointer: Option<WlPointer>,
@@ -111,6 +123,9 @@ struct Client {
     confined_events: usize,
     unconfined_events: usize,
     relative_raw: Vec<(f64, f64, f64, f64, u64)>,
+    tablet_manager: Option<ZwpTabletManagerV2>,
+    /// Where a tablet tool last was on its surface.
+    tool_local: Option<(f64, f64)>,
 }
 
 impl Dispatch<WlRegistry, ()> for Client {
@@ -129,7 +144,10 @@ impl Dispatch<WlRegistry, ()> for Client {
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
-                "wl_seat" => state.seat = Some(registry.bind(name, 7, qh, ())),
+                "wl_seat" => {
+                    state.seat_name = Some(name);
+                    state.seat = Some(registry.bind(name, 7, qh, ()))
+                }
                 "xdg_wm_base" => state.wm = Some(registry.bind(name, 1, qh, ())),
                 "zwp_text_input_manager_v3" => {
                     state.text_input_manager = Some(registry.bind(name, 1, qh, ()))
@@ -145,6 +163,9 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "zwp_relative_pointer_manager_v1" => {
                     state.relative_manager = Some(registry.bind(name, 1, qh, ()))
                 }
+                "zwp_tablet_manager_v2" => {
+                    state.tablet_manager = Some(registry.bind(name, 1, qh, ()))
+                }
                 "zwp_pointer_constraints_v1" => {
                     state.constraints = Some(registry.bind(name, 1, qh, ()))
                 }
@@ -158,19 +179,29 @@ impl Dispatch<WlRegistry, ()> for Client {
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(
         state: &mut Self,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         event: wl_keyboard::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key {
-            key,
-            state: wayland_client::WEnum::Value(key_state),
-            ..
-        } = event
-        {
-            state.keyboard_keys.push((key, key_state));
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(key_state),
+                ..
+            } => {
+                state.keyboard_keys.push((key, key_state));
+                state
+                    .versioned_keys
+                    .push((keyboard.version(), key, key_state));
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state
+                    .keyboard_repeat_info
+                    .push((keyboard.version(), rate, delay));
+            }
+            _ => {}
         }
     }
 }
@@ -402,6 +433,42 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Client {
     }
 }
 
+impl Dispatch<ZwpTabletSeatV2, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &ZwpTabletSeatV2,
+        _: zwp_tablet_seat_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(Client, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletToolV2, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_tablet_tool_v2::Event::Motion { x, y } = event {
+            state.tool_local = Some((x, y));
+        }
+    }
+}
+
+wayland_client::delegate_noop!(Client: ignore ZwpTabletManagerV2);
+wayland_client::delegate_noop!(Client: ignore ZwpTabletV2);
+wayland_client::delegate_noop!(Client: ignore ZwpTabletPadV2);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore XdgToplevel);
@@ -762,6 +829,219 @@ fn input_method_grab_receives_live_repeat_settings_and_usable_keymaps() {
     assert_eq!(ime.client.ime_repeat_events.last(), Some(&(30, 90)));
 }
 
+/// GNOME's repeat keys, at values the rate rounds exactly.
+fn repeat_settings(repeat: bool) -> tuna_shell_control::InputSettings {
+    tuna_shell_control::InputSettings {
+        repeat,
+        repeat_interval_ms: 50,
+        repeat_delay_ms: 350,
+        ..Default::default()
+    }
+}
+
+fn press(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    keycode: u32,
+    pressed: bool,
+    time: u32,
+) {
+    manager.on_input(
+        &mut comp.state,
+        ManagerInput::Key {
+            keycode,
+            pressed,
+            time,
+        },
+    );
+}
+
+const KEY_A: u32 = 30;
+const KEY_S: u32 = 31;
+const KEY_LEFTSHIFT: u32 = 42;
+
+/// Mutter 51 (meta-wayland-keyboard.c): a version 10 keyboard is told rate
+/// 0 and hears the seat's own repeats as `repeated`; an older one keeps
+/// repeating by itself and hears none of them.
+#[test]
+fn a_version_10_keyboard_hears_the_seat_repeat_a_held_key() {
+    use wl_keyboard::KeyState::{Pressed, Released, Repeated};
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let _seat: WlSeat =
+        app.registry
+            .bind(app.client.seat_name.unwrap(), 10, &app.queue.handle(), ());
+    window(&mut app);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let mut info = app.client.keyboard_repeat_info.clone();
+    info.sort_unstable();
+    assert_eq!(info, [(7, 20, 350), (10, 0, 0)]);
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+    assert_eq!(keyboard.next_key_repeat(), None);
+
+    let before = std::time::Instant::now();
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    let first = keyboard.next_key_repeat().expect("the held key repeats");
+    assert!(first >= before + std::time::Duration::from_millis(350));
+    assert!(!keyboard.repeat_key_if_due(first - std::time::Duration::from_millis(1)));
+    assert!(keyboard.repeat_key_if_due(first));
+    let second = keyboard.next_key_repeat().unwrap();
+    assert_eq!(second - first, std::time::Duration::from_millis(50));
+    // Shift does not repeat, so it leaves the held key repeating.
+    press(&mut comp, &mut manager, KEY_LEFTSHIFT, true, 1360);
+    press(&mut comp, &mut manager, KEY_LEFTSHIFT, false, 1370);
+    assert_eq!(keyboard.next_key_repeat(), Some(second));
+    // A stalled loop sends one repeat, never a burst.
+    let late = second + std::time::Duration::from_secs(5);
+    assert!(keyboard.repeat_key_if_due(late));
+    assert!(!keyboard.repeat_key_if_due(late));
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let heard = |app: &Peer, version: u32| -> Vec<_> {
+        app.client
+            .versioned_keys
+            .iter()
+            .filter(|(v, key, _)| *v == version && *key != KEY_LEFTSHIFT)
+            .map(|(_, key, state)| (*key, *state))
+            .collect()
+    };
+    assert_eq!(
+        heard(&app, 10),
+        [(KEY_A, Pressed), (KEY_A, Repeated), (KEY_A, Repeated)]
+    );
+    assert_eq!(heard(&app, 7), [(KEY_A, Pressed)]);
+
+    // The last repeating key pressed is the one that repeats, until it is
+    // released.
+    press(&mut comp, &mut manager, KEY_S, true, 7000);
+    press(&mut comp, &mut manager, KEY_A, false, 7010);
+    assert!(keyboard.repeat_key_if_due(keyboard.next_key_repeat().unwrap()));
+    press(&mut comp, &mut manager, KEY_S, false, 7400);
+    assert_eq!(keyboard.next_key_repeat(), None);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        heard(&app, 10)[3..],
+        [
+            (KEY_S, Pressed),
+            (KEY_A, Released),
+            (KEY_S, Repeated),
+            (KEY_S, Released)
+        ]
+    );
+
+    // Turning repeat off stops a held key; on again, a new press repeats.
+    press(&mut comp, &mut manager, KEY_A, true, 8000);
+    assert!(keyboard.next_key_repeat().is_some());
+    manager.apply_keyboard_repeat(&repeat_settings(false));
+    assert_eq!(keyboard.next_key_repeat(), None);
+    press(&mut comp, &mut manager, KEY_A, false, 8100);
+    press(&mut comp, &mut manager, KEY_A, true, 8200);
+    assert_eq!(keyboard.next_key_repeat(), None);
+    press(&mut comp, &mut manager, KEY_A, false, 8300);
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        app.client
+            .keyboard_repeat_info
+            .iter()
+            .filter(|(version, ..)| *version == 10)
+            .collect::<Vec<_>>(),
+        [&(10, 0, 0); 3],
+        "a version 10 keyboard is never told to repeat by itself"
+    );
+
+    // Another window taking the focus ends the repeat with the leave.
+    press(&mut comp, &mut manager, KEY_A, true, 9000);
+    assert!(keyboard.next_key_repeat().is_some());
+    let mut other = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut other]);
+    window(&mut other);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut other]);
+    assert_eq!(keyboard.next_key_repeat(), None);
+}
+
+#[test]
+fn older_keyboards_never_arm_the_seat_repeat() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    window(&mut app);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        app.client.keyboard_keys,
+        [(KEY_A, wl_keyboard::KeyState::Pressed)]
+    );
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+    assert_eq!(keyboard.next_key_repeat(), None, "no wakeups for nobody");
+}
+
+/// The input method repeats what it keeps; the seat repeats only a key it
+/// hands back, and only while that key is physically down.
+#[test]
+fn a_key_the_input_method_hands_back_repeats_while_it_is_held() {
+    use wl_keyboard::KeyState::{Pressed, Repeated};
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    let mut ime = connect_ime_bridge(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let _seat: WlSeat =
+        app.registry
+            .bind(app.client.seat_name.unwrap(), 10, &app.queue.handle(), ());
+    window(&mut app);
+    let qh = ime.queue.handle();
+    let seat = ime.client.seat.clone().unwrap();
+    let im = ime
+        .client
+        .input_method_manager
+        .as_ref()
+        .unwrap()
+        .get_input_method(&seat, &qh, ());
+    let _grab = im.grab_keyboard(&qh, ());
+    let vk = ime
+        .client
+        .vk_manager
+        .as_ref()
+        .unwrap()
+        .create_virtual_keyboard(&seat, &qh, ());
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(keyboard.next_key_repeat(), None, "the input method has it");
+    vk.key(1000, KEY_A, 1);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert!(keyboard.repeat_key_if_due(keyboard.next_key_repeat().expect("handed back")));
+
+    // Released, but the input method never hands the release back.
+    press(&mut comp, &mut manager, KEY_A, false, 1500);
+    if let Some(due) = keyboard.next_key_repeat() {
+        assert!(!keyboard.repeat_key_if_due(due), "the key is up");
+    }
+    assert_eq!(keyboard.next_key_repeat(), None);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(
+        app.client
+            .versioned_keys
+            .iter()
+            .filter(|(version, ..)| *version == 10)
+            .map(|(_, key, state)| (*key, *state))
+            .collect::<Vec<_>>(),
+        [(KEY_A, Pressed), (KEY_A, Repeated)]
+    );
+}
+
 #[test]
 fn a_locked_pointer_stays_put_while_relative_motion_flows() {
     let mut comp = TestCompositor::new();
@@ -822,6 +1102,141 @@ fn a_locked_pointer_stays_put_while_relative_motion_flows() {
         "the locked pointer did not move"
     );
     assert_eq!(game.client.relative, [(12.0, -5.0)]);
+}
+
+/// A window sprung by another opening below it, which pushes it up: both
+/// clients, the window and its surface.
+fn springing_mosaic_window(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+) -> (Peer, Peer, u64, WlSurface) {
+    comp.state.set_output_size(1280, 800);
+    manager.set_mosaic(true);
+    let mut game = connect(comp);
+    pump(comp, manager, &mut [&mut game]);
+    let surface = window(&mut game);
+    pump(comp, manager, &mut [&mut game]);
+    let id = manager.model().focused().unwrap();
+    assert!(manager.resize_window(id, 300, 200));
+    manager.reconcile(&mut comp.state);
+    while manager.step_mosaic(1.0 / 60.0) {}
+    let mut other = connect(comp);
+    pump(comp, manager, &mut [&mut game, &mut other]);
+    window(&mut other);
+    pump(comp, manager, &mut [&mut game, &mut other]);
+    let beside = manager.window_ids().find(|w| *w != id).unwrap();
+    assert!(manager.resize_window(beside, 700, 200));
+    manager.reconcile(&mut comp.state);
+    let drawn = manager.render_geometry(id).unwrap();
+    let target = manager.geometry(id).unwrap();
+    assert!(target.loc.y < drawn.loc.y, "{drawn:?} to {target:?}");
+    (game, other, id, surface)
+}
+
+/// A pen held down on a window springing to its place in the mosaic stays
+/// on the point of its surface it is over as that moves on (#2035).
+#[test]
+fn a_pen_held_on_a_springing_mosaic_window_follows_its_surface() {
+    use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
+    use smithay::wayland::tablet_manager::TabletDescriptor;
+    use tuna_compositor::tablet::{TabletEvent, ToolAxes};
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let (mut game, mut other, id, _surface) = springing_mosaic_window(&mut comp, &mut manager);
+    let qh = game.queue.handle();
+    let (tablets, seat) = (&game.client.tablet_manager, &game.client.seat);
+    let _seat = tablets
+        .as_ref()
+        .unwrap()
+        .get_tablet_seat(seat.as_ref().unwrap(), &qh, ());
+    let tablet = TabletDescriptor {
+        name: "tablet".into(),
+        usb_id: None,
+        syspath: None,
+    };
+    let tool = TabletToolDescriptor {
+        tool_type: TabletToolType::Pen,
+        hardware_serial: 1,
+        hardware_id_wacom: 0,
+        capabilities: TabletToolCapabilities::empty(),
+    };
+    manager.tablet_input(
+        &mut comp.state,
+        TabletEvent::TabletAdded(tablet.clone()),
+        None,
+    );
+    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
+    let drawn = manager.render_geometry(id).unwrap();
+    let pos = (drawn.loc + Point::from((30, 40))).to_f64();
+    let down = [
+        TabletEvent::ProximityIn {
+            tablet: tablet.clone(),
+            tool: tool.clone(),
+            pos,
+            axes: ToolAxes::default(),
+            time: 1,
+        },
+        TabletEvent::Tip {
+            tablet: tablet.clone(),
+            tool: tool.clone(),
+            down: true,
+            pos,
+            time: 2,
+        },
+    ];
+    for event in down {
+        manager.tablet_input(&mut comp.state, event, None);
+    }
+    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
+    assert_eq!(game.client.tool_local, Some((30.0, 40.0)));
+
+    while manager.step_mosaic(1.0 / 60.0) {}
+    let landed = manager.render_geometry(id).unwrap().loc;
+    assert_ne!(landed, drawn.loc);
+    let pos = pos + Point::from((1.0, 0.0));
+    let motion = TabletEvent::Motion {
+        tablet,
+        tool,
+        pos,
+        axes: ToolAxes::default(),
+        time: 3,
+    };
+    manager.tablet_input(&mut comp.state, motion, None);
+    pump(&mut comp, &mut manager, &mut [&mut game, &mut other]);
+    let at = pos - landed.to_f64();
+    assert_eq!(game.client.tool_local, Some((at.x, at.y)));
+}
+
+/// A constraint on a window springing to its place in the mosaic holds
+/// where the window is drawn: there the pointer is on it (#2035).
+#[test]
+fn a_lock_holds_on_a_springing_mosaic_window_where_it_is_drawn() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let (mut game, _other, id, surface) = springing_mosaic_window(&mut comp, &mut manager);
+    let drawn = manager.render_geometry(id).unwrap();
+    let target = manager.geometry(id).unwrap();
+    // On the window as drawn, off the place it is going to.
+    let at: Point<f64, Logical> =
+        (drawn.loc + Point::from((drawn.size.w - 5, drawn.size.h - 5))).to_f64();
+    assert!(!target.to_f64().contains(at));
+    assert!(manager.focus(&mut comp.state, Some(id)));
+    let motion = |pos, time| ManagerInput::Motion { pos, time };
+    manager.on_input(&mut comp.state, motion(at, 1));
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    assert_eq!(
+        game.client.pointer_local,
+        Some((f64::from(drawn.size.w - 5), f64::from(drawn.size.h - 5)))
+    );
+    let qh = game.queue.handle();
+    let pointer = game.client.pointer.clone().unwrap();
+    let constraints = game.client.constraints.as_ref().unwrap();
+    let _lock = constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut game]);
+    assert!(manager.pointer_constraint_owns_motion(&comp.state));
+    manager.on_input(&mut comp.state, motion(at + Point::from((-50.0, 0.0)), 2));
+    assert_eq!(manager.pointer_pos(), at, "the locked pointer did not move");
 }
 
 /// Mutter folds a frame's motions and sums their relative deltas
@@ -1141,9 +1556,11 @@ fn mosaic_miniatures_hold_no_pointer_constraint() {
         let local = app.client.pointer_local.unwrap();
         assert!((local.0 - 110.0 / scale).abs() < 0.01, "{local:?}");
 
-        // In front the same constraint works; stashed again it ends.
+        // In front, once it has sprung there from its miniature, the same
+        // constraint works; stashed again it ends.
         assert!(manager.focus(&mut comp.state, Some(stashed)));
         manager.reconcile(&mut comp.state);
+        while manager.step_mosaic(1.0 / 60.0) {}
         manager.repick_pointer_window(&mut comp.state);
         pump(&mut comp, &mut manager, &mut [&mut app]);
         let middle: Point<f64, Logical> = (640.0, 300.0).into();

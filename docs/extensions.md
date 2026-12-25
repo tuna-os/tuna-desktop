@@ -64,9 +64,11 @@ replaces, for [settings migration](#settings-and-the-extensions-window).
 
 ### Capabilities
 
-Everything else is denied. No capability reaches input, pixels, window
+Everything else is denied. No capability reaches raw input, pixels, window
 contents, the compositor, the shell control socket or capture, and none
-reads the clipboard.
+reads the clipboard. One, `add-search-provider`, is sent words the user
+types, only after the extension's own search prefix. It is *sensitive*:
+the Extensions window marks it and asks before turning the extension on.
 
 | Capability | What it allows |
 |---|---|
@@ -77,6 +79,8 @@ reads the clipboard.
 | `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard. Write only, and only on that choice |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
+| `read-system-status` | Subscribe to read-only facts about the system: a pending restart and the uptime (see [System status](#system-status)) |
+| `add-search-provider` | Sensitive. Answer overview searches that start with the manifest's `search-prefix`, and see what is typed after it (see [Answering searches](#answering-searches)) |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -87,25 +91,31 @@ that has been revoked is refused, and the extension keeps running.
 Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 64 KiB (`crates/extension/src/protocol.rs`). The first request must be
 `hello` with `api` 1 and the manifest's `id`. The shell answers
-`welcome` with the capabilities granted now.
+`welcome` with the capabilities granted now and the
+[features](#features) it implements.
 
 | Extension to shell | Needs |
 |---|---|
 | `hello {api, id}` | first and only once |
-| `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
-| `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
-| `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-indicator {key, icon, label, tooltip, area, tone}` | `add-indicator` |
+| `set-panel-menu {key, icon, label, tooltip, items, placement, tone}` | `add-panel-menu` |
+| `set-toggle {key, title, subtitle, icon, active, menu_title, items, tone}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
+| `subscribe {topic}`, `unsubscribe {topic}` | `read-system-status` |
+| `search-results {serial, results}` | `add-search-provider` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted}` | after hello |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell implements ([Features](#features)), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
+| `status {topic, value}` | once after `subscribe`, and again when the value changes |
+| `search {serial, terms}` | the user typed the extension's `search-prefix` in the overview and at least one word after it; `terms` are those words, lowercase |
+| `activate-result {id}` | a row of the extension's answer to the current search was chosen |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -119,12 +129,16 @@ starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
 Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
-`sensitive`. The kinds:
+`sensitive`. A row's optional `subtitle` is a second, smaller line under
+its label, on action, check, radio, submenu, switch and progress rows. The
+kinds:
 
 | `kind` | Row |
 |---|---|
 | `action`, `check`, `radio` | A row to choose |
 | `header`, `separator` | A section label, a line |
+| `switch` | An on/off row, on when `checked`. Choosing it reports the item like any row and changes nothing by itself: send the menu again with the new state |
+| `progress` | The label over a progress bar at `fraction` (0 to 1); without a `fraction` the bar is indeterminate. It needs an `id` and reports nothing |
 | `submenu` | Opens in place onto the rows whose `parent` is its `id`, which must come after it. A submenu may hold one more level of submenus. It reports nothing |
 | `slider` | A slider at `value` (0 to 100); where it comes to rest is reported |
 | `segment` | Neighbouring segments are one row of linked toggle buttons; choosing one leaves the menu open |
@@ -132,8 +146,18 @@ Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
 
 A row may also carry `copy` (needs `set-clipboard`) and
 `show_applications`, which opens the app grid when the user chooses the
-row. These kinds and fields were added within API 1: a shell that
-predates them rejects a menu that uses them.
+row. These kinds and fields were added within API 1. A shell draws a kind
+it does not know as an `action` row, so give every row but a header or
+separator an `id`. The first shell to do that is the one whose `welcome`
+lists the feature `menu-item-kinds`, which covers `subtitle`, `switch` and
+`progress`. A shell without the feature closes the connection on a kind it
+does not know and ignores `subtitle`, so send the new kinds only when the
+feature is there.
+
+A menu sent again with only the text, state or `sensitive` of its switch
+and progress rows changed is updated in place, so an open menu keeps its
+keyboard focus. Any other change, and a menu with a slider or segment,
+redraws its rows.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
@@ -148,6 +172,44 @@ Pressing it opens Quick Settings and reports nothing. It shows no
 tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
+
+An indicator, panel menu or toggle may carry a `tone` for its icon:
+`normal` (the default), `accent`, `warning` or `error`. The shell puts
+libadwaita's style class of that name on the icon, so the colour follows the
+theme and high contrast, and adds the tone to the control's accessible
+description, after a tooltip that isn't already its name. Sending the
+contribution again with another tone updates both in place. A toggle that is
+on keeps its icon's own colour for `accent`, which it already has behind it.
+A tone the shell doesn't know is `normal`. It needs no capability beyond the
+contribution's own, and a shell whose `welcome` lacks the feature `tone`
+ignores it.
+
+#### Features
+
+API 1 only grows, and a shell ignores a field it does not know. So
+`welcome` lists one stable name per addition the shell implements, and an
+extension picks a fallback when a name is missing
+(`Extension::supports(name)` in the Rust SDK). Shells from before the list
+send none, even for additions they have.
+
+| Feature | Covers | Added in |
+|---|---|---|
+| `menu-item-detail` | `detail` and `detail_icon` on menu rows | #1552 |
+| `panel-menu-placement` | `placement` on `set-panel-menu` | #1678 |
+| `indicator-area` | `area` on `set-indicator` | #1780 |
+| `notification-actions` | `id` and `actions` on `notify`, and the `notification-action` event | #1951 |
+| `menu-controls` | The row kinds `submenu`, `slider`, `segment` and `gauge`, `parent` and `value` on rows, and `value` on the `menu-item` event | #2048 |
+| `menu-item-copy` | `copy` on menu rows | #2048 |
+| `menu-item-show-applications` | `show_applications` on menu rows | #2048 |
+| `decorations` | `set-decoration` | #2048 |
+| `menu-item-kinds` | The row kinds `switch` and `progress`, and `subtitle` and `fraction` on rows | #2380 |
+| `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
+| `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
+| `tone` | `tone` on `set-indicator`, `set-panel-menu` and `set-toggle` | #2496 |
+
+A new addition appends its name to `FEATURES` in
+`crates/extension/src/protocol.rs` and its row here; a unit test compares
+the two.
 
 ### Icons
 
@@ -177,6 +239,7 @@ ext.send(&Request::SetIndicator {
     label: "Hi".into(),
     tooltip: String::new(),
     area: Default::default(),
+    tone: Default::default(),
 })?;
 while let Some(event) = ext.next_event()? {
     if let Event::Activate { key, .. } = event {
@@ -192,6 +255,39 @@ from. An extension that stops reading its events misses the heartbeat
 and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
 notification.
+
+#### Switch and progress rows
+
+`MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
+and `with_subtitle(text)` build the `menu-item-kinds` rows, and
+`Extension::supports` says whether the shell draws them:
+
+```rust
+use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
+
+let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
+if ext.supports(FEATURE_MENU_ITEM_KINDS) {
+    items.push(MenuItem::switch("share", "Share", sharing));
+    // `None` while the size is unknown.
+    items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
+}
+```
+
+#### Tones
+
+`Request::with_tone` marks an indicator, panel menu or toggle, and `tone`
+is also a field of each:
+
+```rust
+use tuna_extension::protocol::IconTone;
+
+// `indicator()` builds the extension's `Request::SetIndicator`.
+ext.send(&indicator().with_tone(IconTone::Warning))?;
+```
+
+`ext.supports(FEATURE_TONE)` (from `tuna_extension::protocol`) says whether
+the shell draws tones, for an extension that would otherwise show its state
+another way.
 
 #### Notification actions
 
@@ -218,6 +314,15 @@ tuna-extensions dev ./org.example.Hello.toml
 The shell runs it for as long as the command is open. Rebuild the executable
 in place (an atomic rename over it works too) and the shell restarts that
 extension. The command streams the extension's raw stderr to your terminal.
+Each time the extension says hello, the shell adds its API version, the
+capabilities it granted and its [features](#features) to the same stream:
+
+```text
+tuna-shell-gtk: org.example.Hello started with extension API 1
+tuna-shell-gtk: capabilities: add-indicator
+tuna-shell-gtk: features: menu-item-detail, panel-menu-placement, …
+```
+
 If the extension crashes, the shell waits for the next rebuild instead of
 retrying automatically or spending the installed extension crash budget.
 Press Ctrl+C to stop the extension and remove its contributions and its
@@ -246,6 +351,8 @@ method to start an arbitrary executable.
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
 | Notification actions | 3 per notification; `id` and action ids are keys (64 bytes), labels are one line of text (256 bytes); actions need an `id`; the shell remembers the last 16 keyed notifications per extension |
+| Search results | 5 rows per answer; `id` is a key, `label` and `subtitle` are one line of text (256 bytes) |
+| Search text | a query over 256 bytes is not sent |
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 5 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
@@ -309,10 +416,32 @@ extension's 1.5 s window quarantines that extension for the session, and
 a crash that GTK defers past the window names nothing; the second crash
 then turns on safe mode.
 
+### Extensions that outlive the shell (opt-in)
+
+By default the shell runs every extension, so a shell restart restarts
+them all. With `TUNA_EXTENSION_BROKER=1` in the session's environment the
+compositor runs `tuna-extension-broker` beside the shell and the broker
+runs them instead ([ADR 0014](adr/0014-extension-broker-process.md)):
+after a shell crash the extensions keep running and the new shell draws
+what they show. While the broker is away their items stay in place,
+insensitive; when its restart budget is spent they go, and the Extensions
+window lists them as failed. The crash guard above still applies. Restart
+works for one extension, also for one held back after a shell crash, and an
+extension whose restart budget is spent is listed as failed with the
+reason. The "was turned off" notice appears once for each such failure,
+also for one that happened while the shell was away, and the Extensions
+window shows the sandbox status. Overview search works too, but its rows
+go at once when the broker is lost and return only when the search text
+changes. A running extension whose executable is replaced is restarted, also
+when that happened while the shell was away. `tuna-extensions dev` works as
+without the broker: the shell runs that extension itself, so it ends with
+the command or with the shell. This is a prototype.
+
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
-`XDG_*` dirs, the session bus address, `GSETTINGS_BACKEND`, a fixed
+`XDG_*` dirs, the session bus address (with `dbus-talk`, the
+[filtered](#sandbox) address of both buses), `GSETTINGS_BACKEND`, a fixed
 `PATH`, and `TUNA_EXTENSION_ID`. The settings backend is passed so an
 extension reads the same dconf/keyfile store as the shell (a proof's
 private keyfile, for example), not the user's dconf defaults. There is no
@@ -351,10 +480,29 @@ confined ([below](#in-tree-extensions)):
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
+- D-Bus: with `dbus-talk`, the extension reaches only the names it lists,
+  on the session and the system bus alike
+  (`crates/extension/src/bus_proxy.rs`). The supervisor starts one
+  `xdg-dbus-proxy` per extension and points both bus addresses at its
+  sockets; it ends with the extension.
+  - An empty list allows no name. Leaving the key out leaves the buses
+    unfiltered, as before.
+  - The extension does not start when `/usr/bin/xdg-dbus-proxy` is missing
+    or does not get ready within 2 s; that counts as a failed start.
+  - An extension that writes its settings must list `ca.desrt.dconf`, which
+    lets it write every other setting too; one that only reads them need
+    not.
+  - Landlock also closes every other Unix socket, so the real bus sockets
+    cannot be opened around the proxy: abstract ones from ABI 6, those with
+    a path from ABI 9. Below ABI 9 the proxy still runs, but the extension
+    can connect to the real bus itself, and `supervisor::Launched::sandbox`
+    reports "D-Bus filter not enforced by this kernel".
+  - `fs-write` on a directory also permits connecting to the sockets under
+    it, so do not grant the directory of a bus socket.
 - **Not filtered:**
-  - Unix-socket connects, including the session bus and a daemon's local
-    socket. An extension can still reach any service whose socket it can
-    open.
+  - Unix-socket connects without `dbus-talk`, including the session bus
+    and a daemon's local socket. Such an extension can still reach any
+    service whose socket it can open.
   - UDP and every other non-TCP socket, so a confined extension can still
     send data out.
   - Signals to the user's other processes, and changes to their priority
@@ -370,14 +518,14 @@ confined ([below](#in-tree-extensions)):
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in
   `app.slice` (`StartTransientUnit`, as for apps), limited to 512 MiB
-  (`MemoryMax`), 256 tasks (`TasksMax`) and one CPU (`CPUQuotaPerSecUSec`).
+  (`MemoryMax`) with no swap (`MemorySwapMax`), 256 tasks (`TasksMax`) and
+  one CPU (`CPUQuotaPerSecUSec`). The kernel kills an extension that
+  exceeds the memory limit, which counts as one failure
+  (`scripts/tuna-extension-memory-proof`).
   It applies only when the shell runs in `session.slice`; otherwise, or
   when the user manager or bus is unavailable, it is logged and the
   extension keeps running in the direct spawn. The 2 GiB address-space
-  limit stays. The memory-hog acceptance test is not automated yet: CI has
-  no systemd user manager.
-
-Not shipped yet: no `dbus-talk` key (it is refused as an unknown key).
+  limit stays.
 
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
@@ -387,19 +535,28 @@ append-only and unknown keys are still refused:
 fs-read = ["~/.config/syncthing"]   # absolute, ~/ or $XDG_RUNTIME_DIR/
 fs-write = []
 net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
+dbus-talk = ["org.freedesktop.UPower"]  # optional; well-known names only
 ```
+
+`dbus-talk` takes no wildcards or unique names, and refuses
+`org.freedesktop.systemd1` and `org.freedesktop.Flatpak`, which can start
+programs outside the sandbox.
 
 #### In-tree extensions
 
 | Extension | Sandbox | Why |
 |---|---|---|
-| Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
-| Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
-| Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
-| BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |
+| Power Status | confined: D-Bus `org.gnome.SessionManager` | It checks restart markers for existence and age, reads `/proc/uptime` and asks the session manager to restart |
+| Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint. Its buses stay unfiltered: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1`. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
+| Valent | confined: dconf and D-Bus `org.tunaos.valent`, `ca.andyholmes.Valent` | It reads its settings and drives Valent, Tuna's build or upstream's; icons and desktop files are only checked for existence |
+| BudsLink | confined: dconf and D-Bus `org.bluez`, `io.github.maniacx.BudsLink` | It reads its settings and reaches BlueZ and the BudsLink app; icons are looked up under `/usr/share/icons` |
 | Tailscale | unconfined | It writes received files to Downloads and the file manager's bookmarks |
 | Command Menu | unconfined | It runs the user's own commands, which may need anything |
 | Agent Quota | unconfined | Its endpoint is configured by the user, so no fixed port covers it |
+
+Valent and BudsLink only read their settings, so neither lists
+`ca.desrt.dconf`. The packages require `xdg-dbus-proxy`, without which the
+three extensions that declare `dbus-talk` do not start.
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
@@ -437,6 +594,112 @@ more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
 Code: `crates/extension/src/decoration.rs` (allowlist, tones, badges,
 ownership), `crates/extension/src/broker.rs` (validation),
 `crates/shell-gtk/src/extensions/mod.rs` (rendering).
+
+### System status
+
+An extension that reacts to the system's state subscribes to a topic
+instead of reading files, running programs and polling, which its
+[sandbox](#sandbox) may deny. It needs `read-system-status`. `subscribe
+{topic}` is answered with a `status {topic, value}` event, and another one
+follows each change until `unsubscribe`. Subscribing again sends the value
+again.
+
+| Topic | Value | Sent again |
+|---|---|---|
+| `restart-pending` | `{pending, since, source}` | When any of them changes, seen within about 5 s (`bootc`: 5 minutes) |
+| `uptime` | `{seconds}` since boot | Hourly |
+
+- `pending` says whether an update waits for a restart. When it is false,
+  the other two are left out.
+- `source` is what says so, the first of:
+  - `ostree`: `/run/ostree/staged-deployment`;
+  - `composefs`: `/run/composefs/staged-deployment`;
+  - `reboot-required`: `/run/reboot-required` or `/var/run/reboot-required`;
+  - `bootc`: a staged deployment in `bootc status`, which the shell runs
+    only while it finds none of those files. bootc may refuse to answer
+    an ordinary user, which counts as nothing staged.
+- `since` is when the update was staged, in Unix seconds: the file's
+  modification time. It is left out when unknown, as with `bootc`, which
+  reports when the image was built and not when it was staged.
+- The first `restart-pending` waits for bootc's first answer, so an
+  extension is never told `false` before the shell knows.
+- An unknown topic is refused with `denied`, and the extension keeps
+  running, so an extension can probe for a topic. The feature name
+  `system-status` in `welcome` says that the shell has topics at all.
+- With no subscriber the shell reads nothing.
+
+```rust
+use tuna_extension::protocol::{Event, Request};
+use tuna_extension::system_status::{RestartPending, Topic};
+
+ext.send(&Request::Subscribe { topic: Topic::RestartPending.as_str().into() })?;
+while let Some(event) = ext.next_event()? {
+    if let Event::Status { value, .. } = event {
+        let restart: RestartPending = serde_json::from_value(value)?;
+        eprintln!("pending {} since {:?}", restart.pending, restart.since);
+    }
+}
+```
+
+What each topic reveals is in the
+[security model](security-model.md#system-status-topics); a new topic
+needs an entry there. Code: `crates/extension/src/system_status.rs`.
+
+### Answering searches
+
+An extension can list results in the overview's search. It declares the
+word that addresses it, ending in a space, with the capability:
+
+```toml
+capabilities = ["add-search-provider"]
+search-prefix = "ts "
+```
+
+- The prefix is one word of 2 to 16 lowercase letters, digits or `-`, then
+  one space. A manifest with only one of the two keys is invalid.
+- Typing `ts lap` sends `search {serial, terms: ["lap"]}`. The query must
+  start with the prefix (in either case). Nothing is sent for any other
+  text, for the prefix alone or while it is being typed.
+- Answer with `search-results {serial, results}` and the same `serial`.
+  Each result is `{id, label, subtitle, icon}`; `subtitle` and `icon` (a
+  themed icon name) are optional. The first answer to the newest search is
+  shown. Answers to older searches and second answers are dropped, so an
+  extension may answer late. No results is an empty list.
+- The rows are listed under the extension's name, ahead of the apps'
+  search providers. Choosing one closes the overview and sends
+  `activate-result {id}`.
+- Extensions that declare the same prefix are each asked.
+- Disabling the extension, revoking the capability or a crash removes its
+  rows at once, and it is asked nothing more. GNOME's
+  `org.gnome.desktop.search-providers disable-external` turns these
+  results off too.
+- The feature name in `welcome` is `search-provider`.
+
+```rust
+use tuna_extension::protocol::{Event, Request, SearchResult};
+
+while let Some(event) = ext.next_event()? {
+    match event {
+        Event::Search { serial, terms } => ext.send(&Request::SearchResults {
+            serial,
+            results: vec![SearchResult {
+                id: "files:laptop".into(),
+                label: "Open files".into(),
+                subtitle: format!("matches {}", terms.join(" ")),
+                icon: "folder-remote-symbolic".into(),
+            }],
+        })?,
+        Event::ActivateResult { id } => eprintln!("chose {id}"),
+        _ => {}
+    }
+}
+```
+
+What this reveals is in the
+[security model](security-model.md#extension-search). Code:
+`crates/extension/src/broker.rs` (`Session::search`),
+`crates/shell-gtk/src/extension_search.rs`. Searches work the same with the
+standalone broker ([ADR 0014](adr/0014-extension-broker-process.md)).
 
 ### Superseding tray items
 
@@ -548,6 +811,7 @@ what each key holds.
 |---|---|---|
 | Dock | `org.tuna.shell.dock enabled` | position, icon size, panel mode, all displays; always show, intellihide and its mode, autohide, fullscreen; favorites, running apps, Show Apps, trash, volumes; click and scroll actions, running indicator ([dock and blur](dock-and-blur.md#dock)) |
 | Blur | `org.tuna.shell.blur enabled` | top bar, opaque next to windows, dash and dock, Quick Settings; `blur-my-shell` sigma and brightness; app windows, all apps, blurred and never-blurred app lists ([dock and blur](dock-and-blur.md#blur)) |
+| Window Layout | none | `org.tuna.shell.wm layout-mode`; from `org.tuna.shell.strip`, the focus indicator, centering, new and preset column widths, gaps, hover focus scroll limit, margins (`strut-*`) and three-finger swipe ([scroll mode](niri-parity.md)). Quick Settings › Window Layout › Window Layout Settings opens it (#2017) |
 | Caffeine | `org.tuna.shell.caffeine show-toggle` | top-bar icon, announcements, time left, restore at login |
 | App Indicators | `org.tuna.shell.tray enabled` | none |
 | Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
@@ -629,7 +893,20 @@ Each page lists only keys the port reads.
   - process-level containment with real processes
     (`crates/extension/tests/process.rs`): crash, hang, spoofed id,
     undeclared capability, flood, an orphaned child, and an oversized
-    raw frame.
+    raw frame;
+  - `dbus-talk` behind a real `xdg-dbus-proxy` on a private bus
+    (`crates/extension/tests/dbus_proxy.rs`; gtk-shell lane, step "Prove
+    dbus-talk reaches only declared services"): only declared names
+    answer, the real bus socket is closed (Landlock ABI 9), and the proxy
+    ends with its extension.
+- System status: `crates/extension/src/system_status.rs` (each source and
+  none under fixture roots), the broker tests (grant, unknown topic) and
+  proof `G-SYSTEM-STATUS` (a fixture marker appears in a nested session and
+  the sample extension receives `restart-pending` with `since`).
+- Search: the broker tests (which text is sent, the grant, stale answers,
+  bounds), the headless host test (rows drawn, chosen and removed, with
+  and without the standalone broker) and proofs `G-EXTENSION-SEARCH` and
+  `G-EXTENSION-BROKER-SHELL`.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
@@ -648,19 +925,23 @@ Each page lists only keys the port reads.
   path.
 - Proof `G-EXTENSIONS` (`scripts/tuna-gtk-shell-proof`): in a nested
   session the sample is enabled through gsettings and draws its
-  indicator, which reacts to a press. It hides a tray item while it runs.
+  indicator, which reacts to a press. The switch row in its toggle's menu
+  is pressed: it turns on, and the progress row below it follows on the
+  same accessible objects. It hides a tray item while it runs.
   The sample is then killed (SIGKILL) and made to fail on every relaunch.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
-  sample is disabled. `--extensions-only` runs this gate alone.
+  sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
+  to `warning`, `error` and back, in its pixels and its accessible
+  description. `--extensions-only` runs this gate alone.
 - `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
   lane, step "Prove the Extensions window's settings rows write their
   keys"), the built-in switches, the Dock's combo, spin and switch rows,
-  Blur's brightness and app list, Caffeine's indicator, the sound output
+  Blur's brightness and app list, every Window Layout row, Caffeine's indicator, the sound output
   switches and names, and Custom Command Menu's button type and command
   list each write the key the shell watches, and follow outside writes.
   `cargo test -p tuna-extension-ports --test manifests` checks that every
@@ -680,7 +961,8 @@ A public extension adds bounded, declarative contributions through
 explicitly granted, revocable capabilities. Examples are indicators,
 search results and layout requests. By default an extension cannot:
 
-- observe raw input, keystrokes, the clipboard, pixels or window contents;
+- observe raw input, keystrokes (beyond the words typed after its own
+  [search prefix](#answering-searches)), the clipboard, pixels or window contents;
 - read or write arbitrary files or use the network;
 - inject input or drive window management directly;
 - obtain capture, remote input or permission escalation through its own

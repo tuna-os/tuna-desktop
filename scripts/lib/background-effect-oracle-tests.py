@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for the ext_background_effect_v1 pixel-lifetime oracle."""
+"""Unit tests for the ext_background_effect_v1 pixel-lifetime oracle, and for
+how scripts/tuna-blur-parity records it and the browser toplevel drag."""
 import json
 import os
 import subprocess
@@ -144,7 +145,8 @@ class SettleTests(unittest.TestCase):
         self.assertGreaterEqual(self.now, 15)
 
 
-# Stands in for podman: every step but the background-effect capture succeeds.
+# Stands in for podman: every step but the background-effect capture and the
+# browser toplevel drag succeeds.
 PODMAN_STUB = """#!/usr/bin/env bash
 case " $* " in
     *" /bref/run-gnome.sh "*) echo 'GREF blur done' ;;
@@ -155,16 +157,32 @@ case " $* " in
             printf '%s' "$STUB_RESULT" >"$STUB_OUT/background-effect/result.json"
         fi
         exit "$STUB_EXIT" ;;
+    *" /bref/run-toplevel-drag.sh "*)
+        echo "$*" >"$STUB_OUT/drag-argv"
+        echo 'stub drag log'
+        if [ -n "$STUB_DRAG" ]; then
+            mkdir -p "$STUB_OUT/toplevel-drag"
+            printf '%s' "$STUB_DRAG" >"$STUB_OUT/toplevel-drag/manifest.json"
+        fi
+        exit "$STUB_DRAG_EXIT" ;;
 esac
 """
 PASSED = {"result": "passed", "blur_absent_before_commit": True,
           "blur_present_while_object_lives": True, "blur_gone_after_destroy": True}
+REVISION = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, check=True,
+                          stdout=subprocess.PIPE, text=True).stdout.strip()
+DRAGGED = {"result": "pass", "source_revision": REVISION, "assertions": [
+    "real tab detaches, follows pointer while held, and remains at drop",
+    "real detached tab reattaches through underlying tab-strip DND target",
+    "Escape cancels real browser detach without lost tabs or stale grab",
+    "owner exit releases DND; fresh browser restarts with both fixtures and no stale attachment"]}
 
 
 class LaneTests(unittest.TestCase):
-    """scripts/tuna-blur-parity fails when the lifetime capture does."""
+    """scripts/tuna-blur-parity fails when the lifetime capture or the
+    browser toplevel drag does."""
 
-    def lane(self, exit_code, result):
+    def lane(self, exit_code, result, drag_exit=0, drag=DRAGGED):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             stub, out = root / "podman", root / "out"
@@ -177,16 +195,23 @@ class LaneTests(unittest.TestCase):
                 [str(Path(__file__).resolve().parents[1] / "tuna-blur-parity"),
                  "--candidate", str(root / "candidate"), "--out", str(out)],
                 env={**os.environ, "PODMAN": str(stub), "STUB_OUT": str(out), "STUB_EXIT": str(exit_code),
-                     "STUB_RESULT": "" if result is None else json.dumps(result)},
+                     "STUB_RESULT": "" if result is None else json.dumps(result),
+                     "STUB_DRAG_EXIT": str(drag_exit), "STUB_DRAG": "" if drag is None else json.dumps(drag)},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
-            return (run.returncode, run.stdout.splitlines()[-1],
-                    (out / "assertions.txt").read_text().splitlines(),
+            self.output = run.stdout.splitlines()
+            self.drag_argv = (out / "drag-argv").read_text().split()
+            self.assertTrue((out / "toplevel-drag-source-status.txt").exists())
+            assertions = (out / "assertions.txt").read_text().splitlines()
+            self.drag = [line for line in assertions if line.startswith("G-TOPLEVEL-DRAG-BROWSER ")]
+            return (run.returncode, self.output[-1],
+                    [line for line in assertions if line not in self.drag],
                     (out / "background-effect-status.txt").read_text())
 
     def test_passing_capture_passes_the_lane(self):
         code, last, assertions, status = self.lane(0, PASSED)
         self.assertEqual(code, 0, last)
-        self.assertEqual(last, "tuna-blur-parity: background-effect lifetime: passed")
+        self.assertIn("tuna-blur-parity: background-effect lifetime: passed", self.output)
+        self.assertEqual(last, "tuna-blur-parity: browser toplevel drag: passed")
         self.assertEqual(len(assertions), 1)
         self.assertTrue(assertions[0].startswith("G-BACKGROUND-EFFECT-LIFETIME pass "))
         self.assertEqual(status, "exit_code=0\nreason=passed\n")
@@ -208,6 +233,41 @@ class LaneTests(unittest.TestCase):
                 self.assertEqual(len(assertions), 1)
                 self.assertTrue(assertions[0].startswith(f"G-BACKGROUND-EFFECT-LIFETIME fail {reason}"), assertions)
                 self.assertTrue(status.startswith(f"exit_code={expected}\nreason={reason}"), status)
+                # Neither gate hides the other.
+                self.assertEqual(len(self.drag), 1)
+                self.assertTrue(self.drag[0].startswith("G-TOPLEVEL-DRAG-BROWSER pass "), self.drag)
+
+    def test_a_passing_browser_drag_is_recorded_once(self):
+        code, _, _, _ = self.lane(0, PASSED)
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(len(self.drag), 1)
+        self.assertTrue(self.drag[0].startswith("G-TOPLEVEL-DRAG-BROWSER pass "), self.drag)
+        self.assertIn("tuna-blur-parity: browser toplevel drag: passed", self.output)
+        # The proof names the checkout it ran from.
+        self.assertEqual(self.drag_argv[-2:], [REVISION, "/out/toplevel-drag-source-status.txt"])
+
+    def test_a_failed_browser_drag_fails_the_lane_with_its_reason(self):
+        fallback = "AssertionError('browser fallback is not xdg_toplevel_drag acceptance')"
+        rejected = "the browser journey's manifest does not show every step passing"
+        for name, exit_code, manifest, expected, reason in (
+            ("failed", 1, {**DRAGGED, "result": "fail", "error": fallback}, 1, fallback),
+            ("cleanup", 1, {**DRAGGED, "result": "fail", "cleanup": {"errors": ["left over"]}}, 1, "left over"),
+            ("skipped", 77, None, 77, "stub drag log"),
+            ("timed out", 124, {**DRAGGED, "result": "fail", "assertions": []}, 124, "stub drag log"),
+            ("passed without a manifest", 0, None, 1, "cannot read the browser journey's manifest"),
+            ("no result", 0, {}, 1, rejected),
+            ("a step missing", 0, {**DRAGGED, "assertions": DRAGGED["assertions"][:3]}, 1, rejected),
+            ("another checkout", 0, {**DRAGGED, "source_revision": "0" * 40}, 1, rejected),
+        ):
+            with self.subTest(name):
+                code, last, effect, _ = self.lane(0, PASSED, exit_code, manifest)
+                self.assertEqual(code, 1, last)
+                self.assertTrue(last.startswith(
+                    f"tuna-blur-parity: browser toplevel drag: failed (exit {expected}): {reason}"), last)
+                self.assertEqual(len(self.drag), 1)
+                self.assertTrue(self.drag[0].startswith(f"G-TOPLEVEL-DRAG-BROWSER fail {reason}"), self.drag)
+                self.assertEqual(len(effect), 1)
+                self.assertTrue(effect[0].startswith("G-BACKGROUND-EFFECT-LIFETIME pass "), effect)
 
 
 # Stand in for the programs tests/blur-reference/run-background-effect.sh

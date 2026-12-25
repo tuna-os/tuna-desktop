@@ -50,10 +50,10 @@ pub(super) fn append_metadata(
     Ok(text)
 }
 
-/// The lock screen's picture as a canonical escaped `file://` URI, or
-/// empty: only absolute local files are published (the compositor
+/// A lock screen or workspace picture as a canonical escaped `file://` URI,
+/// or empty: only absolute local files are published (the compositor
 /// decodes once, so literal percent signs stay filename bytes).
-fn lock_picture_uri(uri: &str) -> String {
+pub(super) fn local_picture_uri(uri: &str) -> String {
     if !uri.starts_with("file://") {
         return String::new();
     }
@@ -68,21 +68,30 @@ fn lock_picture_uri(uri: &str) -> String {
 /// (the dark picture under the dark style, the accent, the lock
 /// picture and both placements). `None` when a placement or shading is
 /// unknown: the previous drop stays rather than a guessed one.
+///
+/// `workspace` is the canonical picture of scroll mode's active workspace
+/// (`WorkspaceNames::background`). It replaces the desktop picture alone,
+/// unless GNOME's `picture-options` is `none`.
 pub(super) fn drop_text(
     background: &gio::Settings,
     interface: Option<&gio::Settings>,
     screensaver: Option<&gio::Settings>,
+    workspace: Option<&str>,
 ) -> Option<String> {
     let has_key = |s: &gio::Settings, key: &str| {
         s.settings_schema()
             .is_some_and(|schema| schema.has_key(key))
     };
     let dark = interface.is_some_and(|i| i.string("color-scheme") == "prefer-dark");
+    let options = background.string("picture-options");
+    let workspace = workspace.filter(|_| options != "none");
+    let light_uri = background.string("picture-uri");
+    let dark_uri = background.string("picture-uri-dark");
     let text = crate::logic::wallpaper_drop(
-        &background.string("picture-uri"),
-        &background.string("picture-uri-dark"),
+        workspace.unwrap_or(&light_uri),
+        workspace.unwrap_or(&dark_uri),
         dark,
-        &background.string("picture-options"),
+        &options,
         &background.string("primary-color"),
         // GNOME 47's accent; older schemas have none (blue).
         &interface
@@ -90,9 +99,9 @@ pub(super) fn drop_text(
             .map(|i| i.string("accent-color").to_string())
             .unwrap_or_default(),
     );
-    let lock_uri = screensaver
+    let mut lock_uri = screensaver
         .filter(|s| has_key(s, "picture-uri"))
-        .map(|s| lock_picture_uri(&s.string("picture-uri")))
+        .map(|s| local_picture_uri(&s.string("picture-uri")))
         .unwrap_or_default();
     let placement = |s: &gio::Settings| {
         picture_settings(
@@ -103,10 +112,23 @@ pub(super) fn drop_text(
         )
     };
     let desktop = placement(background)?;
-    let lock = match screensaver {
+    let mut lock = match screensaver {
         Some(settings) => placement(settings)?,
         None => desktop,
     };
+    // Without a picture of its own the lock screen shows the desktop line's,
+    // which must stay GNOME's there: publish that one as the lock picture.
+    if workspace.is_some() && lock_uri.is_empty() {
+        lock_uri = local_picture_uri(if dark && !dark_uri.is_empty() {
+            &dark_uri
+        } else {
+            &light_uri
+        });
+        if lock_uri.is_empty() {
+            // GNOME's is no local picture either: colours alone, as before.
+            lock.placement = tuna_background::Placement::None;
+        }
+    }
     append_metadata(text, &lock_uri, desktop, lock).ok()
 }
 
@@ -255,7 +277,7 @@ mod wallpaper_settings_tests {
         let saver = fixture.settings("org.gnome.desktop.screensaver");
 
         // GNOME's defaults: light picture, default accent, lock picture.
-        let text = drop_text(&bg, Some(&ui), Some(&saver)).unwrap();
+        let text = drop_text(&bg, Some(&ui), Some(&saver), None).unwrap();
         assert_eq!(
             lines(&text)[..4],
             [
@@ -270,7 +292,7 @@ mod wallpaper_settings_tests {
         // Dark style picks the dark picture; the accent follows.
         ui.set_string("color-scheme", "prefer-dark").unwrap();
         ui.set_string("accent-color", "purple").unwrap();
-        let text = drop_text(&bg, Some(&ui), Some(&saver)).unwrap();
+        let text = drop_text(&bg, Some(&ui), Some(&saver), None).unwrap();
         assert_eq!(
             lines(&text)[0],
             "file:///usr/share/backgrounds/gnome/adwaita-d.jxl"
@@ -281,7 +303,7 @@ mod wallpaper_settings_tests {
         bg.set_string("picture-options", "none").unwrap();
         bg.set_string("color-shading-type", "vertical").unwrap();
         saver.set_string("picture-options", "spanned").unwrap();
-        let text = drop_text(&bg, Some(&ui), Some(&saver)).unwrap();
+        let text = drop_text(&bg, Some(&ui), Some(&saver), None).unwrap();
         assert_eq!(lines(&text)[0], "", "no picture: the color shows");
         let meta = metadata(&text);
         assert_eq!(
@@ -292,14 +314,100 @@ mod wallpaper_settings_tests {
         assert_eq!(meta.desktop.secondary, [0x57, 0x89, 0xca]);
 
         // Without a screensaver schema the lock reuses the desktop's.
-        let meta = metadata(&drop_text(&bg, Some(&ui), None).unwrap());
+        let meta = metadata(&drop_text(&bg, Some(&ui), None, None).unwrap());
         assert_eq!(meta.lock, meta.desktop);
-        assert_eq!(lines(&drop_text(&bg, Some(&ui), None).unwrap())[3], "");
+        assert_eq!(
+            lines(&drop_text(&bg, Some(&ui), None, None).unwrap())[3],
+            ""
+        );
 
         // GSettings refuses values its enums do not know, so a typo in
         // dconf never reaches the compositor as a placement.
         assert!(bg.set_string("picture-options", "fill").is_err());
         assert_eq!(bg.string("picture-options"), "none");
+    }
+
+    const WORKSPACE: &str = "file:///pics/mail.png";
+
+    #[test]
+    fn a_workspace_picture_replaces_the_desktop_line_only() {
+        let fixture = SettingsFixture::new(&schemas());
+        let bg = fixture.settings("org.gnome.desktop.background");
+        let ui = fixture.settings("org.gnome.desktop.interface");
+        let saver = fixture.settings("org.gnome.desktop.screensaver");
+        bg.set_string("color-shading-type", "vertical").unwrap();
+        saver
+            .set_string("picture-uri", "file:///pics/lock.png")
+            .unwrap();
+        for scheme in ["default", "prefer-dark"] {
+            ui.set_string("color-scheme", scheme).unwrap();
+            let plain = drop_text(&bg, Some(&ui), Some(&saver), None).unwrap();
+            let own = drop_text(&bg, Some(&ui), Some(&saver), Some(WORKSPACE)).unwrap();
+            let (plain_first, plain_rest) = plain.split_once('\n').unwrap();
+            let (own_first, own_rest) = own.split_once('\n').unwrap();
+            assert_ne!(plain_first, WORKSPACE);
+            assert_eq!(own_first, WORKSPACE, "{scheme}");
+            assert_eq!(own_rest, plain_rest, "{scheme}");
+        }
+    }
+
+    #[test]
+    fn a_workspace_picture_never_reaches_the_lock_screen() {
+        let fixture = SettingsFixture::new(&schemas());
+        let bg = fixture.settings("org.gnome.desktop.background");
+        let ui = fixture.settings("org.gnome.desktop.interface");
+        let saver = fixture.settings("org.gnome.desktop.screensaver");
+        saver.set_string("picture-uri", "").unwrap();
+        bg.set_string("picture-uri", "file:///pics/a b.png")
+            .unwrap();
+        // The lock screen falls back to line 1, so GNOME's picture for the
+        // current style moves to the lock line.
+        for saver in [Some(&saver), None] {
+            for (scheme, global) in [
+                ("default", "file:///pics/a%20b.png"),
+                (
+                    "prefer-dark",
+                    "file:///usr/share/backgrounds/gnome/adwaita-d.jxl",
+                ),
+            ] {
+                ui.set_string("color-scheme", scheme).unwrap();
+                let plain = drop_text(&bg, Some(&ui), saver, None).unwrap();
+                assert_eq!(lines(&plain)[3], "");
+                let own = drop_text(&bg, Some(&ui), saver, Some(WORKSPACE)).unwrap();
+                assert_eq!(lines(&own)[0], WORKSPACE);
+                assert_eq!(lines(&own)[3], global);
+                assert_eq!(metadata(&own), metadata(&plain));
+            }
+        }
+        // GNOME has no picture that could go there: the lock screen keeps
+        // showing its colours alone.
+        ui.set_string("color-scheme", "default").unwrap();
+        for global in ["", "https://example.com/a.png"] {
+            bg.set_string("picture-uri", global).unwrap();
+            let plain = metadata(&drop_text(&bg, Some(&ui), Some(&saver), None).unwrap());
+            let own = drop_text(&bg, Some(&ui), Some(&saver), Some(WORKSPACE)).unwrap();
+            assert_eq!(lines(&own)[0], WORKSPACE);
+            assert_eq!(lines(&own)[3], "");
+            let own = metadata(&own);
+            assert_eq!(own.desktop, plain.desktop);
+            assert_eq!(own.lock.placement, Placement::None, "{global:?}");
+            assert_eq!(own.lock.primary, plain.lock.primary);
+        }
+    }
+
+    #[test]
+    fn picture_options_none_ignores_the_workspace_picture() {
+        let fixture = SettingsFixture::new(&schemas());
+        let bg = fixture.settings("org.gnome.desktop.background");
+        let saver = fixture.settings("org.gnome.desktop.screensaver");
+        bg.set_string("picture-options", "none").unwrap();
+        for lock in ["", "file:///pics/lock.png"] {
+            saver.set_string("picture-uri", lock).unwrap();
+            let plain = drop_text(&bg, None, Some(&saver), None).unwrap();
+            let own = drop_text(&bg, None, Some(&saver), Some(WORKSPACE)).unwrap();
+            assert_eq!(own, plain);
+            assert_eq!(lines(&own)[0], "");
+        }
     }
 
     #[test]
@@ -308,14 +416,14 @@ mod wallpaper_settings_tests {
         let bg = fixture.settings("org.gnome.desktop.background");
         let old = fixture.settings("org.gnome.desktop.interface.gnome46");
         old.set_string("color-scheme", "prefer-dark").unwrap();
-        let text = drop_text(&bg, Some(&old), None).unwrap();
+        let text = drop_text(&bg, Some(&old), None, None).unwrap();
         assert_eq!(
             lines(&text)[0],
             "file:///usr/share/backgrounds/gnome/adwaita-d.jxl"
         );
         assert_eq!(lines(&text)[2], "#3584e4");
         // No interface schema at all: light, blue.
-        let text = drop_text(&bg, None, None).unwrap();
+        let text = drop_text(&bg, None, None, None).unwrap();
         assert_eq!(
             lines(&text)[0],
             "file:///usr/share/backgrounds/gnome/adwaita-l.jxl"
@@ -330,7 +438,7 @@ mod wallpaper_settings_tests {
         let saver = fixture.settings("org.gnome.desktop.screensaver");
         let lock_line = |uri: &str| {
             saver.set_string("picture-uri", uri).unwrap();
-            lines(&drop_text(&bg, None, Some(&saver)).unwrap())[3].clone()
+            lines(&drop_text(&bg, None, Some(&saver), None).unwrap())[3].clone()
         };
         // Escapes are normalised once; a literal percent stays a byte.
         assert_eq!(
@@ -354,13 +462,13 @@ mod wallpaper_settings_tests {
         saver
             .set_string("picture-uri", "file:///pics/a\nfile:///etc/shadow")
             .unwrap();
-        let text = drop_text(&bg, None, Some(&saver)).unwrap();
+        let text = drop_text(&bg, None, Some(&saver), None).unwrap();
         assert_eq!(text.lines().count(), 5);
         assert!(!lines(&text)[3].contains("/etc/shadow\n"));
         assert!(serde_json::from_str::<BackgroundMetadata>(text.lines().nth(4).unwrap()).is_ok());
         // A rejected lock picture never suppresses the desktop's.
         assert_eq!(
-            lines(&drop_text(&bg, None, Some(&saver)).unwrap())[0],
+            lines(&drop_text(&bg, None, Some(&saver), None).unwrap())[0],
             "file:///usr/share/backgrounds/gnome/adwaita-l.jxl"
         );
     }
@@ -379,7 +487,7 @@ mod wallpaper_settings_tests {
                 let (dir, count, settings) =
                     (runtime.path().to_owned(), published.clone(), bg.clone());
                 bg.connect_changed(None, move |_, _| {
-                    let text = drop_text(&settings, None, None).unwrap();
+                    let text = drop_text(&settings, None, None, None).unwrap();
                     publish_drop(&dir, &text).unwrap();
                     count.set(count.get() + 1);
                 });
@@ -409,7 +517,7 @@ mod wallpaper_settings_tests {
         // Fresh session: new Settings instance over the persisted store and a
         // fresh runtime dir with no drop file yet.
         let restarted_bg = fixture.settings("org.gnome.desktop.background");
-        let text = drop_text(&restarted_bg, None, None).unwrap();
+        let text = drop_text(&restarted_bg, None, None, None).unwrap();
         publish_drop(runtime.path(), &text).unwrap();
         let written = std::fs::read_to_string(&drop).unwrap();
         assert_eq!(lines(&written)[0], "file:///wall.png");

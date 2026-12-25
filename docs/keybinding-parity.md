@@ -22,10 +22,10 @@ Mutter and Shell schemas must be grabbed by the shell with exactly GNOME
 |---|---|
 | Grabbed by the shell, behaves as in GNOME | 91 |
 | Grabbed when the user binds them (GNOME ships them unbound) | 24 |
-| Grabbed and consumed, doing nothing, as GNOME 51 does (`switch-`/`move-to-workspace-up`/`down` in a one-row layout, `cycle-panels` without X11 docks) | 6 |
+| Grabbed and consumed, doing nothing, as GNOME 51 does (`switch-`/`move-to-workspace-up`/`down` in a one-row layout, that is, outside scroll mode; `cycle-panels` without X11 docks) | 6 |
 | gnome-settings-daemon's media keys, grabbed through Tuna's `org.gnome.Shell.GrabAccelerators` | 94 |
 | The compositor's own, below every grab, fixed to GNOME's default (`restore-shortcuts`, `cancel-input-capture`, `switch-to-session-1`..`12`) | 14 |
-| Not read by GNOME 51 either (`set-spew-mark`, `panel-main-menu`) | 2 |
+| Deliberately unsupported (`panel-main-menu`, `set-spew-mark`; see [Legacy and debug keys](#legacy-and-debug-keys)) | 2 |
 
 Every key reads its value live from GSettings when the schema is
 installed and falls back to GNOME 51's default when it is not. On Ohio
@@ -39,7 +39,18 @@ Customize Shortcuts listed none of them.
 
 gnome-settings-daemon runs these in every Tuna session: it grabs each
 binding through the shell and runs the command when it fires
-(proof:G-GSD-CUSTOM drives Ctrl+Alt+T with real keys).
+(proof:G-GSD-CUSTOM drives Ctrl+Alt+T with real keys). A shortcut added,
+edited, reset or removed as GNOME Settings writes it takes effect at once
+(proof:G-GSD-CUSTOM-SETTINGS). A chord another custom shortcut or the shell
+already holds stays with its holder until Settings' Replace unbinds it
+(proof:G-GSD-CUSTOM-CONFLICT). Custom shortcuts do not run on the lock
+screen (proof:G-GSD-CUSTOM-LOCK) or without gsd-media-keys, and a new
+gsd-media-keys runs every saved one (proof:G-GSD-CUSTOM-RESTART).
+The window of stock GNOME Settings 51 adds, edits, replaces and removes
+them with real keys, also across a desktop restart, in a nested packaged
+session (proof:V-STOCK-CUSTOM-SHORTCUTS). Its chord capture inhibits the
+shell's shortcuts without a prompt, as in GNOME Shell. Settings 51.0 has no
+Reset for a custom shortcut; the reset above is a plain GSettings one.
 
 | Binding | Command | Source |
 |---|---|---|
@@ -57,13 +68,17 @@ keyboard shortcut; its port is the Custom Command Menu extension port
 ## Tuna Desktop's own shortcuts
 
 Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
+Scroll mode's, except `<Super><Shift>t` and `<Super>Return`, are the
+defaults of `org.tuna.shell.strip.keybindings` (proof:G-SCROLL-KEYBINDINGS).
 
 | Binding | Action | Evidence |
 |---|---|---|
 | `<Super><Shift>t` | Floating ⇄ scroll (strip) mode for the whole session | proof:G-SCROLL |
 | `<Super>r`, `<Super><Alt>r` (+ Shift: heights) | Scroll mode only: next/previous width preset | proof:G-SCROLL |
 | `<Super>=`, `<Super>-` (+ Shift: heights), `<Super>Home`/`End`, `<Super>i`/`o`, `<Super>,`/`.`, `<Super>[`/`]`, `<Super><Shift>f`, `<Super>BackSpace` | Scroll mode only: PaperWM's chords ([niri-parity.md](niri-parity.md)); they win over GNOME's binding where it has one | tests/windows.rs |
+| `<Super><Shift>Page_Down`/`Page_Up` | Scroll mode only: move the workspace down or up (niri); it wins over GNOME's window move | proof:G-SCROLL-WORKSPACES |
 | `<Super><Ctrl>Home`/`End` | Scroll mode only: move the column to the first or last place | proof:G-SCROLL-COLUMNS |
+| `<Super>Return` | Scroll mode only: open another window of the focused app | proof:G-SCROLL-NEW-WINDOW |
 | `<Super>f`, `<Super>c` | Scroll mode only: full width and back, center the column | proof:G-SCROLL-FULL-CENTER |
 | `<Super><Ctrl>f`, `<Super><Ctrl>c` | Scroll mode only: expand the column to the available width, center the whole columns in view | proof:G-SCROLL-SIZES |
 | `<Super><Ctrl><Shift>r` (+ Alt: backwards), `<Super><Ctrl>r` | Scroll mode only: next height preset, automatic height | proof:G-SCROLL-SIZES |
@@ -110,7 +125,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | Key | GNOME 51 default | Dakota | Tuna Desktop | Evidence |
 |---|---|---|---|---|
 | `activate-window-menu` | `<Alt>space` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS, cargo:gnome_51_defaults_without_the_schema |
-| `always-on-top` | — |  | Grabbed, GNOME behaviour | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `always-on-top` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 | `begin-move` | `<Alt>F7` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 | `begin-resize` | `<Alt>F8` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 | `close` | `<Alt>F4` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
@@ -120,47 +135,47 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `cycle-panels-backward` | `<Shift><Control><Alt>Escape` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 | `cycle-windows` | `<Alt>Escape` |  | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
 | `cycle-windows-backward` | `<Shift><Alt>Escape` |  | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
-| `lower` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `lower` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `maximize` | `<Super>Up` |  | Grabbed, GNOME behaviour | proof:G-WM-REBIND |
-| `maximize-horizontally` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `maximize-vertically` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `maximize-horizontally` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `maximize-vertically` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `minimize` | `<Super>h` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
-| `move-to-center` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-ne` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-nw` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-se` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-sw` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-left` | `<Super><Shift>Left` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-right` | `<Super><Shift>Right` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-side-e` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-n` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-s` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-w` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-center` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-ne` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-nw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-se` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-sw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
+| `move-to-monitor-left` | `<Super><Shift>Left` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-right` | `<Super><Shift>Right` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
+| `move-to-side-e` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-n` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-s` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-w` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-workspace-1` | `<Super><Shift>Home` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-6` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-7` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-8` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-9` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-down` | `<Control><Shift><Alt>Down` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `move-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, proof:V-WM-KEYS, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-6` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-7` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-8` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-9` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-down` | `<Control><Shift><Alt>Down` |  | Scroll mode: the workspace below; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
 | `move-to-workspace-last` | `<Super><Shift>End` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-left` | `<Super><Shift>Page_Up`, `<Super><Shift>KP_Prior`, `<Super><Shift><Alt>Left`, `<Control><Shift><Alt>Left` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-right` | `<Super><Shift>Page_Down`, `<Super><Shift>KP_Next`, `<Super><Shift><Alt>Right`, `<Control><Shift><Alt>Right` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `move-to-workspace-up` | `<Control><Shift><Alt>Up` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
-| `panel-main-menu` | — |  | Not used by GNOME 51 either |  |
+| `move-to-workspace-left` | `<Super><Shift>Page_Up`, `<Super><Shift>KP_Prior`, `<Super><Shift><Alt>Left`, `<Control><Shift><Alt>Left` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Up` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
+| `move-to-workspace-right` | `<Super><Shift>Page_Down`, `<Super><Shift>KP_Next`, `<Super><Shift><Alt>Right`, `<Control><Shift><Alt>Right` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Down` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
+| `move-to-workspace-up` | `<Control><Shift><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
+| `panel-main-menu` | — |  | Deliberately unsupported: [legacy](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
 | `panel-run-dialog` | `<Alt>F2` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
-| `raise` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
-| `raise-or-lower` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
-| `set-spew-mark` | — |  | Not used by GNOME 51 either |  |
-| `show-desktop` | — | `<Super>d` | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order |
+| `raise` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `raise-or-lower` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `set-spew-mark` | — |  | Deliberately unsupported: [debug](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
+| `show-desktop` | — | `<Super>d` | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, proof:V-WM-KEYS, cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order |
 | `switch-applications` | `<Super>Tab`, `<Alt>Tab` | `<Super>Tab` | Grabbed, GNOME behaviour | proof:G-SWITCHER-REBIND |
 | `switch-applications-backward` | `<Shift><Super>Tab`, `<Shift><Alt>Tab` | `<Shift><Super>Tab` | Grabbed, GNOME behaviour | cargo:switcher_keys_default_and_parse_like_mutter |
 | `switch-group` | `<Super>Above_Tab`, `<Alt>Above_Tab` |  | Grabbed, GNOME behaviour | cargo:switch_group_steps_through_the_apps_windows_like_gnome |
@@ -170,29 +185,44 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `switch-panels` | `<Control><Alt>Tab` |  | Grabbed, GNOME behaviour | proof:G-PANEL-FOCUS, cargo:gnome_51_defaults_without_the_schema |
 | `switch-panels-backward` | `<Shift><Control><Alt>Tab` |  | Grabbed, GNOME behaviour | proof:G-PANEL-FOCUS, cargo:gnome_51_defaults_without_the_schema |
 | `switch-to-workspace-1` | `<Super>Home` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS, cargo:workspace_targets_resolve_like_mutter |
-| `switch-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-6` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-7` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-8` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-9` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-down` | `<Control><Alt>Down` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `switch-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, proof:V-WM-KEYS, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, proof:V-WM-KEYS, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-6` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-7` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-8` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-9` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-down` | `<Control><Alt>Down` |  | Scroll mode: the workspace below; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, proof:G-SCROLL-WS-VERTICAL |
 | `switch-to-workspace-last` | `<Super>End` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS, cargo:workspace_targets_resolve_like_mutter |
 | `switch-to-workspace-left` | `<Super>Page_Up`, `<Super>KP_Prior`, `<Super><Alt>Left`, `<Control><Alt>Left` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
 | `switch-to-workspace-right` | `<Super>Page_Down`, `<Super>KP_Next`, `<Super><Alt>Right`, `<Control><Alt>Right` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
-| `switch-to-workspace-up` | `<Control><Alt>Up` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `switch-to-workspace-up` | `<Control><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, proof:G-SCROLL-WS-VERTICAL |
 | `switch-windows` | — | `<Alt>Tab` | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
 | `switch-windows-backward` | — | `<Shift><Alt>Tab` | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
-| `toggle-above` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
+| `toggle-above` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, proof:V-WM-KEYS, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
 | `toggle-fullscreen` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `toggle-maximized` | `<Alt>F10` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS |
-| `toggle-on-all-workspaces` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
+| `toggle-on-all-workspaces` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, proof:V-WM-KEYS, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
 | `unmaximize` | `<Super>Down`, `<Alt>F5` | `<Super>Down` | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
+
+## Legacy and debug keys
+
+The keys of `org.gnome.desktop.wm.keybindings` that the shell does not
+register, each with its compatibility decision (#347). GNOME ships both
+unbound. Binding one by hand has no effect in Tuna Desktop: the chord is
+not grabbed, so it reaches the focused app.
+`cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision`
+fails when an unregistered key is missing here or a listed one gets
+registered.
+
+| Key | Decision | Reason |
+|---|---|---|
+| `panel-main-menu` | Deliberately unsupported | Legacy: its [schema summary](https://github.com/GNOME/gsettings-desktop-schemas/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in) says "This key is deprecated and ignored", and neither Mutter 51.1's keybinding table nor GNOME Shell 51.1's `windowManager.js` binds it. There is no behaviour to match. |
+| `set-spew-mark` | Deliberately unsupported | Debug: its [schema summary](https://github.com/GNOME/gsettings-desktop-schemas/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in) says "Don’t use". Mutter 51.1 does bind it, but [the handler](https://github.com/GNOME/mutter/blob/51.1/src/core/keybindings.c#L2422-L2430) only logs `-- MARK MARK MARK MARK --`, a marker for Mutter's developers. The one difference is that GNOME consumes a chord bound to it, and Tuna passes the chord to the app. |
 
 ## Mutter (`org.gnome.mutter.keybindings`)
 
@@ -272,7 +302,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `calculator-static` | `XF86Calculator` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center-static` | `XF86Tools` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
-| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts below) | proof:G-GSD-CUSTOM |
+| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts above) | proof:G-GSD-CUSTOM, proof:G-GSD-CUSTOM-SETTINGS, proof:V-STOCK-CUSTOM-SHORTCUTS |
 | `decrease-text-size` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject-static` | `XF86Eject` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |

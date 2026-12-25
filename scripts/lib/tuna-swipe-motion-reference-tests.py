@@ -5,6 +5,7 @@ The captures are made up here to exercise the distiller. They are NOT GNOME outp
 and must never be used as a reference.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tuna-swipe-motion-reference"
 DISTANCE = 1380
 IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "SWIPE-MOTION-REFERENCE ", "SWIPE-MOTION-RAW "
+TITLE = "GNOME 51 touchpad swipes"
 
 
 def synthetic_capture():
@@ -52,7 +54,17 @@ def synthetic_capture():
 
 
 class SwipeMotionReference(unittest.TestCase):
-    def distil(self, capture, *args, missing=None, image=IMAGE):
+    def distil(self, capture, *args, missing=None, image=IMAGE, actions=False, summary=None):
+        """Run the distiller; return the process and the reference, if any.
+
+        The GitHub variables are set only on request, so the tests behave the
+        same inside Actions.
+        """
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")}
+        if actions:
+            env["GITHUB_ACTIONS"] = "true"
+        if summary:
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
         with tempfile.TemporaryDirectory() as tmp:
             directory, out = Path(tmp) / "capture", Path(tmp) / "reference.json"
             directory.mkdir()
@@ -64,16 +76,28 @@ class SwipeMotionReference(unittest.TestCase):
                         (directory / frame["png"]).write_bytes(b"synthetic")
             done = subprocess.run(
                 [sys.executable, "-I", str(SCRIPT), "--capture", str(directory), "--out", str(out), *args],
-                capture_output=True, text=True)
+                capture_output=True, text=True, env=env)
             return done, json.loads(out.read_text()) if out.exists() else None
 
+    def notices(self, done):
+        """Each notice's title and JSON, unescaped as GitHub does."""
+        found = []
+        for line in done.stdout.splitlines():
+            if line.startswith("::"):
+                title, text = line.removeprefix("::notice title=").split("::", 1)
+                self.assertLessEqual(len(text), 4096)
+                text = text.replace("%0D", "\r").replace("%0A", "\n").replace("%25", "%")
+                found.append((title, json.loads(text)))
+        return found
+
     def assert_rejected(self, capture, message, **kwargs):
-        done, reference = self.distil(capture, "--publish", **kwargs)
+        done, reference = self.distil(capture, "--publish", actions=True, **kwargs)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(message, done.stderr)
         self.assertNotIn("Traceback", done.stderr)
         self.assertIsNone(reference)
         self.assertNotIn(REFERENCE, done.stdout)
+        self.assertEqual(self.notices(done), [])
         last = done.stdout.splitlines()[-1]
         self.assertEqual(json.loads(last.removeprefix(RAW)), capture)
 
@@ -99,10 +123,51 @@ class SwipeMotionReference(unittest.TestCase):
         self.assertEqual(cases["workspace-flick"]["release"]["end_progress"], 1)
 
     def test_without_publish_only_the_file_is_written(self):
-        done, reference = self.distil(synthetic_capture())
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            done, reference = self.distil(synthetic_capture(), actions=True, summary=summary)
+            self.assertFalse(summary.exists())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIsNotNone(reference)
         self.assertNotIn(REFERENCE, done.stdout)
+        self.assertEqual(self.notices(done), [])
+
+    def test_publish_emits_an_escaped_notice_only_in_actions(self):
+        capture = synthetic_capture() | {"input": "100% made up"}
+        done, reference = self.distil(capture, "--publish", actions=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("100%25 made up", done.stdout)
+        self.assertEqual(self.notices(done), [(TITLE, reference)])
+        self.assertTrue(done.stdout.splitlines()[-1].startswith(REFERENCE))
+        done, _ = self.distil(capture, "--publish")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("::", done.stdout)
+
+    def test_a_reference_too_long_for_a_notice_is_split_by_case(self):
+        # Under the limit until each % is escaped to three characters.
+        capture = synthetic_capture() | {"input": "%" * 1000, "fingers": 3}
+        done, reference = self.distil(capture, "--publish", actions=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertLess(len(json.dumps(reference, separators=(",", ":"))), 4096)
+        (title, identity), *cases = self.notices(done)
+        self.assertEqual(title, TITLE)
+        self.assertEqual(list(identity), ["gnome", "input", "fingers", "natural_scroll"])
+        self.assertEqual([t for t, _ in cases], [f"{TITLE}: {c['name']}" for c in reference["cases"]])
+        self.assertEqual(identity | {"cases": [c for _, c in cases]}, reference)
+        last = done.stdout.splitlines()[-1]
+        self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
+
+    def test_publish_appends_to_the_step_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            summary.write_text("earlier\n")
+            done, reference = self.distil(synthetic_capture(), "--publish", summary=summary)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            text = summary.read_text()
+        self.assertTrue(text.startswith(f"earlier\n### {TITLE}\n"), text)
+        fenced = text.split("```json\n")[1].split("```")[0]
+        self.assertEqual(json.loads(fenced), reference)
+        self.assertIn('\n "cases": [', fenced)
 
     def test_incomplete_or_wrong_cases_are_rejected(self):
         for message, change in (

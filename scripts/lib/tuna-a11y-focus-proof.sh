@@ -12,6 +12,8 @@ A11Y_RESTART_TO=""
 # watches (tuna_shell_control::layer_namespaces).
 WINDOW_MENU_LAYER=tuna-window-menu
 BANNERS_LAYER=tuna-shell-banners
+# The dialog G-A11Y-HIGH-CONTRAST opens (run_dialog.rs).
+RUN_DIALOG_LAYER=tuna-run-dialog
 
 # "x,y,w,h" of the first showing node named $2 with role $3 in dump $1:
 # a panel control's focusable pill. The panel is the top layer, so window
@@ -166,6 +168,67 @@ a11y_shell_pid() {
     _pid="$(pgrep -P "$COMPOSITOR_PID" -x '\.?tuna-shell-gtk' || true)"
     case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
     echo "$_pid"
+}
+
+# G-A11Y-HIGH-CONTRAST: the open surface's frames with high-contrast off, on
+# and off again (high-contrast-$1-{off,on,again}.png), the shell running on.
+a11y_high_contrast_frames() {
+    scrot -o "$ARTIFACTS/high-contrast-$1-off.png" >/dev/null
+    tuna_gsettings_set "$A11Y_INTERFACE" high-contrast true
+    # Past the menu's 400 ms background transition.
+    sleep 2
+    scrot -o "$ARTIFACTS/high-contrast-$1-on.png" >/dev/null
+    tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
+    sleep 2
+    scrot -o "$ARTIFACTS/high-contrast-$1-again.png" >/dev/null
+}
+
+# high-contrast restyles the shell's open surfaces live and reversibly, read
+# from pixels inside the accessible tree's rectangles: quick settings' system
+# buttons gain an outline on a darker menu, and the Run a Command dialog's
+# hint gains contrast on a darker card.
+a11y_high_contrast_proof() {
+    tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
+    # The pointer rests on the system indicators throughout, outside the
+    # menu, so no hover differs between the frames.
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16
+    # No focus indication from an earlier stage's keys may still be lit.
+    sleep 4
+    cstate '(.overview_open | not) and (.locked | not)' "desktop for high contrast" ||
+        fail G-A11Y-HIGH-CONTRAST "the overview or lock screen was still up"
+    hc_shell="$(a11y_shell_pid)" || fail G-A11Y-HIGH-CONTRAST "expected exactly one owned shell"
+    hc_popups='[.layers[].popups[]?] | length'
+    xdotool click 1
+    cstate "$hc_popups == 1" "quick settings popup" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "a click on the system indicators opened no menu"
+    sleep 2
+    a11y_focus_dump high-contrast-qs "$hc_shell" G-A11Y-HIGH-CONTRAST
+    cp "$CSTATE" "$ARTIFACTS/high-contrast-qs-state.json"
+    a11y_high_contrast_frames qs
+    "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" controls \
+        "$ARTIFACTS/a11y-focus-high-contrast-qs.json" "$ARTIFACTS/high-contrast-qs-state.json" \
+        "$ARTIFACTS/high-contrast-qs-off.png" "$ARTIFACTS/high-contrast-qs-on.png" \
+        "$ARTIFACTS/high-contrast-qs-again.png" "Settings" "Lock Screen" >&2 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast did not outline quick settings' buttons live, or did not go away again"
+    xdotool key Escape
+    cstate "$hc_popups == 0" "quick settings closed" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "Escape did not close quick settings"
+
+    xdotool key alt+F2
+    a11y_layer "$RUN_DIALOG_LAYER" "" || fail G-A11Y-HIGH-CONTRAST "Alt+F2 opened no dialog"
+    sleep 1.5
+    a11y_focus_dump high-contrast-dialog "$hc_shell" G-A11Y-HIGH-CONTRAST
+    a11y_high_contrast_frames dialog
+    "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" text \
+        "$ARTIFACTS/a11y-focus-high-contrast-dialog.json" \
+        "$ARTIFACTS/high-contrast-dialog-off.png" "$ARTIFACTS/high-contrast-dialog-on.png" \
+        "$ARTIFACTS/high-contrast-dialog-again.png" "Press ESC to close" >&2 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast did not raise the Run a Command dialog's contrast live, or did not go away again"
+    xdotool key Escape
+    a11y_layer "$RUN_DIALOG_LAYER" " | not" || fail G-A11Y-HIGH-CONTRAST "Escape did not close the dialog"
+    [ "$(a11y_shell_pid || true)" = "$hc_shell" ] ||
+        fail G-A11Y-HIGH-CONTRAST "the shell restarted while high-contrast was switched"
+    pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu and raises the Run a Command dialog's text contrast; off again, both look as before"
 }
 
 # The accessibility menu across one deliberate shell restart: a row
@@ -347,12 +410,13 @@ shell_stable_gate() {
             fail G-SHELL-STABLE "the deliberate Quick Settings restart logged $qs_shell_exits shell exits, not one"
         shell_allowed=$((shell_allowed + qs_shell_exits))
     fi
-    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
+    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900), or
+    # G-EXTENSION-BROKER-SHELL's in its own session (#1902).
     if [ -n "${EXT_GUARD_TO:-}" ]; then
         guard_exits="$(tail -c +"$((EXT_GUARD_FROM + 1))" "$LOG" |
             head -c "$((EXT_GUARD_TO - EXT_GUARD_FROM))" | grep -c ShellExited || true)"
         [ "$guard_exits" = 1 ] ||
-            fail G-SHELL-STABLE "the deliberate crash-guard restart logged $guard_exits shell exits, not one"
+            fail G-SHELL-STABLE "the deliberate extension-gate restart logged $guard_exits shell exits, not one"
         shell_allowed=$((shell_allowed + 1))
     fi
     [ "$shell_exits" = "$shell_allowed" ] ||

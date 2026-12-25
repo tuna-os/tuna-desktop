@@ -2,7 +2,7 @@
 //! package tooling.
 //!
 //! `scripts/tuna-release` must stay an executable fail-fast script that
-//! stamps `TUNA_VERSION`, stages the seven binaries plus the session entry,
+//! stamps `TUNA_VERSION`, stages the release binaries plus the session entry,
 //! generates the control metadata from the stamp, and builds via
 //! `dpkg-deb`. `docs/release.md` must keep the checklist and the
 //! notes-template sections; `docs/install.md` must keep the package-install

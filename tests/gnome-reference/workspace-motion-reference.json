@@ -1,0 +1,106 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "dynamic_workspaces": true,
+  "workspaces_only_on_primary": true,
+  "image": [
+   "image",
+   "60a9cbd0f3fef496b5cf5ee0ea51e16b1d636213dc624bb4077f16b489070f24",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64"
+  ],
+  "workspace_motion_js_sha256": "c68643a470ece93411c0b76acb1f4535301bc9a7d2df3800905455b0a0b3eff9",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/workspaceAnimation.js"
+ },
+ "switch": {
+  "monitor_width": 1280.0,
+  "transitions": [
+   {
+    "property": "progress",
+    "duration_ms": 250,
+    "mode": "EASE_OUT_CUBIC",
+    "target": "Gjs_ui_workspaceAnimation_MonitorGroup"
+   },
+   {
+    "property": "opacity",
+    "duration_ms": 100,
+    "mode": "EASE_OUT_QUAD",
+    "target": "Gjs_ui_workspaceSwitcherPopup_WorkspaceSwitcherPopup"
+   }
+  ],
+  "samples": [
+   {
+    "t_ms": 0,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": 0,
+    "container_translation_x": 0,
+    "progress": 0,
+    "dx_fraction": 0.0,
+    "spacing": 100,
+    "popup_opacity": 255
+   },
+   {
+    "t_ms": 31,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": -452,
+    "container_translation_x": 0,
+    "progress": 0.32754,
+    "dx_fraction": -0.35313,
+    "spacing": 100,
+    "popup_opacity": 255
+   },
+   {
+    "t_ms": 62,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": -793,
+    "container_translation_x": 0,
+    "progress": 0.57464,
+    "dx_fraction": -0.61953,
+    "spacing": 100,
+    "popup_opacity": 255
+   },
+   {
+    "t_ms": 125,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": -1208,
+    "container_translation_x": 0,
+    "progress": 0.87536,
+    "dx_fraction": -0.94375,
+    "spacing": 100,
+    "popup_opacity": 255
+   },
+   {
+    "t_ms": 188,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": -1359,
+    "container_translation_x": 0,
+    "progress": 0.98478,
+    "dx_fraction": -1.06172,
+    "spacing": 100,
+    "popup_opacity": 255
+   },
+   {
+    "t_ms": 250,
+    "x": 0,
+    "translation_x": 0,
+    "container_x": -1380,
+    "container_translation_x": 0,
+    "progress": 1,
+    "dx_fraction": -1.07812,
+    "spacing": 100,
+    "popup_opacity": 255
+   }
+  ]
+ }
+}

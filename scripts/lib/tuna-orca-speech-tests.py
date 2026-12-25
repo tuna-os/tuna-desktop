@@ -3,13 +3,16 @@
 import importlib.machinery
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _loader = importlib.machinery.SourceFileLoader("orca_speech", str(ROOT / "scripts/lib/tuna-orca-speech.py"))
@@ -83,6 +86,186 @@ class ProofCommands(unittest.TestCase):
         self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
 
 
+class OneOf(unittest.TestCase):
+    """`one-of` names the one result announced while the search was typed."""
+
+    def one_of(self, *lines, mark="search-type"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text("\n".join(["=== search", "Grid Probe", "=== search-type", *lines, ""]), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "one-of", str(path), mark, "0",
+                                 "Speech Probe", "Grid Probe"])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_either_name_passes_and_is_printed_also_when_repeated(self):
+        self.assertEqual(self.one_of("p", "Grid Probe", "r"), (0, "Grid Probe\n", ""))
+        self.assertEqual(self.one_of("e", "Speech Probe", "Speech Probe"), (0, "Speech Probe\n", ""))
+
+    def test_no_name_two_names_or_part_of_a_line_fail_with_what_was_said(self):
+        for lines in (["p", "e"], ["Grid Probe", "Speech Probe"], ["Grid Probe button"]):
+            with self.subTest(lines):
+                status, out, err = self.one_of(*lines)
+                self.assertEqual((status, out), (1, ""))
+                for line in lines:
+                    self.assertIn(f"\n  {line}\n", err)
+        self.assertEqual(self.one_of("Grid Probe", mark="never-marked")[0], 1)
+
+
+class Clock(unittest.TestCase):
+    """`clock` accepts only the top bar's text for the minute of the key press."""
+
+    # Thursday, a single-digit hour, 25 seconds into the minute.
+    PRESS = time.mktime((2026, 12, 24, 9, 7, 25, 0, 0, -1))
+
+    def clock(self, *lines, after=1, late=(), settings=("'24h'", "false", "true"), mark="panel-next"):
+        """The check from `after` seconds past the key press, at most 60 s on a
+        clock only its waits move: (status, stdout, stderr). Orca says `lines`
+        on focus and each (seconds past the press, line) of `late` then."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text("\n".join(["=== panel", "Dec 24 09:07.", "=== panel-next", *lines, ""]), encoding="utf-8")
+            now, waiting = [self.PRESS + after], list(late)
+
+            def wait(seconds):
+                now[0] += seconds
+                while waiting and now[0] >= self.PRESS + waiting[0][0]:
+                    with path.open("a", encoding="utf-8") as fh:
+                        fh.write(waiting.pop(0)[1] + "\n")
+
+            out, err = io.StringIO(), io.StringIO()
+            with (redirect_stdout(out), redirect_stderr(err),
+                  mock.patch.object(m.time, "time", lambda: now[0]),
+                  mock.patch.object(m.time, "monotonic", lambda: now[0]),
+                  mock.patch.object(m.time, "sleep", wait)):
+                status = m.main(["tuna-orca-speech.py", "clock", str(path), mark, "60",
+                                 str(int(self.PRESS)), *settings])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_the_text_passes_on_either_side_of_the_role_and_is_printed(self):
+        # Orca ends an utterance before a pause with a full stop.
+        for text in ("Dec 24 09:07", "Dec 24\u200209:07", "Dec 24\u200209:07."):
+            for lines in (["Date and Time", "menu.", text], ["Date and Time", text, "menu."]):
+                with self.subTest(lines):
+                    self.assertEqual(self.clock(*lines), (0, f"{text}\n", ""))
+
+    def test_the_clock_settings_decide_the_text(self):
+        for settings, text in (
+                (("'24h'", "true", "true"), "Thu Dec 24\u200209:07"),
+                (("'12h'", "false", "true"), "Dec 24\u2002\u20079:07 AM"),
+                (("'24h'", "true", "false"), "Thu 09:07"),
+                (("'24h'", "false", "false"), "09:07")):
+            with self.subTest(settings):
+                self.assertEqual(self.clock(text, settings=settings)[0], 0)
+                self.assertEqual(self.clock("Dec 24 09:07", settings=settings)[0], 1)
+
+    def test_speech_later_in_the_minute_of_the_key_press_passes(self):
+        self.assertEqual(self.clock("Date and Time", "menu.", late=[(30, "Dec 24 09:07")])[0], 0)
+
+    def test_the_next_minutes_announcement_does_not_stand_in_for_the_focus_speech(self):
+        # The keyboard rests on the clock, so Orca speaks each new minute.
+        status, out, err = self.clock("Date and Time", "menu.", late=[(35.1, "Dec 24 09:08")])
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("'Dec 24 09:07'", err)
+        self.assertIn("\n  Date and Time\n  menu.\n", err)
+
+    def test_a_check_after_the_minute_of_the_key_press_fails(self):
+        # When a line was spoken is then unknown, whatever it says.
+        for text in ("Dec 24 09:07", "Dec 24 09:08"):
+            with self.subTest(text):
+                status, _, err = self.clock("Date and Time", "menu.", text, after=35)
+                self.assertEqual(status, 1)
+                self.assertIn("minute is over", err)
+
+    def test_any_other_time_or_line_fails_with_what_was_said(self):
+        for text in ("Dec 24 09:06", "Dec 24 09:09", "Dec 23 09:07", "Dec 24 21:07", "09:07", "Dec 24",
+                     "Dec 24 09:07 menu", "Dec 24 09:07.."):
+            with self.subTest(text):
+                status, out, err = self.clock("Date and Time", text)
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn("'Dec 24 09:07'", err)
+                self.assertIn(f"\n  Date and Time\n  {text}\n", err)
+
+    def test_silence_fails_and_the_step_before_does_not_count(self):
+        self.assertEqual(self.clock("Date and Time", "menu.")[0], 1)
+        self.assertEqual(self.clock()[0], 1)
+        self.assertEqual(self.clock(mark="never-marked")[0], 1)
+
+
+class WeekLater(unittest.TestCase):
+    """`week-later` reads the calendar's two-digit day numbers a step apart."""
+
+    TODAY = "2026-12-23"
+
+    def run_log(self, log, today):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text(log, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "week-later", str(path), "day", "week", today])
+        return status, out.getvalue(), err.getvalue()
+
+    def week_later(self, first, second, today=TODAY):
+        return self.run_log("\n".join(["=== day", *first, "=== week", *second]) + "\n", today)
+
+    def test_the_first_day_and_the_day_a_week_later_pass_and_are_printed(self):
+        self.assertEqual(
+            self.week_later(["tab", "29", "button."], ["down", "06", "button."]),
+            (0, "29\n06\n", ""))
+
+    def test_the_length_of_the_month_before_counts(self):
+        for today, first, second in (
+                ("2027-01-15", "27", "03"),  # December of the year before
+                ("2028-03-10", "27", "05"),  # leap February
+                ("2027-03-10", "28", "07"),
+                # March 1 2027 is a Monday: a Monday week start shows a full
+                # week of February first.
+                ("2027-03-31", "22", "01"),
+                ("2026-12-01", "30", "07")):
+            with self.subTest(today):
+                self.assertEqual(self.week_later([first], [second], today),
+                                 (0, f"{first}\n{second}\n", ""))
+
+    def test_the_same_numbers_fail_after_a_month_of_another_length(self):
+        self.assertEqual(self.week_later(["27"], ["05"], "2027-03-10")[0], 1)
+        self.assertEqual(self.week_later(["29"], ["06"], "2027-01-15")[0], 1)
+
+    def test_any_other_interval_fails(self):
+        for second in ("05", "07", "13", "29", "30"):
+            status, out, err = self.week_later(["29"], [second])
+            self.assertEqual((status, out), (1, ""), second)
+            self.assertIn(second, err)
+
+    def test_a_first_day_outside_the_last_week_of_the_month_before_fails(self):
+        # Each pair is seven days apart; the grid never starts there.
+        for first, second in (("23", "30"), ("01", "08"), ("31", "08"), ("00", "07")):
+            status, out, err = self.week_later([first], [second])
+            self.assertEqual((status, out), (1, ""), first)
+            self.assertIn(f"'{first}'", err)
+
+    def test_a_step_without_a_day_number_fails_and_reports_what_was_said(self):
+        for other in ([], ["tab", "button."], ["6"], ["006"], ["06 button"],
+                      ["Sunday, December 6 2026"]):
+            for steps, name in (((other, ["06"]), "day"), ((["29"], other), "week")):
+                status, out, err = self.week_later(*steps)
+                self.assertEqual((status, out), (1, ""), other)
+                self.assertIn(f"'{name}'", err)
+                for line in other:
+                    self.assertIn(line, err)
+
+    def test_two_distinct_numbers_in_a_step_fail_but_a_repeat_does_not(self):
+        self.assertEqual(self.week_later(["29", "29"], ["06"])[0], 0)
+        self.assertEqual(self.week_later(["29", "06"], ["06"])[0], 1)
+        self.assertEqual(self.week_later(["29"], ["29", "06"])[0], 1)
+
+    def test_a_missing_marker_fails(self):
+        status, out, err = self.run_log("=== day\n29\n", self.TODAY)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("'week'", err)
+
+
 class Report(unittest.TestCase):
     """`report` shows a whole recording and fails when it is incomplete."""
 
@@ -128,6 +311,273 @@ class Report(unittest.TestCase):
         self.assertIn("one", err)
 
 
+class RunDialogSpeech(unittest.TestCase):
+    """G-ORCA-SPEECH-DIALOG against what Orca 50 says for Run a Command."""
+
+    def test_the_field_is_text_as_gnome_51_says_not_entry(self):
+        # CI run 51655383902; GNOME 51.2 says "Run a Command text" for the
+        # same field (gnome-orca-reference run 51635268514).
+        spoken = ["Run a Command", "text.", "opens popup"]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG run (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # The name alone would not show that the field was read.
+        self.assertIsNone(m.subsequence(["Run a Command"], wanted), wanted)
+
+
+class Failures(unittest.TestCase):
+    """The proof's own fail() and calendar gate, run on a scripted Orca."""
+
+    PROOF = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+    TODAY, DAY, WEEK = "2026-12-23", "29", "06"
+    HEARD = {
+        "calendar": ["Previous month", "button."],
+        "calendar-next": ["Next month", "button."],
+        "calendar-day": [DAY, "button."],
+        "calendar-week": [WEEK, "button."],
+        "calendar-close": ["Date and Time", "menu.", "Alpha button"],
+    }
+
+    def shell(self, body, actions="true"):
+        """Run `body` after the proof's pass() and fail(); (status, stderr, assertions)."""
+        functions = self.PROOF[self.PROOF.index("\npass() {"):self.PROOF.index("\ncstate() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            # The helper, without its waits: the scripted speech is all there.
+            python = Path(tmp) / "python"
+            python.write_text(
+                '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
+                'case "$command" in expect|one-of|clock) log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@" ;; esac\n'
+                # With NOW set, the helper's wall clock stands at that time.
+                f'[ -z "${{NOW:-}}" ] || exec "{sys.executable}" -c "import os, runpy, sys, time; '
+                "time.time = lambda: float(os.environ['NOW']); del sys.argv[0]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')\" \"$lib\" \"$command\" \"$@\"\n"
+                f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
+            python.chmod(0o755)
+            setup = (
+                'set -eu\nARTIFACTS="$1" LIB="$2" PY="$1/python"\n'
+                'ASSERTIONS="$1/assertions.txt" SPOKEN="$1/spoken.log" LOG="$1/nested.log" CSTATE="$1/state"\n'
+                ': >"$ASSERTIONS"; : >"$SPOKEN"; : >"$LOG"\n'
+                'snapshot_state() { echo snapshot >>"$LOG"; }\nsleep() { :; }\ncstate() { return "${FOCUS:-0}"; }\n')
+            done = subprocess.run(
+                ["sh", "-c", setup + functions + "\n" + body, "sh", tmp,
+                 str(ROOT / "scripts/lib/tuna-orca-speech.py")],
+                capture_output=True, encoding="utf-8",
+                env={**os.environ, "GITHUB_ACTIONS": actions, "LC_ALL": "C.UTF-8"})
+            self.spoken = (Path(tmp) / "spoken.log").read_text(encoding="utf-8")
+            return done.returncode, done.stderr, (Path(tmp) / "assertions.txt").read_text(encoding="utf-8")
+
+    def calendar(self, focus=0, **heard):
+        """The calendar gate when Orca says `heard` instead at those steps."""
+        spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items()}}
+        cases = "".join(
+            f"{name}) printf '%s\\n' {' '.join(repr(line) for line in lines)} ;;\n" if lines
+            else f"{name}) ;;\n" for name, lines in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-CALENDAR")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        said = self.PROOF[self.PROOF.index("\nsaid() {"):self.PROOF.index("\n}\n", self.PROOF.index("\nsaid() {")) + 3]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        # The walk is judged against the scripted day, whatever day it is now.
+        date = f'date() {{ [ "$*" = +%Y-%m-%d ] && echo {self.TODAY}; }}\n'
+        return self.shell(f"FOCUS={focus}\n{said}{step}{date}{block}")
+
+    def annotations(self, stderr):
+        return [line for line in stderr.splitlines() if line.startswith("::")]
+
+    def test_a_failure_is_one_escaped_annotation(self):
+        status, err, assertions = self.shell('fail G-X "$(printf \'50%% off%%0A\\r\\nnext\')"')
+        self.assertEqual(status, 1)
+        self.assertEqual(self.annotations(err), ["::error title=G-X::50%25 off%250A%0D%0Anext"])
+        self.assertIn("tuna-orca-speech-proof: G-X FAIL: 50% off%0A", err)
+        self.assertIn("snapshot", err)
+        # The ledger reads one result per line.
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-X fail 50% off%0A"))
+
+    def test_nothing_is_annotated_outside_github_actions(self):
+        for actions in ("", "false"):
+            status, err, assertions = self.shell("fail G-X broken", actions)
+            self.assertEqual((status, self.annotations(err)), (1, []))
+            self.assertEqual(assertions, "G-X fail broken\n")
+
+    def test_the_calendar_walk_passes_as_specified(self):
+        status, err, assertions = self.calendar()
+        self.assertEqual((status, self.annotations(err)), (0, []), err)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR pass "))
+        self.assertIn(f"Tab: '{self.DAY}', 'button.'", assertions)
+        self.assertIn(f"a week later: '{self.WEEK}', 'button.'", assertions)
+
+    def test_every_calendar_failure_names_itself_and_lists_all_five_steps(self):
+        for heard, reason in (
+                ({"calendar": ["Clear", "button."]}, "'Previous month'"),
+                ({"calendar_next": ["button.", "Next month"]}, "'Next month'"),
+                ({"calendar_next": []}, "'Next month'"),
+                ({"calendar_day": ["tab", "button."]}, "'calendar-day' Orca spoke 0 day numbers"),
+                ({"calendar_day": ["22", "button."]}, "'calendar-day' spoke '22'"),
+                ({"calendar_day": ["button.", self.DAY]}, f"'{self.DAY}', 'button.'"),
+                ({"calendar_week": [self.DAY, "button."]}, f"'calendar-week' spoke '{self.DAY}', not '{self.WEEK}'"),
+                ({"calendar_week": ["button.", self.WEEK]}, f"'{self.WEEK}', 'button.'"),
+                ({"calendar_close": ["Alpha button"]}, "'Date and Time'"),
+                ({"focus": 1}, "did not return the keyboard to Alpha")):
+            with self.subTest(heard):
+                status, err, assertions = self.calendar(**heard)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR fail "), assertions)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                found = self.annotations(err)
+                self.assertEqual(len(found), 1)
+                self.assertIn(reason, found[0].split("%0A")[0])
+                spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items() if k != "focus"}}
+                self.assertEqual(found[0].split("%0A")[1:], [
+                    line for name, lines in spoken.items()
+                    for line in (f"=== {name}", *(lines or ["(silent)"]))])
+
+    def search(self, **heard):
+        """The search gate when Orca says `heard` instead at those steps."""
+        entry = ["Search", "entry", "Type to search."]
+        spoken = {
+            "search": entry, "search-type": [*"probe", "Grid Probe"],
+            "search-next": ["Speech Probe", "button."], "search-default": ["Grid Probe", "button."],
+            "search-clear": entry, "search-close": ["Beta button"],
+            **{k.replace("_", "-"): v for k, v in heard.items()}}
+        cases = "".join(f"{name}) printf '%s\\n' {' '.join(map(repr, lines))} ;;\n"
+                        for name, lines in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-SEARCH")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        return self.shell(f"{self.function('said')}{step}type_echo() {{ step \"$2\"; }}\n{block}")
+
+    def test_the_search_gate_needs_the_default_announced_while_typing(self):
+        status, err, assertions = self.search()
+        self.assertEqual(status, 0, err)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH pass "), assertions)
+        self.assertIn("then the default result 'Grid Probe'", assertions)
+        # Discovery order decides which app is the default.
+        self.assertEqual(self.search(
+            search_type=[*"probe", "Speech Probe"], search_next=["Grid Probe", "button."],
+            search_default=["Speech Probe", "button."])[0], 0)
+        for typed, reason in (
+                ([*"probe"], "typing did not announce one default result: after 'search-type'"),
+                ([*"probe", "Grid Probe", "Speech Probe"], "typing did not announce one default result"),
+                ([*"probe", "Speech Probe"], "typing announced [Speech Probe], but the default result is [Grid Probe]")):
+            with self.subTest(typed):
+                status, _, assertions = self.search(search_type=typed)
+                self.assertEqual(status, 1)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH fail "), assertions)
+                self.assertIn(reason, assertions)
+
+    def panel(self, *clock, second=10):
+        """The top bar and clock gates on a clock only sleep moves; Orca says `clock`,
+        shell words, after the clock's role. It is `second` seconds past 09:07 when the
+        clock's turn comes, after the one second said() sleeps."""
+        spoken = {
+            "panel": "'Top Bar' 'Activities' 'toggle button not pressed.'",
+            "panel-next": " ".join(["'Date and Time' 'menu.'", *clock]),
+            "panel-leave": "'Beta button'",
+        }
+        cases = "".join(f"{name}) printf '%s\\n' {words} ;;\n" for name, words in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-PANEL\n")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        now = int(time.mktime((2026, 12, 24, 9, 7, second - 1, 0, 0, -1)))
+        clocks = (f'NOW={now}; export NOW\ndate() {{ command date -d "@$NOW" "$@"; }}\n'
+                  'sleep() { NOW=$((NOW + 1)); }\n')
+        # GNOME's defaults: 24 hours, the date and no weekday.
+        settings = ('gsettings() { case "$3" in clock-format) echo "\'24h\'" ;; '
+                    'clock-show-date) echo true ;; *) echo false ;; esac; }\n')
+        return self.shell(f"{self.function('said')}{clocks}{step}{settings}{block}")
+
+    def test_the_clock_gate_needs_the_time_spoken_with_the_clock(self):
+        status, err, assertions = self.panel('"$(date \'+%b %-d %H:%M.\')"')
+        self.assertEqual(status, 0, err)
+        clock, panel = assertions.splitlines()
+        self.assertRegex(clock, r"^G-ORCA-SPEECH-CLOCK pass .*'[A-Z][a-z]{2} [0-9]+ [0-9]{2}:[0-9]{2}\.'")
+        self.assertTrue(panel.startswith("G-ORCA-SPEECH-PANEL pass "), panel)
+        for clock in ((), ("'Jan 1 00:00 stale'",)):
+            with self.subTest(clock):
+                status, _, assertions = self.panel(*clock)
+                self.assertEqual(status, 1)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CLOCK fail after 'panel-next'"), assertions)
+
+    def test_the_clock_is_reached_with_the_minute_settled_and_time_left_in_it(self):
+        # Just after a turn the shell may still show, and then change, the last minute.
+        for second, spoken in ((0, "09:07:02"), (2, "09:07:02"), (25, "09:07:25"), (26, "09:08:02"), (59, "09:08:02")):
+            with self.subTest(second):
+                status, err, assertions = self.panel(
+                    '"$(date \'+%b %-d %H:%M\')"', '"pressed $(date +%T)"', second=second)
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"'Dec 24 {spoken[:5]}'", assertions)
+                self.assertIn(f"pressed {spoken}\n", self.spoken)
+
+    def test_the_clock_shows_no_seconds(self):
+        # Its text would change, and be spoken again, every second.
+        setting = "\ntuna_gsettings_set org.gnome.desktop.interface clock-show-seconds false\n"
+        self.assertIn(setting, self.PROOF[:self.PROOF.index("\nstart_session ")])
+
+    def function(self, name):
+        """The proof's shell function `name`."""
+        start = self.PROOF.index(f"\n{name}() {{")
+        return self.PROOF[start:self.PROOF.index("\n}\n", start) + 3]
+
+    def new_reader(self, learn=1, panel=1, drop=None):
+        """reader_speaks when Orca answers Insert+H on try `learn` and
+        Ctrl+Alt+Tab in full on try `panel`; the line `drop` is never spoken."""
+        # A cut-off window title, as Orca interrupting itself leaves it.
+        spoken = {f"x-panel-{n}": ["Activities", "toggle button not pressed."] for n in range(1, panel)}
+        spoken |= {
+            f"x-learn-{learn}": ["Entering learn mode."],
+            "x-learn-exit": ["Exiting learn mode."],
+            f"x-panel-{panel}": ["Top Bar", "Activities", "toggle button not pressed."],
+            "x-panel-next": ["Date and Time", "menu."],
+        }
+        cases = "".join(f"{name}) printf '%s\\n' {' '.join(map(repr, lines))} ;;\n" for name, lines in
+                        ((name, [line for line in lines if line != drop]) for name, lines in spoken.items()) if lines)
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; echo "key $2" >&2; }}\n'
+        status, err, assertions = self.shell(
+            f"{self.function('said')}{step}{self.function('ask')}{self.function('reader_speaks')}\n"
+            'reader_speaks G-X x; pass G-X "learn $learn_try panel $panel_try"')
+        return status, err, assertions, [line[4:] for line in err.splitlines() if line.startswith("key ")]
+
+    def test_a_new_reader_is_asked_until_it_answers(self):
+        for learn, panel in ((1, 1), (3, 1), (1, 2), (8, 8)):
+            with self.subTest(learn=learn, panel=panel):
+                status, err, assertions, keys = self.new_reader(learn, panel)
+                self.assertEqual((status, assertions), (0, f"G-X pass learn {learn} panel {panel}\n"), err)
+                # Escape after every failed try, so each begins where the first did.
+                self.assertEqual(keys, ["Insert+h", "Escape"] * learn + ["ctrl+alt+Tab", "Escape"] * (panel - 1)
+                                 + ["ctrl+alt+Tab", "Right", "Escape"])
+
+    def test_a_reader_that_never_answers_fails_with_every_try(self):
+        status, err, assertions, keys = self.new_reader(learn=9)
+        self.assertEqual((status, keys), (1, ["Insert+h", "Escape"] * 8))
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-X fail after 'x-learn-8' Orca never said"), assertions)
+        self.assertEqual(self.annotations(err)[0].split("%0A")[1:], [
+            line for n in range(1, 9)
+            for line in (f"=== x-learn-{n}", "(silent)", f"=== x-learn-reset-{n}", "(silent)")])
+
+    def test_a_new_reader_must_speak_every_line(self):
+        for line in ("Exiting learn mode.", "Top Bar", "Activities", "toggle button not pressed.",
+                     "Date and Time", "menu."):
+            with self.subTest(line):
+                status, _, assertions, _ = self.new_reader(drop=line)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-X fail "), assertions)
+    def test_an_exited_child_is_gone_before_it_is_waited_for(self):
+        # The restart gate: a zombie would answer kill -0 until `wait`, so the
+        # shell must reap it meanwhile and still hand `wait` its status.
+        wait = "sleep() { command sleep 0.01; }\n" + self.function("gone")
+        status, err, assertions = self.shell(
+            f'{wait}(command sleep 0.1; exit 7) & pid=$!\n'
+            'gone "$pid" || fail G-X "still there"\nwait "$pid" || pass G-X "status $?"')
+        self.assertEqual((status, assertions), (0, "G-X pass status 7\n"), err)
+        status, err, assertions = self.shell(
+            f'{wait}command sleep 60 >/dev/null 2>&1 & pid=$!\n'
+            'if gone "$pid"; then found=gone; else found=alive; fi\nkill "$pid"; pass G-X "$found"')
+        self.assertEqual((status, assertions), (0, "G-X pass alive\n"), err)
+
+
 class GnomeReferenceRecorder(unittest.TestCase):
     """tests/gnome-reference/orca.js writes marks section() reads."""
 
@@ -141,6 +591,20 @@ class GnomeReferenceRecorder(unittest.TestCase):
         for required in ("overview", "dash-first", "app-grid", "calendar", "calendar-day",
                          "calendar-arrow", "group-switcher", "group-switcher-overview"):
             self.assertIn(required, steps)
+        # The surfaces scripts/tuna-orca-speech-proof gates, after the first
+        # recording's steps so that one stays comparable.
+        self.assertEqual(steps[steps.index("group-switcher-overview") + 1:], [
+            "panel", "panel-next", "panel-leave",
+            "search", "search-type", "search-next", "search-default",
+            "search-clear", "search-close",
+            "previews", "previews-first", "previews-next", "previews-back",
+            "previews-up", "previews-close",
+            "grid", "grid-first", "grid-next", "grid-up", "grid-close",
+            "qs", "qs-next", "qs-next-2", "qs-close",
+            "switcher", "switcher-next", "switcher-release",
+            "notify", "notify-focus", "notify-close",
+            "run-dialog", "run-dialog-close",
+            "lock", "lock-prompt", "lock-type", "lock-leave"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
@@ -155,7 +619,16 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'dash-close'", "'app-grid'"),
                               ("'app-grid-close'", "'calendar'"),
                               ("'calendar-close'", "'group-switcher'"),
-                              ("'group-switcher'", "'group-switcher-overview'")):
+                              ("'group-switcher'", "'group-switcher-overview'"),
+                              ("'group-switcher-overview'", "'panel'"),
+                              ("'panel-leave'", "'search'"),
+                              ("'search-close'", "'previews'"),
+                              ("'previews-close'", "'grid'"),
+                              ("'grid-close'", "'qs'"),
+                              ("'qs-close'", "'switcher'"),
+                              ("'switcher-release'", "'notify'"),
+                              ("'notify-close'", "'run-dialog'"),
+                              ("'run-dialog-close'", "'lock'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
 

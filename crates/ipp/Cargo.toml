@@ -1,0 +1,14 @@
+[package]
+name = "tuna-ipp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "CUPS client for the Tuna Desktop shell: a toolkit-free IPP/1.1 codec and HTTP transport with deadlines"
+
+# Toolkit-free on purpose (.crate-boundaries.toml "print-client"): fuzz/
+# links it to fuzz the decoder.
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

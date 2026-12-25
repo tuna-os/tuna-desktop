@@ -14,6 +14,8 @@ session-user clients it runs from this same file:
                                    (XIconifyWindow: WM_CHANGE_STATE IconicState)
   --menu-observe SHELL_PID         the window menu's own toplevel in the
                                    shell's AT-SPI tree: its fixed row labels only
+  --settings-tree PID              GNOME Settings' AT-SPI tree, for
+                                   V-CUSTOM-SHORTCUTS
 
 Xlib is reached through ctypes (libX11 is on the image for GTK and
 Xwayland), so the probe needs no X11 utilities installed. Every action
@@ -23,6 +25,8 @@ through QEMU. Shared session plumbing (the session's environment, process
 scans, the fixture state files' ownership rule) is the desktop gates'
 probe, loaded from /usr/libexec/tuna-vm-desktop-gates.
 """
+import ast
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -31,6 +35,7 @@ import pathlib
 import re
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -41,11 +46,12 @@ NONCE = re.compile(r"[0-9a-f]{16,32}")
 DISPLAY = re.compile(r":[0-9]{1,3}")
 SCENE_KEYS = ("windows", "focused", "minimized", "above", "stacking", "outputs", "layers",
               "overview_open", "overview_progress", "previews", "x11_ready", "x11_display", "locked",
-              "workspaces", "active_workspace", "multitasking", "modal_dim")
-# The Multitasking keys V-WORKSPACES-FIXED may change as the session user,
-# each with the schema it lives in and the values the probe accepts. Anything
-# else is refused, so the root probe cannot be turned into a general
-# gsettings writer.
+              "workspaces", "active_workspace", "workspace_slide", "multitasking", "modal_dim",
+              "input_aids", "cursor", "pointer_position", "focus_policy")
+# The Multitasking keys V-WORKSPACES-FIXED, V-WORKSPACES-PERSIST and
+# V-WORKSPACES-SETTINGS' cleanup may change as the session user, each with
+# the schema it lives in and the values the probe accepts. Anything else is
+# refused, so the root probe cannot be turned into a general gsettings writer.
 MULTITASKING = {
     "num-workspaces": ("org.gnome.desktop.wm.preferences", re.compile(r"([1-9]|[12][0-9]|3[0-6])")),
     "dynamic-workspaces": ("org.gnome.mutter", re.compile(r"true|false")),
@@ -54,6 +60,46 @@ MULTITASKING = {
 # The one key V-MODAL-DIM may change, apart from MULTITASKING so that gate's
 # get and restore stay its own three keys.
 ATTACH_MODAL = ("org.gnome.mutter", "attach-modal-dialogs")
+# The hover-click keys V-A11Y-DWELL may change, all in DWELL_SCHEMA, with the
+# values the probe accepts; apart from MULTITASKING for the same reason. The
+# schema gives dwell-time no range. gsettings prints a double with up to 17
+# significant digits (0.8 as 0.80000000000000004), which must go back in.
+DWELL_SCHEMA = "org.gnome.desktop.a11y.mouse"
+DWELL = {
+    "dwell-click-enabled": re.compile(r"true|false"),
+    "dwell-mode": re.compile(r"window|gesture"),
+    "dwell-time": re.compile(r"[0-9]{1,3}\.[0-9]{1,20}"),
+    "dwell-threshold": re.compile(r"[0-9]{1,3}"),
+}
+# The focus-policy keys the V-FOCUS-* gates may change, all in
+# FOCUS_SCHEMA, with the values the probe accepts; apart from MULTITASKING for
+# the same reason. auto-raise-delay's schema range is 0 to 10000. The modifier
+# is what Mutter's meta_parse_modifier reads, without a trailing key name.
+FOCUS_SCHEMA = "org.gnome.desktop.wm.preferences"
+FOCUS_POLICY = {
+    "focus-mode": re.compile(r"click|sloppy|mouse"),
+    "auto-raise": re.compile(r"true|false"),
+    "auto-raise-delay": re.compile(r"0|[1-9][0-9]{0,3}|10000"),
+    "raise-on-click": re.compile(r"true|false"),
+    "mouse-button-modifier": re.compile(
+        r"|disabled|(<(primary|control|ctrl|ctl|shift|shft|alt|meta|super|hyper|mod[1-5])>){1,4}", re.IGNORECASE),
+    "resize-with-right-button": re.compile(r"true|false"),
+}
+# The window keys V-WM-KEYS may change, all in KEYBINDINGS_SCHEMA, and the only
+# values the probe accepts: an accelerator list as gsettings prints one, the
+# empty list ("@as []") included. An empty accelerator ("['']") also disables a
+# key, so a user may have it stored.
+KEYBINDINGS_SCHEMA = "org.gnome.desktop.wm.keybindings"
+KEYBINDINGS = ("switch-to-workspace-3", "move-to-workspace-3", "switch-to-workspace-12", "toggle-above",
+               "toggle-on-all-workspaces", "show-desktop")
+ACCELERATOR = r"'((<[A-Za-z][A-Za-z0-9]{0,15}>){0,5}[A-Za-z0-9_]{1,32})?'"
+ACCELERATORS = re.compile(rf"(@as )?\[\]|\[{ACCELERATOR}(, {ACCELERATOR}){{0,7}}\]")
+# V-CUSTOM-SHORTCUTS and V-NUMLOCK-PERSIST (scripts/lib/vm_custom_shortcuts.py).
+# custom-keybindings is read here and never written: only Settings writes it.
+MEDIA_KEYS_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys"
+SETTINGS_UNIT = "tuna-vm-shortcut-settings.service"
+NUMLOCK_SCHEMA = "org.gnome.desktop.peripherals.keyboard"
+NUMLOCK_KEYS = ("remember-numlock-state", "numlock-state")
 # GNOME 51's window menu rows (windowMenu.js), as the shell labels them.
 MENU_LABELS = ("Take Screenshot", "Hide", "Maximize", "Restore", "Move", "Resize", "Always on Top",
                "Always on Visible Workspace", "Move to Workspace Left", "Move to Workspace Right", "Close")
@@ -430,11 +476,14 @@ def x11_sockets(base):
 
 def multitasking(base, action, name=None, value=None):
     """Read, or set, one of GNOME's Multitasking keys for the session user.
-    `get` returns every key's current value as gsettings prints it."""
+    `get` returns every key's current value as gsettings prints it; `observe`
+    returns the boot and what the compositor applies."""
     if action == "get":
         # gsettings may print a type prefix ("uint32 4"); keep the value alone.
         return {key: base.call_user("gsettings", "get", schema, key).split()[-1]
                 for key, (schema, _) in MULTITASKING.items()}
+    if action == "observe":
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(), "scene": scene(base)}
     if action != "set" or name not in MULTITASKING:
         raise ValueError("unknown Multitasking action or key")
     schema, accepted = MULTITASKING[name]
@@ -442,6 +491,40 @@ def multitasking(base, action, name=None, value=None):
         raise ValueError("invalid Multitasking value")
     base.call_user("gsettings", "set", schema, name, value)
     return {name: base.call_user("gsettings", "get", schema, name)}
+
+
+def settings(base, action, key):
+    """Stock GNOME Settings on its Multitasking page for V-WORKSPACES-SETTINGS:
+    open it, read its AT-SPI tree, close it. The lane's keys do the rest."""
+    if action == "open":
+        return base.start_settings(key, "multitasking")
+    if action == "tree":
+        return json.loads(base.call_user(sys.executable, base.SELF, "--a11y-dump-all", str(base.settings_pid()),
+                                         timeout=40))
+    if action == "close":
+        return {"closed": base.terminate(base.owned_processes("gnome-control-center"), "Settings")}
+    raise ValueError("unknown Settings action")
+
+
+def keybindings(base, action, *values):
+    """Read, or set, one of GNOME's window keys for the session user. `get`
+    returns every key exactly as gsettings prints it, which `set` accepts, and
+    refuses a stored value that could not be put back."""
+    def read(name):
+        return base.call_user("gsettings", "get", KEYBINDINGS_SCHEMA, name)
+    if action == "get" and not values:
+        current = {name: read(name) for name in KEYBINDINGS}
+        refused = {name: value for name, value in current.items() if not ACCELERATORS.fullmatch(value)}
+        if refused:
+            raise ValueError(f"window keys the probe could not restore: {refused}")
+        return current
+    if action != "set" or len(values) != 2 or values[0] not in KEYBINDINGS:
+        raise ValueError("unknown window-key action or key")
+    name, value = values
+    if not ACCELERATORS.fullmatch(value):
+        raise ValueError("invalid accelerator list")
+    base.call_user("gsettings", "set", KEYBINDINGS_SCHEMA, name, value)
+    return {name: read(name)}
 
 
 def attach_modal(base, action, *values):
@@ -454,6 +537,153 @@ def attach_modal(base, action, *values):
     elif action != "get" or values:
         raise ValueError("unknown attach-modal-dialogs action")
     return {ATTACH_MODAL[1]: base.call_user("gsettings", "get", *ATTACH_MODAL)}
+
+
+def dwell(base, action, *values):
+    """Read, or set, one of GNOME's hover-click keys for the session user.
+    `get` returns every key as `set` accepts it: no type prefix, no quotes."""
+    def read(name):
+        return base.call_user("gsettings", "get", DWELL_SCHEMA, name).split()[-1].strip("'")
+    if action == "get" and not values:
+        return {name: read(name) for name in DWELL}
+    if action != "set" or len(values) != 2 or values[0] not in DWELL:
+        raise ValueError("unknown hover-click action or key")
+    name, value = values
+    if not DWELL[name].fullmatch(value):
+        raise ValueError("invalid hover-click value")
+    base.call_user("gsettings", "set", DWELL_SCHEMA, name, value)
+    return {name: read(name)}
+
+
+def focus_policy(base, action, *values):
+    """Read, or set, one of GNOME's focus-policy keys for the session user.
+    `get` returns every key as `set` accepts it, unquoted, and refuses a stored
+    value that could not be put back."""
+    def read(name):
+        value = base.call_user("gsettings", "get", FOCUS_SCHEMA, name)
+        return value[1:-1] if value[:1] == "'" else value.split()[-1]
+    if action == "get" and not values:
+        current = {name: read(name) for name in FOCUS_POLICY}
+        refused = {name: value for name, value in current.items() if not FOCUS_POLICY[name].fullmatch(value)}
+        if refused:
+            raise ValueError(f"focus-policy values the probe could not restore: {refused}")
+        return current
+    if action != "set" or len(values) != 2 or values[0] not in FOCUS_POLICY:
+        raise ValueError("unknown focus-policy action or key")
+    name, value = values
+    if not FOCUS_POLICY[name].fullmatch(value):
+        raise ValueError("invalid focus-policy value")
+    base.call_user("gsettings", "set", FOCUS_SCHEMA, name, value)
+    return {name: read(name)}
+
+
+def focus_observe(base):
+    """V-FOCUS-PERSIST's read-only look at one boot: its ID, the stored keys
+    and the policy the running compositor reports."""
+    return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "settings": focus_policy(base, "get"), "focus_policy": scene(base)["focus_policy"]}
+
+
+def shortcut_files(base):
+    """The command V-CUSTOM-SHORTCUTS binds, and its output; both in the
+    user's home, so they survive the reboot."""
+    home = pathlib.Path(base.OWNER.pw_dir)
+    return home / "tuna-vm-shortcut-probe", home / "tuna-vm-shortcut-ran"
+
+
+def shortcut_fixture(base, action):
+    command, output = shortcut_files(base)
+    for path in (command, output):
+        path.unlink(missing_ok=True)
+    if action == "remove":
+        return {"installed": False}
+    if action != "install":
+        raise ValueError("unknown shortcut fixture action")
+    for path, mode, text in ((command, 0o700, f"#!/bin/sh\necho ran >> '{output}'\n"), (output, 0o600, "")):
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode), "w") as stream:
+            stream.write(text)
+            os.fchown(stream.fileno(), base.OWNER.pw_uid, base.OWNER.pw_gid)
+    return {"installed": True}
+
+
+def shortcut_observe(base):
+    """One boot's ID, saved custom shortcuts, command runs, gsd-media-keys,
+    keyboard focus and Num Lock."""
+    def get(schema, key):
+        return base.call_user("gsettings", "get", schema, key)
+
+    def value(schema, key):
+        return ast.literal_eval(get(schema, key).removeprefix("@as "))
+    shortcuts = [{"path": path, **{key: value(f"{MEDIA_KEYS_SCHEMA}.custom-keybinding:{path}", key)
+                                   for key in ("name", "command", "binding")}}
+                 for path in value(MEDIA_KEYS_SCHEMA, "custom-keybindings")]
+    output = shortcut_files(base)[1]
+    state = json.loads(base.SCENE.read_text())
+    return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "shortcuts": shortcuts, "ran": len(output.read_text().splitlines()) if output.exists() else 0,
+            "gsd_media_keys": base.owned_processes("gsd-media-keys"),
+            "focused_app_id": state.get("focused_app_id"), "keyboard": state.get("keyboard"),
+            "numlock_settings": {key: get(NUMLOCK_SCHEMA, key) for key in NUMLOCK_KEYS}}
+
+
+def shortcut_settings(base, action):
+    """Start the image's GNOME Settings on Keyboard, or stop it."""
+    if action == "open":
+        # Settings refuses to start unless the desktop is GNOME.
+        base.call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={SETTINGS_UNIT}",
+                       "--setenv=XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "keyboard")
+    elif action == "close":
+        # Stopping a unit that already exited fails, which is as closed.
+        with contextlib.suppress(subprocess.CalledProcessError):
+            base.call_user("systemctl", "--user", "stop", SETTINGS_UNIT, timeout=30)
+    else:
+        raise ValueError("unknown Settings action")
+    return {action: True}
+
+
+def shortcut_tree(base):
+    pid = int(base.call_user("systemctl", "--user", "show", "--property=MainPID", "--value", SETTINGS_UNIT) or 0)
+    if not pid:
+        raise RuntimeError("GNOME Settings is not running")
+    return json.loads(base.call_user(sys.executable, SELF, "--settings-tree", str(pid), timeout=30))
+
+
+def settings_tree(pid):
+    """Every accessible of this Settings process in tree order, as the session
+    user. GTK leaves out hidden widgets and a stack's hidden pages."""
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(1000, 1000)
+    deadline = time.monotonic() + 20
+    desktop = Atspi.get_desktop(0)
+    apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
+    pending = [(app, []) for app in apps if app is not None and app.get_process_id() == pid]
+    nodes = []
+    while pending:
+        node, ancestors = pending.pop()
+        if len(nodes) >= 4096 or len(ancestors) > 48 or time.monotonic() > deadline:
+            raise RuntimeError("Settings accessibility walk exceeded its bound")
+        try:
+            states = node.get_state_set()
+            role = node.get_role_name()
+            row = {"name": node.get_name() or "", "role": "button" if role == "push button" else role,
+                   "ancestors": ancestors, "showing": states.contains(Atspi.StateType.SHOWING),
+                   "focused": states.contains(Atspi.StateType.FOCUSED)}
+            children = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 256))]
+        except GLib.Error:
+            continue  # a node that went away mid-walk
+        own = len(nodes)
+        nodes.append(row)
+        pending.extend((child, [*ancestors, own]) for child in reversed(children) if child is not None)
+    return {"nodes": nodes}
+
+
+def numlock_set(base, name, value):
+    if name not in NUMLOCK_KEYS or value not in ("true", "false"):
+        raise ValueError("invalid Num Lock key or value")
+    base.call_user("gsettings", "set", NUMLOCK_SCHEMA, name, value)
+    return {name: value}
 
 
 def modal(base, key):
@@ -498,6 +728,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--menu-observe":
         print(json.dumps(menu_observe(int(sys.argv[2]))))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--settings-tree":
+        print(json.dumps(settings_tree(int(sys.argv[2]))))
+        return
     base = desktop_gates()
     if os.geteuid() != 0 or base.OWNER.pw_uid == 0:
         raise RuntimeError("probe must be root and session owner must not be root")
@@ -514,8 +747,28 @@ def main():
         result = menu(base)
     elif action == "wm-multitasking":
         result = multitasking(base, *args)
+    elif action == "wm-settings":
+        result = settings(base, args[0], nonce(args[1]))
+    elif action == "wm-keybindings":
+        result = keybindings(base, *args)
     elif action == "wm-attach-modal":
         result = attach_modal(base, *args)
+    elif action == "wm-dwell":
+        result = dwell(base, *args)
+    elif action == "wm-focus-policy":
+        result = focus_policy(base, *args)
+    elif action == "wm-focus-observe":
+        result = focus_observe(base)
+    elif action == "wm-shortcut-observe":
+        result = shortcut_observe(base)
+    elif action == "wm-shortcut-fixture":
+        result = shortcut_fixture(base, *args)
+    elif action == "wm-shortcut-settings":
+        result = shortcut_settings(base, *args)
+    elif action == "wm-shortcut-tree":
+        result = shortcut_tree(base)
+    elif action == "wm-numlock-set":
+        result = numlock_set(base, *args)
     elif action == "wm-modal":
         result = modal(base, nonce(args[0]))
     elif action == "wm-stop":

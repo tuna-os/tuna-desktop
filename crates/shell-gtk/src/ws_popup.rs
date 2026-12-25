@@ -8,6 +8,9 @@
 //! 600 ms (`display`, workspaceSwitcherPopup.js:93-111). It then fades out
 //! over 100 ms (`_onTimeout`, :113-121).
 //!
+//! In scroll mode, which stacks the workspaces (#2004), the dots stand in
+//! a column with the first workspace on top.
+//!
 //! The fades run on the shell's animation clock ([`crate::anim_clock`]),
 //! so proofs sample them at exact delays. `DISPLAY_TIMEOUT` is a plain
 //! GLib timeout in GNOME: the slow-down factor stretches the fades, not
@@ -20,8 +23,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk4 as gtk;
-use gtk4::glib;
 use gtk4::prelude::*;
+use gtk4::{gio, glib, Orientation};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::MotionPolicy;
 
@@ -91,10 +94,34 @@ const SPACING: f64 = 12.0;
 const DOT: f64 = 16.0 / 3.0;
 const ACTIVE_DOT: f64 = 32.0 / 3.0;
 
-/// The pill's content width for `count` workspaces.
-pub fn content_width(count: u32) -> f64 {
+/// The way the dots run: a column in scroll mode, GNOME's row otherwise.
+fn orientation(layout: Option<&gio::Settings>) -> Orientation {
+    if layout.is_some_and(crate::layout_mode::scrolling) {
+        Orientation::Vertical
+    } else {
+        Orientation::Horizontal
+    }
+}
+
+/// `along` the dots' axis and `across` it, as x and y.
+fn oriented<T>(orientation: Orientation, along: T, across: T) -> (T, T) {
+    match orientation {
+        Orientation::Vertical => (across, along),
+        _ => (along, across),
+    }
+}
+
+/// The pill's content width and height for `count` workspaces.
+fn content_size(orientation: Orientation, count: u32) -> (i32, i32) {
     let n = f64::from(count.max(1));
-    n * SLOT + (n - 1.0) * SPACING
+    let along = n * SLOT + (n - 1.0) * SPACING;
+    oriented(orientation, along.round() as i32, SLOT as i32)
+}
+
+/// The center of workspace `index`'s dot in the pill's content.
+fn dot_center(orientation: Orientation, index: u32) -> (f64, f64) {
+    let along = f64::from(index) * (SLOT + SPACING) + SLOT / 2.0;
+    oriented(orientation, along, SLOT / 2.0)
 }
 
 /// With `TUNA_TRANSIENT_TRACE` set, the popup logs each display, fade,
@@ -121,7 +148,10 @@ pub struct WorkspacePopup {
     dots: gtk::DrawingArea,
     /// Bumped by every fade so a superseded one stops.
     fade: Cell<u64>,
-    state: Rc<Cell<(u32, u32)>>,
+    /// The active workspace, how many there are, and the dots' axis.
+    state: Rc<Cell<(u32, u32, Orientation)>>,
+    /// `org.tuna.shell.wm`, read at each display.
+    layout: Option<gio::Settings>,
     hold: RefCell<Option<glib::SourceId>>,
     /// The last display, on animation time.
     shown_at: Cell<Duration>,
@@ -130,7 +160,7 @@ pub struct WorkspacePopup {
 }
 
 impl WorkspacePopup {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
+    pub fn new(app: &gtk::Application, layout: Option<gio::Settings>) -> Rc<Self> {
         let window = gtk::Window::new();
         window.set_application(Some(app));
         window.add_css_class("tuna-workspace-popup");
@@ -148,18 +178,16 @@ impl WorkspacePopup {
                 surface.set_input_region(Some(&gtk::cairo::Region::create()));
             }
         });
-        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let pill = gtk::Box::new(Orientation::Horizontal, 0);
         pill.add_css_class("workspace-switcher");
         let dots = gtk::DrawingArea::new();
-        dots.set_content_height(SLOT as i32);
-        let state = Rc::new(Cell::new((0u32, 1u32)));
+        let state = Rc::new(Cell::new((0u32, 1u32, Orientation::Horizontal)));
         {
             let state = state.clone();
-            dots.set_draw_func(move |_, cr, _, h| {
-                let (active, count) = state.get();
+            dots.set_draw_func(move |_, cr, _, _| {
+                let (active, count, orientation) = state.get();
                 for i in 0..count.max(1) {
-                    let cx = f64::from(i) * (SLOT + SPACING) + SLOT / 2.0;
-                    let cy = f64::from(h) / 2.0;
+                    let (cx, cy) = dot_center(orientation, i);
                     let (d, alpha) = if i == active {
                         (ACTIVE_DOT, 1.0)
                     } else {
@@ -179,6 +207,7 @@ impl WorkspacePopup {
             dots,
             fade: Cell::new(0),
             state,
+            layout,
             hold: RefCell::new(None),
             shown_at: Cell::new(Duration::ZERO),
             traced: Cell::new(None),
@@ -192,15 +221,24 @@ impl WorkspacePopup {
         self.shown_at.set(now);
         // Every display traces its first frame, even an unchanged one.
         self.traced.set(None);
-        self.state.set((index, count));
-        self.dots
-            .set_content_width(content_width(count).round() as i32);
+        let orientation = orientation(self.layout.as_ref());
+        self.state.set((index, count, orientation));
+        // The pill's `.vertical` class swaps its padding.
+        self.pill.set_orientation(orientation);
+        let (width, height) = content_size(orientation, count);
+        self.dots.set_content_width(width);
+        self.dots.set_content_height(height);
         self.dots.queue_draw();
         self.window.set_default_size(1, 1);
         let visible = self.window.is_visible();
         trace(format_args!(
-            "display index={index} count={count} visible={visible} clock={}",
-            clock_name()
+            "display index={index} count={count} visible={visible} clock={} orientation={}",
+            clock_name(),
+            if orientation == Orientation::Vertical {
+                "vertical"
+            } else {
+                "horizontal"
+            }
         ));
         // GNOME fades in only when hidden; a repeat key (even during the
         // fade-out) is opaque at once.
@@ -315,10 +353,45 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_grows_32px_and_12px_a_workspace() {
-        assert_eq!(content_width(1), 32.0);
-        assert_eq!(content_width(2), 76.0);
-        assert_eq!(content_width(3), 120.0);
+    fn the_pill_grows_32px_and_12px_a_workspace_along_its_axis() {
+        for (count, length) in [(1, 32), (2, 76), (3, 120)] {
+            assert_eq!(content_size(Orientation::Horizontal, count), (length, 32));
+            assert_eq!(content_size(Orientation::Vertical, count), (32, length));
+        }
+    }
+
+    #[test]
+    fn dots_run_along_the_pill_first_workspace_first() {
+        let along = [16.0, 60.0, 104.0];
+        for count in 1..=3u32 {
+            for index in 0..count {
+                let at = along[index as usize];
+                assert_eq!(dot_center(Orientation::Horizontal, index), (at, 16.0));
+                assert_eq!(dot_center(Orientation::Vertical, index), (16.0, at));
+                // The slot ends inside the pill's content.
+                let (_, height) = content_size(Orientation::Vertical, count);
+                assert!(at + SLOT / 2.0 <= f64::from(height));
+            }
+        }
+    }
+
+    #[test]
+    fn the_popup_is_a_column_in_scroll_mode_only() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = crate::test_settings::SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let layout = fixture.settings("org.tuna.shell.wm");
+        for (mode, expected) in [
+            ("scrolling", Orientation::Vertical),
+            ("mosaic", Orientation::Horizontal),
+            ("scrolling", Orientation::Vertical),
+            ("windowed", Orientation::Horizontal),
+        ] {
+            layout.set_string("layout-mode", mode).unwrap();
+            assert_eq!(orientation(Some(&layout)), expected, "{mode}");
+        }
+        assert_eq!(orientation(None), Orientation::Horizontal);
     }
 
     #[test]

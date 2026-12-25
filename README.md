@@ -129,7 +129,8 @@ tested on virtual KMS in CI; physical GPU qualification is still open.
 
 ## Build and test
 
-Rust stable plus the system libraries listed in the
+The Rust release [`rust-toolchain.toml`](rust-toolchain.toml) pins, plus the
+system libraries listed in the
 [development guide](docs/development.md#prerequisites). With
 [`just`](https://github.com/casey/just) installed:
 

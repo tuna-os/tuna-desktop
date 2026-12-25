@@ -16,6 +16,8 @@
 #                   action runs, an open window raises, Quit closes the
 #                   app, App Details asks GNOME Software, and the launch
 #                   on the discrete GPU follows switcheroo-control
+#   G-SCROLL-NEW-WINDOW Super+Return opens one more window of the focused
+#                   app in scroll mode, and none in the windowed layout
 #   G-DASH-PIN-DND  an app dragged from the grid pins at the drop
 #                   position, one dragged within the dash reorders, and
 #                   one dropped on Show Apps (which reads "Unpin")
@@ -212,6 +214,45 @@ EOF
     sleep 1.5
 }
 
+# A window of the probe app holds the keyboard ($1: when).
+am_probe_focused() {
+    cstate ".focused as \$f | (.overview_open | not) and any(.windows[]; .id == \$f and .app_id == \"$AM_APP\")" "probe window focused" ||
+        fail G-SCROLL-NEW-WINDOW "no window of the probe app is focused $1"
+}
+
+# PaperWM's new-window (#2019). Runs inside app_menu_proof, with the
+# probe app's windows open; leaves the windowed layout and one more window.
+scroll_new_window_proof() {
+    am_overview_close
+    cstate '.session_mode == "gnome"' "windowed layout" ||
+        fail G-SCROLL-NEW-WINDOW "the session did not start in the windowed layout"
+    am_probe_focused "in the windowed layout"
+    am_count="$(am_app_windows | wc -l)"
+    xdotool key super+Return
+    sleep 3
+    [ "$(am_app_windows | wc -l)" -eq "$am_count" ] ||
+        fail G-SCROLL-NEW-WINDOW "Super+Return changed the app's $am_count windows to $(am_app_windows | wc -l) outside scroll mode"
+
+    tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+    cstate '.session_mode == "scroll"' "scroll mode" ||
+        fail G-SCROLL-NEW-WINDOW "layout-mode scrolling did not enter scroll mode"
+    sleep 1
+    am_probe_focused "in scroll mode"
+    xdotool key super+Return
+    cstate "[.windows[] | select(.app_id == \"$AM_APP\")] | length == $((am_count + 1))" "new window" ||
+        fail G-SCROLL-NEW-WINDOW "Super+Return in scroll mode left $(am_app_windows | wc -l) of the app's windows, not $((am_count + 1))"
+    # One window for one press, not several.
+    sleep 2
+    [ "$(am_app_windows | wc -l)" -eq $((am_count + 1)) ] ||
+        fail G-SCROLL-NEW-WINDOW "one Super+Return opened $(($(am_app_windows | wc -l) - am_count)) windows"
+
+    tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+    cstate '.session_mode == "gnome"' "windowed layout" ||
+        fail G-SCROLL-NEW-WINDOW "layout-mode windowed did not leave scroll mode"
+    sleep 1
+    pass G-SCROLL-NEW-WINDOW "Super+Return opens exactly one more window of the focused app in scroll mode and none in the windowed layout"
+}
+
 app_menu_proof() {
     AM_GATE=G-APP-MENU
     AM_PIDS=""
@@ -325,6 +366,8 @@ EOF
         fail G-APP-MENU "App Details did not ask GNOME Software for the app's details (got: $(cat "$ARTIFACTS/am-software" 2>/dev/null))"
     cstate '.overview_open | not' "overview closed" ||
         fail G-APP-MENU "App Details left the overview open"
+
+    scroll_new_window_proof
 
     # --- Quit closes every window of the app ---
     am_overview_open

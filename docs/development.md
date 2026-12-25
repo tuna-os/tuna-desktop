@@ -6,9 +6,9 @@ Welcome to Tuna Desktop. This guide covers everything you need to set up your de
 
 ### Rust toolchain
 
-- **Rust stable** with `rustfmt` and `clippy`, from [rustup.rs](https://rustup.rs):
-  `rustup component add rustfmt clippy`. CI builds with the current stable
-  toolchain. No crate declares a `rust-version` (MSRV); all crates use
+- **Rust** with `rustfmt` and `clippy`, from [rustup.rs](https://rustup.rs):
+  `rustup toolchain install` in the checkout installs the release
+  [`rust-toolchain.toml`](../rust-toolchain.toml) pins, the one CI uses. No crate declares a `rust-version` (MSRV); all crates use
   edition 2021, and some dependencies need a recent stable compiler. The
   [API stability policy](api-stability.md#minimum-supported-rust-version)
   explains why and what would change it.
@@ -85,6 +85,7 @@ tuna-desktop/
 │   ├── backlight/            # tuna-backlight: bounded backlight/owned-connector reads
 │   ├── compositor/           # tuna-compositor and tuna-session binaries (Smithay)
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
+│   ├── ipp/                  # tuna-ipp: IPP codec and CUPS client (quick-settings printers)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
 │   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
@@ -234,7 +235,7 @@ For deeper understanding of Tuna Desktop's design:
 ## Common tasks
 
 ### Adding a new protocol feature
-1. Define the protocol in `crates/shell-control-schema/`
+1. Add a named feature in `crates/shell-control-schema/src/features/`, by the steps in [API stability](api-stability.md#shell-control-protocol-tuna-shell-control)
 2. Implement compositor side in `crates/compositor/`
 3. Implement shell side in `crates/shell-gtk/` (and shared client/model in `crates/shell-host/` if needed)
 4. Add a protocol probe in `.spektacular/work/` if appropriate

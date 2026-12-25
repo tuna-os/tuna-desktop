@@ -99,6 +99,21 @@ pub enum Action {
     TrayRules(Vec<SupersedeRule>),
 }
 
+impl Action {
+    /// The notice that `name`'s restart budget is spent; `reason` is its
+    /// last fault.
+    fn turned_off(id: &str, name: &str, reason: &str) -> Self {
+        Action::Notice {
+            id: id.to_owned(),
+            title: format!("“{name}” was turned off"),
+            body: format!(
+                "The extension {reason} and kept failing. It stays off until you \
+                 restart it or log in again."
+            ),
+        }
+    }
+}
+
 /// Fixed reasons, shown in Extensions.
 pub const QUARANTINE_REASON: &str = "was being shown when the shell crashed";
 pub const SAFE_MODE_REASON: &str = "is held back: the shell is in safe mode after repeated crashes";
@@ -144,10 +159,13 @@ impl Registry {
         self.settings.revoked.get(id).cloned().unwrap_or_default()
     }
 
+    /// Enabled by the user's settings, whether or not it is held back.
+    fn selected(&self, e: &Entry) -> bool {
+        e.enabled && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
+    }
+
     fn wanted(&self, e: &Entry) -> bool {
-        e.enabled
-            && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
-            && e.state.held().is_none()
+        self.selected(e) && e.state.held().is_none()
     }
 
     /// Apply a starting shell's crash recovery. Call before the first
@@ -341,15 +359,8 @@ impl Registry {
                 });
             }
             Decision::Disable => {
-                e.state = State::Failed(reason.clone());
-                actions.push(Action::Notice {
-                    id: id.to_owned(),
-                    title: format!("“{name}” was turned off"),
-                    body: format!(
-                        "The extension {reason} and kept failing. It stays off until you \
-                         restart it or log in again."
-                    ),
-                });
+                actions.push(Action::turned_off(id, &name, &reason));
+                e.state = State::Failed(reason);
             }
         }
         actions.extend(self.tray_changed());
@@ -411,6 +422,51 @@ impl Registry {
         e.state = State::Off;
         if self.entries.get(id).is_some_and(|e| self.wanted(e)) {
             actions.extend(self.launch(id));
+        }
+        actions.extend(self.tray_changed());
+        actions
+    }
+
+    /// The whole revoked setting, for the extension broker.
+    pub fn all_revoked(&self) -> &BTreeMap<String, BTreeSet<Capability>> {
+        &self.settings.revoked
+    }
+
+    /// The extensions the extension broker has: enabled, and not held back
+    /// after a shell crash. A failed one stays listed, because the broker
+    /// keeps it off and would start one that is added again. One under
+    /// development is never the broker's: the shell runs it.
+    pub fn brokered_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
+        self.entries.iter().filter(|(_, e)| {
+            self.selected(e) && !e.developing && !matches!(e.state, State::Quarantined(_))
+        })
+    }
+
+    /// Take each extension's state from the extension broker, which
+    /// restarts them itself. `reported` is `None` for one that is neither
+    /// running nor failed. The user is told of the failures of `announced`.
+    pub fn follow_broker(
+        &mut self,
+        reported: impl Fn(&str) -> Option<State>,
+        announced: &BTreeSet<String>,
+    ) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let ids: Vec<String> = self.brokered_entries().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let state = match reported(&id) {
+                Some(state) => state,
+                None if matches!(self.entries[&id].state, State::Running | State::Failed(_)) => {
+                    State::Restarting
+                }
+                None => continue,
+            };
+            if let State::Failed(reason) = &state {
+                if announced.contains(&id) {
+                    let name = &self.entries[&id].installed.manifest.name;
+                    actions.push(Action::turned_off(&id, name, reason));
+                }
+            }
+            self.set_state(&id, state);
         }
         actions.extend(self.tray_changed());
         actions
@@ -511,6 +567,68 @@ mod tests {
             TAILSCALE,
             Origin::System,
         )])
+    }
+
+    #[test]
+    fn follow_broker_takes_states_from_the_link() {
+        let none = BTreeSet::new();
+        let id = "org.t.Tailscale";
+        let mut r = Registry::default();
+        r.reconcile(ts(), enabled(&[id]));
+        assert_eq!(r.entry(id).unwrap().state, State::Starting);
+        assert!(r.follow_broker(|_| None, &none).is_empty());
+        assert_eq!(r.entry(id).unwrap().state, State::Starting);
+        let running = |_: &str| Some(State::Running);
+        let rules = r.follow_broker(running, &none);
+        assert!(matches!(&rules[..], [Action::TrayRules(rules)] if rules.len() == 1));
+        assert_eq!(r.entry(id).unwrap().state, State::Running);
+        // Grace, then a broker that is gone for good.
+        let rules = r.follow_broker(|_| None, &none);
+        assert_eq!(rules, [Action::TrayRules(Vec::new())]);
+        assert_eq!(r.entry(id).unwrap().state, State::Restarting);
+        r.follow_broker(|_| Some(State::Failed("is unavailable".into())), &none);
+        assert_eq!(r.entry(id).unwrap().state.held(), Some("is unavailable"));
+        // Failed, it is still the broker's, which may start it again.
+        assert_eq!(r.brokered_entries().count(), 1);
+        r.follow_broker(|_| None, &none);
+        assert_eq!(r.entry(id).unwrap().state, State::Restarting);
+        // A disabled extension is not the broker's.
+        let mut r = Registry::default();
+        r.reconcile(ts(), enabled(&[]));
+        r.follow_broker(running, &none);
+        assert_eq!(r.entry(id).unwrap().state, State::Off);
+    }
+
+    /// ADR 0014: the shell runs a development extension itself, also beside
+    /// the extension broker.
+    #[test]
+    fn a_development_extension_is_not_the_brokers() {
+        let (id, dev) = ("org.t.Tailscale", "org.t.Other");
+        let settings = Settings {
+            developing: [dev.to_owned()].into(),
+            ..enabled(&[id])
+        };
+        let mut r = Registry::default();
+        let actions = r.reconcile(two(), settings);
+        let brokered: Vec<_> = r.brokered_entries().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(brokered, [id]);
+        let generation = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Launch { id, generation } if id == dev => Some(*generation),
+                _ => None,
+            })
+            .unwrap();
+        r.welcomed(dev, generation);
+        let announced = [id.to_owned(), dev.to_owned()].into();
+        for reported in [None, Some(State::Failed("is unavailable".into()))] {
+            let actions = r.follow_broker(|_| reported.clone(), &announced);
+            assert_eq!(r.entry(dev).unwrap().state, State::Running);
+            assert!(!actions
+                .iter()
+                .any(|a| matches!(a, Action::Notice { id, .. } if id == dev)));
+        }
+        assert_eq!(r.entry(id).unwrap().state.held(), Some("is unavailable"));
     }
 
     fn launched(actions: &[Action]) -> Option<u64> {

@@ -152,7 +152,7 @@ drawn frame (`FrameCost` in `crates/compositor/src/occlusion.rs`):
 `throttled_windows` sits next to it. It lists windows whose frame callbacks
 run at the hidden rate (about 1 Hz), or not at all once `suspended_windows`
 lists them and their client was told ([protocols](protocols.md#suspended-windows)).
-[docs/testing.md](testing.md#frame-cost) covers both fields and the
+[docs/testing/parity-and-performance.md](testing/parity-and-performance.md#frame-cost) covers both fields and the
 `G-OCCLUSION-CULL` proof that checks them.
 
 ```bash
@@ -340,3 +340,16 @@ Avoid these mistakes:
 - Enabling observer diagnostics in the stock profile. Per-thread
   diagnostics stalled GNOME sessions (#782).
 - Loosening a budget to make CI green.
+
+## What is draining the battery
+
+`scripts/tuna-redraws` samples every process's GPU time on the running
+session, with no restart, whichever shell is running:
+
+```sh
+scripts/tuna-redraws --delay 60   # then leave the screen alone
+```
+
+To name the surfaces behind the compositor's frames, set
+`TUNA_REDRAW_STATS=1` in the session's environment and log in again. See
+[environment.md](environment.md), also for `TUNA_SDR_SCANOUT`.

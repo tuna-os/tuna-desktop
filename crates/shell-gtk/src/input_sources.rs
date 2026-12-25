@@ -23,17 +23,40 @@
 //!   source (`_setPerWindowInputSource`, `_getNewInputSource`). Turning
 //!   the key off forgets every window's source.
 //!
-//! The compositor holds the sources as the layouts of one XKB keymap, in
-//! settings order, and switches between them on the shell's relative
-//! `SwitchInputSource` steps. This module tracks the layout the
-//! compositor has active (the keymap keeps it across reloads, falling
-//! back to the first when it no longer exists — `windows.rs`) and sends
-//! the steps that reach the source it activates.
+//! The compositor holds the XKB sources as the layouts of one keymap, in
+//! settings order. Every activation sends the source's layout index
+//! (`SetInputSource`), even one this module already holds as current, so
+//! a restarted shell puts the compositor on the source it shows. An XKB
+//! group toggle (`grp:caps_toggle`) changes the layout without the shell:
+//! the compositor reports it (`InputSourceChanged`) and that source
+//! becomes current here as if the user had picked it, with nothing sent
+//! back.
 //!
-//! Not carried over: IBus input sources take no part (the compositor's
-//! keymap holds the XKB sources only, and the shell does not drive IBus
-//! engines), and `mru-sources` is saved even without IBus running, where
-//! gnome-shell waits for IBus first.
+//! **IBus sources** take part once IBus describes their engines
+//! ([`crate::ibus_property_menu::PropertyMenu::find_engines`]); engines it
+//! does not know, and all of them while it is away, are left out. Such a
+//! source has no layout of its own in the keymap: it uses the XKB source
+//! with its engine's layout, else the first. While `sources` lists an IBus
+//! source, every activation also sets IBus's global engine
+//! (`ibusManager.setEngine`): the source's own, or `xkb:us::eng` for an XKB
+//! source, whose keys then pass through IBus unchanged. When the last one
+//! is removed the engine is set to that once more; an XKB-only session
+//! leaves IBus alone.
+//!
+//! Until IBus has answered for every listed engine `mru-sources` is not
+//! saved, and the order is read from it again afterwards
+//! (`_ibusReadyCallback`), so a saved IBus source survives a login.
+//!
+//! **Password fields** drop the IBus sources (`_ibusSetContentType`): while
+//! IBus reports the focused field's purpose as PASSWORD only the XKB
+//! sources are listed, the most recent one is current, `mru-sources` is not
+//! saved and no window's remembered source changes. The next field, or none,
+//! brings the sources, their order and the window's source back; a source
+//! the user picked meanwhile leads that order. With IBus sources only
+//! nothing changes. IBus going away ends this too.
+//!
+//! Not carried over: gnome-shell names an XKB source's own IBus engine
+//! (`xkb:de::ger`), where the compositor's keymap already holds the layout.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -45,10 +68,17 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
+use tuna_ibus::engines::EngineDesc;
 use tuna_osk::xkb::{unique_short_names, XkbNames};
+
+use crate::ibus_property_menu::PropertyMenu;
 
 /// GNOME's input-sources schema.
 pub const SCHEMA: &str = "org.gnome.desktop.input-sources";
+/// The IBus engine that passes keys through (`FALLBACK_ENGINE_ID`).
+pub const XKB_ENGINE: &str = "xkb:us::eng";
+/// `IBus.InputPurpose.PASSWORD`.
+pub const PASSWORD_PURPOSE: u32 = 8;
 /// `SwitcherPopup`'s `POPUP_DELAY_TIMEOUT`.
 pub const POPUP_DELAY: Duration = Duration::from_millis(150);
 /// `SwitcherPopup`'s `NO_MODS_TIMEOUT` for bindings without a modifier.
@@ -68,6 +98,58 @@ impl Source {
             id: id.into(),
         }
     }
+
+    fn is_ibus(&self) -> bool {
+        self.kind == "ibus"
+    }
+}
+
+/// What IBus answered about the engines `sources` names, by id: its
+/// description, or `None` for an engine it does not know.
+pub type Engines = HashMap<String, Option<EngineDesc>>;
+
+fn engine<'a>(engines: &'a Engines, source: &Source) -> Option<&'a EngineDesc> {
+    engines
+        .get(&source.id)?
+        .as_ref()
+        .filter(|_| source.is_ibus())
+}
+
+/// `(display name, short name)` of a source.
+fn source_names(source: &Source, names: &XkbNames, engines: &Engines) -> (String, String) {
+    match engine(engines, source) {
+        Some(engine) => (engine.display_name().to_owned(), engine.short_name()),
+        None => names.lookup(&source.id),
+    }
+}
+
+/// The compositor's layout for the source at `position`. An XKB source is
+/// one of the keymap's layouts, in order; an IBus source uses the XKB
+/// source with its engine's layout, else layout 0.
+pub fn layout_index(sources: &[Source], engines: &Engines, position: usize) -> usize {
+    let mut xkb = sources.iter().filter(|s| !s.is_ibus());
+    match sources.get(position) {
+        Some(source) if source.is_ibus() => engine(engines, source)
+            .and_then(EngineDesc::xkb_id)
+            .and_then(|id| xkb.position(|s| s.id == id))
+            .unwrap_or(0),
+        _ => sources
+            .iter()
+            .take(position)
+            .filter(|s| !s.is_ibus())
+            .count(),
+    }
+}
+
+/// The XKB source that is the compositor's layout `index`: none beyond the
+/// keymap, or for the `us` it falls back to without any XKB source.
+pub fn layout_source(sources: &[Source], index: usize) -> Option<usize> {
+    sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_ibus())
+        .nth(index)
+        .map(|(position, _)| position)
 }
 
 /// What remembers a source with `per-window`: a window, or the overview.
@@ -78,8 +160,9 @@ pub enum Holder {
 }
 
 /// One source row of the panel's input-source menu, as GNOME 51's
-/// `InputSourceIndicator` shows it: the xkeyboard-config display name,
-/// its short name and whether it is the current source.
+/// `InputSourceIndicator` shows it: the display name (xkeyboard-config's,
+/// or the IBus engine's), its short name and whether it is the current
+/// source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelEntry {
     pub name: String,
@@ -95,9 +178,8 @@ pub struct PanelModel {
 
 impl PanelModel {
     /// `_currentSourceChanged`: the indicator hides with fewer than two
-    /// sources, unless the remaining one is an IBus source with
-    /// properties. The shell does not drive IBus sources yet, so every
-    /// source it lists is an XKB one.
+    /// sources. GNOME keeps it for a lone IBus source with properties;
+    /// here those have their own button (`ibus_property_menu`).
     pub fn visible(&self) -> bool {
         self.entries.len() > 1
     }
@@ -112,44 +194,89 @@ impl PanelModel {
 }
 
 /// The panel indicator's rows for `sources` (settings order, as
-/// `_updateInputSources` sorts them): xkeyboard-config names, GNOME's
-/// subscripted short names when two sources share one.
-pub fn panel_model(sources: &[Source], names: &XkbNames, current: Option<usize>) -> PanelModel {
-    let shorts: Vec<String> = sources
+/// `_updateInputSources` sorts them): their names, and GNOME's subscripted
+/// short names when two sources share one.
+pub fn panel_model(
+    sources: &[Source],
+    names: &XkbNames,
+    engines: &Engines,
+    current: Option<usize>,
+) -> PanelModel {
+    let (full, shorts): (Vec<String>, Vec<String>) = sources
         .iter()
-        .map(|source| names.lookup(&source.id).1)
-        .collect();
-    let shorts = unique_short_names(&shorts);
+        .map(|source| source_names(source, names, engines))
+        .unzip();
     PanelModel {
-        entries: sources
-            .iter()
+        entries: full
+            .into_iter()
+            .zip(unique_short_names(&shorts))
             .enumerate()
-            .map(|(index, source)| PanelEntry {
-                name: names.lookup(&source.id).0,
-                short: shorts[index].clone(),
+            .map(|(index, (name, short))| PanelEntry {
+                name,
+                short,
                 current: current == Some(index),
             })
             .collect(),
     }
 }
 
-/// The sources the compositor's keymap holds: the XKB ones, in order;
-/// none at all means `us` (`KeyboardManager.DEFAULT_LAYOUT`), matching
-/// `logic::xkb_from_sources`.
-pub fn usable_sources(list: &[(String, String)]) -> Vec<Source> {
+/// The sources that can be switched to, in settings order: the XKB ones
+/// (the compositor's keymap) and the IBus ones whose engine IBus knows.
+/// None at all means `us` (`KeyboardManager.DEFAULT_LAYOUT`), which the
+/// keymap holds too (`gsettings::xkb_from_sources`).
+pub fn usable_sources(list: &[(String, String)], engines: &Engines) -> Vec<Source> {
     let sources: Vec<Source> = list
         .iter()
-        .filter(|(kind, _)| kind == "xkb")
         .map(|(kind, id)| Source {
             kind: kind.clone(),
             id: id.clone(),
         })
+        .filter(|source| source.kind == "xkb" || engine(engines, source).is_some())
         .collect();
     if sources.is_empty() {
         vec![Source::xkb("us")]
     } else {
         sources
     }
+}
+
+/// `sources` without the IBus ones; `us` when that leaves none.
+fn without_ibus(sources: &[Source]) -> Vec<Source> {
+    let xkb: Vec<Source> = sources.iter().filter(|s| !s.is_ibus()).cloned().collect();
+    if xkb.is_empty() {
+        vec![Source::xkb("us")]
+    } else {
+        xkb
+    }
+}
+
+/// `_updateMruSources`: `sources` in the order `mru` had them, new ones
+/// following in settings order. `saved` seeds an empty `mru`.
+fn mru_order(mru: &[Source], sources: &[Source], saved: &[Source]) -> Vec<Source> {
+    let mru: Vec<&Source> = if mru.is_empty() {
+        saved.iter().filter(|s| sources.contains(s)).collect()
+    } else {
+        mru.iter().collect()
+    };
+    let mut rest = sources.to_vec();
+    let mut ordered = Vec::new();
+    if mru.len() > 1 {
+        for source in mru {
+            if let Some(i) = rest.iter().position(|s| s == source) {
+                ordered.push(rest.remove(i));
+            }
+        }
+    }
+    ordered.extend(rest);
+    ordered
+}
+
+/// The IBus engines `sources` names.
+fn ibus_ids(list: &[(String, String)]) -> Vec<String> {
+    list.iter()
+        .filter(|(kind, _)| kind == "ibus")
+        .map(|(_, id)| id.clone())
+        .collect()
 }
 
 /// An activation the manager asks for: the source's position in the
@@ -172,9 +299,164 @@ pub struct Manager {
     per_window: bool,
     held: HashMap<Holder, (u64, Source)>,
     holder: Option<Holder>,
+    /// The engines `sources` lists, usable or not, and IBus's answers.
+    ibus: Vec<String>,
+    engines: Engines,
+    /// The MRU order was read before IBus had answered: read it again.
+    reseed: bool,
+    /// IBus's global engine follows the current source.
+    driving: bool,
+    /// A password field has the focus (`_disableIBus`).
+    password: bool,
+    /// The MRU order of all sources while the IBus ones are left out for
+    /// it (`_mruSourcesBackup`).
+    backup: Option<Vec<Source>>,
 }
 
 impl Manager {
+    /// `sources` as the settings hold it, or IBus's answers, changed:
+    /// `None` when the usable sources stay the same.
+    pub fn update(&mut self, list: &[(String, String)], saved: &[Source]) -> Option<Activation> {
+        self.ibus = ibus_ids(list);
+        self.engines.retain(|id, _| self.ibus.contains(id));
+        let complete = self.complete();
+        let all = usable_sources(list, &self.engines);
+        let sources = if self.password {
+            without_ibus(&all)
+        } else {
+            all.clone()
+        };
+        let (dropped, drops) = (self.backup.is_some(), sources != all);
+        // An empty order is one to read again, also for the same sources.
+        if sources == self.sources && dropped == drops && !self.mru.is_empty() {
+            if let Some(backup) = &mut self.backup {
+                // What is left out may have changed.
+                if self.reseed && complete {
+                    backup.clear();
+                }
+                *backup = mru_order(backup, &all, saved);
+            }
+            self.reseed &= !complete;
+            return None;
+        }
+        let holder = self.holder.filter(|_| self.per_window);
+        if drops && !dropped {
+            // The window's source to return to.
+            if let (Some(holder), Some(source)) = (holder, self.current_source().cloned()) {
+                self.held.entry(holder).or_insert((self.generation, source));
+            }
+        }
+        // Read before the front source is activated in the window.
+        let remembered = holder
+            .filter(|_| dropped && !drops)
+            .map(|holder| self.held.get(&holder).map(|(_, source)| source.clone()));
+        let mut order = self
+            .backup
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.mru));
+        if self.reseed && complete {
+            order.clear();
+        }
+        if order.is_empty() {
+            self.reseed = !complete;
+        }
+        if drops {
+            let order = mru_order(&order, &all, saved);
+            self.mru = order.iter().filter(|s| !s.is_ibus()).cloned().collect();
+            self.backup = Some(order);
+            return Some(self.set_sources(sources, &[]));
+        }
+        self.mru = order;
+        let front = self.set_sources(sources, saved);
+        // Another window may have taken the focus since: its own source, or
+        // the first one in a window not seen before.
+        let index = match remembered {
+            Some(Some(source)) => self.index_of(&source),
+            Some(None) => Some(0),
+            None => None,
+        };
+        Some(index.map_or(front, |index| self.activate(index, false)))
+    }
+
+    /// IBus answered for every listed engine: `_updateMruSettings` saves
+    /// only then, having "a full picture of all the available sources".
+    pub fn complete(&self) -> bool {
+        self.ibus.iter().all(|id| self.engines.contains_key(id))
+    }
+
+    /// IBus's answers, or `None` when it went away; [`Manager::update`]
+    /// then follows. The order is read from the settings again, as
+    /// `_ibusReadyCallback` does, if it held an IBus source.
+    pub fn set_engines(&mut self, engines: Option<Engines>) {
+        match engines {
+            Some(engines) => self.engines.extend(engines),
+            None => {
+                self.engines.clear();
+                // Nobody would tell when the password field is left.
+                self.password = false;
+                if self.backup.take().is_some() || self.sources.iter().any(Source::is_ibus) {
+                    self.mru.clear();
+                }
+            }
+        }
+    }
+
+    /// `_ibusSetContentType`: the focused field's IBus input purpose.
+    /// Whether that starts or ends the password state;
+    /// [`Manager::update`] then follows.
+    pub fn content_type(&mut self, purpose: u32) -> bool {
+        let password = purpose == PASSWORD_PURPOSE;
+        if password == self.password || (password && self.sources.iter().all(Source::is_ibus)) {
+            return false;
+        }
+        self.password = password;
+        true
+    }
+
+    /// `_updateMruSettings`: the order may be saved, being that of all the
+    /// sources, none left out for a password field.
+    pub fn may_save(&self) -> bool {
+        self.complete() && self.backup.is_none()
+    }
+
+    /// The engine IBus must use for the current source (`setEngine`): none
+    /// while no IBus source is listed, except once after the last one went.
+    pub fn engine_request(&mut self) -> Option<String> {
+        if !self.complete() || (self.ibus.is_empty() && !self.driving) {
+            return None;
+        }
+        self.driving = !self.ibus.is_empty();
+        let current = self.current_source().filter(|s| s.is_ibus());
+        Some(current.map_or_else(|| XKB_ENGINE.to_owned(), |s| s.id.clone()))
+    }
+
+    fn current_source(&self) -> Option<&Source> {
+        self.sources.get(self.current?)
+    }
+
+    /// The compositor's layout for the current source.
+    pub fn current_layout(&self) -> Option<usize> {
+        self.current
+            .map(|position| layout_index(&self.sources, &self.engines, position))
+    }
+
+    /// `currentSource.xkbId`: an IBus source's is its engine's layout, or
+    /// the layout it is used with when the engine names none.
+    pub fn current_xkb_id(&self) -> String {
+        let id = self.current_source().and_then(|source| {
+            if !source.is_ibus() {
+                return Some(source.id.clone());
+            }
+            engine(&self.engines, source)
+                .and_then(EngineDesc::xkb_id)
+                .or_else(|| {
+                    let position = layout_source(&self.sources, self.current_layout()?)?;
+                    Some(self.sources[position].id.clone())
+                })
+        });
+        id.unwrap_or_else(|| "us".to_owned())
+    }
+
     pub fn sources(&self) -> &[Source] {
         &self.sources
     }
@@ -194,24 +476,7 @@ impl Manager {
         self.sources = sources;
         self.generation += 1;
         self.current = None;
-        if self.mru.is_empty() {
-            self.mru = saved
-                .iter()
-                .filter(|s| self.sources.contains(s))
-                .cloned()
-                .collect();
-        }
-        let mut rest = self.sources.clone();
-        let mut ordered = Vec::new();
-        if self.mru.len() > 1 {
-            for source in &self.mru {
-                if let Some(i) = rest.iter().position(|s| s == source) {
-                    ordered.push(rest.remove(i));
-                }
-            }
-        }
-        ordered.extend(rest);
-        self.mru = ordered;
+        self.mru = mru_order(&self.mru, &self.sources, saved);
         let front = self.mru[0].clone();
         self.activate(self.index_of(&front).unwrap_or(0), false)
     }
@@ -225,7 +490,12 @@ impl Manager {
         if let Some(source) = self.sources.get(index).cloned() {
             self.mru.retain(|s| *s != source);
             self.mru.insert(0, source.clone());
-            if self.per_window {
+            if let Some(backup) = self.backup.as_mut().filter(|_| interactive) {
+                backup.retain(|s| *s != source);
+                backup.insert(0, source.clone());
+            }
+            // The stand-in for a dropped source is not the window's own.
+            if self.per_window && (interactive || self.backup.is_none()) {
                 if let Some(holder) = self.holder {
                     self.held.insert(holder, (self.generation, source));
                 }
@@ -234,12 +504,32 @@ impl Manager {
         Activation { index, interactive }
     }
 
-    /// `_modifiersSwitcher`: the next source by position, wrapping.
-    pub fn next_by_position(&mut self) -> Option<Activation> {
-        if self.sources.is_empty() {
-            return None;
+    /// The compositor already made layout `index` active (an XKB group
+    /// toggle): its XKB source becomes current like one the user picked,
+    /// with nothing to send. False, changing nothing, for a layout that is
+    /// no source's, or the one the current IBus source already uses.
+    pub fn adopt(&mut self, index: usize) -> bool {
+        if self.current_source().is_some_and(Source::is_ibus)
+            && self.current_layout() == Some(index)
+        {
+            return false;
         }
-        let next = self.current.map_or(0, |c| (c + 1) % self.sources.len());
+        let position = layout_source(&self.sources, index);
+        if let Some(position) = position {
+            self.activate(position, true);
+        }
+        position.is_some()
+    }
+
+    /// `_modifiersSwitcher`: the next source by position, wrapping. On the
+    /// lock screen (`xkb_only`) IBus sources are skipped: an engine must
+    /// not compose into the password.
+    pub fn next_by_position(&mut self, xkb_only: bool) -> Option<Activation> {
+        let len = self.sources.len();
+        let first = self.current.map_or(0, |c| c + 1);
+        let next = (first..first + len)
+            .map(|position| position % len)
+            .find(|position| !(xkb_only && self.sources[*position].is_ibus()))?;
         Some(self.activate(next, true))
     }
 
@@ -280,31 +570,6 @@ impl Manager {
         };
         let index = self.index_of(&source).unwrap_or(0);
         Some(self.activate(index, false))
-    }
-}
-
-/// The `SwitchInputSource` steps from layout `from` to `to` among `n`:
-/// the shorter way round (`true` backward), as many as needed.
-pub fn steps(from: usize, to: usize, n: usize) -> (bool, usize) {
-    if n <= 1 || from == to {
-        return (false, 0);
-    }
-    let forward = (to + n - from % n) % n;
-    let backward = n - forward;
-    if backward < forward {
-        (true, backward)
-    } else {
-        (false, forward)
-    }
-}
-
-/// The layout the compositor keeps after a keymap reload with `n`
-/// layouts: the active one while it exists, else the first.
-pub fn kept_layout(active: usize, n: usize) -> usize {
-    if active < n {
-        active
-    } else {
-        0
     }
 }
 
@@ -504,14 +769,15 @@ pub struct InputSources {
     manager: RefCell<Manager>,
     /// The panel's keyboard indicator.
     panel: Rc<Panel>,
-    /// The layout the compositor has active, as this shell drove it.
-    layout: Cell<usize>,
-    /// The keymap last sent (layouts, variants, options) and its size.
-    keymap: RefCell<Option<(String, String, String)>>,
-    layouts: Cell<usize>,
     settings: Option<gio::Settings>,
     names: XkbNames,
-    step: Rc<dyn Fn(bool)>,
+    /// Sends one `SetInputSource` to the compositor.
+    set: Rc<dyn Fn(u32)>,
+    /// The shell's connection to IBus, and the engines last asked of it.
+    ibus: std::cell::OnceCell<Rc<PropertyMenu>>,
+    asked: RefCell<Vec<String>>,
+    /// The control connection the current source was last sent on.
+    connection: Cell<Option<u64>>,
     popup: Popup,
     /// Told whenever the current source changes (the on-screen keyboard's
     /// `current-source-changed`).
@@ -532,8 +798,8 @@ fn source_list(settings: &gio::Settings, key: &str) -> Vec<(String, String)> {
 }
 
 impl InputSources {
-    /// `step(backward)` sends one `SwitchInputSource` to the compositor.
-    pub fn new(app: &gtk::Application, step: Rc<dyn Fn(bool)>) -> Rc<Self> {
+    /// `set(index)` sends one `SetInputSource` to the compositor.
+    pub fn new(app: &gtk::Application, set: Rc<dyn Fn(u32)>) -> Rc<Self> {
         let window = gtk::ApplicationWindow::new(app);
         window.add_css_class("tuna-switcher");
         window.add_css_class("tuna-input-source-switcher");
@@ -555,12 +821,12 @@ impl InputSources {
         let ui = Rc::new(Self {
             manager: RefCell::new(Manager::default()),
             panel: Panel::new(),
-            layout: Cell::new(0),
-            keymap: RefCell::new(None),
-            layouts: Cell::new(1),
             settings: schema(),
             names: XkbNames::system(),
-            step,
+            set,
+            ibus: std::cell::OnceCell::new(),
+            asked: RefCell::new(Vec::new()),
+            connection: Cell::new(None),
             popup: Popup {
                 window,
                 row,
@@ -638,37 +904,94 @@ impl InputSources {
         ui
     }
 
-    /// The input-sources settings changed (or were sent first): mirror
-    /// the keymap the compositor now has, follow `per-window`, and on a
-    /// new `sources` list re-run GNOME's MRU update.
-    pub fn sync(&self, keymap: (String, String, String)) {
+    /// Take IBus's engines from, and set its global engine over, the
+    /// connection `ibus` holds.
+    pub fn connect_ibus(self: &Rc<Self>, ibus: &Rc<PropertyMenu>) {
+        let weak = Rc::downgrade(self);
+        ibus.set_engines_changed(Rc::new(move |engines| {
+            let Some(ui) = weak.upgrade() else { return };
+            let ready = engines.is_some();
+            ui.manager.borrow_mut().set_engines(engines);
+            // A daemon that came back has its own engine set, also when
+            // that changes no source.
+            if !ui.follow_sources() && ready {
+                ui.drive_engine();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        ibus.set_content_type_changed(Rc::new(move |purpose| {
+            if let Some(ui) = weak.upgrade() {
+                ui.content_type(purpose);
+            }
+        }));
+        let _ = self.ibus.set(ibus.clone());
+    }
+
+    /// The focused field's input purpose, or `None` once IBus tells no more.
+    fn content_type(&self, purpose: Option<u32>) {
+        // The switcher takes the focus from the field: no news about it.
+        if purpose.is_some() && self.popup.open.get() {
+            return;
+        }
+        let changed = self.manager.borrow_mut().content_type(purpose.unwrap_or(0));
+        if changed {
+            self.follow_sources();
+        }
+    }
+
+    /// The input-sources settings changed (or were sent first), and the
+    /// compositor has their keymap: follow `per-window`, and on a new
+    /// `sources` list re-run GNOME's MRU update.
+    pub fn sync(&self) {
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
-        let list = source_list(settings, "sources");
-        let sources = usable_sources(&list);
-        if self.keymap.borrow().as_ref() != Some(&keymap) {
-            let n = sources.len().max(1);
-            self.layout.set(kept_layout(self.layout.get(), n));
-            self.layouts.set(n);
-            *self.keymap.borrow_mut() = Some(keymap);
-        }
         let per_window = settings
             .settings_schema()
             .is_some_and(|s| s.has_key("per-window"))
             && settings.boolean("per-window");
         self.manager.borrow_mut().set_per_window(per_window);
-        if self.manager.borrow().sources() == sources.as_slice() {
-            self.sync_panel();
-            return;
+        let changed = self.follow_sources();
+        let ids = ibus_ids(&source_list(settings, "sources"));
+        if !changed && ids.is_empty() {
+            // The last IBus source went without having been usable.
+            self.drive_engine();
         }
+        if *self.asked.borrow() != ids {
+            self.asked.replace(ids.clone());
+            if let Some(ibus) = self.ibus.get() {
+                ibus.find_engines(ids);
+            }
+        }
+    }
+
+    /// Bring the manager up to `sources` and IBus's answers; whether the
+    /// usable sources changed (the front one is then activated).
+    fn follow_sources(&self) -> bool {
+        let Some(settings) = self.settings.as_ref() else {
+            return false;
+        };
+        let list = source_list(settings, "sources");
         let saved: Vec<Source> = source_list(settings, "mru-sources")
             .into_iter()
             .map(|(kind, id)| Source { kind, id })
             .collect();
-        let activation = self.manager.borrow_mut().set_sources(sources, &saved);
+        let activation = self.manager.borrow_mut().update(&list, &saved);
+        let Some(activation) = activation else {
+            self.sync_panel();
+            return false;
+        };
         self.popup_close(None);
         self.apply(activation);
+        true
+    }
+
+    fn drive_engine(&self) {
+        let Some(ibus) = self.ibus.get() else { return };
+        let engine = self.manager.borrow_mut().engine_request();
+        if let Some(engine) = engine {
+            ibus.set_engine(&engine);
+        }
     }
 
     /// The focused window or the overview, after every control update.
@@ -690,7 +1013,8 @@ impl InputSources {
             return;
         }
         if mode & (tuna_shell_control::MODE_POPUP | tuna_shell_control::MODE_LOCK_SCREEN) != 0 {
-            let activation = self.manager.borrow_mut().next_by_position();
+            let xkb_only = mode & tuna_shell_control::MODE_LOCK_SCREEN != 0;
+            let activation = self.manager.borrow_mut().next_by_position(xkb_only);
             if let Some(activation) = activation {
                 self.apply(activation);
             }
@@ -702,18 +1026,48 @@ impl InputSources {
         self.popup_show(backward, primary_modifier(mask));
     }
 
+    /// The compositor reports layout `index` active without a command of
+    /// ours (`InputSourceChanged`).
+    pub fn adopt(&self, index: u32) {
+        let adopted =
+            usize::try_from(index).is_ok_and(|index| self.manager.borrow_mut().adopt(index));
+        if adopted {
+            self.drive_engine();
+            self.save_mru();
+            self.current_changed();
+        }
+    }
+
+    /// Send the current source again on a new control connection: a group
+    /// toggle while there was none was reported to nobody.
+    pub fn sync_connection(&self, generation: Option<u64>) {
+        let Some(generation) = generation else {
+            return;
+        };
+        let before = self.connection.replace(Some(generation));
+        if before.is_some_and(|before| before != generation) {
+            self.send_current();
+        }
+    }
+
+    fn send_current(&self) {
+        let layout = self.manager.borrow().current_layout();
+        if let Some(index) = layout.and_then(|index| u32::try_from(index).ok()) {
+            (self.set)(index);
+        }
+    }
+
     fn apply(&self, activation: Activation) {
-        let n = self.layouts.get();
-        let (backward, count) = steps(self.layout.get(), activation.index, n);
-        for _ in 0..count {
-            (self.step)(backward);
-        }
-        if n > 0 {
-            self.layout.set(activation.index % n);
-        }
+        self.send_current();
+        self.drive_engine();
         if activation.interactive {
             self.save_mru();
         }
+        self.current_changed();
+    }
+
+    /// The panel and the listeners follow the current source.
+    fn current_changed(&self) {
         self.sync_panel();
         let changed: Vec<Rc<dyn Fn()>> = self.changed.borrow().clone();
         for f in changed {
@@ -743,7 +1097,12 @@ impl InputSources {
     /// follow the sources, its dot and short name the current one.
     fn sync_panel(&self) {
         let manager = self.manager.borrow();
-        let model = panel_model(manager.sources(), &self.names, manager.current);
+        let model = panel_model(
+            manager.sources(),
+            &self.names,
+            &manager.engines,
+            manager.current,
+        );
         drop(manager);
         self.panel.sync(model);
     }
@@ -751,11 +1110,7 @@ impl InputSources {
     /// The current source's XKB id (`currentSource.xkbId`), the group the
     /// on-screen keyboard draws; `us` before any source is known.
     pub fn current_id(&self) -> String {
-        let manager = self.manager.borrow();
-        manager
-            .current
-            .and_then(|index| manager.sources().get(index))
-            .map_or_else(|| "us".to_owned(), |source| source.id.clone())
+        self.manager.borrow().current_xkb_id()
     }
 
     /// Call `f` after every change of the current source.
@@ -765,6 +1120,9 @@ impl InputSources {
 
     /// `_updateMruSettings`.
     fn save_mru(&self) {
+        if !self.manager.borrow().may_save() {
+            return;
+        }
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
@@ -787,31 +1145,30 @@ impl InputSources {
     }
 
     fn popup_show(&self, backward: bool, mask: u32) {
-        let mru: Vec<Source> = self.manager.borrow().mru().to_vec();
-        let sources: Vec<Source> = self.manager.borrow().sources().to_vec();
+        let manager = self.manager.borrow();
+        let entries = panel_model(manager.sources(), &self.names, &manager.engines, None).entries;
         while let Some(child) = self.popup.row.first_child() {
             self.popup.row.remove(&child);
         }
-        let shorts: Vec<String> = sources.iter().map(|s| self.names.lookup(&s.id).1).collect();
-        let shorts = unique_short_names(&shorts);
         let mut items = Vec::new();
-        for source in &mru {
-            let Some(index) = sources.iter().position(|s| s == source) else {
+        for source in manager.mru() {
+            let Some(index) = manager.index_of(source) else {
                 continue;
             };
-            let (display, _) = self.names.lookup(&source.id);
+            let PanelEntry { name, short, .. } = &entries[index];
             let item = gtk::Box::new(gtk::Orientation::Vertical, 6);
             item.add_css_class("item-box");
-            let symbol = gtk::Label::new(Some(&shorts[index]));
+            let symbol = gtk::Label::new(Some(short));
             symbol.add_css_class("input-source-switcher-symbol");
             symbol.set_size_request(96, 96);
-            let text = gtk::Label::new(Some(&display));
+            let text = gtk::Label::new(Some(name));
             item.append(&symbol);
             item.append(&text);
-            item.update_property(&[gtk::accessible::Property::Label(&display)]);
+            item.update_property(&[gtk::accessible::Property::Label(name)]);
             self.popup.row.append(&item);
             items.push((index, item));
         }
+        drop(manager);
         if items.is_empty() {
             return;
         }
@@ -984,7 +1341,7 @@ impl tuna_osk::view::Languages for InputSources {
         let names = manager
             .sources()
             .iter()
-            .map(|source| self.names.lookup(&source.id).0)
+            .map(|source| source_names(source, &self.names, &manager.engines).0)
             .collect();
         (names, manager.current)
     }
@@ -1018,14 +1375,402 @@ mod tests {
         ids.iter().map(|id| Source::xkb(id)).collect()
     }
 
+    fn ibus(id: &str) -> Source {
+        Source {
+            kind: "ibus".into(),
+            id: id.into(),
+        }
+    }
+
+    /// IBus's answers: engines by id, each with its `layout` or
+    /// `layout+variant`.
+    fn engines(known: &[(&str, &str)]) -> Engines {
+        known
+            .iter()
+            .map(|(id, xkb)| {
+                let (layout, variant) = xkb.split_once('+').unwrap_or((xkb, ""));
+                let engine = EngineDesc {
+                    name: (*id).into(),
+                    longname: format!("Engine {id}"),
+                    language: "zh_CN".into(),
+                    layout: layout.into(),
+                    layout_variant: variant.into(),
+                    symbol: String::new(),
+                };
+                ((*id).to_owned(), Some(engine))
+            })
+            .collect()
+    }
+
+    fn setting(sources: &[Source]) -> Vec<(String, String)> {
+        sources
+            .iter()
+            .map(|s| (s.kind.clone(), s.id.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn source_positions_map_to_xkb_layouts_and_back() {
+        let known = engines(&[("a", "de+nodeadkeys"), ("b", "jp"), ("c", "default")]);
+        let layouts = |sources: &[Source]| -> Vec<usize> {
+            (0..sources.len())
+                .map(|position| layout_index(sources, &known, position))
+                .collect()
+        };
+        let (us, de) = (Source::xkb("us"), Source::xkb("de+nodeadkeys"));
+        // First, in the middle (after its layout and before it), alone.
+        let first = [ibus("a"), us.clone(), de.clone()];
+        assert_eq!(layouts(&first), [1, 0, 1]);
+        assert_eq!(layout_source(&first, 0), Some(1));
+        assert_eq!(layout_source(&first, 1), Some(2));
+        assert_eq!(layout_source(&first, 2), None);
+        let middle = [us.clone(), ibus("a"), ibus("b"), ibus("c"), de.clone()];
+        // `jp` is no XKB source and `default` names no layout: layout 0.
+        assert_eq!(layouts(&middle), [0, 1, 0, 0, 1]);
+        assert_eq!(layout_source(&middle, 1), Some(4));
+        assert_eq!(layouts(&[ibus("a")]), [0]);
+        assert_eq!(layout_source(&[ibus("a")], 0), None);
+    }
+
+    #[test]
+    fn an_ibus_source_joins_switching_and_sets_the_engine() {
+        let list = setting(&[ibus("x"), Source::xkb("us"), Source::xkb("de")]);
+        let mut m = Manager::default();
+        m.set_engines(Some(engines(&[("x", "de")])));
+        assert!(m.update(&list, &[]).is_some());
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert_eq!(m.current_layout(), Some(1));
+        assert_eq!(m.current_xkb_id(), "de", "never the engine's name");
+        // The layout it already uses is no toggle; the other one is.
+        assert!(!m.adopt(1));
+        assert!(m.adopt(0));
+        assert_eq!(m.current, Some(1));
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(m.mru()[..2], [Source::xkb("us"), ibus("x")]);
+        // Position switching: under a popup every source, on the lock
+        // screen the XKB ones.
+        assert_eq!(m.next_by_position(false).map(|a| a.index), Some(2));
+        assert_eq!(m.next_by_position(true).map(|a| a.index), Some(1));
+        m.activate(2, true);
+        assert_eq!(m.next_by_position(false).map(|a| a.index), Some(0));
+        assert_eq!(m.next_by_position(true).map(|a| a.index), Some(1));
+        // Alone: no XKB source to adopt or to unlock with.
+        assert!(m.update(&setting(&[ibus("x")]), &[]).is_some());
+        assert!(!m.adopt(0));
+        assert_eq!(m.next_by_position(true), None);
+        assert_eq!(m.current_layout(), Some(0));
+    }
+
+    #[test]
+    fn an_engine_without_a_layout_shows_the_layout_it_types_with() {
+        let mut m = Manager::default();
+        m.set_engines(Some(engines(&[("dictation", "default")])));
+        m.update(&setting(&[ibus("dictation"), Source::xkb("fr")]), &[]);
+        assert_eq!(m.current_xkb_id(), "fr");
+        m.update(&setting(&[ibus("dictation")]), &[]);
+        assert_eq!(m.current_xkb_id(), "us");
+    }
+
+    #[test]
+    fn a_saved_ibus_entry_survives_until_ibus_answers() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let list = setting(&all);
+        let saved = [ibus("x"), Source::xkb("de"), Source::xkb("us")];
+        let mut m = Manager::default();
+        // Login, IBus not up: the XKB sources work, nothing may be saved
+        // and IBus is not told anything.
+        assert!(m.update(&list, &saved).is_some());
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        assert!(!m.complete());
+        assert_eq!(m.engine_request(), None);
+        // IBus answers: the saved order in full, its front active.
+        m.set_engines(Some(engines(&[("x", "us")])));
+        assert_eq!(m.update(&list, &saved).map(|a| a.index), Some(2));
+        assert_eq!(m.mru(), saved.as_slice());
+        assert!(m.complete());
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        // It goes away and comes back.
+        m.set_engines(None);
+        assert_eq!(m.update(&list, &saved).map(|a| a.index), Some(1));
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        assert!(!m.complete());
+        m.set_engines(Some(engines(&[("x", "us")])));
+        assert_eq!(m.update(&list, &saved).map(|a| a.index), Some(2));
+        assert_eq!(m.mru(), saved.as_slice());
+        // One added later joins the order in use, not the saved one.
+        m.activate(0, true);
+        let more = setting(&[all[0].clone(), all[1].clone(), all[2].clone(), ibus("y")]);
+        assert_eq!(m.update(&more, &saved), None);
+        assert!(!m.complete());
+        m.set_engines(Some(engines(&[("y", "us")])));
+        assert_eq!(m.update(&more, &saved).map(|a| a.index), Some(0));
+        assert_eq!(m.mru()[0], Source::xkb("us"));
+        assert_eq!(m.mru()[3], ibus("y"));
+    }
+
+    #[test]
+    fn an_engine_ibus_does_not_know_is_left_out() {
+        let list = setting(&[Source::xkb("us"), ibus("gone"), Source::xkb("de")]);
+        let mut m = Manager::default();
+        m.update(&list, &[]);
+        m.activate(1, true);
+        m.set_engines(Some(Engines::from([("gone".to_owned(), None)])));
+        // Answered, so saving may start; nothing else changes.
+        assert_eq!(m.update(&list, &[]), None);
+        assert!(m.complete());
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+    }
+
+    #[test]
+    fn xkb_only_sources_leave_the_ibus_engine_alone() {
+        let list = setting(&xkb(&["us", "de"]));
+        let mut m = Manager::default();
+        m.update(&list, &[]);
+        assert!(m.complete());
+        assert_eq!(m.engine_request(), None);
+        m.activate(1, true);
+        assert_eq!(m.engine_request(), None);
+        // IBus coming or going keeps the order and asks nothing.
+        for engines in [Some(Engines::new()), None] {
+            m.set_engines(engines);
+            assert_eq!(m.update(&list, &[]), None);
+            assert_eq!(m.engine_request(), None);
+        }
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        // The last IBus source removed: the pass-through engine, once.
+        m.set_engines(Some(engines(&[("x", "us")])));
+        m.update(&setting(&[Source::xkb("us"), ibus("x")]), &[]);
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        m.update(&list, &[]);
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(m.engine_request(), None);
+    }
+
+    #[test]
+    fn per_window_restores_an_ibus_source() {
+        let mut m = Manager::default();
+        m.set_per_window(true);
+        m.set_engines(Some(engines(&[("x", "us")])));
+        m.update(&setting(&[Source::xkb("us"), ibus("x")]), &[]);
+        m.focus(Some(Holder::Window(1)));
+        m.activate(1, true);
+        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(m.focus(Some(Holder::Window(1))).map(|a| a.index), Some(1));
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn an_ibus_source_shows_its_engines_names() {
+        let sources = [Source::xkb("us"), ibus("x"), ibus("y")];
+        let known = engines(&[("x", "us"), ("y", "us")]);
+        let model = panel_model(&sources, &XkbNames::default(), &known, Some(1));
+        assert_eq!(model.entries[0].name, "us");
+        assert_eq!(model.entries[1].name, "Engine x");
+        assert_eq!(model.current_short(), Some("zh\u{2081}"));
+        assert_eq!(model.entries[2].short, "zh\u{2082}");
+    }
+
+    /// A manager with `sources`, IBus knowing `x` (us) and `y` (de), and
+    /// `order` as the saved MRU order.
+    fn with_ibus(sources: &[Source], order: &[Source]) -> Manager {
+        let mut m = Manager::default();
+        m.set_engines(Some(engines(&[("x", "us"), ("y", "de")])));
+        m.update(&setting(sources), order);
+        m
+    }
+
+    /// The focused field's content type, as `InputSources::content_type`
+    /// applies it: the source activated, if the usable sources changed.
+    fn purpose(m: &mut Manager, purpose: u32, sources: &[Source]) -> Option<Source> {
+        if !m.content_type(purpose) {
+            return None;
+        }
+        m.update(&setting(sources), &[])
+            .map(|a| m.sources()[a.index].clone())
+    }
+
+    #[test]
+    fn a_password_field_drops_the_ibus_sources_and_restores_their_order() {
+        let all = [Source::xkb("us"), ibus("x"), Source::xkb("de"), ibus("y")];
+        let order = [ibus("x"), Source::xkb("de"), ibus("y"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert_eq!(
+            purpose(&mut m, PASSWORD_PURPOSE, &all),
+            Some(Source::xkb("de"))
+        );
+        // The panel and the switcher list `sources` and `mru`.
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(m.current_layout(), Some(1));
+        assert!(!m.may_save(), "the order without IBus is temporary");
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
+        assert_eq!(m.sources(), all);
+        assert_eq!(m.mru(), order);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert!(m.may_save());
+        // A PIN is no password, to GNOME either.
+        assert_eq!(purpose(&mut m, 9, &all), None);
+        assert_eq!(m.sources(), all);
+    }
+
+    #[test]
+    fn a_source_picked_in_a_password_field_stays_the_most_recent() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let order = [ibus("x"), Source::xkb("us"), Source::xkb("de")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.activate(1, true);
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("de")));
+        assert_eq!(m.mru(), [all[1].clone(), all[2].clone(), all[0].clone()]);
+    }
+
+    #[test]
+    fn a_password_field_changes_nothing_without_both_kinds_of_source() {
+        // Only IBus sources: there is no keyboard layout to type with.
+        let only = [ibus("x"), ibus("y")];
+        let mut m = with_ibus(&only, &[]);
+        assert_eq!(purpose(&mut m, PASSWORD_PURPOSE, &only), None);
+        assert_eq!(m.sources(), only);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert!(m.may_save());
+        // Only XKB sources: nothing to leave out, and picks are saved.
+        let only = xkb(&["us", "de"]);
+        let mut m = with_ibus(&only, &[]);
+        assert_eq!(purpose(&mut m, PASSWORD_PURPOSE, &only), None);
+        m.activate(1, true);
+        assert!(m.may_save());
+        assert_eq!(m.engine_request(), None);
+        assert_eq!(purpose(&mut m, 0, &only), None);
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+    }
+
+    #[test]
+    fn a_repeated_content_type_does_nothing() {
+        let all = [ibus("x"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &[]);
+        assert!(!m.content_type(0));
+        assert!(m.content_type(PASSWORD_PURPOSE));
+        assert!(m.update(&setting(&all), &[]).is_some());
+        assert!(!m.content_type(PASSWORD_PURPOSE));
+        assert_eq!(m.update(&setting(&all), &[]), None);
+        assert!(m.content_type(0));
+        assert!(m.update(&setting(&all), &[]).is_some());
+        assert!(!m.content_type(0));
+        assert!(!m.content_type(5));
+        assert_eq!(m.update(&setting(&all), &[]), None);
+    }
+
+    #[test]
+    fn ibus_going_away_ends_the_password_state() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let list = setting(&all);
+        let order = [ibus("x"), Source::xkb("de"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.set_engines(None);
+        assert_eq!(m.update(&list, &order).map(|a| a.index), Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        assert!(!m.may_save());
+        // Back: its sources too, in the saved order.
+        m.set_engines(Some(engines(&[("x", "us")])));
+        assert_eq!(m.update(&list, &order).map(|a| a.index), Some(2));
+        assert_eq!(m.mru(), order);
+        // The field still focused says so again.
+        assert_eq!(
+            purpose(&mut m, PASSWORD_PURPOSE, &all),
+            Some(Source::xkb("de"))
+        );
+    }
+
+    #[test]
+    fn a_sources_change_in_a_password_field_applies_on_restore() {
+        let all = [Source::xkb("us"), ibus("x"), Source::xkb("de")];
+        let order = [ibus("x"), Source::xkb("de"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        // One IBus source more, and IBus's answer: nothing to see yet.
+        let more = [&all[..], &[ibus("y")]].concat();
+        assert_eq!(m.update(&setting(&more), &[]), None);
+        m.set_engines(Some(engines(&[("y", "de")])));
+        assert_eq!(m.update(&setting(&more), &[]), None);
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        // One XKB source less.
+        let fewer = [Source::xkb("us"), ibus("x"), ibus("y")];
+        assert!(m.update(&setting(&fewer), &[]).is_some());
+        assert_eq!(m.sources(), xkb(&["us"]).as_slice());
+        assert_eq!(purpose(&mut m, 0, &fewer), Some(ibus("x")));
+        assert_eq!(m.sources(), fewer);
+        assert_eq!(m.mru(), [ibus("x"), Source::xkb("us"), ibus("y")]);
+        // The current IBus source removed: the next one in the order.
+        purpose(&mut m, PASSWORD_PURPOSE, &fewer);
+        let rest = [Source::xkb("us"), ibus("y")];
+        assert_eq!(m.update(&setting(&rest), &[]), None);
+        assert_eq!(purpose(&mut m, 0, &rest), Some(Source::xkb("us")));
+        // Every XKB source removed: `us` until the field is left.
+        purpose(&mut m, PASSWORD_PURPOSE, &rest);
+        m.update(&setting(&rest[1..]), &[]);
+        assert_eq!(m.sources(), xkb(&["us"]).as_slice());
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(purpose(&mut m, 0, &rest[1..]), Some(ibus("y")));
+    }
+
+    #[test]
+    fn a_password_field_leaves_each_windows_source_alone() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let (a, b) = (Some(Holder::Window(1)), Some(Holder::Window(2)));
+        let mut m = with_ibus(&all, &[]);
+        m.set_per_window(true);
+        m.focus(b);
+        m.activate(1, true);
+        m.focus(a);
+        m.activate(2, true);
+        // In the same window.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
+        // Another window takes the focus before the content type follows:
+        // it gets its own source, not the first one's.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(m.focus(b).map(|a| a.index), Some(1));
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("de")));
+        assert_eq!(m.focus(a).map(|a| a.index), Some(2));
+        // A window first seen in the password state starts on the first.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.focus(Some(Holder::Window(3)));
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("us")));
+        assert_eq!(m.focus(a).map(|a| a.index), Some(2));
+        // Turned on with the window already focused.
+        m.set_per_window(false);
+        m.set_per_window(true);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
+    }
+
     #[test]
     fn usable_sources_are_the_keymaps_xkb_layouts() {
         let list = vec![
             ("ibus".to_owned(), "anthy".to_owned()),
             ("xkb".to_owned(), "de+nodeadkeys".to_owned()),
         ];
-        assert_eq!(usable_sources(&list), xkb(&["de+nodeadkeys"]));
-        assert_eq!(usable_sources(&[]), xkb(&["us"]));
+        let none = Engines::new();
+        // IBus has not answered yet, or does not know the engine.
+        assert_eq!(usable_sources(&list, &none), xkb(&["de+nodeadkeys"]));
+        let unknown = Engines::from([("anthy".to_owned(), None)]);
+        assert_eq!(usable_sources(&list, &unknown), xkb(&["de+nodeadkeys"]));
+        assert_eq!(
+            usable_sources(&list, &engines(&[("anthy", "jp")])),
+            [ibus("anthy"), Source::xkb("de+nodeadkeys")]
+        );
+        // `us` stands in only when nothing is usable.
+        assert_eq!(usable_sources(&[], &none), xkb(&["us"]));
+        assert_eq!(usable_sources(&list[..1], &unknown), xkb(&["us"]));
+        assert_eq!(
+            usable_sources(&list[..1], &engines(&[("anthy", "jp")])),
+            [ibus("anthy")]
+        );
     }
 
     #[test]
@@ -1069,9 +1814,9 @@ mod tests {
         // Popup mode steps by position, wrapping.
         let mut m = Manager::default();
         m.set_sources(xkb(&["us", "de", "fr"]), &[]);
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(1));
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(2));
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(0));
+        assert_eq!(m.next_by_position(false).map(|a| a.index), Some(1));
+        assert_eq!(m.next_by_position(false).map(|a| a.index), Some(2));
+        assert_eq!(m.next_by_position(false).map(|a| a.index), Some(0));
         assert_eq!(primary_modifier(0), 0);
         assert_eq!(primary_modifier(0b1001), 0b1000);
     }
@@ -1141,17 +1886,24 @@ mod tests {
         let app = gtk::Application::builder()
             .application_id("org.tuna.InputPanelTest")
             .build();
-        let ui = InputSources::new(&app, Rc::new(|_| {}));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let ui = InputSources::new(&app, {
+            let sent = sent.clone();
+            Rc::new(move |index| sent.borrow_mut().push(index))
+        });
         let settings = gio::Settings::new(SCHEMA);
         settings
             .set_value("sources", &vec![("xkb", "us")].to_variant())
             .unwrap();
-        ui.sync(("us".into(), String::new(), String::new()));
+        ui.sync();
         assert!(!ui.button().is_visible(), "one source hides the panel");
         settings
             .set_value("sources", &vec![("xkb", "us"), ("xkb", "de")].to_variant())
             .unwrap();
-        ui.sync(("us,de".into(), ",".into(), String::new()));
+        // A fresh record sends its source though it never left the first.
+        assert_eq!(sent.take(), [0]);
+        ui.sync();
+        assert_eq!(sent.take(), [0]);
         assert!(ui.button().is_visible(), "two sources show the panel");
         let names = XkbNames::system();
         let (us_name, us_short) = names.lookup("us");
@@ -1195,9 +1947,36 @@ mod tests {
             "the German row exports no toggle action"
         );
         assert_eq!(ui.panel.label.label(), de_short.as_str());
-        let rows = ui.panel.rows.borrow();
-        assert!(rows[1].is_active());
-        assert!(!rows[0].is_active());
+        assert_eq!(sent.take(), [1]);
+        {
+            let rows = ui.panel.rows.borrow();
+            assert!(rows[1].is_active());
+            assert!(!rows[0].is_active());
+        }
+        // A group toggle the compositor reports: the panel, the saved order
+        // and the listeners follow, and nothing is sent back.
+        let heard = Rc::new(Cell::new(0));
+        ui.connect_changed({
+            let heard = heard.clone();
+            Rc::new(move || heard.set(heard.get() + 1))
+        });
+        ui.adopt(0);
+        assert_eq!(ui.panel.label.label(), us_short.as_str());
+        assert!(ui.panel.rows.borrow()[0].is_active());
+        assert_eq!(
+            source_list(&settings, "mru-sources"),
+            [("xkb".into(), "us".into()), ("xkb".into(), "de".into())]
+        );
+        assert_eq!(heard.get(), 1);
+        ui.adopt(2);
+        assert_eq!(ui.current_id(), "us", "the keymap has no third layout");
+        assert_eq!(heard.get(), 1);
+        assert!(sent.borrow().is_empty());
+        // Only a new control connection sends the source again.
+        for generation in [None, Some(1), Some(1), None, Some(2)] {
+            ui.sync_connection(generation);
+        }
+        assert_eq!(sent.take(), [0]);
     }
 
     #[test]
@@ -1221,7 +2000,7 @@ mod tests {
             </layoutList></xkbConfigRegistry>"#,
         );
         let sources = xkb(&["us", "de", "de+nodeadkeys"]);
-        let model = panel_model(&sources, &names, Some(1));
+        let model = panel_model(&sources, &names, &Engines::new(), Some(1));
         assert!(model.visible());
         assert_eq!(model.entries[0].name, "English (US)");
         assert_eq!(model.entries[0].short, "en");
@@ -1234,23 +2013,41 @@ mod tests {
         assert_eq!(model.entries[2].short, "de\u{2082}");
         assert_eq!(model.entries[2].name, "German (no dead keys)");
         assert_eq!(model.current_short(), Some("de\u{2081}"));
-        let one = panel_model(&xkb(&["us"]), &names, Some(0));
+        let one = panel_model(&xkb(&["us"]), &names, &Engines::new(), Some(0));
         assert!(!one.visible());
         assert_eq!(one.current_short(), Some("en"));
-        let none = panel_model(&[], &names, None);
+        let none = panel_model(&[], &names, &Engines::new(), None);
         assert!(!none.visible());
         assert_eq!(none.current_short(), None);
     }
 
     #[test]
-    fn steps_take_the_short_way_and_reloads_keep_the_layout() {
-        assert_eq!(steps(0, 0, 3), (false, 0));
-        assert_eq!(steps(0, 1, 3), (false, 1));
-        assert_eq!(steps(0, 2, 3), (true, 1));
-        assert_eq!(steps(2, 0, 4), (false, 2));
-        assert_eq!(steps(0, 3, 4), (true, 1));
-        assert_eq!(steps(0, 1, 1), (false, 0));
-        assert_eq!(kept_layout(1, 2), 1);
-        assert_eq!(kept_layout(2, 2), 0);
+    fn a_group_toggle_is_adopted_like_a_pick() {
+        let mut m = Manager::default();
+        m.set_sources(xkb(&["us", "de", "fr"]), &[]);
+        m.set_per_window(true);
+        m.focus(Some(Holder::Window(1)));
+        assert!(m.adopt(1));
+        assert_eq!(m.current, Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
+        // Out of range: ignored.
+        assert!(!m.adopt(3));
+        assert_eq!(m.current, Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
+        // The window it happened in remembers it.
+        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
+        assert_eq!(m.focus(Some(Holder::Window(1))).map(|a| a.index), Some(1));
+    }
+
+    /// A restarted shell knows nothing of the layout the compositor is on:
+    /// its first activation names its own source by index.
+    #[test]
+    fn a_fresh_record_activates_its_own_source_by_index() {
+        for saved in [&["us", "de"][..], &["de", "us"], &["fr", "us"]] {
+            let mut m = Manager::default();
+            let first = m.set_sources(xkb(&["us", "de", "fr"]), &xkb(saved));
+            assert_eq!(m.sources()[first.index], Source::xkb(saved[0]));
+            assert_eq!(m.current, Some(first.index));
+        }
     }
 }

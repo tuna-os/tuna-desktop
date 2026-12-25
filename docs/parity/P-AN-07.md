@@ -1,0 +1,103 @@
+# P-AN-07
+
+**Behavior:** Overview transitions: open/close easing, gesture momentum, picker and app grid, hover, thumbnails, drag, search, dash and panel
+
+**Status:** partial
+
+**Owner:** —
+
+**Tests:**
+
+- proof:G-OVERVIEW-EASING
+- proof:G-PANEL-TRANSITION
+- proof:G-OV-APPGRID
+- proof:G-SEARCH-FADE
+- proof:G-GRID-SLIDE
+- proof:G-DASH-MOTION
+- proof:G-DASH-PIN-DND
+- proof:G-DASH-DRAG-FADE
+- proof:G-SWIPE-PROGRESS
+- proof:G-SWIPE-GNOME51
+- cargo:opening_and_closing_match_the_gnome_51_capture
+- cargo:the_app_grid_swap_matches_the_gnome_51_capture
+- cargo:search_fades_match_the_gnome_51_capture
+- cargo:neighbouring_cards_carry_their_windows_through_the_transition
+- cargo:a_swipe_matches_the_gnome_51_capture
+- cargo:swipe_release_projects_velocity_like_gnome
+- cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
+- cargo:hover_grows_over_200_ms_out_quad
+- cargo:drags_shrink_then_snap_back_or_revert_like_gnome
+- cargo:search_fades_the_workspaces_over_250_ms
+- cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
+- cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
+- cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
+- cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
+- cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
+- cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
+- cargo:overview::grid_search_tests::clearing_mid_fade_brings_the_still_visible_grid_back
+- cargo:dash_motion::tests::gnome_51_dash_durations
+- cargo:dash_motion::tests::items_zoom_and_fade_in_and_out_over_200_ms_ease_out_quad
+- cargo:dash_motion::tests::an_item_removed_while_zooming_in_shrinks_back_from_where_it_stands
+- cargo:dash_motion::tests::reduced_motion_keeps_the_fade_at_full_size_and_off_lands_at_once
+- cargo:dash_motion::tests::labels_fade_in_over_150_ms_and_out_over_100_ms_from_where_they_stand
+- cargo:dash_motion::tests::the_slow_down_factor_stretches_dash_motion
+- cargo:dash_motion::tests::a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it
+- cargo:overview_window_drag_follows_window_attention_and_round_trips
+- cargo:overview_window_drag_reaches_the_shell_without_moving_the_revision
+- cargo:panel_fade::tests::panel_fades_between_black_and_transparent_over_250_ms_out_quad
+- cargo:panel_fade::tests::mid_fade_reversal_starts_from_drawn_color
+- cargo:panel_fade::tests::shaded_overview_fades_premultiplied
+- cargo:panel_fade::tests::reduced_motion_keeps_the_fade_off_lands_at_once_and_slowdown_scales
+
+**Evidence:**
+
+Overview opening uses out-sine and closing out-quad;
+swipe release carries momentum;
+picker/app-grid morph, workspace scroll, thumbnail growth, hover, drag and search transitions are implemented (`crates/compositor/src/overview.rs`).
+Nested proof samples open/close easing and Show Apps;
+unit tests cover the remaining curves.
+The top panel (`crates/shell-gtk/src/panel_fade.rs`, `_panel.scss:11-18`) fades between `#000000`, `transparent` in the overview and `#070708` under a folder shade over 250 ms ease-out-quad on `crate::anim_clock`, reversing smoothly mid-flight, keeping the fade under Reduced Motion, snapping when animations are off and scaling with the slow-down factor;
+G-PANEL-TRANSITION samples 0/125/250 ms pixels and traces on the frozen proof clock (open, close, reversal, Reduced Motion and animations off).
+The dash follows gnome-shell 51 dash.js (`crates/shell-gtk/src/dash_motion.rs`, `overview.rs`): items persist across redisplays;
+an app joining zooms and fades in and one leaving zooms and fades out over `DASH_ANIMATION_TIME` 200 ms ease-out-quad with its size following its scale (`DashItemContainer.show`/`animateOutAndDestroy`, :154-185, :82-98), not on the overview's initial fill (:784-798);
+the hovered item's label (GNOME's `dash-label` pill, 8 px above it) fades in over 150 ms after `DASH_ITEM_HOVER_TIMEOUT` 300 ms (at once while labels are showing) and out over 100 ms, hidden on click and when the overview hides (:100-141, :483-571);
+like GNOME's chrome St.Label it is a plain label to assistive technology while the item's button keeps the accessible name;
+the separator shows only between favorites and other apps (`nFavorites > 0`, :809-835).
+G-DASH-MOTION samples item add/remove, a removal mid-add, the label fade in and out, Reduced Motion and animations off on the frozen proof clock.
+Deviations under the shared motion policy and interruption rule: Reduced Motion keeps items at full size while they fade (GNOME 51's dash.js does not consult reduced-motion);
+a label shown again while fading out fades in from its drawn opacity where `showLabel` restarts from 0;
+an app re-added while animating out zooms back in where GNOME's `_redisplay` lets it finish leaving;
+a redisplay during the overview's own open/close animation still animates (GNOME checks `animationInProgress`).
+Not implemented: `_adjustIconSize` (the overview dash does not adapt its default 64 px icons to available space; Dash to Dock can choose a size, but changes are not animated).
+Dash drag-and-drop placeholders are implemented in `overview.rs`: the row inserts one at the computed slot, animates it in and out with `DashItem`, and removes it when the drag leaves or ends. G-DASH-PIN-DND exercises real app pinning, favorite reordering, and unpinning and checks the placeholder slot. It does not compare the placeholder's intermediate frames with GNOME 51; that visual qualification remains open.
+The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
+The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
+`opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).
+A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
+[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the card's corner radius and shadow to it, which that test does not compare.
+The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
+GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
+`the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card (within 2 px, two whole-pixel roundings).
+Between the picker and the grid GNOME's card is up to 6 px taller and 10 px wider than a straight blend of its rests, because GNOME blends the workspace boxes while the card's 12 px margin shrinks as `(1 - p)^2` (`shell-workspace-background.c`, workspacesView.js);
+Tuna draws the same, for the morph and for a held swipe.
+`search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
+Neither test compares pixels.
+The GTK shell's share of the search fade (`crates/shell-gtk/src/search_fade.rs`, `overviewControls.js` `_onSearchChanged`) fades the search results in as a search starts and out as it is cleared, and the app grid under it the other way, over 250 ms ease-out-quad on `crate::anim_clock`;
+Show Apps itself keeps its own timing.
+They are fades, so Reduced Motion keeps them, animations off lands at once and the slow-down factor scales them; a reversal starts from the drawn opacity.
+What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
+`the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
+G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with Reduced Motion and animations off.
+The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
+GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
+
+Show Apps slides the app grid's content up from below the screen and back down (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`), 250 ms ease-out-sine on `crate::anim_clock`, beside the content's own fade, which keeps its 400 ms timing.
+The travel is from the grid's place to the bottom of the monitor (568 px at 1280x800, GNOME's y=232 to y=800);
+a reversal starts from the drawn offset, the slow-down factor scales it, and Reduced Motion and animations off draw the grid in place.
+The content is clipped at the bottom of the grid's surface, above the dash, where GNOME draws it to the edge of the monitor.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px;
+G-GRID-SLIDE traces the slide up on the frozen proof clock, the slide down on real time, and Reduced Motion and animations off.
+
+Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
+Tuna blends them straight between their two rests.
+Paired GNOME 51 captures of hover, thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))

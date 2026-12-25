@@ -18,6 +18,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 import uuid
 
 from vm_release import canonical, download, need, run, sha256, verify_blob
@@ -85,9 +86,102 @@ def event(process, seconds=30):
         selector.close()
 
 
+def fetch_corral(url, destination, digest, identity, commit):
+    """Download one pinned Corral binary and check its bytes and its signature."""
+    download(url, destination)
+    download(url + ".sigstore.json", Path(str(destination) + ".sigstore.json"))
+    need(sha256(destination) == digest, "pinned Corral artifact bytes changed; no fallback allowed")
+    verify_blob(destination, identity, commit)
+    destination.chmod(0o700)
+
+
+def run_builder(argv, source, log_path, stdin=None):
+    """Run a disk builder from the pinned Corral checkout; stop its group if it does not finish."""
+    with log_path.open("wb") as log:
+        builder = subprocess.Popen(argv, cwd=source, stdin=None if stdin is None else subprocess.PIPE,
+                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            if stdin is not None:
+                builder.stdin.write(stdin)
+                builder.stdin.close()
+            need(builder.wait(timeout=1800) == 0, f"disk builder failed; see {log_path.name}")
+        finally:
+            if builder.poll() is None:
+                try:
+                    os.killpg(builder.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    builder.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    os.killpg(builder.pid, signal.SIGKILL)
+                    builder.wait(timeout=10)
+
+
+def retire_builder(raw):
+    """Remove only the containers that mount this job's own raw disk, never by PID or name."""
+    for container_id in run(["sudo", "podman", "ps", "--all", "--quiet"]).decode().split():
+        container = json.loads(run(["sudo", "podman", "inspect", container_id]))[0]
+        if any(mount.get("Source") == str(raw) and mount.get("Destination") == "/target.img"
+               for mount in container.get("Mounts", [])):
+            run(["sudo", "podman", "rm", "--force", "--ignore", container_id])
+
+
+def stop_console(console):
+    if console.poll() is None:
+        console.terminate()
+        try:
+            console.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            console.kill()
+            console.wait(timeout=5)
+    console.stdout.close()
+
+
+def directory_identity(path):
+    info = path.lstat()
+    return [info.st_dev, info.st_ino]
+
+
+def retire_vm(cli, name, vm_directory, owned_directory, identity, endpoint, receipt):
+    """Quit and delete one owned QEMU VM, authorized by its private QMP socket."""
+    ref = "qemu//local/" + name
+    if identity is None:
+        identity = qmp_process_identity(vm_directory)
+    # Legacy normal-main stop uses PID files; do not call it.
+    # Authorize this VM's quit by its private QMP name instead.
+    response = json.loads(cli("qmp", ref, "query-name"))
+    need(response.get("name") == name, "QMP identifies a different VM")
+    cli("qmp", ref, "quit")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        current = process_identity(identity["pid"]) if identity else None
+        if current is None or current["state"] == "Z" or current["startTicks"] != identity["startTicks"]:
+            break
+        time.sleep(.1)
+    else:
+        raise TimeoutError("owned QEMU process did not retire")
+    receipt["originalQemuRetired"] = True
+    run(["qemu-img", "info", "--output=json", vm_directory / "disk.qcow2"])
+    receipt["diskLockReleased"] = True
+    if endpoint:
+        parsed = urlsplit(endpoint["url"])
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            need(probe.connect_ex(("127.0.0.1", parsed.port)) != 0, "owned console listener remains")
+    # Never enter the old PID-signalling stop path. Only remove its
+    # record after the kernel-identified original process retired.
+    pid_path = vm_directory / "qemu.pid"
+    if pid_path.exists():
+        need(int(pid_path.read_text()) == identity["pid"], "PID record differs from owned QMP process")
+        pid_path.unlink()
+    need(directory_identity(vm_directory) == owned_directory, "owned VM directory changed before deletion")
+    cli("delete", ref, "--force")
+    need(not vm_directory.exists(), "owned diagnostic VM directory remains")
+
+
 def diagnose(args):
     from playwright.sync_api import sync_playwright
-    from urllib.parse import urlsplit
     need(platform.system() == "Linux" and platform.machine() == "x86_64", "native Linux amd64 diagnosis host required")
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -141,11 +235,7 @@ def diagnose(args):
         receipt["indexSignatureClaim"] = "no index-signature claim; immutable descriptor membership and the platform signature are verified separately"
         receipt["signedPlatformVerified"] = True
         url = "https://github.com/tuna-os/corral/releases/download/binaries/corral-linux-amd64"
-        download(url, corral)
-        download(url + ".sigstore.json", Path(str(corral) + ".sigstore.json"))
-        need(sha256(corral) == CORRAL_SHA256, "normal main Corral artifact bytes changed; no fallback allowed")
-        verify_blob(corral, CORRAL_IDENTITY, CORRAL_SOURCE)
-        corral.chmod(0o700)
+        fetch_corral(url, corral, CORRAL_SHA256, CORRAL_IDENTITY, CORRAL_SOURCE)
         receipt["corral"] = {"source": CORRAL_SOURCE, "sha256": CORRAL_SHA256, "identity": CORRAL_IDENTITY,
                               "scope": "normal main CI artifact for diagnosis; NOT final tagged-release consumer admission"}
         # Inventory runs no service/entrypoint and changes no image or disk.
@@ -157,22 +247,8 @@ def diagnose(args):
         raw = work / "pristine.raw"
         # This is the exact existing producer API, with empty SSHKey,
         # Customize and ProvisionScript. No image fixture is constructed.
-        with (output / "disk-build.log").open("wb") as log:
-            builder = subprocess.Popen(["go", "run", str(args.helper.resolve()), IMAGE + "@" + PLATFORM, str(raw)],
-                                       cwd=args.corral_source, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                need(builder.wait(timeout=1800) == 0, "keyless disk builder failed; see disk-build.log")
-            finally:
-                if builder.poll() is None:
-                    try:
-                        os.killpg(builder.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        builder.wait(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(builder.pid, signal.SIGKILL)
-                        builder.wait(timeout=10)
+        run_builder(["go", "run", str(args.helper.resolve()), IMAGE + "@" + PLATFORM, str(raw)],
+                    args.corral_source, output / "disk-build.log")
         pristine = work / "pristine.qcow2"
         run(["qemu-img", "convert", "-c", "-f", "raw", "-O", "qcow2", raw, pristine], timeout=3600)
         raw.unlink()
@@ -182,8 +258,7 @@ def diagnose(args):
         vm_directory = home / ".local/share/corral/vms" / name
         vm_directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         vm_directory.mkdir(mode=0o700)
-        inode = vm_directory.stat()
-        receipt["vmDirectoryIdentity"] = [inode.st_dev, inode.st_ino]
+        receipt["vmDirectoryIdentity"] = directory_identity(vm_directory)
         need(not (home / ".config/systemd/user" / ("corral-" + name + ".service")).exists(), "unit name already owned")
         cli("create", name, "--force", "--qcow", pristine, "--firmware", "uefi", "--disk", "40G", "--mem", "4G", "--cpu", "4", timeout=600)
         started = True
@@ -229,26 +304,14 @@ def diagnose(args):
         # The reusable builder mounts precisely this private job's raw disk.
         # Retire only containers with that exact mount, never by PID/name.
         try:
-            for container_id in run(["sudo", "podman", "ps", "--all", "--quiet"]).decode().split():
-                container = json.loads(run(["sudo", "podman", "inspect", container_id]))[0]
-                if any(mount.get("Source") == str(work / "pristine.raw") and mount.get("Destination") == "/target.img"
-                       for mount in container.get("Mounts", [])):
-                    run(["sudo", "podman", "rm", "--force", "--ignore", container_id])
+            retire_builder(work / "pristine.raw")
         except Exception as caught:
             cleanup_errors.append("owned builder retirement: " + str(caught))
         if console is not None:
-            if console.poll() is None:
-                console.terminate()
-                try:
-                    console.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    console.kill()
-                    console.wait(timeout=5)
-            console.stdout.close()
+            stop_console(console)
         if vm_directory is not None:
             try:
-                info = vm_directory.lstat()
-                need([info.st_dev, info.st_ino] == receipt["vmDirectoryIdentity"], "owned VM directory changed")
+                need(directory_identity(vm_directory) == receipt["vmDirectoryIdentity"], "owned VM directory changed")
                 for filename in ("qemu.log", "serial.log", "command.json"):
                     source = vm_directory / filename
                     if source.is_file():
@@ -257,39 +320,7 @@ def diagnose(args):
                 cleanup_errors.append("owned diagnostic evidence capture: " + str(caught))
         if started and vm_directory is not None:
             try:
-                if identity is None:
-                    identity = qmp_process_identity(vm_directory)
-                # Legacy normal-main stop uses PID files; do not call it.
-                # Authorize this VM's quit by its private QMP name instead.
-                response = json.loads(cli("qmp", ref, "query-name"))
-                need(response.get("name") == name, "QMP identifies a different VM")
-                cli("qmp", ref, "quit")
-                deadline = time.monotonic() + 30
-                while time.monotonic() < deadline:
-                    current = process_identity(identity["pid"]) if identity else None
-                    if current is None or current["state"] == "Z" or current["startTicks"] != identity["startTicks"]:
-                        break
-                    time.sleep(.1)
-                else:
-                    raise TimeoutError("owned QEMU process did not retire")
-                receipt["originalQemuRetired"] = True
-                run(["qemu-img", "info", "--output=json", vm_directory / "disk.qcow2"])
-                receipt["diskLockReleased"] = True
-                if endpoint:
-                    parsed = urlsplit(endpoint["url"])
-                    with socket.socket() as probe:
-                        probe.settimeout(2)
-                        need(probe.connect_ex(("127.0.0.1", parsed.port)) != 0, "owned console listener remains")
-                # Never enter the old PID-signalling stop path. Only remove its
-                # record after the kernel-identified original process retired.
-                pid_path = vm_directory / "qemu.pid"
-                if pid_path.exists():
-                    need(int(pid_path.read_text()) == identity["pid"], "PID record differs from owned QMP process")
-                    pid_path.unlink()
-                info = vm_directory.lstat()
-                need([info.st_dev, info.st_ino] == receipt["vmDirectoryIdentity"], "owned VM directory changed before deletion")
-                cli("delete", ref, "--force")
-                need(not vm_directory.exists(), "owned diagnostic VM directory remains")
+                retire_vm(cli, name, vm_directory, receipt["vmDirectoryIdentity"], identity, endpoint, receipt)
             except Exception as caught:
                 cleanup_errors.append(str(caught))
         receipt["cleanupErrors"] = cleanup_errors

@@ -1,0 +1,26 @@
+[package]
+name = "tuna-assisted"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license.workspace = true
+description = "LAN transport and mDNS discovery for attended remote help pairing: a library with no service or consent (ADR 0023 steps 3a and 3b-i, #1825)"
+
+[dependencies]
+# No default features: that leaves the port mapper (UPnP, PCP, NAT-PMP) out of
+# the build. Pinned because ADR 0023's review read this version's TLS setup.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+# mDNS. Pinned because ADR 0023's review read how both handle packets.
+# swarm-discovery is named only to hold the version the other one uses.
+iroh-mdns-address-lookup = "=0.6.1"
+# To read the mDNS crate's event stream.
+n0-future = "0.3"
+swarm-discovery = "=0.6.6"
+# Only for VerifyingKey and Signature, as in tuna-assist.
+p2panda-core = { version = "0.8.3", default-features = false }
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tuna-assist = { path = "../assist" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }

@@ -17,12 +17,32 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::SwitcherThumbnail;
+use tuna_shell_host::apps::{AppEntry, AppProvider};
 use tuna_shell_host::model::ShellModel;
 
 /// Layer namespace (matches the legacy shell's switcher surface).
 pub use tuna_shell_control::SWITCHER_NAMESPACE as NAMESPACE;
 
 type SwitcherItem = (u64, String, Option<String>, usize, Option<String>);
+
+/// The desktop entry of a window's app, as `ShellModel::window_app` gives it.
+pub fn app_entry<'a>(apps: &'a AppProvider, app_id: Option<&str>) -> Option<&'a AppEntry> {
+    crate::providers::window_entry(apps, app_id?)
+}
+
+/// A window's app icon: its desktop entry's, the window's own without an
+/// entry, or the generic one.
+pub fn app_image(entry: Option<&AppEntry>, window_icon: Option<&str>) -> gtk::Image {
+    let icon = match entry {
+        Some(entry) => entry.icon.as_deref(),
+        None => window_icon.filter(|icon| crate::usable_window_icon(icon)),
+    };
+    match icon {
+        Some(icon) if icon.starts_with('/') => gtk::Image::from_file(icon),
+        Some(icon) => gtk::Image::from_icon_name(icon),
+        None => gtk::Image::from_icon_name("application-x-executable"),
+    }
+}
 
 /// What is on screen, to rebuild only on change.
 #[derive(PartialEq, Default, Clone)]
@@ -130,6 +150,11 @@ fn ease_progress(elapsed_ms: f64, duration_ms: f64) -> f64 {
     1.0 - (1.0 - p).powi(2)
 }
 
+/// A fade's opacity `elapsed_ms` into it.
+fn fade_at(from: f64, to: f64, elapsed_ms: f64, duration_ms: f64) -> f64 {
+    from + (to - from) * ease_progress(elapsed_ms, duration_ms)
+}
+
 /// A fade's length under the motion policy: GNOME's 100 ms times the
 /// slow-down factor, kept under Reduced Motion, zero with animations off.
 fn fade_ms(policy: tuna_shell_control::MotionPolicy) -> f64 {
@@ -231,8 +256,9 @@ fn fade(
             .saturating_sub(started)
             .as_secs_f64()
             * 1000.0;
-        let t = ease_progress(elapsed, duration.min(fade_ms(crate::motion::current())));
-        widget.set_opacity(from + (to - from) * t);
+        let duration = duration.min(fade_ms(crate::motion::current()));
+        widget.set_opacity(fade_at(from, to, elapsed, duration));
+        let t = ease_progress(elapsed, duration);
         if t < 1.0 {
             if let Some(step) = &step {
                 step();
@@ -439,7 +465,7 @@ impl SwitcherUi {
                         (
                             w.id,
                             w.title.clone(),
-                            w.app_id.clone(),
+                            model.window_app(w.id),
                             model.app_window_count(w.id),
                             w.icon.clone(),
                         )
@@ -930,24 +956,8 @@ impl SwitcherUi {
         let icon_size = crate::logic::switcher_icon_size(now.items.len(), width);
         let mut selected_title = String::new();
         for (id, title, app_id, windows, window_icon) in &now.items {
-            let entry = app_id.as_deref().and_then(|a| {
-                apps.entry(a.trim_end_matches(".desktop"))
-                    .or_else(|| apps.entry(a))
-            });
-            let icon = match entry.and_then(|e| e.icon.clone()).or_else(|| {
-                entry
-                    .is_none()
-                    .then(|| {
-                        window_icon
-                            .clone()
-                            .filter(|icon| crate::usable_window_icon(icon))
-                    })
-                    .flatten()
-            }) {
-                Some(icon) if icon.starts_with('/') => gtk::Image::from_file(icon),
-                Some(icon) => gtk::Image::from_icon_name(&icon),
-                None => gtk::Image::from_icon_name("application-x-executable"),
-            };
+            let entry = app_entry(&apps, app_id.as_deref());
+            let icon = app_image(entry, window_icon.as_deref());
             // The app's name (window-backed apps: their app id), as
             // GNOME labels the tile; a window's title in the window list.
             let name = if now.all_windows {
@@ -1056,6 +1066,50 @@ fn arrow(shown: bool, highlighted: bool) -> gtk::DrawingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GNOME eased only the opacity of `actor`, at once, over 100 ms
+    /// ease-out-quad; Tuna's fade from `from` to `to` draws what it drew.
+    fn fades_as_captured(name: &str, actor: &str, from: f64, to: f64) {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/popup-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"][name];
+        let transitions = family["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1, "{name}");
+        let eased = &transitions[0];
+        assert_eq!(eased["actor"], actor, "{name}");
+        assert_eq!(eased["property"], "opacity", "{name}");
+        assert_eq!(eased["mode"], "EASE_OUT_QUAD", "{name}");
+        assert_eq!(eased["duration_ms"], FADE_MS, "{name}");
+        assert_eq!(eased["start_ms"], 0, "{name}");
+        assert_eq!(eased["delay_ms"], 0, "{name}");
+        let samples = family["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 25.0, 50.0, 75.0, 100.0], "{name}");
+        for (ms, sample) in times.into_iter().zip(samples) {
+            let tuna = fade_at(from, to, ms, FADE_MS);
+            let gnome = sample[actor]["opacity"].as_f64().unwrap();
+            // GNOME cuts its 0-255 opacity short, the wire rounds.
+            assert!(
+                (f64::from(wire_opacity(tuna)) - gnome).abs() <= 1.0,
+                "{name} at {ms} ms: opacity {tuna}, GNOME {gnome}/255"
+            );
+        }
+    }
+
+    #[test]
+    fn switcher_thumbnails_fade_in_as_in_the_gnome_51_capture() {
+        fades_as_captured("switcher-thumbnails-in", "thumbnails", 0.0, 1.0);
+    }
+
+    #[test]
+    fn the_switcher_popup_fades_out_as_in_the_gnome_51_capture() {
+        fades_as_captured("switcher-popup-out", "popup", 1.0, 0.0);
+    }
 
     #[test]
     fn fade_diagnostics_are_complete_single_line_records() {

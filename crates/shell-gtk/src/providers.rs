@@ -345,6 +345,17 @@ pub fn provider_app<'a>(
         .or_else(|| apps.entry(desktop_id))
 }
 
+/// The app behind a window's app id as
+/// [`ShellModel::window_app`](tuna_shell_host::model::ShellModel::window_app)
+/// gives it, apps the overview leaves out included.
+pub fn window_entry<'a>(
+    apps: &'a tuna_shell_host::apps::AppProvider,
+    app_id: &str,
+) -> Option<&'a tuna_shell_host::apps::AppEntry> {
+    apps.installed(app_id.trim_end_matches(".desktop"))
+        .or_else(|| apps.installed(app_id))
+}
+
 /// Split a query into terms as GNOME does (whitespace, lowercase).
 pub fn terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(|t| t.to_lowercase()).collect()
@@ -439,6 +450,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         };
         let apps = tuna_shell_host::apps::AppProvider::new(vec![entry]);
         // GNOME's favorite-apps and DesktopId keys carry ".desktop".
@@ -471,6 +483,48 @@ mod tests {
         assert!(select(found.clone(), &ProviderSettings::default(), |_| true).is_empty());
         assert!(select(found, &on, |_| false).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The provider and desktop files the packages ship for the cloud
+    /// drive service (#1978). The shell cannot link the service's crate,
+    /// so what the service serves is read from its source.
+    #[test]
+    fn the_shipped_cloud_drive_provider_is_selected_and_matches_the_service() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let share = |path: &str| std::fs::read_to_string(repository.join("share").join(path));
+        let info = parse_ini(
+            &share("gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini").unwrap(),
+        )
+        .unwrap();
+
+        let service = include_str!("../../clouddrive/src/service.rs");
+        let search = include_str!("../../clouddrive/src/service/search.rs");
+        assert!(service.contains(&format!("pub const NAME: &str = \"{}\";", info.bus_name)));
+        assert!(search.contains(&format!(
+            "pub(super) const PATH: &str = \"{}\";",
+            info.object_path
+        )));
+        assert!(!info.default_disabled);
+
+        // GNOME Shell drops a provider whose app should not show
+        // (`remoteSearch.js`), and so does this shell. So the entry has no
+        // `NoDisplay`, and only the Tuna session shows it.
+        let entry = share(&format!("applications/{}", info.desktop_id)).unwrap();
+        assert!(entry.lines().any(|line| line == "OnlyShowIn=Tuna;"));
+        // Without that line, as the test's own desktop is not Tuna.
+        let dir = std::env::temp_dir().join(format!("tuna-cloud-provider-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(&info.desktop_id),
+            entry.replace("OnlyShowIn=Tuna;\n", ""),
+        )
+        .unwrap();
+        let apps = tuna_shell_host::apps::AppProvider::in_dirs(std::slice::from_ref(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let chosen = select(vec![info.clone()], &ProviderSettings::default(), |id| {
+            provider_app(&apps, id).is_some()
+        });
+        assert_eq!(chosen, [info]);
     }
 
     #[test]

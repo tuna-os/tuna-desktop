@@ -6,6 +6,7 @@ and must never be used as a reference.
 """
 import json
 import math
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,7 @@ def frames(capture):
 
 
 class PointerA11yReference(unittest.TestCase):
-    def distil(self, capture, missing=None):
+    def distil(self, capture, *options, missing=None):
         """Run the distiller; return the process and the reference, if any."""
         with tempfile.TemporaryDirectory() as tmp:
             directory, out = Path(tmp) / "capture", Path(tmp) / "reference.json"
@@ -80,7 +81,7 @@ class PointerA11yReference(unittest.TestCase):
                 if name != missing:
                     (directory / name).write_bytes(b"synthetic")
             done = subprocess.run(
-                [sys.executable, "-I", str(SCRIPT), "--capture", str(directory), "--out", str(out)],
+                [sys.executable, "-I", str(SCRIPT), "--capture", str(directory), "--out", str(out), *options],
                 capture_output=True, text=True)
             return done, json.loads(out.read_text()) if out.exists() else None
 
@@ -109,6 +110,42 @@ class PointerA11yReference(unittest.TestCase):
         self.assertEqual(reference["corner"]["input"], "signal")
         self.assertEqual(reference["corner"]["centre_offset"], [0, 0])
         self.assertEqual([r["label"] for r in reference["chooser"]["rows"]], ["one", "two"])
+
+    def test_notices_hold_the_whole_reference(self):
+        capture = synthetic_capture()
+        # What a workflow command would misread: %, CR and LF.
+        capture["chooser"]["rows"][0]["label"] = "100% fake\r\n::error::fake"
+        done, reference = self.distil(capture, "--notices")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        line, *notices = done.stdout.splitlines()
+        self.assertEqual(json.loads(line), reference)
+        published, titles = {}, []
+        for notice in notices:
+            self.assertLess(len(notice), 4000)
+            title, message = re.fullmatch(r"::notice title=GNOME 51 pointer a11y ([a-z ]+)::(.*)", notice).groups()
+            titles.append(title)
+            self.assertNotRegex(message, "%(?!25|0D|0A)")
+            text = message.replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%")
+            for name, value in json.loads(text).items():
+                published.setdefault(name, {}).update(value)
+        self.assertEqual(titles, ["gnome and pie style", "timeout", "success", "corner", "chooser"])
+        self.assertEqual(published, reference)
+
+    def test_an_oversized_notice_is_refused_after_the_reference_is_kept(self):
+        capture = synthetic_capture()
+        capture["chooser"]["rows"][0]["label"] = "x" * 4000
+        done, reference = self.distil(capture, "--notices")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the chooser notice is", done.stderr)
+        self.assertEqual(json.loads(done.stdout), reference)
+
+    def test_a_rejected_capture_has_no_notices(self):
+        capture = synthetic_capture()
+        capture.pop("corner")
+        done, reference = self.distil(capture, "--notices")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, "")
+        self.assertIsNone(reference)
 
     def test_the_corner_offset_is_measured_not_assumed(self):
         capture = synthetic_capture()

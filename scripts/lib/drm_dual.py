@@ -11,11 +11,14 @@ inputs without a kernel.
 import math
 import xml.etree.ElementTree as ET
 
+from drm_hw_cursor import cursor_plane_lines
+
 # wp_fractional_scale_v1 sends the preferred scale in 120ths.
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
 PIE_NAMESPACE = "tuna-pointer-a11y"
+APP_GRID_NAMESPACE = "tuna-shell-appgrid"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
@@ -26,10 +29,11 @@ MARKER_MAX_SHARE = 0.005
 MARKER_MIN_FILL = 0.95
 
 
-def configfs_script(path, pipes):
+def configfs_script(path, pipes, cursor_planes=False):
     """sh lines creating a vkms configfs device at `path` with `pipes`
     plane/CRTC/encoder/connector pipes, every connector connected, each
-    encoder bound to its own CRTC (Linux 6.19+ vkms configfs layout)."""
+    encoder bound to its own CRTC (Linux 6.19+ vkms configfs layout). A
+    pipe has a primary plane only, unless `cursor_planes`."""
     lines = [f"C={path}", 'mkdir "$C"']
     for i in range(pipes):
         lines += [
@@ -40,6 +44,8 @@ def configfs_script(path, pipes):
             f'ln -s "$C/encoders/encoder{i}" "$C/connectors/connector{i}/possible_encoders"',
             f'echo 1 > "$C/connectors/connector{i}/status"',
         ]
+        if cursor_planes:
+            lines += cursor_plane_lines(i)
     lines.append('echo 1 > "$C/enabled"')
     return "\n".join(lines)
 
@@ -199,31 +205,53 @@ def check_display_config(state, expected):
 
 def kept_layouts(xml_text):
     """Every <configuration> of a Mutter monitors.xml as
-    {"logical": [[connector, ...] per logical monitor], "disabled": [...]}."""
+    {"logical": [[connector, ...] per logical monitor], "disabled": [...],
+    "for_lease": [...]}."""
     root = ET.fromstring(xml_text)
     layouts = []
     for config in root.findall("configuration"):
         logical = [[c.text for c in lm.findall("monitor/monitorspec/connector")]
                    for lm in config.findall("logicalmonitor")]
         disabled = [c.text for c in config.findall("disabled/monitorspec/connector")]
-        layouts.append({"logical": logical, "disabled": disabled})
+        for_lease = [c.text for c in config.findall("forlease/monitorspec/connector")]
+        layouts.append({"logical": logical, "disabled": disabled, "for_lease": for_lease})
     return layouts
 
 
-def check_kept(xml_text, mirrored=None, disabled=None, connectors=()):
+def check_kept(xml_text, mirrored=None, disabled=None, connectors=(), for_lease=()):
     """A saved configuration for exactly `connectors` holds the mirror
-    (one logical monitor with both) or the disabled connector."""
+    (one logical monitor with both) or the disabled connector, and marks
+    exactly `for_lease` for lease."""
     want = sorted(connectors)
     for layout in kept_layouts(xml_text):
         names = sorted([c for lm in layout["logical"] for c in lm] + layout["disabled"])
         if names != want:
             continue
+        if sorted(layout["for_lease"]) != sorted(for_lease):
+            return [f"the saved configuration for {want} is {layout}, not for lease {sorted(for_lease)}"]
         if mirrored and sorted(mirrored) in [sorted(lm) for lm in layout["logical"]]:
             return []
         if disabled and disabled in layout["disabled"] and all(disabled not in lm for lm in layout["logical"]):
             return []
         return [f"the saved configuration for {want} is {layout}"]
     return [f"no saved configuration for {want}: {kept_layouts(xml_text)}"]
+
+
+def lease_flags(state_reply):
+    """{connector: is-for-lease} of a GetCurrentState reply."""
+    return {spec[0]: props.get("is-for-lease") for spec, _modes, props in state_reply[1]}
+
+
+def check_offered(event, names):
+    """One lease device offers exactly the connectors `names`, in an event
+    of tuna-drm-lease-probe that lists the devices."""
+    devices = event.get("devices", [])
+    if len(devices) != 1 or not devices[0]["drm_fd"] or devices[0]["released"]:
+        return [f"not one live lease device with a DRM fd: {devices}"]
+    offered = sorted(c["name"] for c in devices[0]["connectors"])
+    if offered != sorted(names):
+        return [f"the lease device offers {offered}, not {sorted(names)}"]
+    return []
 
 
 def overlap(rect, other):
@@ -738,6 +766,21 @@ def check_row_right_to_left(state, key, count):
     if any(b[1] >= a[1] for a, b in zip(row, row[1:])):
         return [f"{key} does not run right to left: {row}"]
     return []
+
+
+def check_app_grid_right_to_left(state, home, count):
+    """The overview rests on the app grid with `home` active, and the row
+    of at least `count` workspace cards above the grid runs right to left."""
+    problems = []
+    if (state.get("touchpad_swipe") or {}).get("active"):
+        problems.append(f"a swipe is still active: {state['touchpad_swipe']}")
+    for key, want in (("overview_open", True), ("overview_app_grid", True), ("overview_state", 2),
+                      ("active_workspace", home)):
+        if state.get(key) != want:
+            problems.append(f"{key} is {state.get(key)}, not {want}")
+    if not any(layer.get("namespace") == APP_GRID_NAMESPACE for layer in state.get("layers", [])):
+        problems.append(f"no {APP_GRID_NAMESPACE} layer")
+    return problems + check_row_right_to_left(state, "workspace_cards", count)
 
 
 def card_x(state, workspace):

@@ -5,12 +5,20 @@
 // Turns Orca on through GNOME's screen-reader-enabled setting, then uses a
 // virtual keyboard to walk the dash, open and close the app grid, walk the
 // calendar and cycle the Ctrl+Alt+Tab group switcher (on the desktop and in
-// the overview). Each part starts from the desktop, not the overview GNOME
-// opens at login. Everything Orca says reaches OUT/spoken.log through the
-// speech-dispatcher module run.sh configures; before each step this script
-// appends a "=== <step>" line to the same file, the format
-// scripts/lib/tuna-orca-speech.py section() reads. It asserts no utterance:
-// the log is the reference the G-ORCA-SPEECH gates are derived from.
+// the overview). Then, with two probe windows open, it walks what
+// scripts/tuna-orca-speech-proof walks in Tuna Desktop: the top bar, the
+// overview search, the window previews, the app grid's tiles, quick settings,
+// Alt+Tab and a notification. Last, it opens and closes the Run dialog
+// (run-dialog, run-dialog-close) and walks the lock screen: lock, raise the
+// unlock prompt (lock-prompt), type a throwaway string that is never
+// submitted (lock-type) and go back to the curtain (lock-leave). GDM here is
+// a stub, so the password question is set by this script. Each part starts
+// from the desktop, not the overview GNOME opens at login. Everything Orca
+// says reaches OUT/spoken.log through the speech-dispatcher module run.sh
+// configures; before each step this script appends a "=== <step>" line to the
+// same file, the format scripts/lib/tuna-orca-speech.py section() reads. It
+// asserts no utterance: the log is the reference the G-ORCA-SPEECH gates are
+// derived from.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -21,16 +29,19 @@ Gio._promisify(Gio.DBusConnection.prototype, 'call', 'call_finish');
 
 const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 const SPOKEN = `${OUT}/spoken.log`;
+const SIGTERM = 15;
 const ORCA_NAMES = ['org.gnome.Orca1.Service', 'org.gnome.Orca.Service'];
 
 // Marks the start of a step: everything Orca says from here belongs to it.
-// The job log also gets whether the overview is open as the step starts.
+// The job log also gets whether the overview is open and which window has the
+// focus as the step starts.
 function mark(name) {
     const file = Gio.File.new_for_path(SPOKEN);
     const stream = file.append_to(Gio.FileCreateFlags.NONE, null);
     stream.write_all(new TextEncoder().encode(`=== ${name}\n`), null);
     stream.close(null);
-    print(`GREF orca step ${name} overview.visible=${Main.overview.visible}`);
+    print(`GREF orca step ${name} overview.visible=${Main.overview.visible} ` +
+        `focus=${global.display.focus_window?.get_title() ?? 'none'}`);
 }
 
 let keyboard = null;
@@ -143,6 +154,40 @@ async function cycleGroups() {
     await release(held);
 }
 
+// The windows scripts/tuna-orca-speech-proof opens, one at a time so they map
+// in order.
+const probes = [];
+async function openProbe(title) {
+    probes.push(Gio.Subprocess.new(
+        ['/usr/bin/python3', '/proof-lib/tuna-orca-speech.py', 'window', title],
+        Gio.SubprocessFlags.NONE));
+    const mapped = () => global.get_window_actors()
+        .some(actor => actor.meta_window.get_title() === title);
+    for (let t = 0; t < 300 && !mapped(); t++)
+        await Scripting.sleep(100);
+    if (!mapped())
+        throw new Error(`probe window ${title} never mapped`);
+    // Orca reads the new window before anything else happens.
+    await Scripting.sleep(2000);
+}
+
+// Releases the Alt that the switcher steps hold, once.
+let altReleased = false;
+async function releaseAlt() {
+    if (altReleased)
+        return;
+    altReleased = true;
+    await release([Clutter.KEY_Alt_L]);
+}
+
+async function notify() {
+    await Gio.DBus.session.call('org.freedesktop.Notifications',
+        '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+        new GLib.Variant('(susssasa{sv}i)', ['Tuna Proof', 0, '',
+            'Build finished', 'All tests passed', [], {}, -1]),
+        null, Gio.DBusCallFlags.NONE, -1, null);
+}
+
 export async function run() {
     try {
         await runSession();
@@ -200,6 +245,141 @@ async function runSession() {
         await chord([Clutter.KEY_Super_L]);
         await Scripting.sleep(1500);
         await cycleGroups();
+    });
+
+    // The surfaces scripts/tuna-orca-speech-proof gates, over its two windows.
+    await showDesktop();
+    try {
+        for (const title of ['Alpha', 'Beta'])
+            await openProbe(title);
+
+        // The top bar: a quick Ctrl+Alt+Tab picks it on the desktop.
+        await showDesktop();
+        await step('panel', () => chord([Clutter.KEY_Control_L, Clutter.KEY_Alt_L, Clutter.KEY_Tab]));
+        await step('panel-next', () => chord([Clutter.KEY_Right]));
+        await step('panel-leave', () => chord([Clutter.KEY_Escape]));
+
+        // Search: run.sh installs the two apps "probe" finds. Tab goes to the
+        // second result and Shift+Tab back to the first; one Escape clears
+        // the search, the next closes the overview.
+        await showDesktop();
+        await step('search', () => chord([Clutter.KEY_Super_L]));
+        await step('search-type', async () => {
+            for (const key of [Clutter.KEY_p, Clutter.KEY_r, Clutter.KEY_o, Clutter.KEY_b, Clutter.KEY_e])
+                await chord([key]);
+        });
+        await step('search-next', () => chord([Clutter.KEY_Tab]));
+        await step('search-default', () => chord([Clutter.KEY_Shift_L, Clutter.KEY_Tab]));
+        await step('search-clear', () => chord([Clutter.KEY_Escape]));
+        await step('search-close', () => chord([Clutter.KEY_Escape]));
+
+        // The window previews.
+        await showDesktop();
+        await step('previews', () => chord([Clutter.KEY_Super_L]));
+        await step('previews-first', () => chord([Clutter.KEY_Tab]));
+        await step('previews-next', () => chord([Clutter.KEY_Right]));
+        await step('previews-back', () => chord([Clutter.KEY_Left]));
+        await step('previews-up', () => chord([Clutter.KEY_Up]));
+        await step('previews-close', () => chord([Clutter.KEY_Escape]));
+
+        // The app grid's tiles.
+        await showDesktop();
+        await step('grid', () => chord([Clutter.KEY_Super_L, Clutter.KEY_a]));
+        await step('grid-first', () => chord([Clutter.KEY_Tab]));
+        await step('grid-next', () => chord([Clutter.KEY_Right]));
+        await step('grid-up', () => chord([Clutter.KEY_Up]));
+        await step('grid-close', () => chord([Clutter.KEY_Escape]));
+
+        // Quick settings.
+        await showDesktop();
+        await step('qs', () => chord([Clutter.KEY_Super_L, Clutter.KEY_s]));
+        await step('qs-next', () => chord([Clutter.KEY_Tab]));
+        await step('qs-next-2', () => chord([Clutter.KEY_Tab]));
+        await step('qs-close', () => chord([Clutter.KEY_Escape]));
+
+        // Alt+Tab, with Alt held across the steps.
+        await showDesktop();
+        try {
+            await step('switcher', async () => {
+                await press([Clutter.KEY_Alt_L]);
+                await chord([Clutter.KEY_Tab]);
+            });
+            await step('switcher-next', () => chord([Clutter.KEY_Tab]));
+            await step('switcher-release', releaseAlt);
+        } finally {
+            await releaseAlt();
+        }
+
+        // A notification: its arrival, then Super+N while the banner is up
+        // (four seconds).
+        await showDesktop();
+        await step('notify', notify);
+        await step('notify-focus', () => chord([Clutter.KEY_Super_L, Clutter.KEY_n]));
+        await step('notify-close', () => chord([Clutter.KEY_Escape]));
+    } finally {
+        for (const probe of probes)
+            probe.send_signal(SIGTERM);
+    }
+
+    // Last, so a failure here leaves every section above recorded.
+    await showDesktop();
+    await step('run-dialog', () => chord([Clutter.KEY_Alt_L, Clutter.KEY_F2]));
+    await step('run-dialog-close', () => chord([Clutter.KEY_Escape]));
+    await showDesktop();
+    // The lock screen, as scripts/tuna-orca-speech-proof's G-ORCA-SPEECH-LOCK
+    // walks it, up to the unlock: there is no PAM conversation to submit to.
+    const shield = Main.screenShield;
+    if (!shield)
+        throw new Error('no screen shield to lock');
+    await step('lock', async () => {
+        shield.lock(false);
+        await Scripting.sleep(3000);
+        // As capture.js: without gnome-settings-daemon the shield stays
+        // faded to black (its blanking lightbox).
+        shield._shortLightbox?.lightOff(0);
+        shield._longLightbox?.lightOff(0);
+        shield.showDialog();
+    });
+    const dialog = shield._dialog;
+    if (!dialog)
+        throw new Error('the screen shield has no unlock dialog');
+    // As capture.js: the stubbed display manager fails every verification,
+    // which would send the dialog back to the curtain. Unlike capture.js this
+    // script leaves the prompt again, and Escape returns through the same
+    // _fail. The prompt binds it when lock-prompt creates it, so the wrapper
+    // is released by a flag, not by reassigning _fail.
+    const fail = dialog._fail.bind(dialog);
+    let keepPrompt = true;
+    dialog._fail = () => {
+        if (!keepPrompt)
+            fail();
+    };
+    await step('lock-prompt', async () => {
+        await chord([Clutter.KEY_Return]);
+        if (!dialog._authPrompt)
+            throw new Error('Return raised no unlock prompt');
+        if (dialog._activePage !== dialog._promptBox) {
+            print('GREF orca lock prompt dropped; raised again by the script');
+            dialog._showPrompt();
+        }
+        // Without GDM's PAM conversation the prompt asks nothing. This
+        // script sets the question, so its speech is not evidence of GDM's
+        // own prompt flow.
+        dialog._authPrompt.setMessage(null);
+        dialog._authPrompt.setQuestion('Password');
+        await Scripting.sleep(1500);
+    });
+    // Never Return: nothing can verify the text.
+    await step('lock-type', async () => {
+        for (const key of [Clutter.KEY_t, Clutter.KEY_u, Clutter.KEY_n, Clutter.KEY_a,
+            Clutter.KEY_s, Clutter.KEY_p, Clutter.KEY_e, Clutter.KEY_a, Clutter.KEY_k])
+            await chord([key]);
+    });
+    await step('lock-leave', async () => {
+        keepPrompt = false;
+        await chord([Clutter.KEY_Escape]);
+        if (dialog._activePage !== dialog._clock)
+            throw new Error('Escape left the unlock prompt up');
     });
 
     print('GREF orca done');

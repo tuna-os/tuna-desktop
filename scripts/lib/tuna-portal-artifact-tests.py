@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import os
 from pathlib import Path
+import re
 import tempfile
 import subprocess
 import sys
@@ -133,7 +134,8 @@ class FinalizationTests(unittest.TestCase):
 
     def test_actual_wrapper_preserves_primary_nonzero_status(self):
         for name in ('run.sh', 'settings-run.sh', 'global-shortcuts-run.sh',
-                     'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh', 'gnome52-screencast-run.sh'):
+                     'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh',
+                     'screen-reader-run.sh', 'custom-shortcuts-run.sh', 'gnome52-screencast-run.sh'):
             wrapper = (Path(__file__).parents[2] / 'tests/portal-reference' / name).read_text()
             start = wrapper.index('finalization=0')
             tail = wrapper[start:wrapper.index('fi\n', start)]
@@ -159,7 +161,8 @@ class FinalizationTests(unittest.TestCase):
 
 
 class FixtureRetirementTests(unittest.TestCase):
-    FIXTURES = ('run.sh', 'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh', 'gnome52-screencast-run.sh')
+    FIXTURES = ('run.sh', 'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh',
+                'screen-reader-run.sh', 'custom-shortcuts-run.sh', 'gnome52-screencast-run.sh')
     ROOT = Path(__file__).parents[2]
 
     def start_child(self, body):
@@ -482,6 +485,144 @@ class PickerModalProgressTests(unittest.TestCase):
         client = Path(__file__).with_name("tuna-portal-filechooser-client.py").read_text()
         self.assertIn('"monotonic_ns": time.monotonic_ns()', client)
         self.assertIn('"process_time_ns": time.process_time_ns()', client)
+
+
+class StageReportTests(unittest.TestCase):
+    """Run the real tuna-portal-security with a fake podman and candidate."""
+    STAGES = [('portal', '.', 'run.sh'),
+              ('stock-settings', 'stock-settings', 'settings-run.sh'),
+              ('global-shortcuts', 'global-shortcuts', 'global-shortcuts-run.sh'),
+              ('stock-backgrounds', 'stock-backgrounds', 'backgrounds-run.sh'),
+              ('stock-slideshow', 'stock-slideshow', 'slideshow-run.sh'),
+              ('stock-svg', 'stock-svg', 'svg-run.sh'),
+              ('stock-sound', 'stock-sound', 'sound-run.sh'),
+              ('stock-screen-reader', 'stock-screen-reader', 'screen-reader-run.sh'),
+              ('stock-custom-shortcuts', 'stock-custom-shortcuts', 'custom-shortcuts-run.sh'),
+              ('gnome52-screencast', 'gnome52-screencast', 'gnome52-screencast-run.sh')]
+    # Records each run, then writes ten logs and fails in the chosen script.
+    # The newest log has no final newline; an empty and a nested log are noise.
+    PODMAN = r"""#!/usr/bin/env bash
+set -eu
+[ "$1" = run ] || exit 0
+script="${*: -1}"
+for arg; do case "$arg" in *:/out) dir="${arg%:/out}";; esac; done
+printf '%s %s %s\n' "${script##*/}" "$dir" "${*: -2:1}" >> "$FAKE_RUNS"
+[ "${script##*/}" = "${FAKE_FAIL:-}" ] || exit 0
+mkdir "$dir/nested"
+echo 'nested noise' > "$dir/nested/nested.log"
+: > "$dir/empty.log"
+for n in 0 1 2 3 4 5 6 7 8 9; do
+    { seq -f "log$n line %g." 1 24; printf 'log%s line 25.' "$n"; } > "$dir/log$n.log"
+    touch -d "2026-01-01 00:00:0$n" "$dir/log$n.log"
+done
+if [ -n "${FAKE_JOURNEY:-}" ]; then
+    echo 'nested noise' > "$dir/nested/journey-nested.log"
+    : > "$dir/journey-empty.log"
+    echo 'older journey' > "$dir/journey-initial.log"
+    touch -d '2025-01-01' "$dir/journey-initial.log"
+    printf '%b' "$FAKE_JOURNEY" > "$dir/journey-restarted.log"
+    touch -d '2025-01-02' "$dir/journey-restarted.log"
+fi
+exit 37
+"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.out, self.runs = self.root / 'out', self.root / 'runs'
+        for name, text in (('bin/podman', self.PODMAN),
+                           ('candidate/usr/bin/tuna-compositor', '#!/bin/sh\n'),
+                           ('candidate/usr/bin/tuna-shell-gtk', '#!/bin/sh\n')):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+    def run_stages(self, fail='', journey=''):
+        script = Path(__file__).resolve().parents[1] / 'tuna-portal-security'
+        env = {**os.environ, 'PATH': f'{self.root}/bin:{os.environ["PATH"]}',
+               'FAKE_RUNS': str(self.runs), 'FAKE_FAIL': fail, 'FAKE_JOURNEY': journey}
+        result = subprocess.run(
+            [script, '--candidate', self.root / 'candidate', '--out', self.out],
+            env=env, capture_output=True, text=True, timeout=30)
+        return result, self.runs.read_text().splitlines()
+
+    def expected_runs(self, count):
+        return [f'{script} {self.out / directory} localhost/tuna-portal'
+                f'{"52" if name.startswith("gnome52") else ""}-reference'
+                for name, directory, script in self.STAGES[:count]]
+
+    def test_every_stage_runs_in_order(self):
+        result, runs = self.run_stages()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(runs, self.expected_runs(len(self.STAGES)))
+
+    def test_failing_stage_is_named_last_with_its_log_tails(self):
+        for index in (0, 6, 7, 8):
+            name, _, script = self.STAGES[index]
+            with self.subTest(stage=name):
+                self.setUp()
+                result, runs = self.run_stages(script)
+                self.assertEqual(result.returncode, 37)
+                self.assertEqual(runs, self.expected_runs(index + 1))
+                lines = result.stderr.splitlines()
+                self.assertEqual(lines[-1], f'tuna-portal-security: stage {name} failed with status 37')
+                self.assertEqual([line for line in lines if line.startswith('--- ')],
+                                 [f'--- log{n}.log' for n in range(2, 10)])
+                # Without a journey log the annotation has only the status.
+                self.assertEqual(lines[-2], f'::error title=portal-security {name}::failed with status 37')
+                self.assertEqual(lines[-22:-2], [f'log9 line {n}.' for n in range(6, 26)])
+                self.assertNotIn('log9 line 5.', lines)
+                self.assertNotIn('nested noise', lines)
+
+    def test_failing_stage_is_annotated_with_its_newest_journeys_reason(self):
+        for journey, reason in (
+                (r'Traceback\nRuntimeError: 50% of\ra level\n\n  \n', 'RuntimeError: 50%25 of%0Da level'),
+                # Cut before escaping, so that no escape is cut in half.
+                ('%%' * 600, '%25' * 1000),
+                (r'\n \n', 'failed with status 37')):
+            with self.subTest(reason=reason[:40]):
+                self.setUp()
+                result, _ = self.run_stages('sound-run.sh', journey)
+                self.assertEqual(result.returncode, 37)
+                lines = result.stderr.split('\n')
+                self.assertEqual(lines[-3:], [
+                    f'::error title=portal-security stock-sound::{reason}',
+                    'tuna-portal-security: stage stock-sound failed with status 37', ''])
+                self.assertEqual(result.stderr.count('::error'), 1)
+
+
+class SoundStageTests(unittest.TestCase):
+    """The journeys of sound-run.sh, which only CI can run."""
+    SCRIPT = Path(__file__).resolve().parents[2] / 'tests/portal-reference/sound-run.sh'
+
+    def test_every_journey_blocks_and_surround_is_asserted_only_after_its_own(self):
+        lines = self.SCRIPT.read_text().splitlines()
+        at = {}
+        for phase in ('initial', 'restarted', 'surround'):
+            log = f'/out/journey-{phase}.log'
+            at[phase] = lines.index(f'python3 /repo/scripts/lib/tuna-stock-sound-proof.py {phase} > {log} 2>&1'
+                                    f' || {{ cat {log} >&2; exit 1; }}')
+        self.assertEqual(sum('tuna-stock-sound-proof.py' in line for line in lines), 3)
+        asserted = {}
+        for index, line in enumerate(lines):
+            for name in re.findall(r"'V-STOCK-SOUND-([A-Z-]+) pass ", line):
+                self.assertNotIn(name, asserted)
+                asserted[name] = index
+        self.assertEqual(asserted.keys(), {'MIXER', 'BALANCE', 'ALERT-VOLUME', 'ALERT', 'SURROUND'})
+        surround = asserted.pop('SURROUND')
+        for index in asserted.values():
+            self.assertTrue(at['restarted'] < index < at['surround'])
+        self.assertGreater(surround, at['surround'])
+        self.assertTrue(lines[surround].endswith("' >> /out/assertions.txt"))
+
+    def test_no_other_phase_runs_the_surround_case(self):
+        proof = ast.parse(Path(__file__).with_name('tuna-stock-sound-proof.py').read_text())
+        callers = [node.name for node in proof.body if isinstance(node, ast.FunctionDef)
+                   and any(isinstance(call, ast.Call) and getattr(call.func, 'id', '') in ('surround', 'surround_case')
+                           for call in ast.walk(node))]
+        self.assertEqual(callers, ['surround'])
 
 
 if __name__ == '__main__':

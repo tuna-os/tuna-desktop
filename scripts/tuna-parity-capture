@@ -2,7 +2,7 @@
 # Capture Tuna Desktop in the states scripts/tuna-gnome-reference captures GNOME
 # 51 in, at the same size and with the same service stubs.
 #
-# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only | --close-dialog-only]
+# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only | --close-dialog-only | --keyring-prompt-only]
 #
 # Runs the nested compositor and GTK shell on a private Xvfb and buses,
 # then writes DIR/<state>.png for: 00-startup-overview, 01-desktop, 02-calendar,
@@ -15,6 +15,10 @@
 # --close-dialog-only writes just 24-close-dialog: the "not responding" dialog
 # over a client held with SIGSTOP, alone on the desktop, the pair of
 # scripts/tuna-gnome-reference --close-dialog.
+# --keyring-prompt-only writes just 25-keyring-unlock, 25b-keyring-wrong and
+# 25c-keyring-new: the keyring dialog as the real gnome-keyring asks for it, the
+# pair of scripts/tuna-gnome-reference --keyring-prompt. Each also gets
+# DIR/<state>.a11y.json, the shell's accessible tree with its rectangles.
 # Run scripts/tuna-gnome-reference first: it exports GNOME's wallpapers.
 # Compare with scripts/lib/tuna-parity-compare.py.
 set -eu
@@ -29,6 +33,7 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/target/tuna-parity"
 INSERTION_ONLY=0
 CLOSE_DIALOG_ONLY=0
+KEYRING_ONLY=0
 WIDTH=1280
 HEIGHT=800
 while [ $# -gt 0 ]; do
@@ -36,7 +41,8 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --workspace-insertion-only) INSERTION_ONLY=1; shift ;;
         --close-dialog-only) CLOSE_DIALOG_ONLY=1; shift ;;
-        --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+        --keyring-prompt-only) KEYRING_ONLY=1; shift ;;
+        --help|-h) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "tuna-parity-capture: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -63,16 +69,17 @@ cleanup() {
 trap cleanup EXIT INT TERM
 # capture_fail <cause>: exit 1, naming the cause.
 capture_fail() {
-    [ "$CLOSE_DIALOG_ONLY" = 0 ] || close_dialog_fail "$1"
+    [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY" = 00 ] || close_dialog_fail "$1"
     echo "tuna-parity-capture: $1" >&2
     exit 1
 }
-if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
+if [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY" != 00 ]; then
     # shellcheck source=scripts/lib/tuna-parity-close-dialog.sh
     . "$ROOT/scripts/lib/tuna-parity-close-dialog.sh"
     # An earlier run's files would pass for this one's: every file this mode writes.
     rm -f "$OUT/24-close-dialog.png" "$OUT/24-close-dialog.json" "$OUT/close-dialog-failure.png" \
         "$OUT/nested.log" "$OUT/window-Hung.log" "$OUT/compositor-state.json"
+    [ "$KEYRING_ONLY" = 0 ] || rm -f "$OUT"/25*-keyring-*.png "$OUT"/25*-keyring-*.json "$OUT/keyring-client.log"
     # Exit on a signal: cleanup then runs once, from the EXIT trap.
     trap 'close_dialog_exit $?' EXIT
     trap 'exit 129' HUP
@@ -186,10 +193,16 @@ tuna_gsettings_set org.gnome.desktop.interface font-name 'Adwaita Sans 11'
 tuna_gsettings_set org.gnome.desktop.interface document-font-name 'Adwaita Sans 11'
 tuna_gsettings_set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
 tuna_gsettings_set org.gnome.shell favorite-apps "['org.mozilla.firefox.desktop', 'org.gnome.Calendar.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"
+# No first-login welcome dialog over the session: GNOME's reference marks it
+# as shown too.
+tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
 # Search shows apps only, as in GNOME's reference (the host and the image
 # have different search providers).
 tuna_gsettings_set org.gnome.desktop.search-providers disable-external true
 tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+# GNOME's shell entries show a caret that does not blink; GTK's would be in
+# some frames and not in others.
+[ "$KEYRING_ONLY" = 0 ] || tuna_gsettings_set org.gnome.desktop.interface cursor-blink false
 for variant in l d; do
     key=picture-uri
     [ "$variant" = d ] && key=picture-uri-dark
@@ -262,6 +275,7 @@ if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
     close_dialog_close_overview
     park
     state_wait '(.overview_open | not) and (.windows | length) == 0' "the startup overview did not close"
+    close_dialog_check_welcome
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung '#1a5fb4' \
         >"$OUT/window-Hung.log" 2>&1 &
     HUNG_PID=$!
@@ -278,6 +292,60 @@ if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
     jq -e 'any(.layers[]; .namespace == "tuna-close-dialog")' "$OUT/24-close-dialog.json" >/dev/null ||
         capture_fail "the close dialog went away before its frame"
     echo "tuna-parity-capture: close dialog frame in $OUT"
+    exit 0
+fi
+# keyring_wait <state> <jq filter> <what>: until the shell's accessible tree,
+# kept as DIR/<state>.a11y.json, matches; its nodes are the filter's input.
+keyring_wait() {
+    CLOSE_DIALOG_STEP="waiting for $1"
+    end=$(($(date +%s) + 30))
+    while [ "$(date +%s)" -le "$end" ]; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$OUT/$1.a11y.json" 10 >/dev/null 2>&1 &&
+            jq -e "$2" "$OUT/$1.a11y.json" >/dev/null 2>&1 && return 0
+        sleep 0.3
+    done
+    capture_fail "$3 (client: $(tail -n 3 "$OUT/keyring-client.log" | tr '\n' ' '))"
+}
+if [ "$KEYRING_ONLY" = 1 ]; then
+    close_dialog_close_overview
+    park
+    state_wait '(.overview_open | not) and all(.layers[]; .namespace != "tuna-welcome")' \
+        "the startup overview or the welcome dialog is still open"
+    keyring_open='any(.layers[]; .namespace == "tuna-keyring-prompt")'
+    keyring_client() {
+        TUNA_KEYRING_PYTHON="$PY" "$ROOT/scripts/lib/tuna-keyring-prompt-client.sh" "$1" "$XDG_RUNTIME_DIR" \
+            >>"$OUT/keyring-client.log" 2>&1 &
+        PIDS="$PIDS $!"
+    }
+    for _ in $(seq 1 100); do
+        gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.NameHasOwner org.gnome.keyring.SystemPrompter | grep -q true && break
+        sleep 0.1
+    done
+    keyring_client unlock
+    state_wait "$keyring_open" "no dialog for the locked login keyring"
+    keyring_wait 25-keyring-unlock 'any(.[]; .showing and (.name | contains("login keyring")))' \
+        "the dialog does not ask for the login keyring"
+    shot 25-keyring-unlock
+    xdotool type --delay 40 wrong-pass
+    xdotool key Return
+    keyring_wait 25b-keyring-wrong 'any(.[]; .showing and (.name | contains("password was incorrect")))' \
+        "no warning after a wrong password"
+    shot 25b-keyring-wrong
+    xdotool key Escape
+    state_wait "$keyring_open | not" "Escape did not close the dialog"
+    keyring_client create
+    state_wait "$keyring_open" "no dialog for the new keyring"
+    keyring_wait 25c-keyring-new 'any(.[]; .showing and .name == "Confirm Password") and any(.[]; .showing and (.name | contains("Proof keyring")))' \
+        "the dialog does not ask for the new keyring's password twice"
+    shot 25c-keyring-new
+    for state in 25-keyring-unlock 25b-keyring-wrong 25c-keyring-new; do
+        jq -e "$keyring_open" "$OUT/$state.json" >/dev/null ||
+            capture_fail "the keyring dialog went away before the $state frame"
+    done
+    xdotool key Escape
+    state_wait "$keyring_open | not" "Escape did not close the new keyring's dialog"
+    echo "tuna-parity-capture: keyring dialog frames in $OUT"
     exit 0
 fi
 # A login opens on the overview, as GNOME's does; Escape leaves it.

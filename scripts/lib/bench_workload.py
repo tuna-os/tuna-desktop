@@ -18,7 +18,10 @@ the same way on GNOME Shell and on Tuna, and records per phase:
     it works on GNOME OS (no hist triggers) and Fedora alike; and, in the
     idle phases, powertop's system and per-process wakeups where powertop
     is installed;
-  * with --power: RAPL energy per domain and battery power, once a second.
+  * with --power: RAPL energy per domain and battery power, once a second,
+    and from debugfs what keeps the package awake: package C-state residency
+    over the phase, and the i915 FBC and eDP PSR status ("unreadable" where
+    debugfs or the file is absent).
 
 Only the standard library is used, so the one file can be copied anywhere.
 The input code is extended from the uinput keyboard in himachal's
@@ -30,6 +33,8 @@ Phases (docs/benchmarks.md has the rationale):
   windows   --windows GTK windows opened one by one, then closed
   appgrid   --appgrid-cycles of Super+A, wheel and Page Down/Up, Super+A
   typing    --type-seconds of typing into a maximised GTK text editor
+  spinner   --spinner-seconds with one small window that redraws a text
+            spinner ten times a second, as a terminal spinner does
   idle2     --idle-seconds of nothing again
 
 Writes into --out: summary.json, samples.csv (one row a second) and
@@ -55,7 +60,7 @@ from pathlib import Path
 PAGE = os.sysconf("SC_PAGE_SIZE")
 HZ = os.sysconf("SC_CLK_TCK")
 CLOCK_MONOTONIC = 1
-PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "idle2")
+PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", "idle2")
 
 # ---------------------------------------------------------------- uinput ---
 
@@ -338,6 +343,43 @@ def meminfo():
 
 # ----------------------------------------------------------------- power ---
 
+DEBUGFS = Path("/sys/kernel/debug")
+UNREADABLE = "unreadable"
+NOT_SAMPLED = "not sampled"
+DISPLAY_FILES = ("i915_fbc_status", "i915_edp_psr_status")
+
+
+def package_cstates(debugfs=DEBUGFS):
+    """Residency counter of each package C-state from intel_pmc_core, e.g.
+    {"C2": 6699, "C10": 0}, or "unreadable"."""
+    text = read(Path(debugfs) / "pmc_core/package_cstate_show")
+    found = re.findall(r"C(\d+)\s*:\s*(0x[0-9a-fA-F]+|\d+)", text)
+    return {f"C{n}": int(v, 0) for n, v in found} or UNREADABLE
+
+
+def cstate_delta(a, b):
+    """What a phase added to each counter, and the deepest state entered: 0
+    when no counter advanced, so the package never left C0."""
+    if UNREADABLE in (a, b):
+        return {"package_cstates": UNREADABLE, "deepest_package_cstate": UNREADABLE}
+    delta = {k: v - a.get(k, 0) for k, v in b.items()}
+    return {"package_cstates": delta,
+            "deepest_package_cstate": max((int(k[1:]) for k, v in delta.items() if v > 0), default=0)}
+
+
+def display_status(name, debugfs=DEBUGFS):
+    """An i915 status file of the first DRM device that has it."""
+    for path in sorted(Path(debugfs).glob(f"dri/*/{name}")):
+        text = read(path).strip()
+        if text:
+            return text[:2000]
+    return UNREADABLE
+
+
+def display_statuses():
+    return {name: display_status(name) for name in DISPLAY_FILES}
+
+
 class Power:
     """RAPL energy counters and the battery, for --power on real hardware."""
 
@@ -421,7 +463,24 @@ class Sampler(threading.Thread):
         self.header = None
         self.last_mem = {}
         self.battery_w = []
+        self.display = {}     # phase -> the latest FBC and PSR status in it
+        self.ticks_in_phase = ("", 0)
         self.errors = []
+
+    def display_due(self):
+        """Counts this phase's ticks: True 5 s in and every 30 s after, while
+        the load is up, and rarely: reading the i915 files wakes the GPU."""
+        phase, n = self.ticks_in_phase
+        n = n + 1 if phase == self.phase else 1
+        self.ticks_in_phase = (self.phase, n)
+        return n % 30 == 5
+
+    def load_started(self):
+        """For a phase whose load starts after an app maps: count from now,
+        and drop what was read before."""
+        with self.lock:
+            self.ticks_in_phase = ("", 0)
+            self.display.pop(self.phase, None)
 
     def scan(self):
         """Refresh the cumulative per-process counters of the session user."""
@@ -477,6 +536,7 @@ class Sampler(threading.Thread):
                 "smaps": mem,
                 "energy": self.power.poll() if self.power else None,
                 "battery_wh": self.power.battery_energy_wh() if self.power else None,
+                "cstates": package_cstates() if self.power else None,
             }
 
     def run(self):
@@ -508,6 +568,8 @@ class Sampler(threading.Thread):
                         row["on_ac"] = int(self.power.on_ac())
                         if w is not None:
                             self.battery_w.append((self.phase, w))
+                        if self.phase in PHASES and self.display_due():
+                            self.display[self.phase] = display_statuses()
                     self.rows.append(row)
                     self.write(row)
             except Exception as e:  # a sampling hiccup must not kill the run
@@ -591,7 +653,7 @@ def wait_ready(user, uid, timeout):
 
 
 WINDOW_APP = r'''
-import os, sys, signal
+import itertools, os, sys, signal
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib
@@ -633,7 +695,7 @@ def done(*_):
 def activate(app):
     win = (Adw.ApplicationWindow if Adw else Gtk.ApplicationWindow)(application=app)
     win.set_title(f"Bench {mode} {tag}")
-    win.set_default_size(900, 640)
+    win.set_default_size(*((240, 120) if mode == "spinner" else (900, 640)))
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     header = Adw.HeaderBar() if Adw else Gtk.HeaderBar()
     if Adw:
@@ -648,6 +710,16 @@ def activate(app):
         box.append(scroll)
         win.maximize()
         win.connect("map", lambda *_: view.grab_focus())
+    elif mode == "spinner":
+        # A terminal spinner: one glyph changes every 100 ms, whatever the
+        # desktop's animation setting.
+        glyph = Gtk.Label(label="|", vexpand=True)
+        frames = itertools.cycle("/-\\|")
+        def tick():
+            glyph.set_label(next(frames))
+            return True
+        GLib.timeout_add(100, tick)
+        box.append(glyph)
     else:
         listbox = Gtk.ListBox()
         for i in range(60):
@@ -718,6 +790,9 @@ class Apps:
 
     def mapped(self, marker):
         return Path(marker).exists()
+
+    def running(self, unit):
+        return user_systemctl(self.user, "is-active", unit + ".service", check=False).stdout.strip() == "active"
 
     def close(self):
         self.stop()
@@ -918,6 +993,7 @@ def phase_typing(ctx):
     ctx.input.centre()
     ctx.input.click()
     time.sleep(0.5)
+    ctx.sampler.load_started()
     typed = 0
     end = time.monotonic() + ctx.args.type_seconds
     while time.monotonic() < end:
@@ -935,6 +1011,20 @@ def phase_typing(ctx):
     received = int(read(chars_file, "-1").strip() or -1)
     time.sleep(2.0)
     return {"typed": typed, "received": received, "mapped": ctx.apps.mapped(marker)}
+
+
+def phase_spinner(ctx):
+    marker = ctx.apps.start("spinner", 0)
+    deadline = time.monotonic() + 20
+    while not ctx.apps.mapped(marker) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    ctx.sampler.load_started()
+    time.sleep(ctx.args.spinner_seconds)
+    # The marker outlives the window: an app that exited measured nothing.
+    mapped = ctx.apps.mapped(marker) and ctx.apps.running("tuna-bench-spinner-0")
+    shot("spinner")
+    ctx.apps.stop("tuna-bench-spinner-0")
+    return {"seconds": ctx.args.spinner_seconds, "mapped": mapped}
 
 
 def overview_active(ctx):
@@ -960,7 +1050,8 @@ def ensure_desktop(ctx):
 
 
 PHASE_FN = {"idle1": phase_idle, "overview": phase_overview, "windows": phase_windows,
-            "appgrid": phase_appgrid, "typing": phase_typing, "idle2": phase_idle}
+            "appgrid": phase_appgrid, "typing": phase_typing,
+            "spinner": phase_spinner, "idle2": phase_idle}
 
 
 # --------------------------------------------------------------- summary ---
@@ -1048,6 +1139,9 @@ def summarise(name, a, b, rows, extra, sampler):
         if a["battery_wh"] is not None and b["battery_wh"] is not None:
             power.setdefault("battery", {})["energy_wh"] = round(a["battery_wh"] - b["battery_wh"], 4)
         out["power"] = power
+    if a.get("cstates") is not None:
+        display = sampler.display.get(name) or dict.fromkeys(DISPLAY_FILES, NOT_SAMPLED)
+        out["power_states"] = {**cstate_delta(a["cstates"], b["cstates"]), **display}
     return out
 
 
@@ -1055,6 +1149,29 @@ def summarise(name, a, b, rows, extra, sampler):
 
 class Ctx:
     pass
+
+
+def run_phase(ctx, sampler, name):
+    """Run one phase: its summary and the snapshot at its end. The sampler is
+    in the phase only between the two snapshots, so that nothing before or
+    after the load counts as the phase's."""
+    ctx.phase = name
+    sampler.phase = "between"
+    before = ensure_desktop(ctx)
+    shot(f"start-{name}")
+    a = sampler.snapshot()
+    sampler.phase = name
+    flips_before = ctx.flips.count()
+    extra = PHASE_FN[name](ctx)
+    b = sampler.snapshot()
+    sampler.phase = "between"
+    flips_after = ctx.flips.count()
+    if flips_before is not None and flips_after is not None:
+        extra = {**(extra or {}), "flips_total": flips_after - flips_before}
+    phase = summarise(name, a, b, sampler.rows, extra, sampler)
+    phase["screensaver_active"] = ctx.apps.screensaver_active()
+    phase["overview_active_at_start"] = before
+    return phase, b
 
 
 def main():
@@ -1068,6 +1185,7 @@ def main():
     p.add_argument("--windows", type=int, default=10)
     p.add_argument("--appgrid-cycles", type=int, default=5)
     p.add_argument("--type-seconds", type=float, default=60)
+    p.add_argument("--spinner-seconds", type=float, default=60)
     p.add_argument("--settle-seconds", type=float, default=120,
                    help="fixed wait after the desktop is ready, before idle1")
     p.add_argument("--settle-quiet-max", type=float, default=180,
@@ -1182,21 +1300,8 @@ def main():
         summary["meta"]["flips_source"] = ("tracefs drm_vblank_event_delivered" if ctx.flips.root
                                            else "unavailable")
         for name in phases:
-            ctx.phase = name
-            sampler.phase = name
             print(f"PHASE {name}", flush=True)
-            before = ensure_desktop(ctx)
-            shot(f"start-{name}")
-            a = sampler.snapshot()
-            flips_before = ctx.flips.count()
-            extra = PHASE_FN[name](ctx)
-            b = sampler.snapshot()
-            flips_after = ctx.flips.count()
-            if flips_before is not None and flips_after is not None:
-                extra = {**(extra or {}), "flips_total": flips_after - flips_before}
-            phase = summarise(name, a, b, sampler.rows, extra, sampler)
-            phase["screensaver_active"] = ctx.apps.screensaver_active()
-            phase["overview_active_at_start"] = before
+            phase, b = run_phase(ctx, sampler, name)
             summary["phases"].append(phase)
             processes[name] = process_table(b)
             print(f"{name}: {phase['seconds']}s desktop cpu {phase['desktop']['cpu_s']}s "

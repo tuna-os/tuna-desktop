@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""tuna-copr-srpm — write the source RPM that Fedora COPR rebuilds.
+
+Usage:
+  scripts/tuna-copr-srpm OUTDIR [--version SEMVER]
+
+Packs HEAD and packaging/copr/tuna-desktop.spec into OUTDIR/*.src.rpm. COPR
+rebuilds a source RPM without any --define, so the version is written into
+the spec it carries; the checked-in spec is not edited. The version is the
+release tag HEAD is exactly on, or --version. On any error it writes nothing
+and exits 1. It publishes nothing (#1365). COPR calls it through
+.copr/Makefile.
+"""
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = "packaging/copr/tuna-desktop.spec"
+NUMBER = r"(0|[1-9][0-9]*)"
+SEMVER = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-(beta|rc)\.{NUMBER})?")
+
+
+def check_version(semver):
+    if not SEMVER.fullmatch(semver):
+        raise ValueError(f"version {semver!r} is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-rc.N")
+    return semver
+
+
+def git(root, *args):
+    # Name the repository, so an inherited GIT_DIR cannot swap in another one.
+    return ["git", f"--git-dir={root / '.git'}", *args]
+
+
+def head_version(root):
+    described = subprocess.run(git(root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*", "HEAD"),
+                               cwd=root, check=False, capture_output=True, text=True)
+    if described.returncode != 0:
+        raise ValueError("HEAD is not exactly on a release tag (v[0-9]*); check one out or pass --version "
+                         f"({described.stderr.strip()})")
+    return described.stdout.strip().removeprefix("v")
+
+
+def stamp_spec(text, semver):
+    stamped, found = re.subn(r"^%global semver .*$", f"%global semver {semver}", text, flags=re.MULTILINE)
+    if found != 1:
+        raise ValueError(f"expected one '%global semver' line in the spec, found {found}")
+    return stamped
+
+
+def build(root, outdir, semver):
+    spec = stamp_spec((root / SPEC).read_text(encoding="utf-8"), semver)
+    with tempfile.TemporaryDirectory(prefix="tuna-copr-srpm.") as tmp:
+        topdir = Path(tmp)
+        (topdir / "SOURCES").mkdir()
+        stamped = topdir / Path(SPEC).name
+        stamped.write_text(spec, encoding="utf-8")
+        name = f"tuna-desktop-{semver}"
+        subprocess.run(git(root, "archive", f"--prefix={name}/", "-o", topdir / f"SOURCES/{name}.tar.gz", "HEAD"),
+                       cwd=root, check=True)
+        # Packing needs no BuildRequires; the rebuild installs and checks them.
+        subprocess.run(["rpmbuild", "-bs", "--nodeps", "--define", f"_topdir {topdir}", stamped], check=True)
+        srpm, = (topdir / "SRPMS").glob("*.src.rpm")
+        outdir.mkdir(parents=True, exist_ok=True)
+        return shutil.copy(srpm, outdir)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("outdir", type=Path)
+    parser.add_argument("--version", metavar="SEMVER", help="version to stamp (default: the release tag on HEAD)")
+    args = parser.parse_args()
+    try:
+        semver = check_version(head_version(ROOT) if args.version is None else args.version)
+        print(build(ROOT, args.outdir, semver))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"tuna-copr-srpm: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

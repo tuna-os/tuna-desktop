@@ -43,6 +43,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?$")
 USER_FACING = re.compile(r"^(crates/|share/|packaging/|third-party/|Cargo\.toml$|Cargo\.lock$|scripts/tuna-release$)")
@@ -214,13 +218,10 @@ def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], li
 
 
 def ledger_limitations(sha: str) -> list[str]:
-    text = run("git", "show", f"{sha}:docs/parity-ledger.md")
-    rows = []
-    for line in text.splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) >= 3 and re.match(r"^[A-Z]+(-[A-Z0-9]+)+$", cells[0]) and cells[2] != "pass":
-            rows.append(f"- {cells[0]} ({cells[2]}): {cells[1]}")
-    return rows
+    rows, errors = parity_ledger.load_commit(sha)
+    if errors or not rows:
+        raise SystemExit(f"tuna-beta-plan: no readable parity ledger at {sha}: {'; '.join(errors) or 'no rows'}")
+    return [f"- {row['id']} ({row['status']}): {row['behavior']}" for row in rows if row["status"] != "pass"]
 
 
 def notes(repo: str, tag: str, sha: str, prev: str) -> str:

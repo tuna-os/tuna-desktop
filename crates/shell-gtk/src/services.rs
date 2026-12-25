@@ -311,6 +311,36 @@ fn dict_string(d: &glib::VariantDict, key: &str) -> Option<String> {
     d.lookup_value(key, None).and_then(|v| v.get::<String>())
 }
 
+type OnPowerSaver = Rc<dyn Fn(bool)>;
+
+/// Whether the power profile is power-saver, for what saves power with it
+/// (blur.rs): [`power_profiles`] sets it, one listener follows it.
+#[derive(Default)]
+pub struct PowerSaver {
+    on: Cell<bool>,
+    listener: RefCell<Option<OnPowerSaver>>,
+}
+
+impl PowerSaver {
+    /// Call `f` with the current value, then with each change.
+    pub fn follow(&self, f: impl Fn(bool) + 'static) {
+        let f: OnPowerSaver = Rc::new(f);
+        *self.listener.borrow_mut() = Some(f.clone());
+        f(self.on.get());
+    }
+
+    /// The daemon's active profile, or `None` when the daemon is gone.
+    fn set_profile(&self, active: Option<&str>) {
+        let on = active == Some("power-saver");
+        if self.on.replace(on) != on {
+            let listener = self.listener.borrow().clone();
+            if let Some(f) = listener {
+                f(on);
+            }
+        }
+    }
+}
+
 /// The tiles and sliders this module drives.
 pub struct Widgets {
     pub wifi: Tile,
@@ -329,6 +359,7 @@ pub struct Widgets {
     /// in-use indicator (the switch lives in Settings).
     pub location_agent: Rc<crate::location::LocationAgent>,
     pub power_mode: Tile,
+    pub power_saver: Rc<PowerSaver>,
     /// The Power Mode menu: its header icon and one item per profile
     /// (profile name, button, check ornament).
     pub power_header: gtk::Image,
@@ -376,24 +407,45 @@ pub fn attach(w: &Rc<Widgets>) {
     for tile in [&w.wifi, &w.wired, &w.bluetooth, &w.wwan, &w.power_mode] {
         tile.present(false);
     }
-    // The system bus connection itself is asynchronous too.
     let w2 = w.clone();
-    gio::bus_get(
-        gio::BusType::System,
-        None::<&gio::Cancellable>,
-        move |conn| match conn {
-            Ok(conn) => {
-                network(&conn, &w2);
-                bluetooth(&conn, &w2);
-                location(&conn, &w2);
-                power_profiles(&conn, &w2, 0);
-                brightness(&conn, &w2);
-                battery(&conn, &w2);
-            }
-            Err(e) => eprintln!("tuna-shell-gtk: no system bus, service tiles hidden: {e}"),
+    connect_system_bus(
+        &w.brightness_row,
+        &w.brightness,
+        &w.brightness_controller,
+        move |conn| {
+            network(conn, &w2);
+            bluetooth(conn, &w2);
+            location(conn, &w2);
+            power_profiles(conn, &w2, 0);
+            battery(conn, &w2);
         },
     );
     audio(w);
+}
+
+/// Connect to the system bus, asynchronously, and hand the connection to
+/// `services`; without a bus `services` never runs. The brightness row
+/// stays hidden until the attempt ends, then follows the backlight either
+/// way: its level is read from sysfs, not from the bus.
+fn connect_system_bus(
+    row: &gtk::Box,
+    scale: &gtk::Scale,
+    controller: &Rc<crate::brightness_service::Controller>,
+    services: impl FnOnce(&gio::DBusConnection) + 'static,
+) {
+    row.set_visible(false);
+    let (row, scale, controller) = (row.clone(), scale.clone(), controller.clone());
+    gio::bus_get(
+        gio::BusType::System,
+        None::<&gio::Cancellable>,
+        move |conn| {
+            brightness(conn.as_ref().ok(), &row, &scale, &controller);
+            match conn {
+                Ok(conn) => services(&conn),
+                Err(e) => eprintln!("tuna-shell-gtk: no system bus, service tiles hidden: {e}"),
+            }
+        },
+    );
 }
 
 fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
@@ -637,6 +689,7 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 let Some(active) = props.and_then(|p| dict_string(&p, "ActiveProfile")) else {
                     return;
                 };
+                w.power_saver.set_profile(Some(&active));
                 w.power_mode.present(true);
                 w.power_mode.show_state(
                     logic::power_mode_checked(&active),
@@ -678,6 +731,7 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 refresh();
             } else {
                 if owned_once.get() {
+                    w.power_saver.set_profile(None);
                     w.power_mode.present(false);
                 }
                 // Fall back to the older name once if this one is absent.
@@ -895,28 +949,34 @@ fn read_u32(path: &std::path::Path) -> Option<u32> {
     tuna_backlight::scalar(path).ok()
 }
 
-fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
+/// The brightness row: shown while a backlight is readable, and following
+/// it. Without the system bus (`conn` is `None`) the slider cannot write.
+fn brightness(
+    conn: Option<&gio::DBusConnection>,
+    row: &gtk::Box,
+    scale: &gtk::Scale,
+    controller: &Rc<crate::brightness_service::Controller>,
+) {
     use std::os::unix::fs::MetadataExt;
     let legacy = backlight()
         .and_then(|(name, dir)| read_u32(&dir.join("max_brightness")).map(|max| (name, dir, max)));
     let syncing = Rc::new(Cell::new(false));
     let read: Rc<dyn Fn()> = {
-        let (w, legacy, syncing) = (w.clone(), legacy.clone(), syncing.clone());
+        let (row, scale, controller) = (row.clone(), scale.clone(), controller.clone());
+        let (legacy, syncing) = (legacy.clone(), syncing.clone());
         Rc::new(move || {
-            let level = if w.brightness_controller.has_output(None) {
-                w.brightness_controller
-                    .level(None)
-                    .map(|level| 100.0 * level)
+            let level = if controller.has_output(None) {
+                controller.level(None).map(|level| 100.0 * level)
             } else {
                 legacy.as_ref().and_then(|(_, dir, max)| {
                     read_u32(&dir.join("brightness"))
                         .map(|value| logic::brightness_percent(value, *max))
                 })
             };
-            w.brightness_row.set_visible(level.is_some());
+            row.set_visible(level.is_some());
             if let Some(level) = level {
                 syncing.set(true);
-                w.brightness.set_value(level);
+                scale.set_value(level);
                 syncing.set(false);
             }
         })
@@ -924,10 +984,7 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     read();
     // The slider follows the backlight only while quick settings show it
     // (#1542): its row's container is mapped. Hidden, nothing reads.
-    let anchor: gtk::Widget = w
-        .brightness_row
-        .parent()
-        .unwrap_or_else(|| w.brightness_row.clone().upcast());
+    let anchor: gtk::Widget = row.parent().unwrap_or_else(|| row.clone().upcast());
     let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     {
         let (read, timer) = (read.clone(), timer.clone());
@@ -951,9 +1008,9 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             id.remove();
         }
     });
-    let conn = conn.clone();
-    let controller = w.brightness_controller.clone();
-    w.brightness.connect_value_changed(move |s| {
+    let conn = conn.cloned();
+    let controller = controller.clone();
+    scale.connect_value_changed(move |s| {
         if syncing.get() {
             return;
         }
@@ -968,6 +1025,10 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 }),
             );
         } else if let Some((name, dir, max)) = legacy.as_ref() {
+            let Some(conn) = conn.as_ref() else {
+                eprintln!("tuna-shell-gtk: legacy brightness slider: no system bus");
+                return;
+            };
             let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
                 Ok(kind) => kind,
                 Err(error) => {
@@ -1713,19 +1774,21 @@ fn connect_volume_slider(ui: &Rc<AudioUi>, scale: &gtk::Scale, slider: VolumeSli
                 .level(slider)
                 .is_some_and(|(old, _)| (old - value).abs() > 0.01);
             let mute = if value <= 0.0 { "1" } else { "0" };
-            let level = match slider {
-                VolumeSlider::Output => logic::wpctl_volume_arg_with_limit(
-                    value,
-                    crate::media_keys::output_limit(ui.sound.as_ref()),
-                ),
-                VolumeSlider::Microphone => logic::wpctl_volume_arg(value),
+            let (output, limit) = match slider {
+                VolumeSlider::Output => (true, crate::media_keys::output_limit(ui.sound.as_ref())),
+                VolumeSlider::Microphone => (false, 100.0),
             };
+            // A balance set in Settings needs a write per channel.
+            let balanced = ui
+                .state
+                .borrow()
+                .balanced_volume_write(output, value.clamp(0.0, limit));
             let in_drag = ui.feedback(slider).borrow_mut().write_started();
             let ui = ui.clone();
             let landed = move |muted: Option<bool>| {
                 ui.slider_write_landed(slider, in_drag, changed, muted);
             };
-            crate::media_keys::wpctl(&["set-volume", node, &level], move |result| {
+            let written = move |result: Option<String>| {
                 if result.is_none() {
                     landed(None);
                     return;
@@ -1744,7 +1807,14 @@ fn connect_volume_slider(ui: &Rc<AudioUi>, scale: &gtk::Scale, slider: VolumeSli
                         );
                     });
                 });
-            });
+            };
+            if let Some(args) = balanced {
+                let args = args.each_ref().map(String::as_str);
+                crate::media_keys::audio_command("pw-cli", &args, written);
+            } else {
+                let level = logic::wpctl_volume_arg_with_limit(value, limit);
+                crate::media_keys::wpctl(&["set-volume", node, &level], written);
+            }
         });
     }
     // GNOME's slider emits drag-begin when the press is recognised, before
@@ -1875,6 +1945,31 @@ fn audio(w: &Rc<Widgets>) {
         });
     }
     ui.start();
+}
+
+#[cfg(test)]
+mod power_saver_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_power_saver_profile_of_a_present_daemon_counts() {
+        let power_saver = PowerSaver::default();
+        // The daemon may answer before anything follows.
+        power_saver.set_profile(Some("power-saver"));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        power_saver.follow(move |on| log.borrow_mut().push(on));
+        assert_eq!(*seen.borrow(), [true]);
+        power_saver.set_profile(Some("power-saver"));
+        assert_eq!(*seen.borrow(), [true]);
+        power_saver.set_profile(Some("balanced"));
+        power_saver.set_profile(Some("performance"));
+        assert_eq!(*seen.borrow(), [true, false]);
+        power_saver.set_profile(Some("power-saver"));
+        // The daemon went away.
+        power_saver.set_profile(None);
+        assert_eq!(*seen.borrow(), [true, false, true, false]);
+    }
 }
 
 #[cfg(test)]
@@ -2182,5 +2277,101 @@ mod bus_watch_tests {
                 watch.unwatch();
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod brightness_row_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn run_until(done: &dyn Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            if !glib::MainContext::default().iteration(false) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        true
+    }
+
+    /// #2247: the system bus is unreachable. The row hides without a
+    /// backlight; with one it shows and follows it.
+    // gtk::init() takes the default main context for good, so in the plain
+    // suite this returns before it. ci.yml runs it alone under xvfb with
+    // TUNA_BRIGHTNESS_ROW_TEST set; a missing display then fails it.
+    #[test]
+    fn without_a_system_bus_the_brightness_row_shows_only_with_a_backlight() {
+        if std::env::var_os("TUNA_BRIGHTNESS_ROW_TEST").is_none() {
+            eprintln!("brightness row test: TUNA_BRIGHTNESS_ROW_TEST is not set, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("backlight");
+        std::fs::create_dir(&root).unwrap();
+        std::env::set_var("TUNA_BACKLIGHT_ROOT", &root);
+        std::env::remove_var("TUNA_BACKLIGHT_TEST_CONNECTORS");
+        std::env::set_var(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", temp.path().join("no-bus").display()),
+        );
+
+        // The bus attempt ends in `bus_get`'s own `Err`. Before that the row
+        // is put in the wrong state, so only that arm can correct it.
+        let connect = |expect_visible: bool| {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+            row.append(&scale);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            column.append(&row);
+            let controller = crate::brightness_service::start(Rc::new(Vec::new), 0.3);
+            assert!(row.is_visible());
+            connect_system_bus(&row, &scale, &controller, |_| {
+                panic!("the test needs an unreachable system bus")
+            });
+            assert!(!row.is_visible(), "the row shows before the bus answers");
+            row.set_visible(!expect_visible);
+            assert!(
+                run_until(&|| row.is_visible() == expect_visible),
+                "without a system bus the row's visibility stayed {}",
+                !expect_visible
+            );
+            let window = gtk::Window::builder().child(&column).build();
+            window.present();
+            assert!(run_until(&|| column.is_mapped()), "window never mapped");
+            assert_eq!(row.is_visible(), expect_visible, "after opening");
+            (window, scale)
+        };
+
+        let (window, _) = connect(false);
+        window.destroy();
+
+        let device = root.join("tuna-bl");
+        std::fs::create_dir(&device).unwrap();
+        std::fs::write(device.join("type"), "platform\n").unwrap();
+        std::fs::write(device.join("max_brightness"), "1000\n").unwrap();
+        std::fs::write(device.join("brightness"), "500\n").unwrap();
+        let (window, scale) = connect(true);
+        assert_eq!(scale.value(), logic::brightness_percent(500, 1000));
+        let follows = |level: f64| {
+            assert!(
+                run_until(&|| scale.value() == level),
+                "the slider stayed at {} instead of following to {level}",
+                scale.value()
+            );
+        };
+        std::fs::write(device.join("brightness"), "800\n").unwrap();
+        follows(logic::brightness_percent(800, 1000));
+        // Writes need logind: moving the slider changes nothing, and it
+        // returns to the backlight's level.
+        scale.set_value(10.0);
+        follows(logic::brightness_percent(800, 1000));
+        let level = std::fs::read_to_string(device.join("brightness")).unwrap();
+        assert_eq!(level, "800\n");
+        window.destroy();
     }
 }

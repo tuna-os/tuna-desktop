@@ -1,22 +1,30 @@
 //! One local folder kept in step with an [`Engine`]. Knows nothing of D-Bus.
 //!
-//! Records live in memory. After a restart a local file has none, so it is
-//! compared with the remote and, if it differs, kept as a conflict copy.
+//! Pins and bases are kept in a file ([`Drive::with_store`]), or only in memory
+//! ([`Drive::new`]). A local file without a record is new: [`Drive::sync`]
+//! finds and uploads it. If the remote has the name too, the two are compared
+//! and, if they differ, the local one is kept as a conflict copy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::engine::{Engine, EngineError, ItemKind, Revision};
-use crate::tree::{Digest, Hashing, RelPath, Removal, Tree};
+use url::Url;
+
+use crate::engine::{Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version};
+use crate::store::{Base, Entries, Entry, Store};
+use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
-/// How deep a remote folder tree is followed.
-const MAX_DEPTH: usize = 128;
+/// The longest id of a version, in bytes.
+const MAX_VERSION_ID: usize = 1024;
+/// The longest name of a share's recipient, in bytes.
+const MAX_SHARE_NAME: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
@@ -26,8 +34,36 @@ pub enum ItemState {
     Syncing,
     /// The local content is the remote's.
     Synced,
-    /// The last sync failed for a reason other than being offline.
+    /// Has no bytes to download and opens only in the browser.
+    WebOnly,
+    /// The last sync failed for a reason other than being offline, or a local
+    /// file is in the place of a web-only item.
     Error,
+}
+
+/// The state of a whole drive. The first that applies is the drive's, and the
+/// smallest of several drives' is that of all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Overall {
+    /// [`Drive::set_paused`].
+    Paused,
+    /// A file failed, or the last listing of the remote did, for a reason
+    /// other than being offline.
+    Error,
+    /// The last attempt to reach the storage service found it offline.
+    Offline,
+    /// Files are being transferred or wait for a sync.
+    Syncing,
+    UpToDate,
+}
+
+/// See [`Drive::status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub state: Overall,
+    /// How many files are being transferred or wait for a sync, whatever the
+    /// state.
+    pub files: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +89,20 @@ pub enum DriveError {
     NotFound,
     /// The local content is not confirmed to be on the remote.
     Unsynced,
+    /// The local file may be another account's
+    /// ([`Drive::local_files_held`]) and is not what the remote has.
+    Held,
+    /// The files listed for [`Drive::accept_held_files`] are not the ones
+    /// held, or those are not known yet.
+    HeldChanged,
+    /// The storage service has no web page for the file.
+    NoWebUrl,
+    /// The storage service offers no version history for the file.
+    NoVersions,
+    /// The storage service offers no sharing for the file.
+    NoSharing,
+    /// The item has no bytes and opens only in the browser.
+    WebOnly,
     Local(io::Error),
     Engine(EngineError),
 }
@@ -63,6 +113,12 @@ impl fmt::Display for DriveError {
             Self::InvalidPath => f.write_str("not a path in a cloud drive"),
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
+            Self::Held => f.write_str("the local file may belong to another account"),
+            Self::HeldChanged => f.write_str("these are not the held files"),
+            Self::NoWebUrl => f.write_str("the file has no web address"),
+            Self::NoVersions => f.write_str("the file has no version history"),
+            Self::NoSharing => f.write_str("the file cannot be shared"),
+            Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
         }
@@ -81,6 +137,7 @@ impl From<EngineError> for DriveError {
     fn from(error: EngineError) -> Self {
         match error {
             EngineError::NotFound => Self::NotFound,
+            EngineError::WebOnly => Self::WebOnly,
             EngineError::Local(error) => Self::Local(error),
             error => Self::Engine(error),
         }
@@ -93,12 +150,15 @@ pub struct SyncReport {
     /// Remote names that are not safe to use as local ones.
     pub rejected: Vec<String>,
     pub failed: Vec<(String, DriveError)>,
-}
-
-/// The version both sides last agreed on.
-struct Base {
-    revision: Revision,
-    digest: Digest,
+    /// Local entries the scan for new files could not use. Paths are relative
+    /// to the drive and as on disk: a name that is not UTF-8 is one reason.
+    pub skipped: Vec<(PathBuf, io::Error)>,
+    /// Local files left alone because of [`Drive::local_files_held`]: new
+    /// ones, and those that are not what the remote has at their path.
+    pub held: Vec<String>,
+    /// The drive [is paused](Drive::set_paused), so files were left out:
+    /// all of them, or those after the one the pause came during.
+    pub paused: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -114,8 +174,16 @@ struct Record {
     pinned: bool,
     /// The remote revision last seen.
     remote: Option<Revision>,
+    /// The remote has the item but no bytes for it, so also no revision.
+    web_only: bool,
     base: Option<Base>,
+    /// A conflict copy of a file of this account, still to be uploaded. With
+    /// neither this nor a base, a local file is of unknown origin.
+    copy: bool,
     activity: Activity,
+    /// The local content and the remote revision of a held file that were last
+    /// compared and differ.
+    differs: Option<(Digest, Revision)>,
     /// The state last reported.
     reported: Option<ItemState>,
 }
@@ -124,6 +192,8 @@ impl Record {
     fn state(&self, local: io::Result<Option<Digest>>) -> ItemState {
         match (&self.activity, local) {
             (Activity::Transferring, _) => ItemState::Syncing,
+            (_, Ok(None)) if self.web_only => ItemState::WebOnly,
+            (_, Ok(Some(_))) if self.web_only => ItemState::Error,
             (Activity::Failed, _) | (_, Err(_)) => ItemState::Error,
             (Activity::Idle, Ok(None)) => ItemState::OnlineOnly,
             (Activity::Idle, Ok(Some(digest))) => match &self.base {
@@ -138,6 +208,29 @@ impl Record {
     }
 }
 
+/// What the remote has now.
+#[derive(Default)]
+struct Listing {
+    files: BTreeSet<RelPath>,
+    folders: BTreeSet<RelPath>,
+    /// Names that are not safe to use as local ones.
+    rejected: Vec<String>,
+}
+
+impl Listing {
+    /// Why no file can be uploaded to `path`: the remote has a folder there,
+    /// or a file where the path needs a folder.
+    fn clash(&self, path: &RelPath) -> Option<&'static str> {
+        if self.folders.contains(path) {
+            Some("the storage service has a folder of this name")
+        } else if path.parents().any(|parent| self.files.contains(&parent)) {
+            Some("the storage service has a file in place of its folder")
+        } else {
+            None
+        }
+    }
+}
+
 type Records = BTreeMap<RelPath, Record>;
 /// Receives events as they happen, on the calling thread.
 pub type Sink<'a> = &'a dyn Fn(Event);
@@ -146,10 +239,26 @@ pub struct Drive {
     root: PathBuf,
     tree: Tree,
     engine: Arc<dyn Engine>,
-    /// Held for a whole operation: one at a time per drive.
-    operation: Mutex<()>,
+    /// Held for a whole operation, with the save that ends it: one at a time
+    /// per drive. `None` keeps the records in memory only.
+    operation: Mutex<Option<Store>>,
     /// Never held during a transfer, so states can be read meanwhile.
     records: Mutex<Records>,
+    rejected_store: Option<PathBuf>,
+    /// New local files are not uploaded. Changed only by an operation.
+    held: AtomicBool,
+    /// The files the last completed sync found held, `None` before the first.
+    /// Never held during a transfer.
+    found_held: Mutex<Option<BTreeSet<String>>>,
+    /// Set at any time, also during an operation.
+    paused: AtomicBool,
+    /// The last contact with the engine ended with [`EngineError::Offline`].
+    offline: AtomicBool,
+    /// The last listing failed for another reason than being offline.
+    listing_failed: AtomicBool,
+    /// The last sync that got to it failed a file whose own state does not
+    /// tell, such as a new one that has no record.
+    untold_failure: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -160,22 +269,153 @@ fn parse(path: &str) -> Result<RelPath, DriveError> {
     RelPath::new(path).ok_or(DriveError::InvalidPath)
 }
 
+/// `url` as parsed, if it is an absolute `https` address with a host and
+/// without a user name or password.
+fn safe_web_url(url: &str) -> Option<String> {
+    // The parser would drop some of these silently.
+    if url.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = Url::parse(url).ok()?;
+    let safe = url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none();
+    safe.then(|| url.into())
+}
+
+/// Whether an id of a version is usable.
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_VERSION_ID && !id.contains(char::is_control)
+}
+
+/// Whether each id is usable and names only one version.
+fn are_safe_ids(versions: &[Version]) -> bool {
+    let mut seen = BTreeSet::new();
+    versions
+        .iter()
+        .all(|Version { id, .. }| is_safe_id(id) && seen.insert(id))
+}
+
 impl Drive {
-    /// A drive over `root`, an existing folder. Knows no items until
-    /// [`refresh`](Self::refresh).
+    /// A drive over `root`, an existing folder, that forgets its records
+    /// when dropped. Knows no items until [`refresh`](Self::refresh). Unless
+    /// the folder is empty, [its files are held](Self::local_files_held).
     pub fn new(root: &Path, engine: Arc<dyn Engine>) -> io::Result<Self> {
         let root = root.canonicalize()?;
+        let tree = Tree::open(&root)?;
         Ok(Self {
-            tree: Tree::open(&root)?,
+            held: AtomicBool::new(!tree.is_empty()?),
+            tree,
             root,
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            found_held: Mutex::default(),
+            rejected_store: None,
+            paused: AtomicBool::default(),
+            offline: AtomicBool::default(),
+            listing_failed: AtomicBool::default(),
+            untold_failure: AtomicBool::default(),
         })
+    }
+
+    /// A drive that keeps its records in `store_file`, whose folder
+    /// must exist outside the drive. `identity` names the account and remote;
+    /// it is stored, so it must not be a secret. A store that is damaged or
+    /// belongs to another identity or root is not used:
+    /// [`rejected_store`](Self::rejected_store) tells. Without a store to
+    /// trust, the drive writes a new one and starts as [`new`](Self::new)
+    /// does.
+    pub fn with_store(
+        root: &Path,
+        engine: Arc<dyn Engine>,
+        store_file: &Path,
+        identity: &str,
+    ) -> io::Result<Self> {
+        let mut drive = Self::new(root, engine)?;
+        let opened = Store::open(store_file, &drive.root, identity, drive.local_files_held())?;
+        let records = opened.entries.into_iter().map(|(path, entry)| {
+            let record = Record {
+                pinned: entry.pinned,
+                // An entry says nothing else, so it is there for this.
+                copy: !entry.pinned && entry.base.is_none(),
+                base: entry.base,
+                ..Record::default()
+            };
+            (path, record)
+        });
+        drive.records = Mutex::new(records.collect());
+        drive.operation = Mutex::new(Some(opened.store));
+        drive.rejected_store = opened.rejected;
+        drive.held = AtomicBool::new(opened.held);
+        Ok(drive)
+    }
+
+    /// Where the store found on opening was moved, if it could not be
+    /// trusted. The drive then started without records.
+    pub fn rejected_store(&self) -> Option<&Path> {
+        self.rejected_store.as_deref()
+    }
+
+    /// Whether local files of unknown origin are left alone: those never
+    /// synced with this remote, unless they equal its file of the same path.
+    /// So it is for a drive opened without a trusted store over a folder that
+    /// was not empty: the files may be another account's.
+    pub fn local_files_held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// The local files belong to this account: the next sync uploads them.
+    /// If this cannot be saved, they stay held.
+    pub fn accept_local_files(&self) -> Result<(), DriveError> {
+        self.lift_hold(&mut lock(&self.operation))
+    }
+
+    /// The held files, sorted, as the last completed sync found them: `None`
+    /// before one, and none once the hold is lifted. Does not wait for a
+    /// running operation.
+    pub fn held_files(&self) -> Option<Vec<String>> {
+        let found = lock(&self.found_held);
+        let found = found.as_ref()?.iter();
+        let held = self.local_files_held();
+        Some(found.filter(|_| held).cloned().collect())
+    }
+
+    /// As [`accept_local_files`](Self::accept_local_files), if `paths` are
+    /// exactly the [held files](Self::held_files), in any order: so that nobody
+    /// accepts a list they were not shown. The hold covers the whole drive, so
+    /// a file saved since that sync is accepted too.
+    pub fn accept_held_files(&self, paths: &[String]) -> Result<(), DriveError> {
+        let mut store = lock(&self.operation);
+        let listed: BTreeSet<&String> = paths.iter().collect();
+        let held = self.held_files().ok_or(DriveError::HeldChanged)?;
+        if !held.iter().eq(listed) {
+            return Err(DriveError::HeldChanged);
+        }
+        self.lift_hold(&mut store)
+    }
+
+    fn lift_hold(&self, store: &mut Option<Store>) -> Result<(), DriveError> {
+        let before = self.local_files_held();
+        let result = self.saving(store, || {
+            self.held.store(false, Ordering::Relaxed);
+            Ok(())
+        });
+        if result.is_err() {
+            self.held.store(before, Ordering::Relaxed);
+        }
+        result
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// For a search, which must not keep the drive, and with it its folder,
+    /// in use while the server is slow.
+    pub(crate) fn engine(&self) -> Arc<dyn Engine> {
+        self.engine.clone()
     }
 
     /// The state of a file, noticing a local change since the last sync.
@@ -190,91 +430,385 @@ impl Drive {
         }
     }
 
+    /// The state of the whole drive, from the state last reported for each
+    /// file. Reads no file, asks the engine nothing and does not wait for a
+    /// running operation. So a local change or new file counts only once an
+    /// operation has noticed it, and nothing counts before the first one.
+    pub fn status(&self) -> Status {
+        let (mut files, mut failed) = (0, self.untold_failure.load(Ordering::Relaxed));
+        for record in lock(&self.records).values() {
+            match record.reported {
+                Some(ItemState::Syncing) => files += 1,
+                Some(ItemState::Error) => failed = true,
+                _ => {}
+            }
+        }
+        let state = if self.paused() {
+            Overall::Paused
+        } else if failed || self.listing_failed.load(Ordering::Relaxed) {
+            Overall::Error
+        } else if self.offline.load(Ordering::Relaxed) {
+            Overall::Offline
+        } else if files > 0 {
+            Overall::Syncing
+        } else {
+            Overall::UpToDate
+        };
+        Status { state, files }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// While paused, [`sync`](Self::sync) does nothing, and one that is
+    /// running stops after its current file. What a person asks for still
+    /// works: [`pin`](Self::pin), [`open`](Self::open) and
+    /// [`free_up_space`](Self::free_up_space). Returns at once, is forgotten
+    /// when the drive is dropped, and starts no sync itself when it ends: the
+    /// service does, if it [syncs by itself](crate::service::start_syncing).
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// Notes from the result of an engine call whether the service was
+    /// reached. Every call goes through here.
+    fn contact<T>(&self, result: Result<T, EngineError>) -> Result<T, EngineError> {
+        match &result {
+            Err(EngineError::Offline) => self.offline.store(true, Ordering::Relaxed),
+            // Says nothing about the service.
+            Err(EngineError::Local(_)) => {}
+            _ => self.offline.store(false, Ordering::Relaxed),
+        }
+        result
+    }
+
+    /// The address of a file's page on the storage service. Transfers and
+    /// records nothing, and does not wait for a running operation.
+    pub fn web_url(&self, path: &str) -> Result<String, DriveError> {
+        let path = parse(path)?;
+        let url = self
+            .contact(self.engine.web_url(path.as_str()))?
+            .ok_or(DriveError::NoWebUrl)?;
+        // The address may be a secret, so the error does not repeat it.
+        safe_web_url(&url)
+            .ok_or_else(|| EngineError::Other("the web address is not safe to open".into()).into())
+    }
+
+    /// The earlier versions of a file, the newest first, without the current
+    /// one. Transfers and records nothing, and does not wait for a running
+    /// operation.
+    pub fn versions(&self, path: &str) -> Result<Vec<Version>, DriveError> {
+        let path = parse(path)?;
+        let mut versions = self
+            .contact(self.engine.versions(path.as_str()))?
+            .ok_or(DriveError::NoVersions)?;
+        if !are_safe_ids(&versions) {
+            // The error does not repeat the untrusted id.
+            return Err(EngineError::Other("a version has an unusable id".into()).into());
+        }
+        versions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+        Ok(versions)
+    }
+
+    /// The shares of a file, as the storage service orders them. Transfers and
+    /// records nothing, and does not wait for a running operation. A folder
+    /// that the drive knows to hold files is [`DriveError::NotFound`].
+    pub fn shares(&self, path: &str) -> Result<Vec<Share>, DriveError> {
+        let path = parse(path)?;
+        let folder = lock(&self.records)
+            .keys()
+            .any(|file| file.parents().any(|parent| parent == path));
+        if folder {
+            return Err(DriveError::NotFound);
+        }
+        let mut shares = self
+            .contact(self.engine.shares(path.as_str()))?
+            .ok_or(DriveError::NoSharing)?;
+        for share in &mut shares {
+            // A link has no recipient, and what stands there may be a secret.
+            if share.kind == ShareKind::PublicLink {
+                share.name = None;
+            }
+            let name = share.name.as_deref().unwrap_or_default();
+            if name.len() > MAX_SHARE_NAME || name.contains(char::is_control) {
+                // The error does not repeat the name.
+                return Err(EngineError::Other("a share has an unusable name".into()).into());
+            }
+        }
+        Ok(shares)
+    }
+
+    /// Makes an earlier version of a file, named by an id from
+    /// [`versions`](Self::versions), the current one on the storage service.
+    ///
+    /// Nothing local is overwritten or uploaded for it: a file with local
+    /// content must be synced, and is then brought up to date as by a sync, so
+    /// that a save made meanwhile becomes a conflict copy. If that download
+    /// fails, the restore has happened and a later sync fetches the content. A
+    /// placeholder stays one. Works while paused.
+    pub fn restore_version(&self, path: &str, id: &str, sink: Sink) -> Result<(), DriveError> {
+        let path = parse(path)?;
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            // Such an id names no version. The error does not repeat it.
+            if !is_safe_id(id) {
+                return Err(DriveError::NotFound);
+            }
+            if let Err(error) = self.restore_remote(&path, id) {
+                self.report(&path, sink);
+                return Err(error);
+            }
+            self.sync_item(&path, false, sink)
+        })
+    }
+
+    /// Restores on the storage service, if that leaves no local change behind.
+    fn restore_remote(&self, path: &RelPath, id: &str) -> Result<(), DriveError> {
+        let revision = self.remote_revision(path)?.ok_or(DriveError::NotFound)?;
+        if let Some(local) = self.tree.digest(path)? {
+            if self.holds(path) {
+                return Err(DriveError::Held);
+            }
+            let records = lock(&self.records);
+            let base = records.get(path).and_then(|record| record.base.as_ref());
+            if !base.is_some_and(|base| base.digest == local && base.revision == revision) {
+                return Err(DriveError::Unsynced);
+            }
+        }
+        self.contact(self.engine.restore(path.as_str(), id, &revision))?
+            .ok_or(DriveError::NoVersions)?;
+        // No longer the one seen, so local content is not `Synced` even if
+        // the download that follows fails.
+        if let Some(record) = lock(&self.records).get_mut(path) {
+            record.remote = None;
+        }
+        Ok(())
+    }
+
     /// Reads the remote's listing, without transferring content. Returns
     /// the names it rejected.
     pub fn refresh(&self, sink: Sink) -> Result<Vec<String>, DriveError> {
         let _operation = lock(&self.operation);
-        self.list_remote(sink)
+        Ok(self.list_remote(sink)?.rejected)
     }
 
-    /// Lists the remote, then syncs every known file: uploads local changes
-    /// and updates or restores what is downloaded or pinned. A file that
-    /// fails does not stop the others.
+    /// Lists the remote and looks for new local files, then syncs every file:
+    /// uploads new ones and local changes, and updates or restores what is
+    /// downloaded or pinned. A file that fails does not stop the others.
+    ///
+    /// A local file that is gone becomes a placeholder and is not deleted
+    /// remotely, so a renamed one is a new file and a placeholder at the old
+    /// name. While [local files are held](Self::local_files_held), new ones
+    /// are only reported, unless the remote has the same content.
+    ///
+    /// While [paused](Self::set_paused) it only says so in its report.
     pub fn sync(&self, sink: Sink) -> Result<SyncReport, DriveError> {
-        let _operation = lock(&self.operation);
-        let mut report = SyncReport {
-            rejected: self.list_remote(sink)?,
-            ..SyncReport::default()
-        };
-        let paths: Vec<_> = lock(&self.records).keys().cloned().collect();
-        for path in paths {
-            match self.sync_item(&path, false, sink) {
-                // Deleted on both sides.
-                Ok(()) | Err(DriveError::NotFound) => {}
-                Err(error) => report.failed.push((path.as_str().to_owned(), error)),
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            if self.paused() {
+                return Ok(SyncReport {
+                    paused: true,
+                    ..SyncReport::default()
+                });
             }
-        }
-        Ok(report)
+            let listing = self.list_remote(sink)?;
+            let scan = self.tree.scan();
+            let mut report = SyncReport {
+                skipped: scan.problems,
+                ..SyncReport::default()
+            };
+            let mut paths: BTreeSet<_> = lock(&self.records).keys().cloned().collect();
+            let mut new = scan.files;
+            new.retain(|path| !paths.contains(path));
+            if self.local_files_held() {
+                report.held = new.iter().map(|path| path.as_str().to_owned()).collect();
+            } else {
+                paths.extend(new);
+            }
+            let mut untold = false;
+            for path in paths {
+                if self.paused() {
+                    report.paused = true;
+                    break;
+                }
+                let clash = listing.clash(&path).filter(|_| self.would_upload(&path));
+                let result = match clash {
+                    Some(text) => Err(io::Error::other(text).into()),
+                    None => self.sync_item(&path, false, sink),
+                };
+                match result {
+                    // Deleted on both sides.
+                    Ok(()) | Err(DriveError::NotFound) => {}
+                    Err(DriveError::Held) => report.held.push(path.as_str().to_owned()),
+                    Err(error) => {
+                        untold |= !matches!(error, DriveError::Engine(EngineError::Offline))
+                            && !self.reported_error(&path);
+                        report.failed.push((path.as_str().to_owned(), error));
+                    }
+                }
+            }
+            // A sync cut short cannot tell that an earlier failure is over.
+            if untold || !report.paused {
+                self.untold_failure.store(untold, Ordering::Relaxed);
+            }
+            report.held.sort();
+            if !report.paused {
+                self.note_held(&report);
+            }
+            report.rejected = listing.rejected;
+            Ok(report)
+        })
+    }
+
+    /// Keeps the held files of a completed sync: those it reports as held, and
+    /// those that failed before it could tell, such as when comparing one.
+    fn note_held(&self, report: &SyncReport) {
+        let failed = report.failed.iter().map(|(path, _)| path);
+        let failed = failed.filter(|path| {
+            RelPath::new(path).is_some_and(|path| {
+                self.holds(&path) && !matches!(self.tree.digest(&path), Ok(None))
+            })
+        });
+        let held = report.held.iter().chain(failed).cloned().collect();
+        *lock(&self.found_held) = Some(held);
+    }
+
+    /// Whether a file that is not on the remote has content to upload. One
+    /// that cannot be read has not: syncing it gives the error.
+    fn would_upload(&self, path: &RelPath) -> bool {
+        let Ok(Some(local)) = self.tree.digest(path) else {
+            return false;
+        };
+        let records = lock(&self.records);
+        let base = records.get(path).and_then(|record| record.base.as_ref());
+        base.is_none_or(|base| base.digest != local)
     }
 
     /// Always keep on this device: syncs the file now, downloading it if
-    /// needed, and keeps it downloaded. On failure the pin is not set.
+    /// needed, and keeps it downloaded. On failure the pin stays as it was.
+    /// A [held](Self::local_files_held) file is refused.
     pub fn pin(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        self.sync_item(&path, true, sink)?;
-        match lock(&self.records).get_mut(&path) {
-            Some(record) => record.pinned = true,
-            // The remote deleted it.
-            None => return Err(DriveError::NotFound),
+        let mut store = lock(&self.operation);
+        let set = |pinned| {
+            let mut records = lock(&self.records);
+            let record = records.get_mut(&path)?;
+            Some(std::mem::replace(&mut record.pinned, pinned))
+        };
+        let mut before = None;
+        let result = self.saving(&mut store, || {
+            self.sync_item(&path, true, sink)?;
+            // No record: the remote deleted it.
+            before = Some(set(true).ok_or(DriveError::NotFound)?);
+            Ok(())
+        });
+        if let (Err(_), Some(before)) = (&result, before) {
+            set(before);
         }
-        Ok(())
+        result
     }
 
     /// Unpins a file and drops its local content, once the remote confirms
     /// that it has exactly this content.
     pub fn free_up_space(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        if let Some(local) = self.tree.digest(&path)? {
-            let synced = match lock(&self.records).get(&path).and_then(|r| r.base.as_ref()) {
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || self.drop_content(&path, sink))
+    }
+
+    fn drop_content(&self, path: &RelPath, sink: Sink) -> Result<(), DriveError> {
+        if let Some(local) = self.tree.digest(path)? {
+            let synced = match lock(&self.records).get(path).and_then(|r| r.base.as_ref()) {
                 Some(base) if base.digest == local => base.revision.clone(),
                 _ => return Err(DriveError::Unsynced),
             };
-            match self.engine.revision(path.as_str()) {
-                Ok(revision) if revision == synced => {}
-                Ok(_) | Err(EngineError::NotFound) => return Err(DriveError::Unsynced),
-                Err(error) => return Err(error.into()),
+            match self.remote_revision(path) {
+                Ok(Some(revision)) if revision == synced => {}
+                refused => {
+                    self.report(path, sink);
+                    return Err(refused.err().unwrap_or(DriveError::Unsynced));
+                }
             }
-            if !self.remove(&path, &local, sink)? {
-                self.report(&path, sink);
+            if !self.remove(path, &local, sink)? {
+                self.report(path, sink);
                 return Err(DriveError::Unsynced);
             }
         }
         {
             let mut records = lock(&self.records);
-            let record = records.get_mut(&path).ok_or(DriveError::NotFound)?;
+            let record = records.get_mut(path).ok_or(DriveError::NotFound)?;
             record.pinned = false;
             record.base = None;
+            record.copy = false;
             record.activity = Activity::Idle;
         }
-        self.report(&path, sink);
+        self.report(path, sink);
         Ok(())
     }
 
     /// Opens a file for reading, downloading a placeholder first.
     pub fn open(&self, path: &str, sink: Sink) -> Result<File, DriveError> {
         let path = parse(path)?;
-        let _operation = lock(&self.operation);
-        if let Some(file) = self.tree.read(&path)? {
-            return Ok(file);
-        }
-        self.sync_item(&path, true, sink)?;
-        self.tree.read(&path)?.ok_or(DriveError::NotFound)
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            if let Some(file) = self.tree.read(&path)? {
+                return Ok(file);
+            }
+            self.sync_item(&path, true, sink)?;
+            self.tree.read(&path)?.ok_or(DriveError::NotFound)
+        })
+    }
+
+    /// Runs an operation, then saves once what it changed, also if it
+    /// failed. Its own error comes before that of the save.
+    fn saving<R>(
+        &self,
+        store: &mut Option<Store>,
+        operation: impl FnOnce() -> Result<R, DriveError>,
+    ) -> Result<R, DriveError> {
+        let result = operation();
+        let saved = match store {
+            Some(store) => store.save(self.entries(), self.local_files_held()),
+            None => Ok(()),
+        };
+        let value = result?;
+        saved?;
+        Ok(value)
+    }
+
+    /// What the store keeps: pins, bases, and conflict copies still to be
+    /// uploaded, which are the entries with neither.
+    fn entries(&self) -> Entries {
+        lock(&self.records)
+            .iter()
+            .filter(|(_, r)| r.pinned || r.base.is_some() || r.copy)
+            .map(|(path, record)| {
+                let entry = Entry {
+                    pinned: record.pinned,
+                    base: record.base.clone(),
+                };
+                (path.clone(), entry)
+            })
+            .collect()
+    }
+
+    /// Whether a local file at `path` must not be uploaded or moved.
+    fn holds(&self, path: &RelPath) -> bool {
+        self.local_files_held()
+            && lock(&self.records)
+                .get(path)
+                .is_none_or(|record| record.base.is_none() && !record.copy)
     }
 
     fn knows(&self, path: &RelPath) -> bool {
         lock(&self.records).contains_key(path)
+    }
+
+    fn reported_error(&self, path: &RelPath) -> bool {
+        lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.reported == Some(ItemState::Error))
     }
 
     /// Emits the file's state if it is not the one last emitted.
@@ -297,13 +831,19 @@ impl Drive {
         });
     }
 
-    fn list_remote(&self, sink: Sink) -> Result<Vec<String>, DriveError> {
-        let mut rejected = Vec::new();
+    fn list_remote(&self, sink: Sink) -> Result<Listing, DriveError> {
+        let result = self.list_folders(sink);
+        let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
+        self.listing_failed.store(failed, Ordering::Relaxed);
+        Ok(result?)
+    }
+
+    fn list_folders(&self, sink: Sink) -> Result<Listing, EngineError> {
+        let mut listing = Listing::default();
         let mut folders = vec![(None::<RelPath>, 0)];
         while let Some((folder, depth)) = folders.pop() {
-            let listed = self
-                .engine
-                .list(folder.as_ref().map_or("", RelPath::as_str));
+            let name = folder.as_ref().map_or("", RelPath::as_str);
+            let listed = self.contact(self.engine.list(name));
             let items = match listed {
                 // Deleted since its parent was listed.
                 Err(EngineError::NotFound) if folder.is_some() => continue,
@@ -313,21 +853,63 @@ impl Drive {
                 let path = match RelPath::child(folder.as_ref(), &item.name) {
                     Some(path) if depth < MAX_DEPTH => path,
                     _ => {
-                        rejected.push(item.name);
+                        listing.rejected.push(item.name);
                         continue;
                     }
                 };
                 match item.kind {
-                    ItemKind::Folder => folders.push((Some(path), depth + 1)),
-                    ItemKind::File(revision) => {
-                        lock(&self.records).entry(path.clone()).or_default().remote =
-                            Some(revision);
+                    ItemKind::Folder => {
+                        listing.folders.insert(path.clone());
+                        folders.push((Some(path), depth + 1));
+                    }
+                    ItemKind::WebOnly => {
+                        self.mark_web_only(&path);
                         self.report(&path, sink);
+                        listing.files.insert(path);
+                    }
+                    ItemKind::File(revision) => {
+                        {
+                            let mut records = lock(&self.records);
+                            let record = records.entry(path.clone()).or_default();
+                            record.remote = Some(revision);
+                            record.web_only = false;
+                        }
+                        self.report(&path, sink);
+                        listing.files.insert(path);
                     }
                 }
             }
         }
-        Ok(rejected)
+        Ok(listing)
+    }
+
+    fn mark_web_only(&self, path: &RelPath) {
+        let mut records = lock(&self.records);
+        let record = records.entry(path.clone()).or_default();
+        record.web_only = true;
+        record.remote = None;
+    }
+
+    /// Asks for the current revision, `None` if the remote has no such file,
+    /// and notes whether the item is web-only.
+    fn remote_revision(&self, path: &RelPath) -> Result<Option<Revision>, DriveError> {
+        let revision = match self.contact(self.engine.revision(path.as_str())) {
+            Ok(revision) => Some(revision),
+            Err(EngineError::NotFound) => None,
+            Err(error) => {
+                if matches!(error, EngineError::WebOnly) {
+                    self.mark_web_only(path);
+                }
+                return Err(error.into());
+            }
+        };
+        if let Some(record) = lock(&self.records).get_mut(path) {
+            if std::mem::take(&mut record.web_only) {
+                // The mark had cleared it.
+                record.remote = revision.clone();
+            }
+        }
+        Ok(revision)
     }
 
     /// Brings one file in step and reports its state. `fetch` downloads a
@@ -344,10 +926,29 @@ impl Drive {
                 break;
             }
         }
+        if matches!(result, Err(DriveError::WebOnly)) {
+            // The fetch or the upload may have been the first to tell.
+            self.mark_web_only(path);
+            if matches!(self.tree.digest(path), Ok(None)) {
+                if let Some(record) = lock(&self.records).get_mut(path) {
+                    record.copy = false;
+                }
+                if !fetch {
+                    // Nothing was asked for, and there is nothing to transfer.
+                    result = Ok(());
+                }
+            }
+        }
         if let Some(record) = lock(&self.records).get_mut(path) {
             record.activity = match &result {
-                // Offline is not the file's fault: it stays what it was.
-                Ok(()) | Err(DriveError::Engine(EngineError::Offline)) => Activity::Idle,
+                // None is the file's fault: it stays what it was. A web-only
+                // item has its own state.
+                Ok(())
+                | Err(
+                    DriveError::Held
+                    | DriveError::WebOnly
+                    | DriveError::Engine(EngineError::Offline),
+                ) => Activity::Idle,
                 Err(_) => Activity::Failed,
             };
         }
@@ -357,11 +958,7 @@ impl Drive {
 
     fn sync_once(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
         let local = self.tree.digest(path)?;
-        let remote = match self.engine.revision(path.as_str()) {
-            Ok(revision) => Some(revision),
-            Err(EngineError::NotFound) => None,
-            Err(error) => return Err(error.into()),
-        };
+        let remote = self.remote_revision(path)?;
         let (pinned, base) = match lock(&self.records).get(path) {
             Some(record) => (
                 record.pinned,
@@ -384,8 +981,10 @@ impl Drive {
                 let record = records.entry(path.clone()).or_default();
                 record.remote = Some(revision);
                 record.base = None;
+                record.copy = false;
                 Ok(())
             }
+            (Some(local), remote) if self.holds(path) => self.match_held(path, local, remote),
             (Some(digest), None) if clean => {
                 if self.remove(path, &digest, sink)? {
                     lock(&self.records).remove(path);
@@ -410,6 +1009,46 @@ impl Drive {
         }
     }
 
+    /// Records a held file as synced if the remote has the same content.
+    /// Otherwise it is left as it is: a conflict copy would be uploaded. Two
+    /// versions found to differ are not downloaded and compared again.
+    fn match_held(
+        &self,
+        path: &RelPath,
+        local: Digest,
+        remote: Option<Revision>,
+    ) -> Result<(), DriveError> {
+        let Some(remote) = remote else {
+            return Err(DriveError::Held);
+        };
+        let now = Some((local, remote));
+        if lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.differs == now)
+        {
+            return Err(DriveError::Held);
+        }
+        let mut content = Hashing::new(io::sink());
+        let revision = match self.contact(self.engine.fetch(path.as_str(), &mut content)) {
+            Ok(revision) => revision,
+            // Deleted since its revision was asked for.
+            Err(EngineError::NotFound) => return Err(DriveError::Held),
+            Err(error) => return Err(error.into()),
+        };
+        if content.digest() != local {
+            if let Some(record) = lock(&self.records).get_mut(path) {
+                record.differs = Some((local, revision));
+            }
+            return Err(DriveError::Held);
+        }
+        // As for an upload: the base must not outlive the content.
+        let file = self.tree.read(path)?.ok_or(DriveError::NotFound)?;
+        file.sync_all()?;
+        self.tree.sync_folder(path)?;
+        self.agree(path, Some(local), Some(revision));
+        Ok(())
+    }
+
     /// Records the remote revision, and the base if both sides now have it.
     fn agree(&self, path: &RelPath, digest: Option<Digest>, revision: Option<Revision>) {
         let mut records = lock(&self.records);
@@ -419,6 +1058,7 @@ impl Drive {
                 revision: revision.clone(),
                 digest,
             });
+            record.copy = false;
         }
         record.remote = revision;
     }
@@ -437,21 +1077,28 @@ impl Drive {
         replaces: Option<Digest>,
         sink: Sink,
     ) -> Result<(), DriveError> {
+        // A file saved here during the download is no more known than before.
+        let known = !self.holds(path);
         self.transferring(path, sink);
         let temporary = self.tree.temporary(path)?;
         let mut content = Hashing::new(&temporary.file);
-        let revision = self.engine.fetch(path.as_str(), &mut content)?;
+        let revision = self.contact(self.engine.fetch(path.as_str(), &mut content))?;
         let digest = content.digest();
         let copy = self
             .tree
             .install(temporary, &digest, path, replaces.as_ref(), &|copy| {
                 self.knows(copy)
             })?;
-        self.agree(path, Some(digest), Some(revision));
-        if let Some(copy) = copy {
-            self.conflict(path, &copy, sink);
+        // The base must not outlive the content: after a power failure the old
+        // content would look like a local edit of the new revision.
+        let durable = self.tree.sync_folder(path);
+        if durable.is_ok() {
+            self.agree(path, Some(digest), Some(revision));
         }
-        Ok(())
+        if let Some(copy) = copy {
+            self.conflict(path, &copy, known, sink);
+        }
+        Ok(durable?)
     }
 
     /// Drops the local file if its content is `content`, and says whether
@@ -459,15 +1106,16 @@ impl Drive {
     fn remove(&self, path: &RelPath, content: &Digest, sink: Sink) -> Result<bool, DriveError> {
         let removal = self.tree.remove(path, content, &|copy| self.knows(copy))?;
         if let Removal::KeptBoth(copy) = &removal {
-            self.conflict(path, copy, sink);
+            self.conflict(path, copy, true, sink);
         }
         Ok(removal == Removal::Removed)
     }
 
-    /// Records a conflict copy, a new local file which the next sync
-    /// uploads, and tells about it.
-    fn conflict(&self, path: &RelPath, copy: &RelPath, sink: Sink) {
-        lock(&self.records).entry(copy.clone()).or_default();
+    /// Records a conflict copy, a new local file, and tells about it. The
+    /// next sync uploads it, unless files are held and it is not `known` to be
+    /// this account's.
+    fn conflict(&self, path: &RelPath, copy: &RelPath, known: bool, sink: Sink) {
+        lock(&self.records).entry(copy.clone()).or_default().copy = known;
         sink(Event::Conflict {
             path: path.as_str().to_owned(),
             copy: copy.as_str().to_owned(),
@@ -484,12 +1132,19 @@ impl Drive {
         self.transferring(path, sink);
         let file = self.tree.read(path)?.ok_or(DriveError::NotFound)?;
         // The digest is of the bytes sent: a save during the upload differs
-        // from it and so is still an unsynced change.
-        let mut content = Hashing::new(file);
-        let revision = self
+        // from it and so is still an unsynced change. The size is settled now,
+        // so a file that grows is sent as it was and one that shrinks fails.
+        let size = file.metadata()?.len();
+        let mut content = Hashing::new(Exactly::new(&file, size));
+        let uploaded = self
             .engine
-            .upload(path.as_str(), &mut content, replaces.as_ref())?;
-        self.agree(path, Some(content.digest()), Some(revision));
+            .upload(path.as_str(), &mut content, size, replaces.as_ref());
+        let revision = self.contact(uploaded)?;
+        let digest = content.digest();
+        // As for a download: the app that saved the file may not have synced.
+        file.sync_all()?;
+        self.tree.sync_folder(path)?;
+        self.agree(path, Some(digest), Some(revision));
         Ok(())
     }
 }

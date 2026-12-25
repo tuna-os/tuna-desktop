@@ -33,8 +33,13 @@ const ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.gtk";
 const ACCESS_PATH: &str = DESKTOP_PATH;
 const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
 const ACCESS_REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request";
-const ACCESS_TITLE: &str = "Allow account access?";
 const ACCESS_BODY: &str = "This app wants your account name, picture and public key. It will never get your password or sign-in tokens.";
+
+/// The dialog's title. The backend shows only the texts it is given, never
+/// the app id argument, so this is where the person reads who is asking.
+fn access_title(app: &str) -> String {
+    format!("Allow {app} to access your account?")
+}
 static NEXT_ACCESS_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 /// The permission-store entry for a verdict.
@@ -227,6 +232,7 @@ impl Backend for HostBackend {
             let Ok(deny_label) = zbus::OwnedVariant::try_from(zbus::Variant::from("Deny")) else {
                 return Ok(None);
             };
+            let title = access_title(&app);
             let options = HashMap::from([
                 ("grant_label".to_owned(), grant_label),
                 ("deny_label".to_owned(), deny_label),
@@ -234,7 +240,7 @@ impl Backend for HostBackend {
             let reply: Result<(u32, HashMap<String, zbus::OwnedVariant>), _> = proxy
                 .call(
                     "AccessDialog",
-                    &(handle, app, "", ACCESS_TITLE, "", ACCESS_BODY, options),
+                    &(handle, app, "", title, "", ACCESS_BODY, options),
                 )
                 .await;
             match reply {
@@ -609,7 +615,9 @@ mod tests {
                 .starts_with("/org/freedesktop/portal/desktop/request/"));
             assert_eq!(call.app_id, "org.example.App");
             assert_eq!(call.parent_window, "");
-            assert!(!call.title.is_empty());
+            // The dialog shows its texts and not the app id argument, so a
+            // text must say who is asking.
+            assert!(call.title.contains("org.example.App"), "{}", call.title);
             for requested in ["account name", "picture", "public key"] {
                 assert!(call.body.contains(requested), "{}", call.body);
             }

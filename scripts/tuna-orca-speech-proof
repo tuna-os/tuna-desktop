@@ -17,9 +17,14 @@
 #   G-ORCA-SPEECH-LEARN    Orca's own keys pass through the compositor:
 #                         Insert+H enters learn mode, Insert+T is
 #                         described there, Escape leaves it
+#   G-ORCA-SPEECH-POINTER-DENIED with Orca running, PointerLocator's
+#                          QueryPointer from another process is refused
+#                          with AccessDenied
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
+#   G-ORCA-SPEECH-CLOCK    reaching Date and Time there also speaks the
+#                         clock's text, before the minute turns
 #   G-ORCA-SPEECH-CTRL-ALT-TAB held Ctrl+Alt+Tab names each selected
 #                         group (Top Bar, Windows; in the overview Dash,
 #                         Apps), and releasing Alt reads where the keyboard
@@ -30,7 +35,9 @@
 #                         ("Files button"; gnome-shell 51.2, Orca 51.2,
 #                         gnome-orca-reference run 50942676868)
 #   G-ORCA-SPEECH-SEARCH   Super opens the overview on the search entry;
-#                         typing lists both apps; Tab reaches the result
+#                         typing lists both apps and announces the default
+#                         result once, the keyboard still in the entry (as
+#                         GNOME 51 speaks it); Tab reaches the result
 #                         after the default and Shift+Tab the default
 #                         (GNOME's navigateFocus, #1516); Escape clears
 #                         the search, a second closes the overview
@@ -41,6 +48,16 @@
 #                         by app name, Up returns to the entry
 #   G-ORCA-SPEECH-QS       Super+S opens quick settings on its buttons, and
 #                         Escape returns to the System menu
+#   G-ORCA-SPEECH-CALENDAR Super+V opens the calendar on Previous month; Tab
+#                         reaches Next month and the first day, Down the
+#                         day a week later, each day read by its two-digit
+#                         number and role, as in GNOME 51 ('01 button',
+#                         '08 button'; gnome-shell 51.2, Orca 51.2,
+#                         gnome-orca-reference run 51001108358); Escape
+#                         returns to the clock menu
+#   G-ORCA-SPEECH-PANEL-INACTIVE after Super+S and Super+V each close on
+#                         Escape, no shell frame keeps the AT-SPI active
+#                         state and the focused window's frame has it
 #   G-ORCA-SPEECH-SWITCHER Alt+Tab names each newly selected app and window
 #   G-ORCA-SPEECH-NOTIFY   a new banner is announced with its source, title
 #                         and body; Super+N focuses the banner itself
@@ -48,6 +65,31 @@
 #                         each announce the password field and speak exactly
 #                         one bullet per character, never plaintext, then
 #                         unlock through real PAM (pam_wrapper)
+#   G-ORCA-SPEECH-CRASH    Orca killed outright (SIGKILL) comes back by
+#                         itself, owns the KeyboardMonitor again and reads
+#                         learn mode and the top bar
+#   G-ORCA-SPEECH-RESTART  the session ends (SIGTERM to the compositor) and
+#                         takes Orca with it; the next one starts Orca from
+#                         the saved screen-reader-enabled, with no key
+#                         pressed, and it reads learn mode and the top bar
+#   G-ORCA-SPEECH-DIALOG   Alt+F2 reads Run a Command and its entry, Escape
+#                         returns to the window; Log Out… from quick
+#                         settings' power menu reads the dialog's title and
+#                         Cancel, Tab the Log Out button, Escape cancels and
+#                         the session keeps running
+#   G-ORCA-SPEECH-DIALOG-SECRET a real gnome-keyring unlock prompt names its
+#                         password entry, and typing speaks neither the
+#                         password nor any of its characters
+# The top bar, search, window previews, app grid tiles, quick settings,
+# Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
+# session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
+# 51472733960); a comment at a gate says where Tuna Desktop differs. Orca 50,
+# used here, speaks a name and its role as two utterances, Orca 51 as one.
+# The app names differ because the sessions have different apps installed.
+# The Run a Command and lock screen speech was compared with run 51635268514
+# (gnome-shell 51.2, Orca 51.2); P-A11Y-06 lists what differs and what that
+# recording cannot show (its GDM is a stub, no unlock). The Log Out and
+# keyring dialogs were not recorded.
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -74,7 +116,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,51p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,87p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -117,24 +159,29 @@ BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 LIB="$ROOT/scripts/lib/tuna-orca-speech.py"
 
 OWNED_XVFB=""
+SPEECHD_PID=""
 COMPOSITOR_PID=""
 PROBE_PIDS=""
 cleanup() {
     for pid in $PROBE_PIDS; do kill "$pid" 2>/dev/null || true; done
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then wait "$COMPOSITOR_PID" 2>/dev/null || true; fi
-    # speech-dispatcher was autospawned on this private bus and runtime dir.
-    if [ -s "$RUN_PRIV/speech-dispatcher/pid/speech-dispatcher.pid" ]; then
-        kill "$(cat "$RUN_PRIV/speech-dispatcher/pid/speech-dispatcher.pid")" 2>/dev/null || true
-    fi
+    if [ -n "$SPEECHD_PID" ]; then kill "$SPEECHD_PID" 2>/dev/null || true; fi
     if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
     rm -rf "$RUN_PRIV"
 }
 trap cleanup EXIT INT TERM
 pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-orca-speech-proof: $1 pass: $2"; }
+# annotate GATE MESSAGE: one GitHub error annotation, on GitHub only.
+annotate() {
+    [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+    printf '%s' "$2" | "$PY" "$LIB" annotation "$1" >&2 || true
+}
 fail() {
-    echo "$1 fail $2" >>"$ASSERTIONS"
+    # The ledger reads one result per line; a message may hold several.
+    echo "$1 fail $(printf '%s' "$2" | tr '\r\n' '  ')" >>"$ASSERTIONS"
     echo "tuna-orca-speech-proof: $1 FAIL: $2" >&2
+    annotate "$1" "$2"
     snapshot_state "$CSTATE" "$ARTIFACTS/fail-state.json" 2>/dev/null || true
     tail -20 "$LOG" >&2 || true
     exit 1
@@ -170,6 +217,95 @@ said() {
     "$PY" "$LIB" expect "$SPOKEN" "$name" 30 "$@" >/dev/null 2>"$ARTIFACTS/said.err" ||
         fail "$gate" "$(tr '\n' ' ' <"$ARTIFACTS/said.err")"
     # Let the rest of the step's speech land before the next mark.
+    sleep 1
+}
+
+# gone PID: PID has exited and been reaped; 10 s at most.
+gone() {
+    for _ in $(seq 1 100); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    return 1
+}
+# start_session GATE: start the nested session, wait for its top bar and
+# give its window the keyboard. Its output is appended to the log.
+start_session() {
+    # A state file left by an earlier session would answer for this one.
+    rm -f "$CSTATE"
+    # TUNA_LOCK_TRACE: the shell logs the lock prompt's PAM steps (no
+    # credentials), so the proof types only once the password is asked for.
+    RUST_BACKTRACE=1 TUNA_LOCK_TRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
+        PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
+        "$BIN_DIR/tuna-compositor" --backend winit --socket "$SOCKET" --screen-reader \
+        --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >>"$LOG" 2>&1 &
+    COMPOSITOR_PID=$!
+    WID=""
+    for _ in $(seq 1 60); do
+        kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail "$1" "compositor exited during startup"
+        WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
+        [ -n "$WID" ] && break
+        sleep 1
+    done
+    [ -n "$WID" ] || fail "$1" "no nested window"
+    xdotool windowfocus --sync "$WID"
+    cstate '.layers | any(.namespace == "tuna-panel" and .rect == [0, 0, 1280, 32])' "panel" 180 ||
+        fail "$1" "the top bar never mapped"
+}
+# new_reader GATE OLD: the compositor's Orca is active with the
+# KeyboardMonitor owned, is not pid OLD, and screen-reader-enabled is still
+# true; sets READER_PID. The caller pressed no key.
+new_reader() {
+    cstate ".screen_reader_state == \"active\" and .screen_reader_pid != null
+        and .screen_reader_pid != $2 and .a11y_keyboard.owner != null" \
+        "a new Orca owning the KeyboardMonitor" 90 ||
+        fail "$1" "no new Orca (was pid $2) with the KeyboardMonitor: $(jq -c \
+            '[.screen_reader_state, .screen_reader_pid, .a11y_keyboard.owner]' "$CSTATE" 2>&1 || true)"
+    READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
+    [ "$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled)" = true ] ||
+        fail "$1" "screen-reader-enabled did not stay true"
+}
+# ask GATE STEP KEYS LINE...: press KEYS until Orca says every LINE after
+# one press, in order and exactly: 8 tries of 8 s, marked STEP-1, STEP-2...
+# Escape after a failed try returns to where it began. Sets `try`.
+ask() {
+    ask_gate="$1"
+    ask_step="$2"
+    ask_keys="$3"
+    shift 3
+    for try in 1 2 3 4 5 6 7 8; do
+        step "$ask_step-$try" "$ask_keys"
+        if "$PY" "$LIB" expect "$SPOKEN" "$ask_step-$try" 8 "$@" >/dev/null 2>"$ARTIFACTS/said.err"; then
+            sleep 1
+            return 0
+        fi
+        step "$ask_step-reset-$try" Escape
+        sleep 1
+    done
+    # Every try failed: report all of their steps.
+    set --
+    for asked in 1 2 3 4 5 6 7 8; do
+        set -- "$@" "$ask_step-$asked" "$ask_step-reset-$asked"
+    done
+    fail "$ask_gate" "$(sed 's/; it said:$//;q' "$ARTIFACTS/said.err") (nor in $((try - 1)) tries before)
+$("$PY" "$LIB" report "$SPOKEN" "$@" 2>/dev/null || true)"
+}
+# reader_speaks GATE STEP: a new Orca reads learn mode and the top bar, as
+# in G-ORCA-SPEECH-LEARN and G-ORCA-SPEECH-PANEL. Two steps are asked again
+# when Orca misses them. Insert+H: the compositor reports Orca active before
+# it listens, and a restarted Orca does not always say "Screen reader on.".
+# Ctrl+Alt+Tab: Orca reads the window ("Top Bar"), then interrupts itself
+# for the focused button, sometimes before the title was spoken.
+reader_speaks() {
+    ask "$1" "$2-learn" Insert+h "Entering learn mode."
+    learn_try="$try"
+    step "$2-learn-exit" Escape
+    said "$1" "$2-learn-exit" "Exiting learn mode."
+    ask "$1" "$2-panel" ctrl+alt+Tab "Top Bar" "Activities" "toggle button not pressed."
+    panel_try="$try"
+    step "$2-panel-next" Right
+    said "$1" "$2-panel-next" "Date and Time" "menu."
+    step "$2-panel-leave" Escape
     sleep 1
 }
 
@@ -212,8 +348,8 @@ for tool in orca speech-dispatcher xdotool jq; do
     command -v "$tool" >/dev/null 2>&1 || fail G-ORCA-SPEECH-TOGGLE "$tool is required"
 done
 
-# speech-dispatcher, autospawned by Orca with this configuration: one
-# generic module whose "synthesis" appends the utterance to spoken.log.
+# speech-dispatcher, started below with this configuration: one generic
+# module whose "synthesis" appends the utterance to spoken.log.
 # UTF-8 throughout (sd_generic otherwise recodes to ISO-8859-1, turning
 # the password bullets into '?'); no audio device is needed.
 cat >"$CONF_PRIV/speech-dispatcher/speechd.conf" <<CONF
@@ -257,6 +393,8 @@ tuna_gsettings_set org.gnome.shell favorite-apps "[]"
 tuna_gsettings_set org.gnome.shell app-picker-layout \
     "[{'tuna-speech-probe.desktop': <{'position': <0>}>, 'tuna-grid-probe.desktop': <{'position': <1>}>}]"
 tuna_gsettings_set org.gnome.desktop.a11y.applications screen-reader-enabled false
+# G-ORCA-SPEECH-CLOCK needs a clock text that lasts a whole minute.
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds false
 
 if [ -x /usr/libexec/at-spi-bus-launcher ]; then
     /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
@@ -287,25 +425,18 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-ORCA-SPEECH-TOGGLE "build identity failed"
+# speech-dispatcher outlives each Orca, as the systemd user service does on
+# a real system. Autospawned, it would share Orca's process group, which
+# the compositor kills when it stops Orca.
+speech-dispatcher --run-single --timeout 0 >"$ARTIFACTS/speechd-server.log" 2>&1 &
+SPEECHD_PID=$!
+for _ in $(seq 1 100); do [ -S "$RUN_PRIV/speech-dispatcher/speechd.sock" ] && break; sleep 0.2; done
+[ -S "$RUN_PRIV/speech-dispatcher/speechd.sock" ] ||
+    fail G-ORCA-SPEECH-TOGGLE "speech-dispatcher opened no socket: $(tail -3 "$ARTIFACTS/speechd-server.log")"
+
 SOCKET="tuna-orca-$$"
-# TUNA_LOCK_TRACE: the shell logs the lock prompt's PAM steps (no
-# credentials), so the proof types only once the password is asked for.
-RUST_BACKTRACE=1 TUNA_LOCK_TRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
-    PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
-    "$BIN_DIR/tuna-compositor" --backend winit --socket "$SOCKET" --screen-reader \
-    --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >"$LOG" 2>&1 &
-COMPOSITOR_PID=$!
-WID=""
-for _ in $(seq 1 60); do
-    kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail G-ORCA-SPEECH-TOGGLE "compositor exited during startup"
-    WID="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
-    [ -n "$WID" ] && break
-    sleep 1
-done
-[ -n "$WID" ] || fail G-ORCA-SPEECH-TOGGLE "no nested window"
-xdotool windowfocus --sync "$WID"
-cstate '.layers | any(.namespace == "tuna-panel" and .rect == [0, 0, 1280, 32])' "panel" 180 ||
-    fail G-ORCA-SPEECH-TOGGLE "the top bar never mapped"
+: >"$LOG"
+start_session G-ORCA-SPEECH-TOGGLE
 cstate '.screen_reader_state == "disabled"' "no reader at start" ||
     fail G-ORCA-SPEECH-TOGGLE "a screen reader ran before Super+Alt+S"
 sleep 2
@@ -320,7 +451,19 @@ cstate '.screen_reader_state == "active" and .screen_reader_pid != null and .a11
 "$PY" "$LIB" expect "$SPOKEN" toggle-on 60 "Screen reader on." >/dev/null 2>"$ARTIFACTS/said.err" ||
     fail G-ORCA-SPEECH-TOGGLE "$(tr '\n' ' ' <"$ARTIFACTS/said.err")"
 READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
+FIRST_READER_PID="$READER_PID"
 sleep 3
+
+# ---- G-ORCA-SPEECH-POINTER-DENIED: PointerLocator answers only the reader.
+if gdbus call --session --timeout 10 --dest org.freedesktop.a11y.Manager \
+    --object-path /org/freedesktop/a11y/Manager \
+    --method org.freedesktop.a11y.PointerLocator.QueryPointer \
+    >"$ARTIFACTS/pointer-denied.log" 2>&1; then
+    fail G-ORCA-SPEECH-POINTER-DENIED "a process that is not the reader was answered: $(cat "$ARTIFACTS/pointer-denied.log")"
+fi
+grep -q 'org.freedesktop.DBus.Error.AccessDenied' "$ARTIFACTS/pointer-denied.log" ||
+    fail G-ORCA-SPEECH-POINTER-DENIED "not refused with AccessDenied: $(cat "$ARTIFACTS/pointer-denied.log")"
+pass G-ORCA-SPEECH-POINTER-DENIED "QueryPointer from a process that is not the reader: AccessDenied"
 
 # ---- G-ORCA-SPEECH-LEARN: Orca's Insert-modified keys reach Orca.
 step learn Insert+h
@@ -344,17 +487,39 @@ cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta focused" ||
 sleep 2
 
 # ---- G-ORCA-SPEECH-PANEL
+# GNOME: 'Top Bar button', 'Activities toggle button not pressed', then the
+# clock by its own text, 'Dec 24 00:28 menu'. Here the clock is named 'Date
+# and Time' and its text is the accessible description, which
+# G-ORCA-SPEECH-CLOCK checks on its own: no recording shows on which side of
+# the role Orca 50 speaks it.
 step panel ctrl+alt+Tab
 said G-ORCA-SPEECH-PANEL panel "Top Bar" "Activities" "toggle button not pressed."
+clock_format="$(gsettings get org.gnome.desktop.interface clock-format)"
+clock_weekday="$(gsettings get org.gnome.desktop.interface clock-show-weekday)"
+clock_date="$(gsettings get org.gnome.desktop.interface clock-show-date)"
+# While the clock has the keyboard, Orca also speaks its text when the minute
+# turns. So Right is pressed with the last turn settled and 30 s left for the
+# check, which comes before any other wait and ends with the minute.
+while clock_second="$(date +%S)"; [ "$clock_second" -lt 2 ] || [ "$clock_second" -gt 25 ]; do
+    sleep 0.5
+done
+clock_since="$(date +%s)"
 step panel-next Right
+clock_said="$("$PY" "$LIB" clock "$SPOKEN" panel-next 30 "$clock_since" \
+    "$clock_format" "$clock_weekday" "$clock_date" 2>"$ARTIFACTS/said.err")" ||
+    fail G-ORCA-SPEECH-CLOCK "$(tr '\n' ' ' <"$ARTIFACTS/said.err")"
 said G-ORCA-SPEECH-PANEL panel-next "Date and Time" "menu."
+pass G-ORCA-SPEECH-CLOCK "Right to 'Date and Time' also speaks the clock's text: '$clock_said'"
 step panel-leave Escape
 said G-ORCA-SPEECH-PANEL panel-leave "Beta button"
 pass G-ORCA-SPEECH-PANEL "Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.'; Right: 'Date and Time', 'menu.'; Escape back to 'Beta button'"
 
 # ---- G-ORCA-SPEECH-CTRL-ALT-TAB: GNOME's CtrlAltTabPopup (ctrlAltTab.js).
 # Held, it names each selected group; releasing Alt moves the keyboard
-# into the group, which Orca then reads.
+# into the group, which Orca then reads. A recorded GNOME 51 session
+# (gnome-orca-reference run 51001108358) names the same groups in the same
+# order, each with its role: 'Top Bar button', 'Windows button'; in the
+# overview 'Dash button', 'Apps button'.
 mark cat
 xdotool keydown ctrl keydown alt key Tab
 said G-ORCA-SPEECH-CTRL-ALT-TAB cat "Top Bar"
@@ -417,6 +582,7 @@ cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta focused again" ||
 pass G-ORCA-SPEECH-DASH "Super then a quick Ctrl+Alt+Tab: 'org.tuna.ProbeAlpha', 'button.' (GNOME 51: 'Files button'); Escape back to 'Beta button'"
 
 # ---- G-ORCA-SPEECH-SEARCH
+# GNOME says 'Overview' as the overview opens; here the entry is read.
 step search super
 cstate '.overview_open == true' "overview open" ||
     fail G-ORCA-SPEECH-SEARCH "Super did not open the overview"
@@ -424,7 +590,19 @@ said G-ORCA-SPEECH-SEARCH search "Search" "entry" "Type to search."
 type_echo G-ORCA-SPEECH-SEARCH search-type probe ""
 said G-ORCA-SPEECH-SEARCH search-type p r o b e
 # Both apps match; which is the default (the first) follows discovery
-# order. Tab moves from the default to the other, Shift+Tab back.
+# order. The shell announces the default once the results settle, with the
+# keyboard still in the entry, as GNOME speaks it while 'probe' is typed
+# ('Grid Probe button'; gnome-orca-reference run 51472733960). Tab moves
+# from the default to the other, Shift+Tab back.
+# search_announced SECONDS: the one app announced after typing began.
+search_announced() {
+    "$PY" "$LIB" one-of "$SPOKEN" search-type "$1" "Speech Probe" "Grid Probe" 2>"$ARTIFACTS/said.err" ||
+        fail G-ORCA-SPEECH-SEARCH "typing did not announce one default result: $(tr '\n' ' ' <"$ARTIFACTS/said.err")" >&2
+}
+search_typed="$(search_announced 30)" || exit 1
+# As said: late speech stays in its own step, and a second name fails.
+sleep 1
+search_typed="$(search_announced 0)" || exit 1
 search_named() {
     for search_app in "Speech Probe" "Grid Probe"; do
         if [ "$("$PY" "$LIB" count "$SPOKEN" "$1" "$search_app")" -gt 0 ]; then
@@ -443,6 +621,8 @@ search_default="$(search_named search-default)"
 [ -n "$search_default" ] && [ "$(echo "$search_default" | wc -l)" = 1 ] &&
     [ "$search_default" != "$search_next" ] ||
     fail G-ORCA-SPEECH-SEARCH "Shift+Tab announced [$search_default] after Tab's [$search_next]; want the other result"
+[ "$search_typed" = "$search_default" ] ||
+    fail G-ORCA-SPEECH-SEARCH "typing announced [$search_typed], but the default result is [$search_default]"
 step search-clear Escape
 cstate '.overview_open == true and .overview_search == false' "search cleared" ||
     fail G-ORCA-SPEECH-SEARCH "Escape did not clear the search and keep the overview open"
@@ -451,9 +631,11 @@ step search-close Escape
 cstate '.overview_open == false' "overview closed" ||
     fail G-ORCA-SPEECH-SEARCH "a second Escape did not close the overview"
 said G-ORCA-SPEECH-SEARCH search-close "Beta button"
-pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 'p r o b e'; Tab: '$search_next', 'button.'; Shift+Tab: '$search_default', 'button.'; Escape cleared the search ('Search', 'entry'), Escape closed the overview"
+pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 'p r o b e', then the default result '$search_typed'; Tab: '$search_next', 'button.'; Shift+Tab: '$search_default', 'button.'; Escape cleared the search ('Search', 'entry'), Escape closed the overview"
 
 # ---- G-ORCA-SPEECH-PREVIEWS
+# GNOME: 'Alpha button', 'Beta button', 'Alpha button', no name for the
+# group, and silence on Up, where the search entry is read here.
 step previews super
 cstate '.overview_open == true' "overview open" ||
     fail G-ORCA-SPEECH-PREVIEWS "Super did not open the overview"
@@ -475,6 +657,8 @@ said G-ORCA-SPEECH-PREVIEWS previews-activate "Alpha button"
 pass G-ORCA-SPEECH-PREVIEWS "Tab: 'Window Previews', 'Alpha', 'button.'; Right: 'Beta', 'button.'; Left: 'Alpha', 'button.'; Up: 'Search', 'entry'; Enter on Alpha activated it ('Alpha button')"
 
 # ---- G-ORCA-SPEECH-GRID
+# GNOME: 'App grid grouping', then each tile as '<name> button', and silence
+# on Up, where the search entry is read here.
 step grid super+a
 cstate '.overview_open == true and .overview_app_grid == true' "app grid" ||
     fail G-ORCA-SPEECH-GRID "Super+A did not open the app grid"
@@ -492,6 +676,9 @@ said G-ORCA-SPEECH-GRID grid-close "Alpha button"
 pass G-ORCA-SPEECH-GRID "Super+A then Tab: 'App Grid', 'Speech Probe', 'button.'; Right: 'Grid Probe', 'button.'; Up: 'Search', 'entry'"
 
 # ---- G-ORCA-SPEECH-QS
+# GNOME: 'Take Screenshot button', 'Settings button', 'Lock Screen button';
+# closing goes straight back to the window, where the System menu is read
+# first here.
 step qs super+s
 said G-ORCA-SPEECH-QS qs "Take Screenshot" "button."
 step qs-next Tab
@@ -505,8 +692,102 @@ pass G-ORCA-SPEECH-QS "Super+S: 'Take Screenshot', 'button.'; Tab: 'Settings', '
     fail G-ORCA-SPEECH-QS "the keyboard never returned to Alpha: $(tr '\n' ' ' <"$ARTIFACTS/said.err")"
 sleep 1
 
+# ---- G-ORCA-SPEECH-CALENDAR: compared with a recorded GNOME 51 Orca
+# session (gnome-orca-reference run 51001108358). GNOME also stops on Clear
+# and the today button ('grayed'), the month and the weekday headings. GTK
+# skips insensitive widgets, and here nothing can be cleared and today is
+# selected; the month and the headings are plain labels. A day is read by
+# its two-digit number and role, as GNOME reads it ('01 button').
+# The whole walk is recorded before it is judged, so a failure shows what
+# Orca said at all five steps.
+# calendar_step NAME KEY LINE: press KEY and wait for LINE, 10 s at most;
+# silence is judged below.
+calendar_step() {
+    step "$1" "$2"
+    "$PY" "$LIB" expect "$SPOKEN" "$1" 10 "$3" >/dev/null 2>&1 || true
+    # As said: late speech stays in its own step.
+    sleep 1
+}
+# calendar_fail REASON: fail with the recording of every step.
+calendar_fail() {
+    fail G-ORCA-SPEECH-CALENDAR "$1
+$("$PY" "$LIB" report "$SPOKEN" calendar calendar-next calendar-day calendar-week calendar-close 2>/dev/null || true)"
+}
+# The failed assertion alone: the recording follows it.
+calendar_reason() { sed 's/; it said:$//;q' "$ARTIFACTS/said.err"; }
+# calendar_said NAME LINE...: as said, on the finished recording.
+calendar_said() {
+    name="$1"
+    shift
+    "$PY" "$LIB" expect "$SPOKEN" "$name" 2 "$@" >/dev/null 2>"$ARTIFACTS/said.err" ||
+        calendar_fail "$(calendar_reason)"
+}
+# The month shown, which week-later needs to tell the days of the grid.
+calendar_today="$(date +%Y-%m-%d)"
+calendar_step calendar super+v "button."
+calendar_step calendar-next Tab "button."
+calendar_step calendar-day Tab "button."
+calendar_step calendar-week Down "button."
+calendar_step calendar-close Escape "Alpha button"
+calendar_said calendar "Previous month" "button."
+calendar_said calendar-next "Next month" "button."
+calendar_days="$("$PY" "$LIB" week-later "$SPOKEN" calendar-day calendar-week "$calendar_today" 2>"$ARTIFACTS/said.err")" ||
+    calendar_fail "$(calendar_reason)"
+calendar_day="$(echo "$calendar_days" | head -1)"
+calendar_week="$(echo "$calendar_days" | tail -1)"
+# The number comes before its role, as for every other button.
+calendar_said calendar-day "$calendar_day" "button."
+calendar_said calendar-week "$calendar_week" "button."
+calendar_said calendar-close "Date and Time" "menu." "Alpha button"
+cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused again" 2 ||
+    calendar_fail "closing the calendar did not return the keyboard to Alpha"
+pass G-ORCA-SPEECH-CALENDAR "Super+V: 'Previous month', 'button.'; Tab: 'Next month', 'button.'; Tab: '$calendar_day', 'button.'; Down, a week later: '$calendar_week', 'button.' (two-digit day and role, as GNOME 51's '01 button', '08 button'); Escape: 'Date and Time', 'menu.', back to 'Alpha button'"
+sleep 1
+
+# ---- G-ORCA-SPEECH-PANEL-INACTIVE: once a panel menu closes on Escape, the
+# window that has the keyboard is the only active frame on the accessibility
+# bus. A top bar left active is where the next Orca to start begins to read.
+# frames WHO PID QUERY: within 10 s an accessible tree of process PID, kept
+# as frames-WHO.json, satisfies the jq QUERY.
+frames() {
+    end=$(($(date +%s) + 10))
+    while [ "$(date +%s)" -le "$end" ]; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "*" "$ARTIFACTS/frames-$1.json" 5 --pid "$2" \
+            >"$ARTIFACTS/frames.log" 2>&1 &&
+            jq -e "$3" "$ARTIFACTS/frames-$1.json" >/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+# active WHO: the names of the active top-level frames in WHO's last tree.
+active() {
+    jq -c '[.[] | select(.depth == 1 and .active) | .name]' "$ARTIFACTS/frames-$1.json" 2>&1
+}
+shell_pid="$(pgrep -P "$COMPOSITOR_PID" -f tuna-shell-gtk | head -1 || true)"
+[ -n "$shell_pid" ] || fail G-ORCA-SPEECH-PANEL-INACTIVE "the compositor has no tuna-shell-gtk child"
+# Alpha was the first probe window started.
+alpha_pid="$(echo "$PROBE_PIDS" | awk '{ print $1 }')"
+for menu in "super+s:Take Screenshot" "super+v:Previous month"; do
+    keys="${menu%%:*}"
+    step "inactive-$keys" "$keys"
+    frames shell "$shell_pid" "any(.[]; .name == \"${menu#*:}\" and .showing)
+        and any(.[]; .depth == 1 and .name == \"Top Bar\" and .active)" ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "$keys opened no menu showing '${menu#*:}' in an active top bar; active: $(active shell)"
+    step "inactive-$keys-close" Escape
+    cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused" ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "Alpha is not focused after $keys and Escape"
+    frames shell "$shell_pid" 'any(.[]; .depth == 1 and .active) | not' ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "after $keys and Escape the shell's frames $(active shell) are still active while Alpha has the keyboard"
+    frames alpha "$alpha_pid" 'any(.[]; .depth == 1 and .name == "Alpha" and .active)' ||
+        fail G-ORCA-SPEECH-PANEL-INACTIVE "after $keys and Escape Alpha's frame is not active; active: $(active alpha)"
+done
+pass G-ORCA-SPEECH-PANEL-INACTIVE "Super+S, then Super+V, each closed on Escape: no frame of the shell is active on the accessibility bus, and Alpha's is"
+# Let Orca finish reading Alpha before the next mark.
+sleep 2
+
 # ---- G-ORCA-SPEECH-SWITCHER: Alpha was activated last, so Alt+Tab
-# selects Beta first.
+# selects Beta first. GNOME says '<app> button'; here the window's title
+# follows the app's name, without a role.
 cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused" ||
     fail G-ORCA-SPEECH-SWITCHER "Alpha lost the focus before Alt+Tab"
 mark switcher
@@ -522,6 +803,9 @@ pass G-ORCA-SPEECH-SWITCHER "Alt+Tab: 'org.tuna.ProbeBeta: Beta'; Tab: 'org.tuna
 sleep 2
 
 # ---- G-ORCA-SPEECH-NOTIFY
+# GNOME: 'notification', then 'Tuna Proof Just now Build finished All tests
+# passed'; the arrival here leaves out the time. Super+N read only 'Main
+# stage window' there and reads the banner here.
 mark notify
 WAYLAND_DISPLAY="$SOCKET" notify-send -a "Tuna Proof" "Build finished" "All tests passed" ||
     fail G-ORCA-SPEECH-NOTIFY "notify-send failed"
@@ -591,6 +875,128 @@ for variant in dbus super-l; do
 done
 pass G-ORCA-SPEECH-LOCK "D-Bus after Escape and Super+L both spoke one bullet per character with the same original reader"
 
+# ---- G-ORCA-SPEECH-CRASH: the compositor starts a crashed Orca again.
+old_reader="$READER_PID"
+[ "$(jq -r '.screen_reader_pid' "$CSTATE")" = "$old_reader" ] ||
+    fail G-ORCA-SPEECH-CRASH "Orca (pid $old_reader) was replaced before the crash"
+mark crash
+kill -KILL "$old_reader" || fail G-ORCA-SPEECH-CRASH "Orca (pid $old_reader) could not be killed"
+new_reader G-ORCA-SPEECH-CRASH "$old_reader"
+gone "$old_reader" || fail G-ORCA-SPEECH-CRASH "the killed Orca (pid $old_reader) is still there"
+reader_speaks G-ORCA-SPEECH-CRASH crash
+pass G-ORCA-SPEECH-CRASH "SIGKILL to Orca (pid $old_reader): a new one (pid $READER_PID) with the KeyboardMonitor and no key pressed; Insert+H: 'Entering learn mode.' (try $learn_try); Escape: 'Exiting learn mode.'; Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.' (try $panel_try); Right: 'Date and Time', 'menu.'"
+
+# ---- G-ORCA-SPEECH-RESTART: the next session starts Orca by itself. The
+# probe windows end with the first one.
+old_reader="$READER_PID"
+mark restart
+kill -TERM "$COMPOSITOR_PID"
+gone "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-RESTART "the compositor outlived SIGTERM"
+wait "$COMPOSITOR_PID" || fail G-ORCA-SPEECH-RESTART "the compositor exited with status $? on SIGTERM"
+COMPOSITOR_PID=""
+gone "$old_reader" || fail G-ORCA-SPEECH-RESTART "Orca (pid $old_reader) outlived its session"
+for pid in $PROBE_PIDS; do kill "$pid" 2>/dev/null || true; done
+PROBE_PIDS=""
+[ "$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled)" = true ] ||
+    fail G-ORCA-SPEECH-RESTART "screen-reader-enabled did not outlive the session"
+start_session G-ORCA-SPEECH-RESTART
+new_reader G-ORCA-SPEECH-RESTART "$old_reader"
+reader_speaks G-ORCA-SPEECH-RESTART restart
+pass G-ORCA-SPEECH-RESTART "SIGTERM ended the session and its Orca (pid $old_reader); the next session started Orca (pid $READER_PID) from screen-reader-enabled with the KeyboardMonitor and no key pressed; Insert+H: 'Entering learn mode.' (try $learn_try); Escape: 'Exiting learn mode.'; Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.' (try $panel_try); Right: 'Date and Time', 'menu.'"
+
+# The dialog gates run here, in the restarted session with a window of their
+# own, so no earlier gate's focus assumptions depend on them.
+WAYLAND_DISPLAY="$SOCKET" "$PY" "$LIB" window Gamma >"$ARTIFACTS/probe-Gamma.log" 2>&1 &
+PROBE_PIDS="$!"
+cstate '.focused_app_id == "org.tuna.ProbeGamma"' "window Gamma focused" 30 ||
+    fail G-ORCA-SPEECH-DIALOG "probe window Gamma never mapped with the keyboard"
+sleep 3
+# layer NAMESPACE COUNT: the shell's layer surface is mapped (1) or gone (0).
+layer() {
+    cstate "[.layers[] | select(.namespace == \"$1\")] | length == $2" "$2 $1 surface" 15
+}
+
+# ---- G-ORCA-SPEECH-DIALOG
+# Run a Command (runDialog.js), from Alt+F2.
+step run alt+F2
+layer tuna-run-dialog 1 || fail G-ORCA-SPEECH-DIALOG "Alt+F2 opened no Run a Command dialog"
+said G-ORCA-SPEECH-DIALOG run "Run a Command" "text."
+step run-close Escape
+layer tuna-run-dialog 0 || fail G-ORCA-SPEECH-DIALOG "Escape did not close Run a Command"
+said G-ORCA-SPEECH-DIALOG run-close "Gamma button"
+# The end-session dialog, by keyboard from quick settings' power menu. A
+# nested session offers Log Out only.
+step power super+s
+said G-ORCA-SPEECH-DIALOG power "Take Screenshot" "button."
+step power-settings Tab
+said G-ORCA-SPEECH-DIALOG power-settings "Settings" "button."
+step power-lock Tab
+said G-ORCA-SPEECH-DIALOG power-lock "Lock Screen" "button."
+step power-button Tab
+said G-ORCA-SPEECH-DIALOG power-button "Power Off Menu" "button."
+mark power-menu
+xdotool key Return
+sleep 1
+step power-logout Tab
+said G-ORCA-SPEECH-DIALOG power-logout "Log Out…"
+step logout Return
+layer tuna-shell-end-session 1 || fail G-ORCA-SPEECH-DIALOG "Log Out… opened no dialog"
+# The title names the user where AccountsService knows one ("Log Out NAME").
+shell_pid="$(pgrep -P "$COMPOSITOR_PID" -f tuna-shell-gtk | head -1 || true)"
+[ -n "$shell_pid" ] || fail G-ORCA-SPEECH-DIALOG "the compositor has no tuna-shell-gtk child"
+frames logout "$shell_pid" 'any(.[]; .role == "dialog" and .showing and (.name | startswith("Log Out")))' ||
+    fail G-ORCA-SPEECH-DIALOG "no showing dialog named 'Log Out…' on the accessibility bus"
+logout_title="$(jq -r '[.[] | select(.role == "dialog" and .showing and (.name | startswith("Log Out")))][0].name' \
+    "$ARTIFACTS/frames-logout.json")"
+# Cancel has the focus, as in GNOME.
+said G-ORCA-SPEECH-DIALOG logout "$logout_title" "Cancel" "button."
+step logout-confirm Tab
+said G-ORCA-SPEECH-DIALOG logout-confirm "Log Out" "button."
+step logout-cancel Escape
+layer tuna-shell-end-session 0 || fail G-ORCA-SPEECH-DIALOG "Escape did not cancel Log Out"
+said G-ORCA-SPEECH-DIALOG logout-cancel "Gamma button"
+sleep 2
+kill -0 "$COMPOSITOR_PID" 2>/dev/null ||
+    fail G-ORCA-SPEECH-DIALOG "the session ended although Log Out was cancelled"
+pass G-ORCA-SPEECH-DIALOG "Alt+F2: 'Run a Command', 'text.'; Escape back to 'Gamma button'; Log Out… from the power menu: '$logout_title', 'Cancel', 'button.'; Tab: 'Log Out', 'button.'; Escape cancelled it, the session kept running, back to 'Gamma button'"
+
+# ---- G-ORCA-SPEECH-DIALOG-SECRET: a real gnome-keyring-daemon asks for a
+# locked login keyring's password, a throwaway one under the artifacts.
+# keyring_password is the client script's.
+keyring_password="login-pass-1"
+for tool in gnome-keyring-daemon secret-tool; do
+    command -v "$tool" >/dev/null 2>&1 || fail G-ORCA-SPEECH-DIALOG-SECRET "$tool is required"
+done
+mkdir -p "$ARTIFACTS/keyring"
+mark secret
+"$ROOT/scripts/lib/tuna-keyring-prompt-client.sh" unlock "$ARTIFACTS/keyring" \
+    >"$ARTIFACTS/keyring-client.log" 2>&1 &
+keyring_pid=$!
+PROBE_PIDS="$PROBE_PIDS $keyring_pid"
+layer tuna-keyring-prompt 1 ||
+    fail G-ORCA-SPEECH-DIALOG-SECRET "no keyring prompt: $(tail -3 "$ARTIFACTS/keyring-client.log")"
+said G-ORCA-SPEECH-DIALOG-SECRET secret "Password" "password text."
+# Slowly: Orca cancels pending speech on each press, and an echoed
+# character must have time to reach the log.
+mark secret-type
+xdotool type --clearmodifiers --delay 700 "$keyring_password"
+sleep 3
+step secret-unlock Return
+# Only the right password ends the client successfully: the entry got it.
+if ! gone "$keyring_pid" || ! wait "$keyring_pid"; then
+    fail G-ORCA-SPEECH-DIALOG-SECRET "the typed password did not unlock the keyring: $(tail -3 "$ARTIFACTS/keyring-client.log")"
+fi
+layer tuna-keyring-prompt 0 || fail G-ORCA-SPEECH-DIALOG-SECRET "the keyring prompt stayed"
+said G-ORCA-SPEECH-DIALOG-SECRET secret-unlock "Gamma button"
+for spoken_step in secret secret-type secret-unlock; do
+    "$PY" "$LIB" never "$SPOKEN" "$spoken_step" "$keyring_password" 2>"$ARTIFACTS/leak.txt" ||
+        fail G-ORCA-SPEECH-DIALOG-SECRET "Orca spoke the password: $(tr '\n' ' ' <"$ARTIFACTS/leak.txt")"
+done
+if sed -n '/^=== secret$/,$p' "$SPOKEN" | grep -qF "$keyring_password"; then
+    fail G-ORCA-SPEECH-DIALOG-SECRET "the password is in the speech log"
+fi
+pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'password text.'; typing the password spoke neither it nor any of its characters, and it unlocked the keyring"
+
 # ---- G-ORCA-SPEECH-TOGGLE (off)
 step toggle-off super+alt+s
 cstate '.screen_reader_state == "disabled" and .screen_reader_pid == null' "Orca stopped" 30 ||
@@ -605,7 +1011,7 @@ done
 if kill -0 "$READER_PID" 2>/dev/null; then
     fail G-ORCA-SPEECH-TOGGLE "Orca (pid $READER_PID) outlived Super+Alt+S"
 fi
-pass G-ORCA-SPEECH-TOGGLE "Super+Alt+S started Orca (pid $READER_PID, KeyboardMonitor owned): 'Screen reader on.'; pressed again it set screen-reader-enabled off and Orca exited"
+pass G-ORCA-SPEECH-TOGGLE "Super+Alt+S started Orca (pid $FIRST_READER_PID, KeyboardMonitor owned): 'Screen reader on.'; pressed again it set screen-reader-enabled off and Orca (pid $READER_PID) exited"
 
 snapshot_state "$CSTATE" "$ARTIFACTS/final-state.json"
 grep -qi panicked "$LOG" && fail G-ORCA-SPEECH-NOPANIC "panic in nested log"

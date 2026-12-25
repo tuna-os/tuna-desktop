@@ -3,6 +3,7 @@
 
 Usage:
   scripts/tuna-wayland-info-compare TUNA_WAYLAND_INFO [--reference TSV] [--report FILE]
+                                    [--require INTERFACE ...]
 
 TUNA_WAYLAND_INFO is `wayland-info` output captured against a Tuna Desktop
 session. TSV (default tests/protocols/gnome51-globals.tsv) lists every
@@ -19,13 +20,16 @@ source: advertised only in setups the capture cannot reproduce).
   gap:<ref>    absent today, a known gap tracked in <ref>
   cond:<when>  offered only <when>, where Mutter offers it too (a device
                capability); absence is fine, but when offered it must be
-               at the GNOME version or newer
+               at the GNOME version or newer. --require INTERFACE
+               (repeatable) says this session meets that global's condition,
+               so its absence fails
   absent:<why> deliberately absent (GNOME parity choice or not planned)
 
 Fails (exit 1) when a `match` or `min:` global is missing or older than
-required, or a `cond:` global is offered older than GNOME's. Known gaps
-that Tuna Desktop now offers are reported so the list can be tightened.
-Globals Tuna Desktop offers beyond GNOME's are listed.
+required, or a `cond:` global is offered older than GNOME's or is absent
+though named by --require. Known gaps that Tuna Desktop now offers are
+reported so the list can be tightened. Globals Tuna Desktop offers beyond
+GNOME's are listed.
 """
 import argparse
 import os
@@ -65,7 +69,7 @@ def parse_reference(path):
     return rows
 
 
-def compare(tuna, reference):
+def compare(tuna, reference, required=()):
     failures, notes, lines = [], [], []
     for name, gnome, source, expect in reference:
         have = tuna.get(name)
@@ -84,7 +88,10 @@ def compare(tuna, reference):
             else:
                 verdict = "ok"
         elif kind == "cond":
-            if have is None:
+            if have is None and name in required:
+                verdict = f"FAIL missing (required here; cond {arg})"
+                failures.append(f"{name}: missing (GNOME 51 has v{gnome}; required here)")
+            elif have is None:
                 verdict = f"ok (not offered here; cond {arg})"
             elif have < gnome:
                 verdict = f"FAIL v{have} < v{gnome}"
@@ -111,11 +118,18 @@ def main():
     ap.add_argument("tuna")
     ap.add_argument("--reference", default=os.path.join(root, "tests/protocols/gnome51-globals.tsv"))
     ap.add_argument("--report")
+    ap.add_argument("--require", action="append", default=[], metavar="INTERFACE",
+                    help="a cond: global this session must offer (repeatable)")
     a = ap.parse_args()
+    reference = parse_reference(a.reference)
+    conditional = {name for name, _, _, expect in reference if expect.startswith("cond:")}
+    for name in a.require:
+        if name not in conditional:
+            ap.error(f"--require {name}: not a cond: global in {a.reference}")
     tuna = parse_wayland_info(a.tuna)
     if "wl_compositor" not in tuna:
         sys.exit(f"tuna-wayland-info-compare: no globals in {a.tuna}")
-    failures, notes, lines, extras = compare(tuna, parse_reference(a.reference))
+    failures, notes, lines, extras = compare(tuna, reference, a.require)
     out = ["Tuna Desktop against GNOME 51 Wayland globals", *lines]
     if extras:
         out.append("Tuna Desktop only: " + ", ".join(f"{n} v{tuna[n]}" for n in extras))

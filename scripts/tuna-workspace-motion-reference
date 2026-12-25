@@ -18,11 +18,21 @@ movement with its time, the strip's position after it, and the release's
 target, duration, easing mode and sampled positions. A swipe that did not
 follow the fingers or did not settle where its release ended is rejected.
 
---publish also prints the reference as one compact JSON line, the last line of
-stdout, prefixed WORKSPACE-MOTION-REFERENCE; in GitHub Actions it adds a notice
+--publish also prints the reference as one compact JSON line, prefixed
+WORKSPACE-MOTION-REFERENCE; in GitHub Actions it adds a notice
 and the step summary. A rejected capture still fails, after its raw
 measurements are printed on a line prefixed WORKSPACE-MOTION-RAW. With --swipe
-the prefixes are WORKSPACE-SWIPE-REFERENCE and WORKSPACE-SWIPE-RAW.
+the prefixes are WORKSPACE-SWIPE-REFERENCE and WORKSPACE-SWIPE-RAW, and a last
+line prefixed WORKSPACE-SWIPE-VALUES repeats every measured value in under 2,000
+characters, short enough for the tail of a job log. It is compact JSON whose
+arrays are positional:
+
+  [image digest, gnome_shell, workspace-swipe.js sha256, [swipe, ...]]
+  swipe:   [name, spacing, snap_points, initial_progress, [update, ...], end_ms,
+            release, settled_workspace]
+  update:  [time_ms, delta, progress, container_x]
+  release: [end_progress, duration_ms, mode, [sample, ...]]
+  sample:  [t_ms, progress, container_x]
 """
 import argparse
 import hashlib
@@ -214,6 +224,19 @@ def publish(reference, title, prefix):
     print(f"{prefix}-REFERENCE {line}")
 
 
+def swipe_values(reference):
+    """The swipe reference's measured values, in the docstring's array order."""
+    gnome = reference["gnome"]
+    return [gnome["image"][1], gnome["gnome_shell"], gnome["workspace_swipe_js_sha256"], [
+        [s["name"], s["spacing"], s["snap_points"], s["initial_progress"],
+         [[u["time_ms"], u["delta"], u["progress"], u["container_x"]] for u in s["updates"]],
+         s["end_ms"],
+         [s["release"]["end_progress"], s["release"]["duration_ms"], s["release"]["mode"],
+          [[r["t_ms"], r["progress"], r["container_x"]] for r in s["release"]["samples"]]],
+         s["settled_workspace"]]
+        for s in reference["swipes"]]]
+
+
 def build_reference(capture, image, directory, swipe):
     script = "workspace-swipe.js" if swipe else "workspace-motion.js"
     return rounded({
@@ -248,6 +271,8 @@ def main(argv):
         image = (a.capture / "image.txt").read_text().split()
     except (OSError, ValueError) as e:
         fail(f"cannot read the capture in {a.capture}: {e}")
+    if len(image) < 2 or image[0] != "image":
+        fail("image.txt has no image identity")
     try:
         reference = build_reference(capture, image, a.capture, a.swipe)
     except (SystemExit, AttributeError, KeyError, TypeError) as e:
@@ -262,6 +287,8 @@ def main(argv):
     print(f"tuna-workspace-motion-reference: GNOME {capture['gnome_shell']} {noun} -> {a.out}")
     if a.publish:
         publish(reference, f"GNOME 51 {noun}", prefix)
+        if a.swipe:
+            print(f"{prefix}-VALUES {compact(swipe_values(reference))}")
 
 
 main(sys.argv[1:])

@@ -3,7 +3,10 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
+import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -69,8 +72,22 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
         self.assertIn("bench", m.select(["scripts/lib/bench_parity.py"]))
+        # The journey's QEMU backend (#1632) runs test_corral_qemu.py.
+        for path in ("scripts/lib/corral_qemu.py", "scripts/lib/corral_qemu_disk.go",
+                     "scripts/tests/test_corral_qemu.py", "scripts/lib/vm_firstboot_diagnosis.py",
+                     ".github/workflows/session-restore-journey.yml"):
+            with self.subTest(path=path):
+                self.assertIn("corral-tools", m.select([path]))
+        # The identity journey (#1547) runs test_corral_identity_journey.py.
+        for path in ("scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py"):
+            with self.subTest(path=path):
+                self.assertIn("corral-tools", m.select([path]))
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
+        self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
+
+    def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
+        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress"])
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
@@ -93,6 +110,11 @@ class WorkflowSync(unittest.TestCase):
 
     def test_callers_run_on_pull_requests_when_selected(self):
         for name, job in self.callers.items():
+            selected = ("github.event_name == 'pull_request' && "
+                        f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}')")
+            if name == "ratchet":
+                # Every merge group counts too (#2744).
+                selected = f"(github.event_name == 'merge_group' || {selected})"
             with self.subTest(job=name):
                 self.assertEqual(job["needs"], "select-lanes")
                 # zizmor wants the self-repository syntax, as for ci-tool.
@@ -102,8 +124,7 @@ class WorkflowSync(unittest.TestCase):
                     # Not the implicit success(), which a failed schedule
                     # gate above select-lanes would fail (#2105).
                     "${{ !cancelled() && needs.select-lanes.result == 'success' && "
-                    "github.event_name == 'pull_request' && "
-                    f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}') }}}}")
+                    f"{selected} }}}}")
                 self.assertIn(name, self.jobs["ci-gate"]["needs"])
 
     def test_select_lanes_outputs_the_selection(self):
@@ -201,6 +222,69 @@ class WorkflowSync(unittest.TestCase):
                 for entry in entries:
                     self.assertIn(entry, deps)
         self.assertEqual(set(locked_workflows), expected_keys)
+
+
+class PinnedRust(unittest.TestCase):
+    """A change to rust-toolchain.toml runs every path-filtered workflow that
+    builds with the pinned release (#2859), on its own pull request and push."""
+
+    def test_every_path_filter_of_a_rust_build_lists_the_pin(self):
+        callers = {job["uses"].removeprefix("$/.github/workflows/"): name
+                   for name, job in load("ci.yml")["jobs"].items() if "uses" in job}
+        checked = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            # RUSTUP_TOOLCHAIN overrides the file (fuzz's dated nightly).
+            if "RUSTUP_TOOLCHAIN:" in text or not re.search(r"\bcargo (?:build|test|clippy|llvm-cov)\b", text):
+                continue
+            filters = {}
+            push = (triggers(yaml.safe_load(text)).get("push") or {})
+            if "paths" in push:
+                filters["push"] = push["paths"]
+            if m.WORKFLOWS.get(callers.get(path.name)):
+                filters["pull_request"] = m.WORKFLOWS[callers[path.name]]
+            for event, patterns in filters.items():
+                checked.add((path.name, event))
+                with self.subTest(workflow=path.name, event=event):
+                    self.assertTrue(m.matches("rust-toolchain.toml", patterns))
+        self.assertIn(("measured-coverage.yml", "push"), checked)
+
+
+class RunaSettings(unittest.TestCase):
+    """runa/parity ignores a failed `gsettings set`, and each shell then falls
+    back to its own dash. runa.yml must install and check what it sets."""
+
+    def setUp(self):
+        self.steps = load("runa.yml")["jobs"]["runa"]["steps"]
+
+    def check(self, missing):
+        """The settings step's result where `gsettings` does not know MISSING."""
+        step = next(step for step in self.steps if step.get("id") == "settings")
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / "gsettings"
+            stub.write_text('#!/bin/sh\ncase "$2 $3" in "$MISSING"*) exit 1;; esac\n')
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}", MISSING=missing)
+            return subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+
+    def test_the_package_with_gnome_shells_schema_is_installed(self):
+        install = next(step["run"] for step in self.steps if "ci-apt-get install" in step.get("run", ""))
+        self.assertIn("gnome-shell-common", install.split())
+
+    def test_a_missing_schema_or_key_fails_by_name(self):
+        self.assertEqual(self.check("none").returncode, 0)
+        for missing in ("org.gnome.shell ", "org.gnome.shell favorite-apps",
+                        "org.gnome.desktop.search-providers disable-external"):
+            with self.subTest(missing=missing):
+                result = self.check(missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"::error::{missing}", result.stdout)
+
+    def test_the_comparison_waits_for_the_settings_check(self):
+        ids = [step.get("id") for step in self.steps]
+        self.assertIn("settings", ids)
+        self.assertLess(ids.index("settings"), ids.index("parity"))
+        self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
 
 
 if __name__ == "__main__":

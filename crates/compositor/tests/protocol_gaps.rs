@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use smithay::utils::{Logical, Rectangle};
 use tuna_compositor::control::ControlHub;
 use tuna_compositor::osk::InputPanel;
 use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::windows::{
-    ManagerInput, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE, SUPER_LEFT_KEYCODE,
+    ManagerInput, TileSide, WindowLayout, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE,
+    SUPER_LEFT_KEYCODE,
 };
 use tuna_compositor::{TestCompositor, SEAT_NAME};
 use tuna_shell_control::{
@@ -50,6 +52,10 @@ use wayland_protocols::wp::presentation_time::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
 };
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport,
+    wp_viewporter::{self, WpViewporter},
+};
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
 };
@@ -67,7 +73,7 @@ use wayland_protocols::xdg::foreign::zv2::client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
-    xdg_toplevel::XdgToplevel,
+    xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
@@ -103,6 +109,8 @@ struct Client {
     drag: DragLog,
     /// Order of presentation vs frame-callback events received.
     event_order: Vec<&'static str>,
+    /// The last xdg_toplevel configure: its size, and whether maximized.
+    configured: Option<((i32, i32), bool)>,
 }
 
 impl Dispatch<WlCallback, ()> for Client {
@@ -178,6 +186,30 @@ impl Dispatch<XdgSurface, ()> for Client {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             surface.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
+            let maximized = (xdg_toplevel::State::Maximized as u32).to_ne_bytes();
+            state.configured = Some((
+                (width, height),
+                states.as_chunks::<4>().0.contains(&maximized),
+            ));
         }
     }
 }
@@ -333,10 +365,11 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Client {
     }
 }
 
+wayland_client::delegate_noop!(Client: WpViewporter);
+wayland_client::delegate_noop!(Client: WpViewport);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore WlSeat);
-wayland_client::delegate_noop!(Client: ignore XdgToplevel);
 wayland_client::delegate_noop!(Client: ignore WpFifoManagerV1);
 wayland_client::delegate_noop!(Client: ignore WpFifoV1);
 wayland_client::delegate_noop!(Client: ignore WpCommitTimingManagerV1);
@@ -485,6 +518,12 @@ fn chord(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32) {
     key(manager, comp, SUPER_LEFT_KEYCODE, false);
 }
 
+/// No output has variable refresh rate.
+static FIXED: Varying = Varying {
+    primary: false,
+    shown: Vec::new(),
+};
+
 /// What the outputs' next refreshes owe the clients among `roots`.
 fn refresh_work<'a>(
     roots: &'a [smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
@@ -495,6 +534,7 @@ fn refresh_work<'a>(
         roots,
         drawn,
         throttled,
+        varying: &FIXED,
     }
 }
 
@@ -1462,6 +1502,33 @@ fn background_blur_regions_apply_on_commit_like_mutter() {
 }
 
 #[test]
+fn a_second_viewport_is_the_viewporters_viewport_exists_error() {
+    // viewporter.xml defines viewport_exists on wp_viewporter, and Mutter
+    // (meta-wayland-viewporter.c) raises it there; the same code on
+    // wl_surface reads as invalid_scale.
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let viewporter: WpViewporter = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "viewport");
+    let first = viewporter.get_viewport(&surface, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    // A destroyed viewport frees the surface for another.
+    first.destroy();
+    let _second = viewporter.get_viewport(&surface, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let _third = viewporter.get_viewport(&surface, &peer.qh(), ());
+    let error = pump_to_error(&mut comp, &mut manager, &mut peer);
+    assert_eq!(
+        (error.code, error.object_id, error.object_interface.as_str()),
+        (
+            wp_viewporter::Error::ViewportExists.into(),
+            protocol_error_target(&viewporter).0,
+            "wp_viewporter"
+        )
+    );
+}
+
+#[test]
 fn a_blur_region_for_a_destroyed_surface_is_a_protocol_error() {
     let (mut comp, mut manager) = compositor();
     let mut peer = connect(&mut comp, &mut manager);
@@ -1516,7 +1583,11 @@ fn shell_read(shell: &mut UnixStream) -> Message {
     let len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     frame.resize(4 + len, 0);
     shell.read_exact(&mut frame[4..]).unwrap();
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => shell_read(shell),
+        message => message,
+    }
 }
 
 /// Nothing more waits for the shell.
@@ -1748,7 +1819,9 @@ fn set_available_actions_raises_mutters_invalid_action_errors() {
 
 use smithay::utils::{Monotonic, Time};
 use std::time::Duration;
-use tuna_compositor::frame_timing::{frame_roots, pending_frame_work, present_nested_frame};
+use tuna_compositor::frame_timing::{
+    frame_roots, next_commit_timer, pending_frame_work, present_nested_frame, RefreshWork, Varying,
+};
 
 const REFRESH_60HZ: Duration = Duration::from_nanos(16_666_666);
 
@@ -1838,6 +1911,129 @@ fn a_timed_update_waits_for_the_refresh_whose_presentation_reaches_it() {
         })
     );
     assert!(!pending_frame_work(&frame_roots(&comp.state, &manager)));
+}
+
+/// #2659: with variable refresh rate a commit timer costs no repeated frame.
+/// It names the time to wake at, and applies then, not before.
+#[test]
+fn a_timed_update_waits_for_its_deadline_while_the_refresh_varies() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let timing: WpCommitTimingManagerV1 = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "game");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    present_nested_frame(&mut comp.state, &manager, false, 1);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let timer = timing.get_timer(&surface, &peer.qh(), ());
+    let ns = Duration::from_nanos(1);
+    let roots = frame_roots(&comp.state, &manager);
+    let secondary = || Varying {
+        primary: false,
+        shown: roots.clone(),
+    };
+    let primary = || Varying {
+        primary: true,
+        shown: Vec::new(),
+    };
+    for (scale, varying) in [(2, primary()), (3, secondary())] {
+        let target = now(&comp) + Duration::from_secs(30);
+        set_timestamp(&timer, target);
+        surface.set_buffer_scale(scale);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+        let owed = |varying| {
+            RefreshWork {
+                roots: &roots,
+                drawn: &roots,
+                throttled: &[],
+                varying,
+            }
+            .owed_by(&roots, true)
+        };
+        assert!(owed(&FIXED), "a fixed rate repeats the frame until then");
+        assert_eq!(next_commit_timer(&roots, &FIXED), None);
+        assert!(!owed(&varying), "no repeated frame");
+        assert_eq!(next_commit_timer(&roots, &varying), Some(target));
+
+        // The primary's refresh does not show it: no reason to apply it a
+        // refresh early. Nor is it due before its deadline.
+        let at = |time| Time::<Monotonic>::from(time);
+        comp.state
+            .output_refreshed(&roots, &varying, true, &[], at(target), REFRESH_60HZ);
+        assert!(!comp
+            .state
+            .release_due_timers(&roots, &varying, at(target - ns)));
+        assert!(!comp.state.release_due_timers(&roots, &FIXED, at(target)));
+        assert_eq!(applied_scale(&comp, &manager), scale - 1);
+
+        assert!(comp.state.release_due_timers(&roots, &varying, at(target)));
+        assert_eq!(applied_scale(&comp, &manager), scale);
+        assert_eq!(next_commit_timer(&roots, &varying), None);
+
+        // The refresh of the output showing it releases what is due by the
+        // earliest next one.
+        let next = target + Duration::from_secs(1);
+        set_timestamp(&timer, next);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+        for (time, waits) in [
+            (next - REFRESH_60HZ - ns, Some(next)),
+            (next - REFRESH_60HZ, None),
+        ] {
+            comp.state
+                .output_refreshed(&roots, &varying, false, &roots, at(time), REFRESH_60HZ);
+            assert_eq!(next_commit_timer(&roots, &varying), waits);
+        }
+    }
+}
+
+/// #2659: only the timers of what an output with variable refresh rate shows
+/// leave the primary's fixed refresh, and FIFO barriers stay on it.
+#[test]
+fn a_varying_refresh_elsewhere_leaves_the_primary_pacing_alone() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let timing: WpCommitTimingManagerV1 = peer.bind(1);
+    let fifo_manager: WpFifoManagerV1 = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "player");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    present_nested_frame(&mut comp.state, &manager, false, 1);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let roots = frame_roots(&comp.state, &manager);
+    let timer = timing.get_timer(&surface, &peer.qh(), ());
+    let target = now(&comp) + Duration::from_secs(30);
+    set_timestamp(&timer, target);
+    surface.set_buffer_scale(2);
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    // Another output varies, and shows none of these.
+    let elsewhere = Varying::default();
+    assert_eq!(next_commit_timer(&roots, &elsewhere), None);
+    let last = Time::<Monotonic>::from(target - REFRESH_60HZ);
+    comp.state
+        .output_refreshed(&roots, &elsewhere, false, &[], last, REFRESH_60HZ);
+    assert_eq!(applied_scale(&comp, &manager), 1, "not its output");
+    comp.state
+        .output_refreshed(&roots, &elsewhere, true, &[], last, REFRESH_60HZ);
+    assert_eq!(applied_scale(&comp, &manager), 2);
+
+    let varying = Varying {
+        primary: true,
+        shown: roots.clone(),
+    };
+    let work = RefreshWork {
+        roots: &roots,
+        drawn: &roots,
+        throttled: &[],
+        varying: &varying,
+    };
+    assert!(!work.owed_by(&roots, true));
+    let fifo = fifo_manager.get_fifo(&surface, &peer.qh(), ());
+    fifo.set_barrier();
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(work.owed_by(&roots, true), "a barrier needs a real refresh");
 }
 
 #[test]
@@ -2105,6 +2301,7 @@ fn queued_flip_delivers_presentation_feedback_before_frame_done() {
         .map(|(surface, _)| surface)
         .collect();
     let mut flip1 = QueuedFlip {
+        tearing: false,
         feedback: take_feedback(&drawn, &output),
         callbacks: take_frame_callbacks(&drawn),
     };
@@ -2149,6 +2346,7 @@ fn queued_flip_delivers_presentation_feedback_before_frame_done() {
 
     // Flip 2 completes cleanly on the next scanout.
     let mut flip2 = QueuedFlip {
+        tearing: false,
         feedback: take_feedback(&drawn, &output),
         callbacks: take_frame_callbacks(&drawn),
     };
@@ -2889,6 +3087,1034 @@ fn toplevel_drag_ends_cleanly_when_its_toplevel_drag_or_source_goes() {
     pump(&mut comp, &mut manager, &mut [&mut d.peer]);
     assert!(!comp.client_dnd_active());
     assert!(d.peer._conn.protocol_error().is_none());
+}
+
+/// A window put in `layout` from its floating rectangle, then attached to
+/// a drag pressed at `press` inside it, with the matching offset.
+struct ManagedDrag {
+    comp: TestCompositor,
+    manager: WindowManager,
+    d: Dragger,
+    drag: XdgToplevelDragV1,
+    source: WlDataSource,
+    surface: WlSurface,
+    role: XdgToplevel,
+    id: u64,
+    layout: WindowLayout,
+    /// Its rectangles while floating and in `layout`.
+    floating: Rectangle<i32, Logical>,
+    managed: Rectangle<i32, Logical>,
+    /// The press, in the desktop.
+    press: (i32, i32),
+}
+
+impl ManagedDrag {
+    fn start(layout: WindowLayout, press: (i32, i32)) -> Self {
+        Self::start_beside(layout, press, &[])
+    }
+
+    /// [`start`](Self::start) on the 1280x800 output at the origin, with
+    /// `others` placed around it.
+    fn start_beside(
+        layout: WindowLayout,
+        press: (i32, i32),
+        others: &[Rectangle<i32, Logical>],
+    ) -> Self {
+        let (mut comp, mut manager) = compositor();
+        for (index, rect) in others.iter().enumerate() {
+            let name = format!("other-{index}");
+            comp.state.add_output(&name, None, rect.size.w, rect.size.h);
+            comp.state
+                .set_output_location(&name, (rect.loc.x, rect.loc.y));
+        }
+        let mut d = dragger(&mut comp, &mut manager);
+        let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+        let floating = manager.geometry(id).unwrap();
+        assert!(match layout {
+            WindowLayout::Maximized => manager.set_maximized(&mut comp.state, id, true),
+            WindowLayout::Tiled(side) => manager.set_tiled(&mut comp.state, id, side),
+            _ => unreachable!("maximized or tiled"),
+        });
+        // The client draws the size it was told, so a press anywhere in
+        // the window lands on it.
+        let managed = manager.geometry(id).unwrap();
+        assert_ne!(managed.size, floating.size);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        show(&mut d, &tabs, managed.size.w, managed.size.h);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert_eq!(manager.geometry(id), Some(managed));
+        let at = (managed.loc.x + press.0, managed.loc.y + press.1);
+        let (source, drag) = start_drag(
+            &mut comp,
+            &mut manager,
+            &mut d,
+            &tabs,
+            f64::from(at.0),
+            f64::from(at.1),
+        );
+        // The drag takes the focus back.
+        manager.focus(&mut comp.state, None);
+        assert_eq!(manager.model().focused(), None);
+        drag.attach(&role, press.0, press.1);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        let case = Self {
+            comp,
+            manager,
+            d,
+            drag,
+            source,
+            surface: tabs,
+            role,
+            id,
+            layout,
+            floating,
+            managed,
+            press: at,
+        };
+        case.assert_held("attached");
+        assert_eq!(
+            case.manager.model().focused(),
+            Some(id),
+            "the window drag focuses it before it is freed"
+        );
+        assert_eq!(
+            case.manager
+                .window_at((f64::from(at.0), f64::from(at.1)).into()),
+            None,
+            "it takes no part in the hit test before it is freed"
+        );
+        case
+    }
+
+    /// Move the pointer to `dx`, `dy` from the press.
+    fn travel(&mut self, dx: i32, dy: i32) {
+        let (x, y) = (self.press.0 + dx, self.press.1 + dy);
+        motion(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    fn pump(&mut self) {
+        pump(&mut self.comp, &mut self.manager, &mut [&mut self.d.peer]);
+    }
+
+    /// The client maximizes or restores the window; a shortcut tiles it.
+    fn relayout(&mut self, layout: WindowLayout) {
+        match layout {
+            WindowLayout::Maximized => self.role.set_maximized(),
+            WindowLayout::Floating => self.role.unset_maximized(),
+            WindowLayout::Tiled(side) => {
+                assert!(self.manager.set_tiled(&mut self.comp.state, self.id, side));
+            }
+            _ => unreachable!("maximized, tiled or floating"),
+        }
+        self.pump();
+        assert_eq!(self.manager.window_layout(self.id), Some(layout));
+    }
+
+    fn escape(&mut self) {
+        assert!(self.comp.cancel_client_dnd(30));
+        self.pump();
+        assert_eq!(self.d.peer.client.drag.source, ["cancelled"]);
+    }
+
+    fn release(&mut self) {
+        button(&mut self.manager, &mut self.comp, false);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    /// Still in its layout, where the layout put it.
+    fn assert_held(&self, when: &str) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(self.layout),
+            "{when}"
+        );
+        assert_eq!(self.manager.geometry(self.id), Some(self.managed), "{when}");
+    }
+
+    /// Floating at its old size, the pointer (`dx`, `dy` from the press)
+    /// at the same proportion of the frame as the press.
+    fn assert_freed(&self, dx: i32, dy: i32) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = self.manager.geometry(self.id).unwrap();
+        assert_eq!(rect.size, self.floating.size);
+        let scaled = |press: i32, old: i32, new: i32| {
+            (f64::from(press) * f64::from(new) / f64::from(old)).round() as i32
+        };
+        let hotspot = (
+            scaled(
+                self.press.0 - self.managed.loc.x,
+                self.managed.size.w,
+                rect.size.w,
+            ),
+            scaled(
+                self.press.1 - self.managed.loc.y,
+                self.managed.size.h,
+                rect.size.h,
+            ),
+        );
+        assert_eq!(
+            (rect.loc.x + hotspot.0, rect.loc.y + hotspot.1),
+            (self.press.0 + dx, self.press.1 + dy),
+            "the pointer keeps its proportion of the frame"
+        );
+    }
+
+    /// Move the pointer to `x`, 30 px below the top of `output`'s work
+    /// area, which the maximized window must fill from then on. The case
+    /// goes on as if it had been pressed there.
+    fn cross(&mut self, output: Rectangle<i32, Logical>, x: i32) {
+        let work = work_area_of(output);
+        self.d.peer.client.configured = None;
+        self.press = (x, work.loc.y + 30);
+        self.managed = work;
+        self.floating.loc = work.loc;
+        self.travel(0, 0);
+        self.assert_held("on the output the pointer entered");
+        assert_eq!(
+            self.d.peer.client.configured,
+            Some(((work.size.w, work.size.h), true)),
+            "the client is told its new maximized size"
+        );
+    }
+
+    /// The floating rectangle it had before its layout survives the drag.
+    fn assert_restores(&mut self) {
+        assert!(self.manager.restore_window(self.id));
+        assert_eq!(self.manager.geometry(self.id), Some(self.floating));
+        assert!(self.d.peer._conn.protocol_error().is_none());
+    }
+}
+
+/// Mutter's update_move shakes a maximized window loose only at 48 px of
+/// vertical travel (six drag thresholds) from the attach point.
+#[test]
+fn toplevel_drag_frees_a_maximized_window_at_48_px_of_vertical_travel() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.travel(600, 47);
+    case.assert_held("47 px down, 600 px across");
+    case.travel(-250, -47);
+    case.assert_held("47 px up, 250 px across");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+    // It follows the pointer from then on, back over the press too.
+    case.travel(60, 90);
+    case.assert_freed(60, 90);
+    case.travel(0, 0);
+    case.assert_freed(0, 0);
+    case.release();
+    case.assert_freed(0, 0);
+    assert!(case.d.peer._conn.protocol_error().is_none());
+}
+
+/// A tiled window comes loose on either axis, half or quarter.
+#[test]
+fn toplevel_drag_frees_a_tiled_window_at_48_px_on_either_axis() {
+    for side in [TileSide::Left, TileSide::BottomRight] {
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(47, -47);
+        case.assert_held("47 px on both axes");
+        case.travel(48, 0);
+        case.assert_freed(48, 0);
+
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(0, -48);
+        case.assert_freed(0, -48);
+    }
+}
+
+/// The travel counts from where the attach offset is on screen, not from
+/// the pointer, and an offset outside the frame lands on its edge.
+#[test]
+fn toplevel_drag_measures_the_travel_from_the_attach_offset() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.drag.destroy();
+    case.source.destroy();
+    case.pump();
+    case.release();
+    let surface = case.surface.clone();
+    let (_source, drag) = start_drag(
+        &mut case.comp,
+        &mut case.manager,
+        &mut case.d,
+        &surface,
+        f64::from(case.press.0),
+        f64::from(case.press.1),
+    );
+    // 40 px above the press and left of the frame.
+    drag.attach(&case.role, -30, 160);
+    case.pump();
+    case.travel(0, 7);
+    case.assert_held("47 px below the attach offset");
+    case.travel(0, 8);
+    let rect = case.manager.geometry(case.id).unwrap();
+    assert_eq!(rect.size, case.floating.size);
+    assert_eq!(rect.loc.x, case.press.0, "the proportion is clamped to 0");
+}
+
+/// Escape leaves a window that never came loose alone, and returns one
+/// that did to its layout with its floating rectangle kept.
+#[test]
+fn toplevel_drag_escape_keeps_or_returns_the_layout() {
+    for layout in [
+        WindowLayout::Maximized,
+        WindowLayout::Tiled(TileSide::Right),
+    ] {
+        for freed in [false, true] {
+            let mut case = ManagedDrag::start(layout, (300, 200));
+            if freed {
+                case.travel(30, 120);
+                case.assert_freed(30, 120);
+            } else {
+                case.travel(30, 40);
+            }
+            case.escape();
+            case.assert_held("after Escape");
+            case.travel(0, 200);
+            case.assert_held("no longer attached");
+            case.release();
+            case.assert_restores();
+        }
+    }
+}
+
+/// A layout the client or a shortcut changes while the window is held:
+/// it still comes loose with the pointer at the proportion of the frame it
+/// was attached at, and Escape returns it to the layout it had then.
+#[test]
+fn toplevel_drag_keeps_the_attach_point_when_a_held_window_changes_layout() {
+    for change in [
+        WindowLayout::Floating,
+        WindowLayout::Tiled(TileSide::Left),
+        WindowLayout::Tiled(TileSide::BottomRight),
+    ] {
+        for moved in [false, true] {
+            let mut case = ManagedDrag::start(WindowLayout::Maximized, (900, 200));
+            case.travel(0, 10);
+            case.relayout(change);
+            if moved {
+                case.travel(0, 60);
+                case.assert_freed(0, 60);
+                case.travel(-40, 90);
+                case.assert_freed(-40, 90);
+            }
+            case.escape();
+            case.assert_held("after Escape");
+            case.assert_restores();
+        }
+    }
+
+    // From one tile side to the other, and from a tile to maximized.
+    for change in [
+        WindowLayout::Tiled(TileSide::Right),
+        WindowLayout::Maximized,
+    ] {
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(TileSide::Left), (600, 200));
+        case.relayout(change);
+        case.travel(30, 60);
+        case.assert_freed(30, 60);
+        case.escape();
+        case.assert_held("after Escape");
+        case.assert_restores();
+    }
+}
+
+/// A window its client restored while it was held is not tiled by a drop
+/// on an edge before the pointer moved it.
+#[test]
+fn toplevel_drag_drop_after_a_held_window_changes_layout_keeps_the_change() {
+    for change in [WindowLayout::Floating, WindowLayout::Tiled(TileSide::Right)] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        let edge = -case.press.0;
+        case.travel(edge, 0);
+        case.relayout(change);
+        let rect = case.manager.geometry(case.id);
+        case.release();
+        assert_eq!(case.manager.window_layout(case.id), Some(change));
+        assert_eq!(case.manager.geometry(case.id), rect);
+    }
+}
+
+/// A window that is loose, or floated all along, and is maximized during
+/// the drag is held again, as update_move goes by the present layout.
+#[test]
+fn toplevel_drag_holds_a_window_maximized_while_it_follows() {
+    let loose = || {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.travel(0, 60);
+        case.assert_freed(0, 60);
+        case.relayout(WindowLayout::Maximized);
+        case.travel(80, 47);
+        case.assert_held("maximized again, 47 px down");
+        case
+    };
+    let mut case = loose();
+    case.travel(80, 48);
+    case.assert_freed(80, 48);
+
+    let mut case = loose();
+    case.escape();
+    case.assert_held("after Escape");
+    case.assert_restores();
+
+    let mut case = loose();
+    let edge = -case.press.0;
+    case.travel(edge, 0);
+    case.release();
+    case.assert_held("dropped on the left edge");
+
+    // Floating when its drag began.
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let start = manager.geometry(id).unwrap();
+    let press = (start.loc.x + 100, start.loc.y + 20);
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(press.0),
+        f64::from(press.1),
+    );
+    drag.attach(&role, 100, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let at = |dx: i32, dy: i32| (f64::from(press.0 + dx), f64::from(press.1 + dy));
+    let (x, y) = at(30, 30);
+    motion(&mut manager, &mut comp, x, y);
+    assert_eq!(loc_of(&manager, id), (start.loc.x + 30, start.loc.y + 30));
+    role.set_maximized();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let maximized = manager.geometry(id);
+    let (x, y) = at(200, 47);
+    motion(&mut manager, &mut comp, x, y);
+    assert_eq!(manager.window_layout(id), Some(WindowLayout::Maximized));
+    assert_eq!(manager.geometry(id), maximized);
+    assert!(comp.cancel_client_dnd(30));
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(manager.window_layout(id), Some(WindowLayout::Maximized));
+    assert_eq!(manager.geometry(id), maximized);
+    assert!(manager.restore_window(id));
+    assert_eq!(manager.geometry(id), Some(start), "where its drag began");
+}
+
+/// A held window its client makes fullscreen stays so, whatever the drag
+/// does next.
+#[test]
+fn toplevel_drag_leaves_a_window_made_fullscreen_while_held() {
+    for escape in [true, false] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.role.set_fullscreen(None);
+        case.pump();
+        let covering = case.manager.geometry(case.id);
+        let edge = -case.press.0;
+        case.travel(edge, 200);
+        if escape {
+            case.escape();
+        } else {
+            case.release();
+        }
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Fullscreen)
+        );
+        assert_eq!(case.manager.geometry(case.id), covering);
+        case.assert_restores();
+    }
+}
+
+/// A drop before the window came loose keeps its layout, even with the
+/// pointer on an edge that would tile it.
+#[test]
+fn toplevel_drag_drop_before_the_threshold_keeps_the_layout() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    let edge = -case.press.0;
+    case.travel(edge, 20);
+    case.release();
+    assert_eq!(
+        case.d.peer.client.drag.source,
+        ["dnd_drop_performed", "cancelled"]
+    );
+    case.assert_held("dropped on the left edge");
+    case.assert_restores();
+
+    // Tiled left, held near the top edge, which would maximize it.
+    let mut case = ManagedDrag::start(WindowLayout::Tiled(TileSide::Left), (200, 5));
+    let top = -case.press.1;
+    case.travel(0, top);
+    case.release();
+    case.assert_held("dropped on the top edge");
+    case.assert_restores();
+}
+
+/// Destroying the toplevel drag, or its source, before the window came
+/// loose leaves the layout alone.
+#[test]
+fn toplevel_drag_ending_before_the_threshold_keeps_the_layout() {
+    for by_source in [false, true] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.travel(100, 30);
+        if by_source {
+            case.source.destroy();
+        } else {
+            case.drag.destroy();
+        }
+        case.pump();
+        case.travel(100, 200);
+        case.assert_held("no longer attached");
+        case.release();
+        case.assert_restores();
+    }
+}
+
+/// The output [`compositor`] makes, and a smaller one on its right.
+fn first_output() -> Rectangle<i32, Logical> {
+    Rectangle::new((0, 0).into(), (1280, 800).into())
+}
+
+fn second_output() -> Rectangle<i32, Logical> {
+    Rectangle::new((1280, 0).into(), (1024, 600).into())
+}
+
+/// What a maximized window fills on `output`: all below the top bar.
+fn work_area_of(output: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    Rectangle::new(
+        (output.loc.x, output.loc.y + top).into(),
+        (output.size.w, output.size.h - top).into(),
+    )
+}
+
+/// A window maximized on the first output and held 20 px below its top,
+/// with the second output beside it.
+fn held_beside_second() -> ManagedDrag {
+    let case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[second_output()]);
+    assert_eq!(case.managed, work_area_of(first_output()));
+    case
+}
+
+/// Mutter's update_move takes a window that is still maximized to the
+/// output whose work area has the pointer in its top 48 px, its restore
+/// rectangle at that work area's origin; back again and on to a third too.
+#[test]
+fn toplevel_drag_moves_a_maximized_window_to_the_output_the_pointer_enters() {
+    let mut case = held_beside_second();
+    case.travel(979, 10);
+    case.assert_held("on the last column of its own output");
+    case.cross(second_output(), 1280);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+    case.travel(500, 5);
+    case.assert_held("further along the second output");
+    case.release();
+    case.assert_held("dropped on the second output");
+    case.assert_restores();
+
+    let third = Rectangle::new((-800, 0).into(), (800, 700).into());
+    let mut case = ManagedDrag::start_beside(
+        WindowLayout::Maximized,
+        (300, 20),
+        &[second_output(), third],
+    );
+    case.cross(second_output(), 1400);
+    case.cross(first_output(), 1279);
+    assert_eq!(case.manager.preferred_output(case.id), Some("tuna-0"));
+    case.cross(third, -1);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-1"));
+    case.escape();
+    case.assert_held("after Escape on the third output");
+    case.assert_restores();
+
+    // Narrower than the restored window, which reaches into the next one.
+    let narrow = Rectangle::new((1280, 0).into(), (150, 600).into());
+    let next = Rectangle::new((1430, 0).into(), (1024, 600).into());
+    let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[narrow, next]);
+    case.cross(narrow, 1300);
+    case.travel(20, 47);
+    case.assert_held("on the narrow output");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+}
+
+/// Only the top 48 px of the other work area take the window: it enters
+/// this output, which reaches 300 px higher, far below them.
+#[test]
+fn toplevel_drag_keeps_a_maximized_window_when_the_pointer_enters_an_output_lower_down() {
+    let higher = Rectangle::new((1280, -300).into(), (1024, 900).into());
+    let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[higher]);
+    case.travel(1100, 47);
+    case.assert_held("320 px below the top of the other work area");
+    case.travel(1100, 48);
+    case.assert_freed(1100, 48);
+
+    // The band is 48 px: its last row takes the window, the next does not.
+    for (below, taken) in [(47, true), (48, false)] {
+        let lower = Rectangle::new((1280, 20 - below).into(), (1024, 900).into());
+        let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[lower]);
+        case.travel(1100, 0);
+        if taken {
+            case.managed = work_area_of(lower);
+        }
+        case.assert_held("at the edge of the band");
+    }
+}
+
+/// The 48 px that free the window count from where it crossed, and it is
+/// freed with the pointer at its proportion of the new frame.
+#[test]
+fn toplevel_drag_counts_the_travel_from_the_crossing() {
+    for travel in [48i32, -48] {
+        let mut case = held_beside_second();
+        case.travel(500, 25);
+        case.cross(second_output(), 1900);
+        case.travel(-60, travel - travel.signum());
+        case.assert_held("47 px from the crossing");
+        case.travel(-60, travel);
+        case.assert_freed(-60, travel);
+        case.travel(-200, 200);
+        case.assert_freed(-200, 200);
+        case.release();
+        case.assert_freed(-200, 200);
+    }
+}
+
+/// Escape leaves the window on the output it was taken to, also after it
+/// came loose there.
+#[test]
+fn toplevel_drag_escape_keeps_the_output_a_maximized_window_moved_to() {
+    for freed in [false, true] {
+        let mut case = held_beside_second();
+        case.cross(second_output(), 1700);
+        if freed {
+            case.travel(30, 120);
+            case.assert_freed(30, 120);
+        }
+        case.escape();
+        case.assert_held("after Escape");
+        case.travel(-1000, 0);
+        case.assert_held("no longer attached");
+        case.release();
+        case.assert_restores();
+    }
+}
+
+/// Only a maximized window jumps: a tiled one, or one made fullscreen
+/// while held, stays where its layout put it.
+#[test]
+fn toplevel_drag_moves_no_tiled_or_fullscreen_window_to_another_output() {
+    let mut case = ManagedDrag::start_beside(
+        WindowLayout::Tiled(TileSide::Right),
+        (620, 20),
+        &[second_output()],
+    );
+    case.travel(47, 0);
+    assert!(case.press.0 + 47 >= second_output().loc.x);
+    case.assert_held("on the second output, 47 px from the press");
+    case.travel(48, 0);
+    case.assert_freed(48, 0);
+
+    let mut case = held_beside_second();
+    case.role.set_fullscreen(None);
+    case.pump();
+    case.travel(1100, 0);
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Fullscreen)
+    );
+    assert_eq!(case.manager.geometry(case.id), Some(first_output()));
+}
+
+impl ManagedDrag {
+    fn set_edge_tiling(&mut self, edge_tiling: bool) {
+        self.manager.apply_workspace_policy(
+            &mut self.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling,
+                ..Default::default()
+            },
+        );
+        self.pump();
+    }
+
+    /// Move the pointer to `x`, `y` on the desktop.
+    fn point(&mut self, x: i32, y: i32) {
+        self.travel(x - self.press.0, y - self.press.1);
+    }
+
+    /// The window prefers `output`, where it is, so another monitor
+    /// plugged in leaves it there.
+    fn assert_stays_on(&mut self, output: &str, when: &str) {
+        assert_eq!(
+            self.manager.preferred_output(self.id),
+            Some(output),
+            "{when}"
+        );
+        let rect = self.manager.geometry(self.id);
+        let before = self.comp.state.output_slices();
+        self.comp.state.add_output("other-9", None, 512, 600);
+        self.comp.state.set_output_location("other-9", (-512, 0));
+        self.manager
+            .relocate_for_monitors_changed(&self.comp.state, &before);
+        self.manager.reapply_derived_layouts(&mut self.comp.state);
+        assert_eq!(self.manager.geometry(self.id), rect, "{when}");
+    }
+
+    /// Floating at its old size, at (`x`, `y`).
+    fn assert_floating_at(&self, x: i32, y: i32, when: &str) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(WindowLayout::Floating),
+            "{when}"
+        );
+        assert_eq!(
+            self.manager.geometry(self.id),
+            Some(Rectangle::new((x, y).into(), self.floating.size)),
+            "{when}"
+        );
+    }
+}
+
+/// [`held_beside_second`] with edge tiling off, then shaken loose.
+fn shaken_beside_second() -> ManagedDrag {
+    let mut case = held_beside_second();
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case
+}
+
+/// With edge tiling off, Mutter's update_move maximizes a window it has
+/// shaken loose again on the output whose work area has the pointer in its
+/// top 48 px; it is then held as one maximized all along.
+#[test]
+fn toplevel_drag_remaximizes_a_shaken_window_on_another_output() {
+    let mut case = shaken_beside_second();
+    case.cross(second_output(), 1700);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+    case.travel(20, 47);
+    case.assert_held("47 px from where it was maximized again");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+    // And back to the first one.
+    case.cross(first_output(), 600);
+    assert_eq!(case.manager.preferred_output(case.id), Some("tuna-0"));
+    case.release();
+    case.assert_held("dropped");
+    assert_eq!(
+        case.d.peer.client.drag.source,
+        ["dnd_drop_performed", "cancelled"]
+    );
+    case.assert_restores();
+}
+
+/// Escape afterwards leaves it maximized on the output it was taken to,
+/// also when it came loose again there.
+#[test]
+fn toplevel_drag_escape_after_remaximizing_keeps_that_output() {
+    for freed in [false, true] {
+        let mut case = shaken_beside_second();
+        case.cross(second_output(), 1700);
+        if freed {
+            case.travel(30, 120);
+            case.assert_freed(30, 120);
+        }
+        case.escape();
+        case.assert_held("after Escape");
+        case.assert_restores();
+    }
+}
+
+/// The band is 48 px: below it the shaken window only follows.
+#[test]
+fn toplevel_drag_remaximizes_a_shaken_window_only_in_the_top_48_px() {
+    let work = work_area_of(second_output());
+    for (below, taken) in [(47, true), (48, false)] {
+        let mut case = shaken_beside_second();
+        case.point(1700, work.loc.y + below);
+        if taken {
+            case.managed = work;
+            case.assert_held("in the band");
+        } else {
+            assert_eq!(
+                case.manager.window_layout(case.id),
+                Some(WindowLayout::Floating)
+            );
+        }
+    }
+}
+
+/// Mutter takes it to no output it is already on, nor to the one it was
+/// last maximized on again; in either band it holds still.
+#[test]
+fn toplevel_drag_holds_a_shaken_window_in_the_band_of_its_own_output() {
+    let top = work_area_of(second_output()).loc.y;
+    // Carried to the second output below the band first.
+    let mut case = shaken_beside_second();
+    case.point(1700, 300);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1750, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "already on that output");
+
+    // Maximized there, freed, carried back below the band, and up again.
+    let mut case = shaken_beside_second();
+    case.cross(second_output(), 1700);
+    case.point(600, 400);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1700, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "last maximized there");
+
+    // Taken there still maximized, which counts too.
+    let mut case = held_beside_second();
+    case.set_edge_tiling(false);
+    case.cross(second_output(), 1700);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case.point(600, 400);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1700, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "moved there maximized");
+}
+
+/// Edge tiling on or a window floating from the start: neither is
+/// maximized on the other output.
+#[test]
+fn toplevel_drag_remaximizes_no_other_window() {
+    let top = work_area_of(second_output()).loc.y;
+    let floats = |manager: &WindowManager, id: u64| {
+        assert_eq!(manager.window_layout(id), Some(WindowLayout::Floating));
+    };
+
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    // Edge tiling goes by the moment it was shaken loose.
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.set_edge_tiling(false);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    let mut case = tiled_beside_second(TileSide::Left);
+    case.travel(0, 60);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    let (mut comp, mut manager) = compositor();
+    comp.state
+        .add_output("other-0", None, second_output().size.w, 600);
+    comp.state.set_output_location("other-0", (1280, 0));
+    manager.apply_workspace_policy(
+        &mut comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: false,
+            ..Default::default()
+        },
+    );
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let start = manager.geometry(id).unwrap();
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(start.loc.x + 100),
+        f64::from(start.loc.y + 20),
+    );
+    drag.attach(&role, 100, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 1700.0, f64::from(top + 10));
+    floats(&manager, id);
+    assert_eq!(loc_of(&manager, id), (1600, top - 10));
+}
+
+/// A window tiled on the first output and pressed 20 px below its top,
+/// with the second output beside it.
+fn tiled_beside_second(side: TileSide) -> ManagedDrag {
+    ManagedDrag::start_beside(WindowLayout::Tiled(side), (300, 20), &[second_output()])
+}
+
+/// [`tiled_beside_second`] with edge tiling off, then shaken loose.
+fn shaken_from_tile(side: TileSide) -> ManagedDrag {
+    let mut case = tiled_beside_second(side);
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case
+}
+
+/// update_move's `shaken_loose` covers a tile freed on either axis too:
+/// the top of another output maximizes the window, and a drop keeps it.
+#[test]
+fn toplevel_drag_remaximizes_a_window_shaken_from_a_tile() {
+    for (side, travel) in [
+        (TileSide::Left, (48, 0)),
+        (TileSide::Left, (0, 60)),
+        (TileSide::BottomRight, (-48, 0)),
+    ] {
+        let mut case = tiled_beside_second(side);
+        case.set_edge_tiling(false);
+        case.travel(travel.0, travel.1);
+        case.assert_freed(travel.0, travel.1);
+        case.layout = WindowLayout::Maximized;
+        case.cross(second_output(), 1700);
+        assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+        case.release();
+        case.assert_held("dropped");
+        case.assert_restores();
+    }
+}
+
+/// The motion that frees the tile only restores it: landing in the other
+/// output's band, it floats there, already on that output, until the band
+/// of another one takes it.
+#[test]
+fn toplevel_drag_only_restores_a_tile_on_the_motion_that_frees_it() {
+    let top = work_area_of(second_output()).loc.y;
+    let mut case = tiled_beside_second(TileSide::Right);
+    case.set_edge_tiling(false);
+    for x in [1700, 1701] {
+        case.point(x, top + 10);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating),
+            "{x}"
+        );
+    }
+    case.point(600, top + 10);
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
+    assert_eq!(
+        case.manager.geometry(case.id),
+        Some(work_area_of(first_output()))
+    );
+}
+
+/// Neither its own output's band nor a pointer below the band maximizes a
+/// window shaken from a tile, and a drop leaves it floating.
+#[test]
+fn toplevel_drag_keeps_a_window_shaken_from_a_tile_floating_outside_the_band() {
+    let work = work_area_of(second_output());
+    for (x, y) in [(600, work.loc.y + 10), (1700, work.loc.y + 48)] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        case.point(x, y);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = case.manager.geometry(case.id);
+        case.release();
+        assert_eq!(case.manager.geometry(case.id), rect);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+    }
+}
+
+/// Mutter's Escape restores the initial tile on its own monitor, though
+/// the drag maximized the window on another one meanwhile.
+#[test]
+fn toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was() {
+    let mut case = shaken_from_tile(TileSide::Left);
+    let (layout, managed, floating) = (case.layout, case.managed, case.floating);
+    case.layout = WindowLayout::Maximized;
+    case.cross(second_output(), 1700);
+    case.escape();
+    (case.layout, case.managed, case.floating) = (layout, managed, floating);
+    case.assert_held("after Escape");
+    case.assert_stays_on("tuna-0", "tiled where it was");
+    case.assert_restores();
+}
+
+/// Mutter's Escape maximizes a window still shaken loose, whatever tile it
+/// started in, on the monitor it is on.
+#[test]
+fn toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile() {
+    for (remaximized, x, output) in [
+        (false, 600, first_output()),
+        (false, 1700, second_output()),
+        (true, 1700, second_output()),
+    ] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        if remaximized {
+            case.layout = WindowLayout::Maximized;
+            case.cross(second_output(), x);
+            case.travel(0, 60);
+            case.assert_freed(0, 60);
+        } else {
+            case.point(x, 300);
+        }
+        case.escape();
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Maximized),
+            "{remaximized} {x}"
+        );
+        assert_eq!(case.manager.geometry(case.id), Some(work_area_of(output)));
+        let name = if output == first_output() {
+            "tuna-0"
+        } else {
+            "other-0"
+        };
+        case.assert_stays_on(name, "maximized where it was");
+    }
+
+    // Its client maximized it again meanwhile.
+    let mut case = shaken_from_tile(TileSide::Left);
+    case.relayout(WindowLayout::Maximized);
+    case.escape();
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
+}
+
+/// The output a drag leaves a window on is the one it prefers, however
+/// the drag ends.
+#[test]
+fn toplevel_drag_end_notes_the_output_the_window_is_left_on() {
+    let top = work_area_of(second_output()).loc.y;
+    // Floating, dropped; maximized or tiled by a drop on an edge; or left
+    // there by its toplevel drag going.
+    for (end, x, y, layout) in [
+        ("drop", 1700, 300, WindowLayout::Floating),
+        ("drop on top", 1700, top, WindowLayout::Maximized),
+        (
+            "drop on the side",
+            2303,
+            300,
+            WindowLayout::Tiled(TileSide::Right),
+        ),
+        ("destroy", 1700, 300, WindowLayout::Floating),
+    ] {
+        let mut case = held_beside_second();
+        case.travel(0, 60);
+        case.assert_freed(0, 60);
+        case.point(x, y);
+        if end == "destroy" {
+            case.drag.destroy();
+            case.pump();
+        } else {
+            case.release();
+        }
+        assert_eq!(case.manager.window_layout(case.id), Some(layout), "{end}");
+        case.assert_stays_on("other-0", end);
+    }
+
+    // Escape takes a floating one back to the output it started on.
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.point(1700, 300);
+    case.escape();
+    case.assert_stays_on("tuna-0", "Escape");
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel

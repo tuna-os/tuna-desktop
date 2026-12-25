@@ -3,7 +3,8 @@
 //! `Gdm.Client.open_reauthentication_channel`, then the channel's
 //! `UserVerifier`). When GDM started the session, the lock screen's PAM
 //! conversations run in GDM's session worker on GDM's own services
-//! (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`), so the system's
+//! (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`, and for web login
+//! `gdm-switchable-auth`), so the system's
 //! PAM policy applies to an unlock exactly as it applies to a login. Without
 //! GDM the private helper ([`crate::pam_backend`]) runs the `tuna-lock`
 //! services as before.
@@ -15,8 +16,8 @@
 //!
 //! One channel serves every conversation of the session at a time (GDM's
 //! session object relays to one verifier connection, and GNOME runs the
-//! password and fingerprint services side by side on it): the password
-//! and fingerprint backends share it through [`Source`] and each reads
+//! password and fingerprint services side by side on it): the password,
+//! fingerprint and web login backends share it through [`Source`] and each reads
 //! only its own service's signals. The system-bus questions (GDM's
 //! manager, logind) go over zbus, as the compositor's other system-bus
 //! clients do: GDBus serializes every connection of the process behind
@@ -30,11 +31,20 @@
 //! nothing goes out until GDM's `Reset` (or the channel's close), as the
 //! greeter orders its own ([`Gate`]).
 //!
-//! Of GDM's extensions a channel enables the choice list alone
-//! ([`EXTENSIONS`]): a PAM module may then offer a list (`pam_sss`, the
-//! certificates of a smart card), relayed as one question whose answer is
-//! one of its keys and goes back with `SelectChoice`. A GDM without the
-//! extensions verifies as before, without lists.
+//! Of GDM's extensions a channel enables the choice list: a PAM module may
+//! then offer a list (`pam_sss`, the certificates of a smart card), relayed
+//! as one question whose answer is one of its keys and goes back with
+//! `SelectChoice`. While `org.gnome.login-screen
+//! enable-switchable-authentication` is on it enables `CustomJSON` too, for
+//! web login, the passkey and SSSD's smart card: `gdm-switchable-auth` then
+//! runs beside the password, and of the mechanisms SSSD offers there
+//! (`auth-mechanisms`) the lock relays `eidp`, `passkey` and `smartcard` (the
+//! last while `enable-smartcard-authentication` is on), of which one is
+//! answered. A service with nothing to offer is left
+//! ([`Conversation::abandon`]), never cancelled, because `Cancel` would stop
+//! the password too. JSON on any other service has no handler and fails that
+//! conversation. A GDM without the extensions verifies as before, without
+//! lists and web login.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -45,6 +55,7 @@ use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use gio::glib;
+use tuna_gdm::sssd::{Certificate, Passkey, Smartcard, WebLogin};
 use tuna_gdm::{Call, Signal};
 
 use crate::pam_cancel::Cancellation;
@@ -56,12 +67,18 @@ pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
 /// GDM's smart-card service, which the lock's smart-card conversation runs.
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
+/// GDM's service for SSSD's mechanisms, which the lock's web login, passkey
+/// and SSSD smart card run.
+pub const WEB_LOGIN_SERVICE: &str = tuna_gdm::sssd::SERVICE;
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
 /// cancelling.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
-/// The extensions the lock handles. Not `CUSTOM_JSON`: SSSD's mechanisms
-/// have no handler here, so GDM must not offer them to its PAM modules.
+/// The extensions the lock always handles.
 const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
+/// Those it handles while switchable authentication is on: SSSD's
+/// mechanisms, of which it offers web login, the passkey and the smart card.
+/// With the setting off GDM must not offer them to its PAM modules.
+const SWITCHABLE_EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST, tuna_gdm::CUSTOM_JSON];
 /// Signals one conversation may have queued before it reads them.
 const QUEUE: usize = 64;
 
@@ -112,6 +129,17 @@ pub(crate) enum Step {
         prompt: String,
         choices: Vec<(String, String)>,
     },
+    /// Offer SSSD's web login, its passkey and its smart card, those that are
+    /// there (at least one), and answer one of them with its `JsonReply` once
+    /// the user is done.
+    Offer {
+        web_login: Option<WebLogin>,
+        passkey: Option<Box<Passkey>>,
+        smartcard: Option<Smartcard>,
+    },
+    /// The service has nothing to offer this user: leave it, quietly and
+    /// without a `Cancel`.
+    Decline,
     /// Nothing can answer GDM's question: cancel its conversation, which
     /// ends as a failure.
     Abort,
@@ -142,6 +170,33 @@ pub(crate) enum Finish {
 pub(crate) struct Mapper {
     service: String,
     held: Option<String>,
+    /// The web login service's offer went out.
+    offered: bool,
+    /// `enable-smartcard-authentication`, asked for each request of SSSD's.
+    smartcard: Setting,
+}
+
+/// A login-screen setting, read afresh each time.
+type Setting = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Whether the shell can be sent this smart card's certificates.
+fn smartcard_fits(card: &Smartcard) -> bool {
+    let certificates: Vec<_> = card
+        .certificates
+        .iter()
+        .zip(0..)
+        .map(|(certificate, sequence)| {
+            let (title, subtitle) = certificate.title_and_subtitle();
+            tuna_shell_control::SmartcardCertificate {
+                sequence,
+                title,
+                subtitle,
+                pin_prompt: certificate.pin_prompt.clone(),
+                uses_keypad: certificate.uses_keypad,
+            }
+        })
+        .collect();
+    tuna_shell_control::sssd_smartcard_valid(&certificates)
 }
 
 impl Mapper {
@@ -149,13 +204,27 @@ impl Mapper {
         Self {
             service: service.into(),
             held: None,
+            offered: false,
+            smartcard: Arc::new(|| false),
         }
     }
 
-    fn generic(text: &str) -> bool {
+    /// The mapper of SSSD's mechanisms, which offers the smart card while
+    /// `setting` is on.
+    fn with_smartcard(mut self, setting: Setting) -> Self {
+        self.smartcard = setting;
+        self
+    }
+
+    fn generic(&self, text: &str) -> bool {
         use crate::runtime::auth::{
             ACCOUNT_EXPIRED, FINGERPRINT_FAILED, PASSWORD_FAILED, SMARTCARD_FAILED,
+            WEB_LOGIN_FAILED,
         };
+        // The text GDM has for a service it has no words for.
+        if self.service == WEB_LOGIN_SERVICE && text == WEB_LOGIN_FAILED {
+            return true;
+        }
         [
             PASSWORD_FAILED,
             FINGERPRINT_FAILED,
@@ -173,6 +242,53 @@ impl Mapper {
         })
     }
 
+    /// A signal of the web login service that its offer does not expect:
+    /// `Some` when it decides the step. Before the offer anything but SSSD's
+    /// request means the user has no mechanism here (plain PAM is pam_unix
+    /// behind the switchable stack, gnome-shell's `_eventExpected`), and no
+    /// question has an answer here at any time.
+    fn web_login_step(&mut self, signal: &Signal) -> Option<Step> {
+        match signal {
+            Signal::JsonRequest { protocol, .. } if protocol != tuna_gdm::sssd::PROTOCOL => {
+                Some(Step::Decline)
+            }
+            Signal::JsonRequest { json, .. } => {
+                let web_login = tuna_gdm::sssd::web_login(json).filter(|offer| {
+                    tuna_shell_control::web_login_valid(
+                        offer.button.as_deref(),
+                        &offer.message,
+                        &offer.url,
+                        offer.code.as_deref(),
+                    )
+                });
+                let passkey = tuna_gdm::sssd::passkey(json).filter(|offer| {
+                    tuna_shell_control::passkey_valid(
+                        offer.key_connected,
+                        &offer.init_instruction,
+                        &offer.pin_prompt,
+                        &offer.touch_instruction,
+                    )
+                });
+                let smartcard = tuna_gdm::sssd::smartcard(json)
+                    .filter(|card| smartcard_fits(card) && (self.smartcard)());
+                if web_login.is_none() && passkey.is_none() && smartcard.is_none() {
+                    return Some(Step::Decline);
+                }
+                self.offered = true;
+                Some(Step::Offer {
+                    web_login,
+                    passkey: passkey.map(Box::new),
+                    smartcard,
+                })
+            }
+            Signal::InfoQuery { .. }
+            | Signal::SecretInfoQuery { .. }
+            | Signal::ChoiceQuery { .. } => Some(Step::Decline),
+            Signal::Info { .. } | Signal::Problem { .. } if !self.offered => Some(Step::Decline),
+            _ => None,
+        }
+    }
+
     pub(crate) fn map(&mut self, event: Event) -> Vec<Step> {
         let signal = match event {
             Event::Closed => return vec![Step::Finish(Finish::Ended)],
@@ -181,6 +297,12 @@ impl Mapper {
         if let Some(service) = signal_service(&signal) {
             if service != self.service {
                 return Vec::new();
+            }
+        }
+        if self.service == WEB_LOGIN_SERVICE {
+            if let Some(step) = self.web_login_step(&signal) {
+                self.held = None;
+                return vec![step];
             }
         }
         let mut steps = Vec::new();
@@ -194,7 +316,7 @@ impl Mapper {
                 flush(&mut self.held, &mut steps);
                 steps.push(Self::message(Style::Info, text));
             }
-            Signal::Problem { text, .. } if Self::generic(&text) => {
+            Signal::Problem { text, .. } if self.generic(&text) => {
                 flush(&mut self.held, &mut steps);
                 self.held = Some(text);
             }
@@ -248,9 +370,9 @@ impl Mapper {
                     },
                 );
             }
-            // SSSD's requests never come: the channel does not enable them.
+            // Only web login's service has a handler for them.
+            Signal::JsonRequest { .. } => steps.push(Step::Abort),
             Signal::ConversationStarted { .. }
-            | Signal::JsonRequest { .. }
             | Signal::DefaultSessionNameChanged { .. }
             | Signal::SessionOpened { .. }
             | Signal::TimedLoginRequested { .. } => {}
@@ -387,6 +509,9 @@ struct Gate {
     resets: Mutex<u64>,
     changed: Condvar,
     closed: AtomicBool,
+    /// Services left running ([`Conversation::abandon`]), with the `Reset`s
+    /// before their begin: GDM still has their conversation until the next.
+    abandoned: Mutex<HashMap<&'static str, u64>>,
 }
 
 impl Gate {
@@ -396,7 +521,31 @@ impl Gate {
             resets: Mutex::new(0),
             changed: Condvar::new(),
             closed: AtomicBool::new(false),
+            abandoned: Mutex::default(),
         }
+    }
+
+    fn resets(&self) -> u64 {
+        *self.resets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Nobody reads `service` any more, whose begin came after `resets`
+    /// `Reset`s; one that came since ended it already.
+    fn abandon(&self, service: &'static str, resets: u64) {
+        self.abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(service, resets);
+    }
+
+    /// Whether GDM still runs a conversation of `service` that was left.
+    fn is_abandoned(&self, service: &str) -> bool {
+        let resets = self.resets();
+        self.abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(service)
+            .is_some_and(|before| *before == resets)
     }
 
     fn is_closed(&self) -> bool {
@@ -436,7 +585,7 @@ impl Gate {
         if self.is_closed() {
             return;
         }
-        let before = *self.resets.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = self.resets();
         if cancel().is_err() {
             return;
         }
@@ -464,6 +613,8 @@ struct Channel {
     subscription: Mutex<Option<tuna_gdm::Subscription>>,
     routes: Routes,
     gate: Arc<Gate>,
+    /// GDM took `CustomJSON`: the web login service may run here.
+    custom_json: AtomicBool,
 }
 
 impl Channel {
@@ -514,6 +665,11 @@ pub struct Source {
     manager: Option<String>,
     started_by_gdm: Mutex<Option<bool>>,
     shared: Mutex<Weak<Channel>>,
+    /// `enable-switchable-authentication`, asked for each channel and each
+    /// web login.
+    switchable: Box<dyn Fn() -> bool + Send + Sync>,
+    /// `enable-smartcard-authentication`, asked for each request of SSSD's.
+    smartcard: Setting,
 }
 
 impl Source {
@@ -525,6 +681,8 @@ impl Source {
                 manager: None,
                 started_by_gdm: Mutex::new(None),
                 shared: Mutex::new(Weak::new()),
+                switchable: Box::new(crate::runtime::auth::switchable_enabled),
+                smartcard: Arc::new(crate::runtime::auth::smartcard_enabled),
             })
         });
         SYSTEM.clone()
@@ -535,10 +693,33 @@ impl Source {
     /// fixed answer to whether GDM started the session.
     #[doc(hidden)]
     pub fn with_manager(address: impl Into<String>, started_by_gdm: bool) -> Arc<Self> {
+        Self::with_switchable(address, started_by_gdm, || false)
+    }
+
+    /// [`Self::with_manager`], with `enable-switchable-authentication`.
+    #[doc(hidden)]
+    pub fn with_switchable(
+        address: impl Into<String>,
+        started_by_gdm: bool,
+        switchable: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Self::with_settings(address, started_by_gdm, switchable, || true)
+    }
+
+    /// [`Self::with_switchable`], with `enable-smartcard-authentication`.
+    #[doc(hidden)]
+    pub fn with_settings(
+        address: impl Into<String>,
+        started_by_gdm: bool,
+        switchable: impl Fn() -> bool + Send + Sync + 'static,
+        smartcard: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             manager: Some(address.into()),
             started_by_gdm: Mutex::new(Some(started_by_gdm)),
             shared: Mutex::new(Weak::new()),
+            switchable: Box::new(switchable),
+            smartcard: Arc::new(smartcard),
         })
     }
 
@@ -609,11 +790,21 @@ impl Source {
             subscription: Mutex::new(Some(subscription)),
             routes,
             gate,
+            custom_json: AtomicBool::new(false),
         });
         // Before the channel carries a begin, as libgdm does it when it
         // makes the UserVerifier proxy.
-        if let Err(error) = channel.call(Call::EnableExtensions(EXTENSIONS)) {
-            eprintln!("tuna-compositor: GDM offers the lock screen no choice lists: {error}");
+        let switchable = (self.switchable)();
+        let extensions = if switchable {
+            SWITCHABLE_EXTENSIONS
+        } else {
+            EXTENSIONS
+        };
+        match channel.call(Call::EnableExtensions(extensions)) {
+            Ok(()) => channel.custom_json.store(switchable, Ordering::Release),
+            Err(error) => {
+                eprintln!("tuna-compositor: GDM offers the lock screen no choice lists: {error}");
+            }
         }
         *shared = Arc::downgrade(&channel);
         Some(channel)
@@ -707,6 +898,20 @@ impl Reauth {
         }
     }
 
+    /// Web login's reauthentication (`gdm-switchable-auth`).
+    pub fn web_login(source: Arc<Source>) -> Self {
+        Self {
+            service: WEB_LOGIN_SERVICE,
+            source,
+        }
+    }
+
+    /// Whether only GDM can run this service: the private helper has no
+    /// counterpart, so without a channel there is nothing to start.
+    pub(crate) fn gdm_only(&self) -> bool {
+        self.service == WEB_LOGIN_SERVICE
+    }
+
     /// Open (or share) the channel and begin this service's verification of
     /// `user`, or choose the private helper or a refusal ([`select`]).
     pub(crate) fn start(&self, user: &str) -> Start {
@@ -726,6 +931,9 @@ impl Reauth {
     }
 
     fn choose(&self, user: &str) -> Start {
+        if self.gdm_only() && !(self.source.switchable)() {
+            return Start::Refuse;
+        }
         let Some(dispatcher) = Dispatcher::get() else {
             return Start::Refuse;
         };
@@ -734,12 +942,17 @@ impl Reauth {
         for _ in 0..2 {
             let Some(channel) = self.source.channel(dispatcher, user) else {
                 return match select(self.source.started_by_gdm(), false) {
-                    Selection::Helper => Start::Helper,
+                    Selection::Helper if !self.gdm_only() => Start::Helper,
                     _ => Start::Refuse,
                 };
             };
+            if self.gdm_only() && !channel.custom_json.load(Ordering::Acquire) {
+                return Start::Refuse;
+            }
             let gate = channel.gate.clone();
-            if let Some(conversation) = Conversation::begin(channel, self.service, user) {
+            if let Some(mut conversation) = Conversation::begin(channel, self.service, user) {
+                conversation.mapper =
+                    Mapper::new(self.service).with_smartcard(self.source.smartcard.clone());
                 return Start::Gdm(conversation);
             }
             if !gate.is_closed() {
@@ -759,6 +972,8 @@ pub(crate) struct Conversation {
     events: mpsc::Receiver<Event>,
     wake: UnixStream,
     mapper: Mapper,
+    /// The channel's `Reset`s before the begin.
+    resets: u64,
 }
 
 impl Conversation {
@@ -769,9 +984,13 @@ impl Conversation {
         let (send, events) = mpsc::sync_channel(QUEUE);
         // The route joins in the begin's turn: a `Reset` that ended the
         // attempts before it is never this conversation's.
-        channel
+        let resets = channel
             .gate
             .send(|| {
+                if channel.gate.is_abandoned(service) {
+                    return Err(format!("{service} was left running"));
+                }
+                let resets = channel.gate.resets();
                 {
                     let mut routes = channel.routes.lock().map_err(|e| e.to_string())?;
                     if routes.contains_key(service) {
@@ -795,6 +1014,7 @@ impl Conversation {
                             routes.remove(service);
                         }
                     })
+                    .map(|()| resets)
             })
             .ok()?;
         Some(Self {
@@ -803,6 +1023,7 @@ impl Conversation {
             events,
             wake,
             mapper: Mapper::new(service),
+            resets,
         })
     }
 
@@ -836,6 +1057,53 @@ impl Conversation {
             service: self.service.to_owned(),
             choice: choice.to_owned(),
         })
+    }
+
+    /// GDM's `CustomJSON.Reply` for the web login `id`: the user is done.
+    pub(crate) fn web_login_done(&self, id: &str) -> Result<(), String> {
+        self.channel.call(Call::JsonReply {
+            service: self.service.to_owned(),
+            json: tuna_gdm::sssd::web_login_reply(id),
+        })
+    }
+
+    /// GDM's `CustomJSON.Reply` with a passkey's PIN.
+    pub(crate) fn passkey_pin(&self, passkey: &Passkey, pin: &str) -> Result<(), String> {
+        self.channel.call(Call::JsonReply {
+            service: self.service.to_owned(),
+            json: tuna_gdm::sssd::passkey_reply(
+                &passkey.id,
+                pin,
+                &passkey.kerberos,
+                &passkey.crypto_challenge,
+            ),
+        })
+    }
+
+    /// GDM's `CustomJSON.Reply` with the PIN of a smart card's certificate.
+    pub(crate) fn smartcard_pin(
+        &self,
+        id: &str,
+        certificate: &Certificate,
+        pin: &str,
+    ) -> Result<(), String> {
+        self.channel.call(Call::JsonReply {
+            service: self.service.to_owned(),
+            json: tuna_gdm::sssd::smartcard_reply(id, pin, certificate),
+        })
+    }
+
+    /// Whether a conversation that ends without a result may cancel GDM's
+    /// verification: the one the prompt waits on. Web login runs beside it.
+    pub(crate) fn runs_alone(&self) -> bool {
+        self.service != WEB_LOGIN_SERVICE
+    }
+
+    /// Stop reading the service and leave its conversation to GDM, which
+    /// ends it with the next `Reset` or with the channel. Until then the
+    /// service does not begin again on this channel.
+    pub(crate) fn abandon(&self) {
+        self.channel.gate.abandon(self.service, self.resets);
     }
 
     /// GDM's `Cancel`: the session's verification stops (GNOME's unlock
@@ -1236,6 +1504,19 @@ mod tests {
         begin.join().unwrap();
         assert_eq!(*log.lock().unwrap(), ["Cancel", "Begin"]);
         assert!(!gate.is_closed());
+    }
+
+    #[test]
+    fn a_service_left_running_is_refused_until_the_next_reset() {
+        let gate = Gate::new();
+        gate.abandon(WEB_LOGIN_SERVICE, gate.resets());
+        assert!(gate.is_abandoned(WEB_LOGIN_SERVICE));
+        assert!(!gate.is_abandoned(PASSWORD_SERVICE));
+        gate.reset();
+        assert!(!gate.is_abandoned(WEB_LOGIN_SERVICE));
+        // The reset came before its reader left: GDM had ended it already.
+        gate.abandon(WEB_LOGIN_SERVICE, gate.resets() - 1);
+        assert!(!gate.is_abandoned(WEB_LOGIN_SERVICE));
     }
 
     #[test]

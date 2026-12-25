@@ -295,11 +295,11 @@ kr_cat_selected() {
         '[.[] | select(.role == "list item" and .showing and .selected and (.name as $n | $g | index($n)))] | first | .name // empty' "$1"
 }
 
-# Hold Ctrl+Alt and tap Tab ($1: shift+Tab for the backward chord).
+# Hold Ctrl+Alt and tap Tab.
 kr_cat_hold() {
     xdotool keydown Control_L keydown Alt_L
     sleep 0.3
-    xdotool key "${1:-Tab}"
+    xdotool key Tab
 }
 
 kr_cat_release() {

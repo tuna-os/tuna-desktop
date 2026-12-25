@@ -3,6 +3,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -65,6 +67,38 @@ class GrabTests(unittest.TestCase):
     def test_single_grab(self):
         rows = [call(3, 'GrabAccelerator', ['XF86AudioNext', 1, 0]), reply(3, [12])]
         self.assertEqual(bus.live_grabs(rows, GSD), {'XF86AudioNext': 12})
+
+
+class RefusalTests(unittest.TestCase):
+    """Custom shortcuts: chords released, or refused as already grabbed."""
+
+    def test_refused_is_a_zero_answer_since(self):
+        rows = grab_rows()
+        self.assertTrue(bus.refused(rows, GSD, 'XF86MonBrightnessUp', 0))
+        self.assertFalse(bus.refused(rows, GSD, 'XF86AudioPlay', 0))
+        self.assertFalse(bus.refused(rows, OTHER, 'XF86MonBrightnessUp', 0))
+        # An earlier refusal says nothing about a later grab.
+        self.assertFalse(bus.refused(rows, GSD, 'XF86MonBrightnessUp', 11))
+
+    def test_unanswered_or_failed_grab_is_not_a_refusal(self):
+        call_row = grab_rows()[0]
+        self.assertFalse(bus.refused([call_row], GSD, 'XF86MonBrightnessUp', 0))
+        self.assertFalse(bus.refused([call_row, reply(5, [], kind='error')], GSD, 'XF86MonBrightnessUp', 0))
+
+    def test_single_grab_refusal(self):
+        rows = [call(3, 'GrabAccelerator', ['<Super>s', 1, 0]), reply(3, [0])]
+        self.assertTrue(bus.refused(rows, GSD, '<Super>s', 0))
+
+    def test_cli_released_and_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'bus.jsonl'
+            path.write_text(''.join(json.dumps(r) + '\n' for r in grab_rows()))
+            self.assertEqual(bus.main(['released', str(path), GSD, 'XF86AudioPlay']), 1)
+            self.assertEqual(bus.main(['released', str(path), GSD, '<Super>s', 'XF86MonBrightnessUp']), 0)
+            # No witness file proves nothing.
+            self.assertEqual(bus.main(['released', str(path) + '.missing', GSD, '<Super>s']), 1)
+            self.assertEqual(bus.main(['refused', str(path), GSD, '0', 'XF86MonBrightnessUp']), 0)
+            self.assertEqual(bus.main(['refused', str(path), GSD, '0', 'XF86AudioPlay']), 1)
 
 
 class SignalTests(unittest.TestCase):
@@ -142,6 +176,60 @@ class FileTests(unittest.TestCase):
         self.assertEqual(bus.native(diag), 0)
         self.assertEqual(bus.main(['forwarded', str(path), str(offset), '3', str(0x1008ffb2)]), 0)
         self.assertEqual(bus.main(['forwarded', str(path), str(offset), '9', str(0x1008ffb2)]), 1)
+
+
+class JourneyTests(unittest.TestCase):
+    """The custom-shortcut journey never takes a stale grab for a new one."""
+
+    # The journey's own waits, with everything they drive stubbed out.
+    STUBS = r"""
+ARTIFACTS=$1 GSD_DIR=$1 ROOT=$1 PY=false PAM_ON=1 UNLOCK_PASSWORD=x
+GSD_OWNER=:1.1 WID=1 WIDTH=100 HEIGHT=100 TUNA_MEDIA_DIAGNOSTICS=$1/diagnostics
+mkdir -p "$1/bin"
+for stub in tuna_gsettings_set tuna_gsettings_reset gsettings xdotool sleep cstate pass; do
+    eval "$stub() { :; }"
+done
+fail() { echo "fail $*"; exit 1; }
+gsd_now() { echo 0; }
+gsd_custom_list() { echo "[]"; }
+gsd_start() { :; }
+gsd_stop() { echo stop; }
+gsd_custom_press() { :; }
+gsd_custom_quick_settings() { :; }
+gsd_bus() {
+    case $1 in
+        grabs) echo "grabs $4" >&3 ;;
+        released) echo "released $4" ;;
+    esac
+}
+gsd_custom_journey
+"""
+
+    def waits(self):
+        part = (HERE / 'tuna-gtk-shell-proof-part-3.sh').read_text()
+        start = part.index('GSD_KEYS=org.gnome.settings-daemon.plugins.media-keys\n')
+        journey = part[start:part.index('\ngsd_media_keys_proof() {', start)]
+        with tempfile.TemporaryDirectory() as temp:
+            script = f'set -eu\nexec 3>&1\n{journey}\nset -- {shlex.quote(temp)}\n{self.STUBS}'
+            result = subprocess.run(['sh'], input=script, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [line.split() for line in result.stdout.splitlines()]
+
+    def test_a_chord_is_released_before_its_next_grab_is_awaited(self):
+        """`grabs` passes on any live grab, so one still held by the shortcut
+        that is losing the chord would pass for the new holder's."""
+        held, grabs = set(), 0
+        for verb, *chord in self.waits():
+            if verb == 'grabs':
+                self.assertNotIn(chord[0], held, 'awaited while an earlier grab was still live')
+                held.add(chord[0])
+                grabs += 1
+            elif verb == 'released':
+                held.discard(chord[0])
+            elif verb == 'stop':
+                held.clear()
+        self.assertGreater(grabs, 5)
+        self.assertEqual(held, set())
 
 
 if __name__ == '__main__':

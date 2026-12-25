@@ -1,8 +1,11 @@
-# Fedora COPR spec for Tuna Desktop (#1365). Build from a release tag:
-#   git archive --prefix=tuna-desktop-1.0.0-beta.3/ -o ~/rpmbuild/SOURCES/tuna-desktop-1.0.0-beta.3.tar.gz HEAD
-#   rpmbuild -ba packaging/copr/tuna-desktop.spec --define 'tuna_semver 1.0.0-beta.3'
-# Needs the GNOME 51 libraries (Fedora 45 updates). The version is stamped
-# from the tag like packaging/arch/PKGBUILD, so every `--version` matches.
+# Fedora COPR spec for Tuna Desktop (#1365). On a release tag, build the
+# source RPM as COPR does, then rebuild it:
+#   make -f .copr/Makefile srpm outdir="$PWD/srpm"
+#   sudo dnf builddep srpm/*.src.rpm && rpmbuild --rebuild srpm/*.src.rpm
+# Needs the GNOME 51 libraries (Fedora 45 updates). scripts/tuna-copr-srpm
+# replaces the semver line below with the tag's version in the source RPM's
+# copy, so every `--version` matches; a define would not reach the rebuild.
+# The fallback version is only for building this file directly.
 %global semver %{?tuna_semver}%{!?tuna_semver:1.0.0-beta.3}
 %global rpmver %(echo %{semver} | sed 's/-/~/')
 %global debug_package %{nil}
@@ -57,6 +60,12 @@ Requires:       colord
 Requires:       seatd
 Requires:       pipewire
 Requires:       libcanberra-gtk3
+# Only recommended by libcanberra since Fedora 45. Without it event sounds
+# miss the sound server and the System Sounds level in GNOME Settings.
+Requires:       libcanberra-backend-pulse
+# The D-Bus filter of extensions that declare dbus-talk, in-tree ones
+# included; without it they do not start.
+Requires:       xdg-dbus-proxy
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
@@ -78,16 +87,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -101,6 +110,8 @@ install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_data
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
+# The cloud drive service (#1977, ADR 0020): nothing enables or starts it.
+install -Dpm0644 share/systemd/user/tuna-clouddrive.service %{buildroot}%{_userunitdir}/tuna-clouddrive.service
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
 install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_userunitdir}/tuna-portal-accounts.service
 install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
@@ -108,7 +119,9 @@ install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_dat
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
+install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
 install -Dpm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+install -Dpm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 install -Dpm0644 share/dbus-1/services/org.tuna.Extensions.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.Extensions.service
 for port in target/release/tuna-ext-*; do
     [ -x "$port" ] && [ -f "$port" ] || continue
@@ -125,6 +138,7 @@ install -d %{buildroot}%{_datadir}/tuna/extensions/icons %{buildroot}%{_datadir}
 cp -a share/tuna/extensions/icons/. %{buildroot}%{_datadir}/tuna/extensions/icons/
 cp -a share/tuna/extensions/screenshots/. %{buildroot}%{_datadir}/tuna/extensions/screenshots/
 install -Dpm0644 share/nautilus-python/extensions/tuna-tailscale.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-tailscale.py
+install -Dpm0644 share/nautilus-python/extensions/tuna-clouddrive.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-clouddrive.py
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.portal.Accounts.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
@@ -168,14 +182,18 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tuna.Extensions.desktop
+%{_datadir}/applications/org.tuna.CloudDrive.desktop
 %{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+%{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 %{_datadir}/dbus-1/services/org.tuna.Extensions.service
 %{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 %{_datadir}/nautilus-python/extensions/tuna-tailscale.py
+%{_datadir}/nautilus-python/extensions/tuna-clouddrive.py
 %{_datadir}/tuna/
 %{_libexecdir}/tuna-extensions/
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_userunitdir}/tuna-identityd.service
+%{_userunitdir}/tuna-clouddrive.service
 %{_userunitdir}/tuna-crash-agent.service
 %{_userunitdir}/tuna-portal-accounts.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service

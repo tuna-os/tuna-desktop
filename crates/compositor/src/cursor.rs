@@ -309,6 +309,15 @@ pub struct CursorImage {
 }
 
 impl CursorImage {
+    /// The physical size a sprite of `logical` size is drawn at, at
+    /// `drawn` physical pixels per logical one.
+    fn drawn_size((w, h): (f64, f64), drawn: f64) -> (i32, i32) {
+        (
+            (w * drawn).round().max(1.0) as i32,
+            (h * drawn).round().max(1.0) as i32,
+        )
+    }
+
     /// Logical size and hotspot when the theme size is `size`: the
     /// image scaled by `size / nominal` (Mutter's effective theme
     /// scale), so a 48px image loaded for scale 2 draws 24 logical.
@@ -734,7 +743,7 @@ impl CursorElements {
     }
 }
 
-/// The theme image an output at scale 1 shows, for its cursor plane.
+/// The theme image an output shows at its scale, for its cursor plane.
 #[cfg(feature = "drm")]
 #[derive(Clone, Copy)]
 pub struct PlaneImage<'a> {
@@ -988,20 +997,22 @@ impl Cursor {
         self.sprite(renderer, what, hotspot, scale, now).0
     }
 
-    /// The theme image `what` shows at scale 1, for the cursor plane
-    /// (#1931); `None` for a hidden pointer or a client's surface.
+    /// The theme image `what` shows on an output at `scale`, for the cursor
+    /// plane (#1931); `None` for a hidden pointer or a client's surface.
     #[cfg(feature = "drm")]
-    pub(crate) fn plane_image(&mut self, what: &Pointer) -> Option<PlaneImage<'_>> {
+    pub(crate) fn plane_image(&mut self, what: &Pointer, scale: f64) -> Option<PlaneImage<'_>> {
         let Pointer::Named(icon, _) = what else {
             return None;
         };
         let size = self.size;
-        let loaded = self.loaded(*icon, 1.0);
+        let loaded = self.loaded(*icon, scale);
         let image = &loaded.frames.first()?.image;
+        let drawn = CursorImage::drawn_size(image.logical(size).0, scale);
         Some(PlaneImage {
             image,
             frames: loaded.frames.len(),
-            unscaled: image.nominal == size,
+            unscaled: (i64::from(drawn.0), i64::from(drawn.1))
+                == (i64::from(image.width), i64::from(image.height)),
         })
     }
 
@@ -1063,10 +1074,7 @@ impl Cursor {
                 let drawn = scale * magnification;
                 let at: Point<f64, Physical> =
                     (hotspot.x - hx * drawn, hotspot.y - hy * drawn).into();
-                let physical = (
-                    (w * drawn).round().max(1.0) as i32,
-                    (h * drawn).round().max(1.0) as i32,
-                );
+                let physical = CursorImage::drawn_size((w, h), drawn);
                 let src = Rectangle::from_size(
                     (f64::from(frame.image.width), f64::from(frame.image.height)).into(),
                 );
@@ -1435,6 +1443,7 @@ const RIPPLE_GLOW: f64 = 2.0;
 /// One ring's `(scale, opacity)` `elapsed_ms` after the tap, `None`
 /// once finished. A ring shows its start values during its delay;
 /// opacity eases in-quad from `sqrt(start)` to 0, scale out-quad.
+/// GNOME eases from the start opacity its actor holds, cut to 8 bits.
 /// Ripples play even with animations off (`animationRequired`).
 pub fn ripple_ring(ring: usize, elapsed_ms: f64) -> Option<(f64, f64)> {
     let (delay, duration, start_scale, start_opacity, final_scale) = *RIPPLES.get(ring)?;
@@ -1445,7 +1454,8 @@ pub fn ripple_ring(ring: usize, elapsed_ms: f64) -> Option<(f64, f64)> {
     let out_quad = 1.0 - (1.0 - t) * (1.0 - t);
     let in_quad = t * t;
     let scale = start_scale + (final_scale - start_scale) * out_quad;
-    let opacity = start_opacity.sqrt() * (1.0 - in_quad);
+    let start_opacity = (start_opacity.sqrt() * 255.0).floor() / 255.0;
+    let opacity = start_opacity * (1.0 - in_quad);
     Some((scale, opacity))
 }
 
@@ -2244,7 +2254,7 @@ mod tests {
         for size in [24, 48] {
             cursor.size = size;
             cursor.clear_cache();
-            let plane = cursor.plane_image(&arrow).unwrap();
+            let plane = cursor.plane_image(&arrow, 1.0).unwrap();
             assert_eq!((plane.frames, plane.unscaled), (1, true), "{size}");
             assert_eq!((plane.image.width, plane.image.height), (size, size));
             assert_eq!(
@@ -2257,12 +2267,25 @@ mod tests {
         // A size the theme lacks is drawn scaled, which no plane can do.
         cursor.size = 31;
         cursor.clear_cache();
-        assert!(!cursor.plane_image(&arrow).unwrap().unscaled);
+        assert!(!cursor.plane_image(&arrow, 1.0).unwrap().unscaled);
+        // At other output scales the image the sprite would draw counts:
+        // only one that needs no resampling is for the plane.
+        cursor.size = 24;
+        cursor.clear_cache();
+        let plane = cursor.plane_image(&arrow, 2.0).unwrap();
+        assert!(plane.unscaled, "48px drawn 48px");
+        assert_eq!((plane.image.width, plane.image.height), (48, 48));
+        assert_eq!(plane.image.hotspot, (12.0, 6.0));
+        for scale in [1.25, 1.5] {
+            // The 48px image would be drawn 30 or 36px: composited.
+            let plane = cursor.plane_image(&arrow, scale).unwrap();
+            assert!(!plane.unscaled, "{scale}");
+        }
         cursor.size = 24;
         cursor.clear_cache();
         let wait = Pointer::Named(CursorIcon::Wait, "client");
-        assert_eq!(cursor.plane_image(&wait).unwrap().frames, 2);
-        assert!(cursor.plane_image(&Pointer::Hidden).is_none());
+        assert_eq!(cursor.plane_image(&wait, 1.0).unwrap().frames, 2);
+        assert!(cursor.plane_image(&Pointer::Hidden, 1.0).is_none());
     }
 
     /// With the pointer on the cursor plane (#1931) its frame loses the
@@ -2626,7 +2649,7 @@ mod tests {
         // Ring 2 waits at its start values for its 50 ms delay.
         let (scale, opacity) = ripple_ring(1, 25.0).unwrap();
         assert_eq!(scale, 0.0);
-        assert!((opacity - 0.7f64.sqrt()).abs() < 1e-9);
+        assert!((opacity - 213.0 / 255.0).abs() < 1e-9);
         let (scale, opacity) = ripple_ring(0, 415.0).unwrap();
         assert!((scale - (0.25 + 1.25 * 0.75)).abs() < 1e-9);
         assert!((opacity - 0.75).abs() < 1e-9);
@@ -2634,6 +2657,64 @@ mod tests {
         assert!(ripple_ring(2, 1349.0).is_some());
         assert!(ripple_ring(2, 1350.0).is_none());
         assert_eq!(ripples_end_ms(), 1350.0);
+    }
+
+    /// The hot-corner ripples gnome-shell 51.2 drew
+    /// (`tests/gnome-reference/desktop-motion.js`).
+    #[test]
+    fn ripples_match_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["ripples"];
+        let transitions = gnome["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 3 * RIPPLES.len());
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(
+            times,
+            [0.0, 50.0, 100.0, 200.0, 350.0, 500.0, 700.0, 830.0, 1050.0, 1200.0, 1350.0]
+        );
+        for (ring, (delay, duration, ..)) in RIPPLES.into_iter().enumerate() {
+            let actor = format!("ring{}", ring + 1);
+            for (property, mode) in [
+                ("opacity", "EASE_IN_QUAD"),
+                ("scale-x", "EASE_OUT_QUAD"),
+                ("scale-y", "EASE_OUT_QUAD"),
+            ] {
+                let transition = transitions
+                    .iter()
+                    .find(|t| t["actor"] == actor.as_str() && t["property"] == property)
+                    .unwrap();
+                assert_eq!(transition["mode"], mode, "{actor} {property}");
+                assert_eq!(transition["delay_ms"].as_f64(), Some(delay));
+                assert_eq!(transition["duration_ms"].as_f64(), Some(duration));
+            }
+            for (sample, &t) in samples.iter().zip(&times) {
+                let gnome = &sample[&actor];
+                let expected = gnome["opacity"].as_f64().unwrap() / 255.0;
+                let Some((scale, opacity)) = ripple_ring(ring, t) else {
+                    assert_eq!(expected, 0.0, "{actor} at {t} ms: Tuna has finished");
+                    continue;
+                };
+                // GNOME truncates opacity to 8 bits.
+                assert!(
+                    (opacity - expected).abs() < 1.0 / 255.0 + 1e-4,
+                    "{actor} at {t} ms: opacity {opacity}, GNOME {expected}"
+                );
+                for axis in 0..2 {
+                    let expected = gnome["scale"][axis].as_f64().unwrap();
+                    assert!(
+                        (scale - expected).abs() < 0.001,
+                        "{actor} at {t} ms: scale {scale}, GNOME {expected}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

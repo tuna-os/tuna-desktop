@@ -712,6 +712,32 @@ impl WorkspaceSlide {
         self.placement_on(workspace, output, self.frame?)
     }
 
+    /// Where each workspace's wallpaper starts along the motion's
+    /// [`axis`](Self::axis) on an output of that size while the strip
+    /// slides: each workspace carries its own, as in GNOME 51
+    /// (`workspaceAnimation.js` `WorkspaceBackground`). `None` at rest and
+    /// in a crossfade, where the one wallpaper stays put.
+    pub fn pages_on(&self, output: (i32, i32), now: Duration) -> Option<Vec<i32>> {
+        if !self.running() || self.drawn() != Motion::Slide {
+            return None;
+        }
+        Some(
+            self.strip
+                .iter()
+                .filter_map(|w| self.placement_on(*w, output, now))
+                .map(|p| match self.axis {
+                    Axis::Horizontal => p.dx,
+                    Axis::Vertical => p.dy,
+                })
+                .collect(),
+        )
+    }
+
+    /// [`pages_on`](Self::pages_on) at the last stepped frame.
+    pub fn frame_pages_on(&self, output: (i32, i32)) -> Option<Vec<i32>> {
+        self.pages_on(output, self.frame?)
+    }
+
     /// [`placement`](Self::placement) at the last stepped frame.
     pub fn frame_placement(&self, workspace: u32) -> Option<Placement> {
         self.placement(workspace, self.frame?)
@@ -780,6 +806,16 @@ impl WorkspaceSlide {
         self.gesture = false;
         self.last_value = None;
         self.strip.clear();
+    }
+
+    /// The active workspace is `active` after a renumbering, not a switch:
+    /// settle as a suspended [`observe`](Self::observe) does, at the last
+    /// stepped frame, so the next one starts no slide.
+    pub fn renumbered(&mut self, active: u32) {
+        self.seen = Some(active);
+        if !matches!(self.phase, Phase::Idle) {
+            self.archive(self.frame.unwrap_or_default());
+        }
     }
 
     /// Track the active workspace once a frame: a change starts the
@@ -1171,6 +1207,25 @@ impl WorkspaceSlide {
     }
 }
 
+/// The `(start, length)` stretches of an output that no workspace covers,
+/// along the slide's axis: `length` is the output's extent on it and
+/// `pages` come from [`WorkspaceSlide::pages_on`].
+pub fn gaps(length: i32, pages: &[i32]) -> Vec<(i32, i32)> {
+    let mut pages = pages.to_vec();
+    pages.sort_unstable();
+    let mut covered = 0;
+    let mut gaps = Vec::new();
+    // A last page just off the output closes the strip's far end.
+    for page in pages.into_iter().chain([length]) {
+        let end = page.min(length);
+        if end > covered {
+            gaps.push((covered, end - covered));
+        }
+        covered = covered.max(page + length);
+    }
+    gaps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1237,6 +1292,54 @@ mod tests {
     }
 
     #[test]
+    fn the_gap_between_workspaces_follows_the_strip() {
+        let t0 = Duration::from_secs(10);
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], WIDE_ROW, full, false, t0);
+        assert_eq!(slide.pages_on((1280, 800), t0), None, "at rest");
+        slide.observe(1, &[0, 1], WIDE_ROW, full, false, t0);
+        // At the start one wallpaper fills the output.
+        let pages = slide.pages_on((1280, 800), t0).unwrap();
+        assert_eq!(pages, [0]);
+        assert_eq!(gaps(1280, &pages), []);
+        // (100 ms: no half pixel for the two offsets to round apart.)
+        let pages = slide.pages_on((1280, 800), t0 + ms(100)).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(gaps(1280, &pages), [(1280 + pages[0], 100)]);
+        // Past either end of the strip the background shows, as in GNOME.
+        assert_eq!(gaps(1280, &[40]), [(0, 40)]);
+        assert_eq!(gaps(1280, &[-40]), [(1240, 40)]);
+        // Right to left the strip is mirrored, so is the gap.
+        assert_eq!(gaps(1280, &[276, -1104]), [(176, 100)]);
+        // A crossfade moves nothing.
+        let fade = policy(MotionLevel::FadeOnly, 1.0);
+        slide.observe(0, &[0, 1], WIDE_ROW, fade, false, ms(20_000));
+        assert!(slide.running());
+        assert_eq!(slide.pages_on((1280, 800), ms(20_100)), None);
+    }
+
+    #[test]
+    fn a_vertical_slide_stacks_the_wallpapers_with_a_band_between() {
+        let t0 = Duration::from_secs(10);
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], STACK, full, false, t0);
+        slide.observe(1, &[0, 1], STACK, full, false, t0);
+        assert_eq!(slide.pages_on(OUTPUT, t0).unwrap(), [0]);
+        let now = t0 + ms(100);
+        let pages = slide.pages_on(OUTPUT, now).unwrap();
+        // Each page is where that workspace's windows are drawn.
+        let dy = |w| slide.placement(w, now).unwrap().dy;
+        assert_eq!(pages, [dy(0), dy(1)]);
+        // A tenth of the 800 high output shows between them.
+        assert_eq!(gaps(OUTPUT.1, &pages), [(pages[0] + 800, 80)]);
+        // A smaller output slides by its own height and a tenth.
+        let small = slide.pages_on((500, 400), now).unwrap();
+        assert_eq!(gaps(400, &small), [(small[0] + 400, 40)]);
+    }
+
+    #[test]
     fn ease_out_cubic_matches_clutter() {
         assert_eq!(ease_out_cubic(0.0), 0.0);
         assert_eq!(ease_out_cubic(1.0), 1.0);
@@ -1268,6 +1371,65 @@ mod tests {
         assert_eq!(history[0]["duration_ms"], 250.0);
         assert_eq!(history[0]["elapsed_ms"], 250.0);
         assert_eq!(history[0]["reversed"], false);
+    }
+
+    /// The keyboard switch gnome-shell 51.2 drew on a 1280 px monitor
+    /// (`tests/gnome-reference/workspace-motion.js`): the strip's progress
+    /// and position at each sampled animation time.
+    #[test]
+    fn a_key_switch_matches_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/workspace-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["switch"];
+        let transition = gnome["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["property"] == "progress")
+            .unwrap();
+        assert_eq!(transition["mode"], "EASE_OUT_CUBIC");
+        let width = gnome["monitor_width"].as_f64().unwrap() as i32;
+        assert_eq!(width, 1280);
+
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let on = MotionPolicy::default();
+        slide.observe(0, &[0, 1], WIDE_ROW, on, false, t0);
+        slide.observe(1, &[0, 1], WIDE_ROW, on, false, t0);
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(times, [0, 31, 62, 125, 188, 250]);
+        for (sample, t) in samples.iter().zip(times) {
+            let now = t0 + ms(t);
+            let progress = slide.value(now).unwrap();
+            let expected = sample["progress"].as_f64().unwrap();
+            assert!(
+                (progress - expected).abs() < 0.001,
+                "{t} ms: progress {progress}, GNOME {expected}"
+            );
+            // A workspace a full slot away is off the output and not drawn.
+            let dx = slide
+                .placement(0, now)
+                .map_or(-(width + WORKSPACE_SPACING), |p| p.dx);
+            let container_x = sample["container_x"].as_i64().unwrap() as i32;
+            assert!(
+                (dx - container_x).abs() <= 2,
+                "{t} ms: dx {dx}, GNOME {container_x}"
+            );
+            assert_eq!(sample["spacing"], WORKSPACE_SPACING);
+        }
+        assert!(!slide.step(t0 + ms(250)));
+        let history = &slide.snapshot(t0 + ms(250))["history"][0];
+        assert_eq!(
+            history["duration_ms"],
+            transition["duration_ms"].as_f64().unwrap()
+        );
+        assert_eq!(history["duration_ms"], 250.0);
     }
 
     #[test]

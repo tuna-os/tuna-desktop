@@ -300,6 +300,9 @@ impl CandidatePopup {
                 row.add_css_class("candidate-box");
                 let index = gtk::Label::new(None);
                 index.add_css_class("candidate-index");
+                // GNOME's St.Label fills the row and draws its text at the
+                // top; a GtkLabel centres it.
+                index.set_yalign(0.0);
                 let label = gtk::Label::new(None);
                 label.add_css_class("candidate-label");
                 label.set_xalign(0.0);
@@ -757,6 +760,7 @@ impl CandidatePopup {
                         | "FocusIn"
                         | "FocusOut"
                         | "DestroyContext"
+                        | "ContentType"
                 ) {
                     let Some(ui) = weak.upgrade() else {
                         invocation.return_dbus_error(
@@ -995,6 +999,176 @@ mod tests {
         assert_eq!(
             place((1380, 200, 2, 20), (1280, 0, 1280, 800), (120, 110)),
             (100, 226)
+        );
+    }
+
+    /// GNOME 51.2's popup under the proofs' engine, from
+    /// `ibus-candidates.json` of `gnome-reference-capture` run 51494957184
+    /// (docs/gnome-parity.md lists every figure). Rectangles are
+    /// `(x, y, width, height)` on a 1280x800 stage.
+    mod gnome51 {
+        pub const MONITOR: (i32, i32, i32, i32) = (0, 0, 1280, 800);
+        pub const CARET: (i32, i32, i32, i32) = (433, 419, 0, 32);
+        pub const POPUP: (i32, i32, i32, i32) = (433, 457, 68, 119);
+        pub const ARROW_RISE: i32 = 6;
+        pub const SPACING: i32 = 6;
+        pub const ROWS: [(i32, i32, i32, i32); 3] =
+            [(440, 464, 54, 35), (440, 499, 54, 35), (440, 534, 54, 35)];
+        /// The first row's index label and candidate text.
+        pub const INDEX: (i32, i32, i32, i32) = (452, 470, 12, 23);
+        pub const TEXT: (i32, i32, i32, i32) = (464, 470, 15, 23);
+        pub const FONT_PX: f64 = 14.666;
+    }
+
+    /// `property` of the popup's style.css rule for `selector`.
+    fn css(selector: &str, property: &str) -> &'static str {
+        let rule = format!("\nwindow.tuna-ibus-candidates{selector} {{");
+        let body = include_str!("style.css")
+            .split_once(&rule)
+            .unwrap_or_else(|| panic!("no rule for {selector}"))
+            .1;
+        body[..body.find('}').unwrap()]
+            .split(';')
+            // A declaration may follow a comment.
+            .map(|d| d.rsplit("*/").next().unwrap().trim())
+            .find_map(|d| d.strip_prefix(&format!("{property}: ")))
+            .unwrap_or_else(|| panic!("{selector} has no {property}"))
+    }
+
+    #[test]
+    fn the_popup_is_placed_where_gnome_51_placed_it() {
+        assert_eq!(ARROW_RISE, gnome51::ARROW_RISE);
+        let (x, y, width, height) = gnome51::POPUP;
+        assert_eq!(
+            place(gnome51::CARET, gnome51::MONITOR, (width, height)),
+            (x, y)
+        );
+    }
+
+    #[test]
+    fn the_popup_is_styled_like_gnome_51s() {
+        let content = " .candidate-popup-content";
+        assert_eq!(css(content, "padding"), "6px");
+        assert_eq!(css(content, "border"), "1px solid #424247");
+        assert_eq!(css(content, "border-radius"), "12px");
+        assert_eq!(css(content, "background-color"), "#36363a");
+        assert_eq!(css(content, "color"), "#ffffff");
+        assert_eq!(css(content, "margin"), format!("{SHADOW}px"));
+        let row = " .candidate-box";
+        assert_eq!(css(row, "padding"), "6px 12px");
+        assert_eq!(css(row, "border-radius"), "8px");
+        assert_eq!(css(" .candidate-index", "padding"), "0 6px 0 0");
+        assert_eq!(css(" .candidate-index", "color"), "#9b9b9d");
+        // The selected row is the session accent, GNOME's blue by default.
+        let selected = " .candidate-box:selected";
+        assert_eq!(css(selected, "background-color"), "@accent_bg_color");
+        assert_eq!(css(selected, "color"), "@accent_fg_color");
+        assert_eq!(crate::logic::accent_hex("blue"), "#3584e4");
+        // 11pt at 96 dpi.
+        assert!(css("", "font-family").starts_with("\"Adwaita Sans\""));
+        let points: f64 = css("", "font-size").trim_end_matches("pt").parse().unwrap();
+        assert!((points * 96.0 / 72.0 - gnome51::FONT_PX).abs() < 0.001);
+    }
+
+    /// The popup [`CandidatePopup::new`] builds, laid out by GTK from the
+    /// engine's table: its rows sit where GNOME 51.2's do, given labels as
+    /// high as GNOME's (that height is the CJK font's), and the index text
+    /// is at the top of its row. The gtk-shell job runs this alone under
+    /// private Xvfb with `TUNA_REQUIRE_IBUS_CANDIDATES_GTK=1`, as
+    /// gtk::init() takes the default main context for good, and requires
+    /// its pass marker; anywhere else it skips.
+    #[test]
+    fn actual_gtk_candidate_rows_are_laid_out_like_gnome_51s() {
+        if std::env::var("TUNA_REQUIRE_IBUS_CANDIDATES_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_candidate_rows_are_laid_out_like_gnome_51s: needs TUNA_REQUIRE_IBUS_CANDIDATES_GTK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.IbusCandidatesProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let properties = crate::ibus_property_menu::PropertyMenu::new(Rc::new(|| false));
+        let ui = CandidatePopup::new(&app, properties);
+        for row in &ui.rows {
+            row.label.set_size_request(-1, gnome51::TEXT.3);
+        }
+        // Latin texts: no fallback font can make a label higher than that.
+        let table = serialized(5, 0, 2, &["a", "b", "c"], &[]);
+        ui.method(
+            "UpdateLookupTable",
+            &glib::Variant::tuple_from_iter([table, true.to_variant()]),
+        );
+        let shown = &ui.rows[..gnome51::ROWS.len()];
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while shown.iter().any(|row| row.label.height() == 0) {
+            assert!(
+                std::time::Instant::now() < end,
+                "the popup was never laid out"
+            );
+            if !glib::MainContext::default().iteration(false) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        // `(x, y, width, height)` from the popup's top-left, as GNOME's.
+        let bounds = |widget: &gtk::Widget| {
+            let b = widget.compute_bounds(&ui.content).unwrap();
+            [b.x(), b.y(), b.width(), b.height()].map(|v| v.round() as i32)
+        };
+        let [left, top, width, height] = bounds(ui.content.upcast_ref());
+        let (popup_x, popup_y, popup_width, popup_height) = gnome51::POPUP;
+        assert_eq!(height, popup_height);
+        for (i, (row, (x, y, w, h))) in shown.iter().zip(gnome51::ROWS).enumerate() {
+            let [row_x, row_y, row_width, row_height] = bounds(row.row.upcast_ref());
+            assert_eq!(
+                (row_x - left, row_y - top, row_height),
+                (x - popup_x, y - popup_y, h),
+                "row {i}"
+            );
+            // Widths follow the font; the room beside the row does not.
+            assert_eq!(width - row_width, popup_width - w, "row {i}");
+            let [index_x, index_y, index_width, index_height] = bounds(row.index.upcast_ref());
+            let [text_x, text_y, _, text_height] = bounds(row.label.upcast_ref());
+            let (gnome_x, gnome_y, _, gnome_height) = gnome51::INDEX;
+            assert_eq!(
+                (index_x - row_x, index_y - row_y, index_height),
+                (
+                    gnome_x - gnome51::ROWS[0].0,
+                    gnome_y - gnome51::ROWS[0].1,
+                    gnome_height
+                ),
+                "index {i}"
+            );
+            assert_eq!(
+                (text_x, text_y, text_height),
+                (index_x + index_width, index_y, index_height),
+                "text {i}"
+            );
+            // Lower than its label, the digit would sink if it were centred.
+            let digit = row.index.layout().pixel_size().1;
+            assert!(digit + 2 <= index_height, "{digit}px digit {i}");
+            assert_eq!(row.index.layout_offsets().1, 0, "digit {i} is at the top");
+            assert_eq!(
+                row.row.state_flags().contains(gtk::StateFlags::SELECTED),
+                i == 0
+            );
+        }
+        assert!(ui.rows[shown.len()..].iter().all(|r| !r.row.is_visible()));
+        assert!(!ui.buttons.is_visible(), "one page has no page buttons");
+        // Between the texts and the candidates, when both show.
+        assert_eq!(ui.content.spacing(), gnome51::SPACING);
+        println!(
+            "IBUS-CANDIDATE-ROWS pass the candidate rows and their labels sit where GNOME 51.2's do, the index at the top of its row"
         );
     }
 }

@@ -8,6 +8,9 @@
 //! answers. In the nested preview the host's GNOME Shell owns the name,
 //! so this service stays down there.
 
+use crate::workspace_policy::{output_of, OutputBounds};
+use smithay::utils::{Logical, Rectangle};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -50,7 +53,7 @@ pub enum Request {
 }
 
 /// One window of GNOME's screenshot window selector: the window, where
-/// its preview sits (primary-output logical pixels, laid out as GNOME's
+/// its preview sits (logical pixels local to `output`, laid out as GNOME's
 /// `UIWindowSelectorLayout` does) and its picture at full size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowShot {
@@ -61,6 +64,8 @@ pub struct WindowShot {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// The connector of the output whose selector it is in.
+    pub output: String,
     pub path: PathBuf,
 }
 
@@ -78,6 +83,21 @@ pub struct OutputShot {
     pub scale: f64,
     pub primary: bool,
     pub path: PathBuf,
+    /// The same picture with the pointer in it: only for the output the
+    /// pointer is on, and only while the pointer is drawn.
+    pub pointer_path: Option<PathBuf>,
+}
+
+/// Which of `outputs` (global logical `[x, y, width, height]`) holds the pointer
+/// at `(x, y)`. The far edges are outside, so on the edge two outputs
+/// share the pointer is on one of them only.
+pub fn pointer_output(outputs: &[[i32; 4]], (x, y): (f64, f64)) -> Option<usize> {
+    let within = |at: f64, start: i32, length: i32| {
+        at >= f64::from(start) && at < f64::from(start) + f64::from(length)
+    };
+    outputs
+        .iter()
+        .position(|&[ox, oy, w, h]| within(x, ox, w) && within(y, oy, h))
 }
 
 /// GNOME's window selector container margins
@@ -87,14 +107,63 @@ pub const SELECTOR_MARGIN: i32 = 100;
 pub const SELECTOR_MARGIN_BOTTOM: i32 = 200;
 
 /// Where the window selector lays windows out on a `width` x `height`
-/// output (logical pixels): `(x, y, width, height)`.
-pub fn selector_area(width: i32, height: i32) -> (i32, i32, i32, i32) {
+/// output (logical pixels): `(x, y, width, height)`. Only the `primary`
+/// output, which has the panel, gets the larger bottom margin.
+pub fn selector_area(width: i32, height: i32, primary: bool) -> (i32, i32, i32, i32) {
+    let bottom = if primary {
+        SELECTOR_MARGIN_BOTTOM
+    } else {
+        SELECTOR_MARGIN
+    };
     (
         SELECTOR_MARGIN,
         SELECTOR_MARGIN,
         (width - 2 * SELECTOR_MARGIN).max(1),
-        (height - SELECTOR_MARGIN - SELECTOR_MARGIN_BOTTOM).max(1),
+        (height - SELECTOR_MARGIN - bottom).max(1),
     )
+}
+
+/// The window selector's slots, one selector per monitor (screenshot.js
+/// `_rebuildMonitorBins`): each window goes to the output it overlaps
+/// most ([`output_of`]; `window.get_monitor()`) and is spread with that
+/// output's other windows inside its own size and work area. Answers
+/// `(index into outputs, window, slot)`, the slot local to that output.
+/// `windows` are in global logical pixels, in GNOME's stable order.
+pub fn selector_slots(
+    outputs: &[OutputBounds],
+    windows: &[(u64, Rectangle<i32, Logical>)],
+) -> Vec<(usize, u64, Rectangle<i32, Logical>)> {
+    let mut members = vec![Vec::new(); outputs.len()];
+    for &(id, geo) in windows {
+        let Some(output) = output_of((geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), outputs)
+        else {
+            continue;
+        };
+        let Some(index) = outputs.iter().position(|o| std::ptr::eq(o, output)) else {
+            continue;
+        };
+        let local = Rectangle::new(
+            (geo.loc.x - output.x, geo.loc.y - output.y).into(),
+            geo.size,
+        );
+        members[index].push((id, local));
+    }
+    let top = crate::windows::WORK_AREA_TOP;
+    let mut slots = Vec::new();
+    for (index, (output, windows)) in outputs.iter().zip(members).enumerate() {
+        let (width, height) = (output.width, output.height);
+        let workarea = Rectangle::new((0, top).into(), (width, (height - top).max(1)).into());
+        let (x, y, w, h) = selector_area(width, height, output.primary);
+        let placed = crate::overview::window_slots_spaced(
+            workarea,
+            height,
+            Rectangle::new((x, y).into(), (w, h).into()),
+            &windows,
+            crate::overview::SELECTOR_SPACING,
+        );
+        slots.extend(placed.into_iter().map(|(id, rect, _)| (index, id, rect)));
+    }
+    slots
 }
 
 struct Service {
@@ -118,17 +187,19 @@ struct WindowsService {
 }
 
 /// One window as `ScreenshotWindows` answers it: id, title, focused,
-/// x, y, width, height, path.
-pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String);
+/// x, y, width, height (the slot, local to the output), output, path.
+pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String, String);
 
 /// One output as `ScreenshotOutputs` answers it: name, x, y, width,
-/// height (global logical pixels), scale, primary, path.
-pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String);
+/// height (global logical pixels), scale, primary, path, and the path of
+/// the picture with the pointer in it (empty when there is none).
+pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String, String);
 
 #[zbus::interface(name = "org.tuna.Screenshot")]
 impl WindowsService {
-    /// `(directory) -> a(tsbiiiis)`: the active workspace's windows,
-    /// each saved as a PNG into `directory`, with their selector slots.
+    /// `(directory) -> a(tsbiiiiss)`: the active workspace's windows,
+    /// each saved as a PNG into `directory`, with their selector slots and
+    /// the output each slot is on.
     async fn screenshot_windows(
         &self,
         directory: String,
@@ -162,16 +233,20 @@ impl WindowsService {
                     s.y,
                     s.width,
                     s.height,
+                    s.output,
                     s.path.to_string_lossy().into_owned(),
                 )
             })
             .collect())
     }
 
-    /// `(directory) -> a(siiiidbs)`: every output's current picture, each
+    /// `(directory) -> a(siiiidbss)`: every output's current picture, each
     /// saved as a PNG at the output's own scale into `directory`, which
     /// must be `$XDG_RUNTIME_DIR/`[`OUTPUTS_DIR`], with its logical
-    /// rectangle and whether it is the primary. The screenshot UI freezes
+    /// rectangle and whether it is the primary. The output the pointer is
+    /// on is saved a second time with the pointer in it, for the UI's Show
+    /// Pointer; the last path is empty for the others, and for all of them
+    /// while the pointer is not drawn. The screenshot UI freezes
     /// each monitor with it, as GNOME 51's stage screenshot. Only the
     /// supervised shell, only while unlocked ([`admit_shell`]).
     async fn screenshot_outputs(
@@ -208,6 +283,9 @@ impl WindowsService {
                     s.scale,
                     s.primary,
                     s.path.to_string_lossy().into_owned(),
+                    s.pointer_path
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                 )
             })
             .collect())
@@ -216,6 +294,69 @@ impl WindowsService {
 
 #[zbus::interface(name = "org.gnome.Shell.Screenshot")]
 impl Service {
+    /// `() -> (success, uri)`: the shell's screenshot UI, for an app whose
+    /// portal request is `interactive`. As GNOME 51's
+    /// `InteractiveScreenshotAsync`, the caller is checked, the user's own
+    /// Capture is the consent, and closing the UI answers `(false, "")`.
+    /// There is no deadline: the user may take their time. The save-to-disk
+    /// lockdown is the UI's (`_storeScreenshot`): no file, so no URI.
+    async fn interactive_screenshot(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<(bool, String)> {
+        self.authority.authenticate(conn, &header).await?;
+        let failed = (false, String::new());
+        if self.authority.unlocked().is_err() {
+            return Ok(failed);
+        }
+        let answer = match self.authority.shell_owner(conn).await {
+            Some(shell) => shell_screenshot_ui(conn, &shell).await,
+            None => Err(zbus::Error::Failure("no supervised shell".into())),
+        };
+        match answer {
+            // A lock while the UI was open: nothing is handed out.
+            Ok((true, uri)) if !uri.is_empty() && self.authority.unlocked().is_ok() => {
+                Ok((true, uri))
+            }
+            Ok(_) => Ok(failed),
+            Err(e) => {
+                eprintln!("tuna-compositor: interactive screenshot: {e}");
+                Ok(failed)
+            }
+        }
+    }
+
+    /// `() -> a{sv}` with `color`, `(ddd)`: the colour of the pixel the user
+    /// clicks, each channel 0 to 1, for a portal `PickColor` request
+    /// (GNOME 51's `PickColorAsync`). The caller is checked as for a
+    /// screenshot, which GNOME does not do here. The click is the consent,
+    /// there is no deadline, and the save-to-disk lockdown does not apply:
+    /// nothing is saved.
+    async fn pick_color(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<HashMap<&'static str, zbus::Variant<'static>>, PickColorError> {
+        self.authority.authenticate(conn, &header).await?;
+        self.authority
+            .unlocked()
+            .map_err(|_| zbus::fdo::Error::Failed("session locked".into()))?;
+        let Some(shell) = self.authority.shell_owner(conn).await else {
+            return Err(zbus::fdo::Error::Failed("no supervised shell".into()).into());
+        };
+        let answer = shell_color_picker(conn, &shell).await.map_err(|e| {
+            eprintln!("tuna-compositor: color picker: {e}");
+            zbus::fdo::Error::Failed("the color picker failed".into())
+        })?;
+        // A lock while picking: nothing is handed out.
+        if self.authority.unlocked().is_err() {
+            return Err(PickColorError::Cancelled);
+        }
+        let color = picked_color(answer)?;
+        Ok(HashMap::from([("color", zbus::Variant::from(color))]))
+    }
+
     async fn flash_area(
         &self,
         x: i32,
@@ -280,6 +421,92 @@ impl Service {
         }
         self.request(filename, true, flash)
     }
+}
+
+/// Why `PickColor` gave no colour.
+#[derive(Debug)]
+enum PickColorError {
+    /// The user cancelled, or a lock did: `G_IO_ERROR_CANCELLED`, which
+    /// GDBus sends under this name, and which the portal backend reports as
+    /// a cancelled request. Any other error it reports as a failure.
+    Cancelled,
+    Other(zbus::fdo::Error),
+}
+
+impl From<zbus::fdo::Error> for PickColorError {
+    fn from(error: zbus::fdo::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl zbus::DBusError for PickColorError {
+    fn create_reply(&self, call: &zbus::message::Header<'_>) -> zbus::Result<zbus::Message> {
+        match self {
+            Self::Cancelled => {
+                zbus::Message::error(call, self.name()).build(&(self.description().unwrap_or(""),))
+            }
+            Self::Other(error) => error.create_reply(call),
+        }
+    }
+
+    fn name(&self) -> zbus::names::ErrorName<'_> {
+        match self {
+            Self::Cancelled => zbus::names::ErrorName::from_static_str_unchecked(
+                "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code19",
+            ),
+            Self::Other(error) => error.name(),
+        }
+    }
+
+    fn description(&self) -> Option<&str> {
+        match self {
+            Self::Cancelled => Some("Operation was cancelled"),
+            Self::Other(error) => error.description(),
+        }
+    }
+}
+
+/// The colour in the shell's `(success, r, g, b)` answer.
+fn picked_color(
+    (success, r, g, b): (bool, f64, f64, f64),
+) -> Result<(f64, f64, f64), PickColorError> {
+    if !success {
+        return Err(PickColorError::Cancelled);
+    }
+    // A NaN is in no range.
+    if ![r, g, b].iter().all(|c| (0.0..=1.0).contains(c)) {
+        return Err(zbus::fdo::Error::Failed("the color picker gave no color".into()).into());
+    }
+    Ok((r, g, b))
+}
+
+/// Show the colour picker of `shell`, a unique name the supervised shell
+/// declared, and wait for the user.
+async fn shell_color_picker(
+    conn: &zbus::Connection,
+    shell: &str,
+) -> zbus::Result<(bool, f64, f64, f64)> {
+    use tuna_shell_control::screenshot_ui::{INTERFACE, PATH, PICK_COLOR};
+    conn.call_method(Some(shell), PATH, Some(INTERFACE), PICK_COLOR, &())
+        .await?
+        .body()
+        .deserialize()
+}
+
+/// Show the screenshot UI of `shell`, a unique name the supervised shell
+/// declared, and wait for the user.
+async fn shell_screenshot_ui(conn: &zbus::Connection, shell: &str) -> zbus::Result<(bool, String)> {
+    use tuna_shell_control::screenshot_ui::{INTERACTIVE_SCREENSHOT, INTERFACE, PATH};
+    conn.call_method(
+        Some(shell),
+        PATH,
+        Some(INTERFACE),
+        INTERACTIVE_SCREENSHOT,
+        &(),
+    )
+    .await?
+    .body()
+    .deserialize()
 }
 
 /// Administrative lockdown (#357): GNOME 51's `screenshot.js`
@@ -547,8 +774,87 @@ mod tests {
 
     #[test]
     fn the_window_selector_leaves_room_for_the_panel() {
-        assert_eq!(selector_area(1280, 800), (100, 100, 1080, 500));
-        assert_eq!(selector_area(100, 100), (100, 100, 1, 1));
+        assert_eq!(selector_area(1280, 800, true), (100, 100, 1080, 500));
+        assert_eq!(selector_area(1280, 800, false), (100, 100, 1080, 600));
+        assert_eq!(selector_area(100, 100, true), (100, 100, 1, 1));
+    }
+
+    /// A 1920x1080 primary and, lower on its right, a scale-2 output of
+    /// 960x540 logical pixels.
+    fn selector_outputs() -> [OutputBounds; 2] {
+        let output = |x, y, width, height, primary| OutputBounds {
+            x,
+            y,
+            width,
+            height,
+            primary,
+        };
+        [
+            output(0, 0, 1920, 1080, true),
+            output(1920, 200, 960, 540, false),
+        ]
+    }
+
+    fn window(id: u64, x: i32, y: i32) -> (u64, Rectangle<i32, Logical>) {
+        (id, Rectangle::new((x, y).into(), (360, 240).into()))
+    }
+
+    fn centre(r: Rectangle<i32, Logical>) -> (i32, i32) {
+        (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2)
+    }
+
+    #[test]
+    fn each_monitor_spreads_its_own_windows_in_its_own_pixels() {
+        // One window on each output, listed secondary first.
+        let slots = selector_slots(
+            &selector_outputs(),
+            &[window(1, 2200, 300), window(2, 100, 100)],
+        );
+        let of = |id| *slots.iter().find(|s| s.1 == id).unwrap();
+        assert_eq!((of(1).0, of(2).0), (1, 0));
+        // Alone in its selector, a window sits in the middle of the
+        // container: 100px all round on the secondary, 200px below on the
+        // primary.
+        let near = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1;
+        assert!(near(centre(of(1).2), (480, 270)), "{slots:?}");
+        assert!(near(centre(of(2).2), (960, 490)), "{slots:?}");
+    }
+
+    #[test]
+    fn a_window_over_two_monitors_is_in_one_selector_only() {
+        let outputs = selector_outputs();
+        // 100px on the primary, 260px on the secondary.
+        let slots = selector_slots(&outputs, &[window(1, 1820, 300)]);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].0, 1);
+        // 260px on the primary.
+        let slots = selector_slots(&outputs, &[window(1, 1660, 300)]);
+        assert_eq!(slots[0].0, 0);
+    }
+
+    #[test]
+    fn a_monitor_without_windows_has_an_empty_selector() {
+        let slots = selector_slots(&selector_outputs(), &[window(1, 2000, 300)]);
+        assert!(slots.iter().all(|s| s.0 == 1), "{slots:?}");
+        assert_eq!(slots.len(), 1);
+        assert!(selector_slots(&selector_outputs(), &[]).is_empty());
+        assert!(selector_slots(&[], &[window(1, 0, 0)]).is_empty());
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_one_output_that_contains_it() {
+        // Side by side, the second one shorter, left of a gap.
+        let outputs = [[-1024, 0, 1024, 768], [0, 0, 800, 600], [900, 0, 800, 600]];
+        assert_eq!(pointer_output(&outputs, (-1024.0, 0.0)), Some(0));
+        assert_eq!(pointer_output(&outputs, (400.5, 599.9)), Some(1));
+        // The shared edge belongs to the output it starts, not to both.
+        assert_eq!(pointer_output(&outputs, (-0.1, 10.0)), Some(0));
+        assert_eq!(pointer_output(&outputs, (0.0, 10.0)), Some(1));
+        // Below the shorter output, in the gap and past the last edge.
+        for outside in [(400.0, 600.0), (850.0, 10.0), (1700.0, 10.0)] {
+            assert_eq!(pointer_output(&outputs, outside), None, "{outside:?}");
+        }
+        assert_eq!(pointer_output(&[], (0.0, 0.0)), None);
     }
 
     #[test]
@@ -653,23 +959,18 @@ mod tests {
         over_the_bus_only_the_shell_reaches("ScreenshotOutputs", OUTPUTS_DIR, WINDOWS_DIR);
     }
 
-    /// The real `org.tuna.Screenshot` object on a private bus: `method`
-    /// reaches the compositor loop only from the supervised shell, only
-    /// while unlocked, and only into `$XDG_RUNTIME_DIR/name` (not even
-    /// into `other`, the sibling method's directory).
-    fn over_the_bus_only_the_shell_reaches(method: &str, name: &str, other: &str) {
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A private session bus and its address; dropping it stops the bus.
+    fn private_bus() -> (Bus, String) {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
-
-        struct Bus(std::process::Child);
-        impl Drop for Bus {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let mut daemon = Bus(Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -679,7 +980,278 @@ mod tests {
         std::io::BufReader::new(daemon.0.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        let address = address.trim().to_owned();
+        (daemon, address.trim().to_owned())
+    }
+
+    /// The shell's screenshot UI for the test below: counts its openings
+    /// and answers what the test queued, after an optional lock.
+    struct FakeUi {
+        opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        answer: (bool, String),
+        lock_first: Option<crate::capture_security::Authority>,
+    }
+
+    #[zbus::interface(name = "org.tuna.Shell.ScreenshotUi")]
+    impl FakeUi {
+        fn interactive_screenshot(&self) -> (bool, String) {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(authority) = &self.lock_first {
+                authority.publish(true, std::iter::empty());
+            }
+            self.answer.clone()
+        }
+    }
+
+    /// The shell's colour picker for the test below, likewise.
+    struct FakePicker {
+        opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        answer: (bool, f64, f64, f64),
+        lock_first: Option<crate::capture_security::Authority>,
+    }
+
+    #[zbus::interface(name = "org.tuna.Shell.ScreenshotUi")]
+    impl FakePicker {
+        fn pick_color(&self) -> (bool, f64, f64, f64) {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(authority) = &self.lock_first {
+                authority.publish(true, std::iter::empty());
+            }
+            self.answer
+        }
+    }
+
+    /// `PickColor` over a private bus: which callers reach the supervised
+    /// shell's picker, and what each of its answers becomes.
+    #[test]
+    fn pick_color_opens_only_the_supervised_shells_picker_for_admitted_callers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tuna_shell_control::screenshot_ui::{PATH as UI_PATH, SHELL_NAME};
+
+        let (_daemon, address) = private_bus();
+        let builder = || {
+            zbus::connection::Builder::address(address.as_str())
+                .method_timeout(Duration::from_secs(5))
+        };
+        let authority = crate::capture_security::Authority::default();
+        let (to_loop, _from_dbus) = calloop::channel::channel();
+        let server = zbus::block_on(
+            builder()
+                .serve_at(
+                    PATH,
+                    Service {
+                        authority: authority.clone(),
+                        to_loop,
+                    },
+                )
+                .build(),
+        )
+        .unwrap();
+        let server_name = server.unique_name().unwrap().to_string();
+        let caller = zbus::block_on(builder().build()).unwrap();
+        let caller_name = caller.unique_name().unwrap().to_string();
+        // The colour, or the error's D-Bus name.
+        let call = || -> Result<(f64, f64, f64), String> {
+            let reply = zbus::block_on(caller.call_method(
+                Some(server_name.as_str()),
+                PATH,
+                Some(NAME),
+                "PickColor",
+                &(),
+            ));
+            match reply {
+                Ok(reply) => {
+                    let body = reply.body();
+                    assert_eq!(body.signature().to_string(), "a{sv}");
+                    let results: HashMap<String, zbus::OwnedVariant> = body.deserialize().unwrap();
+                    assert_eq!(results.len(), 1);
+                    let color = &results["color"];
+                    assert_eq!(color.value_signature().to_string(), "(ddd)");
+                    Ok(color.try_clone().unwrap().try_into().unwrap())
+                }
+                Err(zbus::Error::MethodError(name, _, _)) => Err(name.to_string()),
+                Err(zbus::Error::FDO(error)) => Err(zbus::DBusError::name(&*error).to_string()),
+                Err(other) => panic!("expected a D-Bus error, got {other:?}"),
+            }
+        };
+        // What GDBus turns back into G_IO_ERROR_CANCELLED.
+        let cancelled =
+            Err("org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code19".to_owned());
+        let denied = Err("org.freedesktop.DBus.Error.AccessDenied".to_owned());
+        let failed = Err("org.freedesktop.DBus.Error.Failed".to_owned());
+        let blue = (0.0, 0.5, 1.0);
+        let opened = std::sync::Arc::new(AtomicUsize::new(0));
+        let shell = |answer, lock_first| {
+            let conn = zbus::block_on(
+                builder()
+                    .serve_at(
+                        UI_PATH,
+                        FakePicker {
+                            opened: opened.clone(),
+                            answer,
+                            lock_first,
+                        },
+                    )
+                    .name(SHELL_NAME)
+                    .build(),
+            )
+            .unwrap();
+            let name = conn.unique_name().unwrap().to_string();
+            (conn, name)
+        };
+
+        // No shell at all.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call(), failed);
+
+        let (ui, ui_name) = shell((true, blue.0, blue.1, blue.2), None);
+        // An unadmitted caller.
+        authority.publish(false, [ui_name.as_str()]);
+        assert_eq!(call(), denied);
+        // An owner of the shell's name the shell never declared: not asked.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call(), failed);
+        // Locked: refused, and no picker.
+        authority.publish(true, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call(), failed);
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        // Unlocked: the colour the user picked.
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call(), Ok(blue));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        zbus::block_on(ui.close()).unwrap();
+
+        for (answer, lock, expected) in [
+            // The user pressed Escape.
+            ((false, 0.0, 0.0, 0.0), false, &cancelled),
+            // Locked before the picker answered: no colour is handed out.
+            ((true, 0.0, 0.5, 1.0), true, &cancelled),
+            // Not colours.
+            ((true, 0.0, 0.5, 1.01), false, &failed),
+            ((true, -0.01, 0.5, 1.0), false, &failed),
+            ((true, 0.0, f64::NAN, 1.0), false, &failed),
+            ((true, f64::INFINITY, 0.5, 1.0), false, &failed),
+        ] {
+            let (ui, ui_name) = shell(answer, lock.then(|| authority.clone()));
+            authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+            assert_eq!(&call(), expected, "{answer:?}");
+            zbus::block_on(ui.close()).unwrap();
+        }
+        assert_eq!(opened.load(Ordering::SeqCst), 7);
+    }
+
+    /// `InteractiveScreenshot` over a private bus: which callers reach the
+    /// supervised shell's UI, and what they get back.
+    #[test]
+    fn interactive_screenshot_opens_only_the_supervised_shells_ui_for_admitted_callers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tuna_shell_control::screenshot_ui::{PATH as UI_PATH, SHELL_NAME};
+
+        let (_daemon, address) = private_bus();
+        let connect = || {
+            zbus::block_on(
+                zbus::connection::Builder::address(address.as_str())
+                    .method_timeout(Duration::from_secs(5))
+                    .build(),
+            )
+            .unwrap()
+        };
+        let authority = crate::capture_security::Authority::default();
+        let (to_loop, _from_dbus) = calloop::channel::channel();
+        let server = zbus::block_on(
+            zbus::connection::Builder::address(address.as_str())
+                .serve_at(
+                    PATH,
+                    Service {
+                        authority: authority.clone(),
+                        to_loop,
+                    },
+                )
+                .build(),
+        )
+        .unwrap();
+        let server_name = server.unique_name().unwrap().to_string();
+        // This test's caller stands in for the installed portal: both are
+        // admitted by the same `authenticate_caller`.
+        let caller = connect();
+        let caller_name = caller.unique_name().unwrap().to_string();
+        let call = || {
+            zbus::block_on(caller.call_method(
+                Some(server_name.as_str()),
+                PATH,
+                Some(NAME),
+                "InteractiveScreenshot",
+                &(),
+            ))
+            .map(|reply| reply.body().deserialize::<(bool, String)>().unwrap())
+        };
+        let refused = (false, String::new());
+        let uri = "file:///home/u/Pictures/Screenshots/a%20b.png".to_owned();
+        let opened = std::sync::Arc::new(AtomicUsize::new(0));
+        let shell = |answer: (bool, String), lock_first| {
+            let conn = zbus::block_on(
+                zbus::connection::Builder::address(address.as_str())
+                    .serve_at(
+                        UI_PATH,
+                        FakeUi {
+                            opened: opened.clone(),
+                            answer,
+                            lock_first,
+                        },
+                    )
+                    .name(SHELL_NAME)
+                    .build(),
+            )
+            .unwrap();
+            let name = conn.unique_name().unwrap().to_string();
+            (conn, name)
+        };
+
+        // No shell at all: GNOME's failure tuple.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+
+        let (ui, ui_name) = shell((true, uri.clone()), None);
+        // An unadmitted caller is denied and opens nothing.
+        authority.publish(false, [ui_name.as_str()]);
+        let denied = call().unwrap_err().to_string();
+        assert!(denied.contains("AccessDenied"), "{denied}");
+        // An owner of the shell's name the shell never declared: not asked.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        // Locked: the documented false result, and no UI.
+        authority.publish(true, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        // Unlocked: the UI's own answer.
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), (true, uri.clone()));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        zbus::block_on(ui.close()).unwrap();
+
+        // The user closed the UI.
+        let (ui, ui_name) = shell(refused.clone(), None);
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        zbus::block_on(ui.close()).unwrap();
+
+        // Locked before the UI answered: its picture is not handed out.
+        let (_ui, ui_name) = shell((true, uri), Some(authority.clone()));
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        assert_eq!(opened.load(Ordering::SeqCst), 3);
+    }
+
+    /// The real `org.tuna.Screenshot` object on a private bus: `method`
+    /// reaches the compositor loop only from the supervised shell, only
+    /// while unlocked, and only into `$XDG_RUNTIME_DIR/name` (not even
+    /// into `other`, the sibling method's directory).
+    fn over_the_bus_only_the_shell_reaches(method: &str, name: &str, other: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let (_daemon, address) = private_bus();
         let builder = || {
             zbus::connection::Builder::address(address.as_str())
                 .method_timeout(Duration::from_secs(5))

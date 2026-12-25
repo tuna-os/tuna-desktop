@@ -337,7 +337,10 @@ moved to `userVerifier.js` and the auth services):
   greeter draws GNOME's prompts locally and answers with a CustomJSON
   `Reply` (`{"authSelection": {"status": "Ok", "<id>": {…}}}`): password
   (`{"password"}`), smartcard certificates (one: its PIN; several: "Select
-  Identity" then the PIN; none: "Insert Smartcard"), passkey (insert-key
+  Identity" then the PIN; none: "Insert Smartcard"; one with `usesKeypad`,
+  which SSSD sends since 2.13.3 and gnome-shell reads after 51: its
+  instruction alone, and the reply at once, as the reader takes the PIN),
+  passkey (insert-key
   instruction, PIN with the attempts warning, touch instruction) and web
   login: the `initPrompt` button ("Log In"), then `webLogin.js`'s dialog
   (link prompt, a 150 px QR code of the URL, the URL without its scheme,
@@ -350,7 +353,11 @@ moved to `userVerifier.js` and the auth services):
   restarts the passkey prompt when a FIDO2 token is plugged in or out
   (`fido2TokenManager.js`, udev `hidraw` with `ID_FIDO_TOKEN`); the greeter
   does not watch udev yet, so after the insert-key instruction the user
-  goes Back and chooses again.
+  goes Back and chooses again. A denied answer begins `gdm-switchable-auth`
+  again with the same mechanism. `sssd_golden.rs` runs the requests SSSD and
+  tuna-idbroker send (tuna-os/tuna-auth's golden files,
+  `crates/greeter/tests/fixtures/authselection/`) through the prompt and
+  compares its replies with the ones they accept.
 - **Expired SSSD password.** SSSD reports expiry only as PAM text: with
   the password mechanism selected, `Info` "Password expired. Change your
   password now." shows and the following `SecretInfoQuery`s ("New
@@ -451,9 +458,11 @@ moved to `userVerifier.js` and the auth services):
   signals of a peer-to-peer channel), `channel.rs` (the greeter's channel
   and per-begin re-authentication channels, calls in order),
   `conversation.rs` (`ShellUserVerifier` and the auth services as the
-  machine's `Host`: mechanisms, SSSD's JSON, ChoiceList), `auth_ui.rs`
-  (button, web login dialog with QR code, and the choice list of
-  `crates/auth-prompt/src/choice_list.rs`, shared with the lock screen),
+  machine's `Host`: mechanisms, SSSD's JSON, ChoiceList; the JSON itself is
+  parsed and answered by `crates/gdm/src/sssd.rs`, shared with the lock
+  screen), `auth_ui.rs` (the choice list and web login's button and dialog
+  with QR code, `choice_list.rs` and `web_login.rs` of `crates/auth-prompt`,
+  shared with the lock screen),
   `timed_login.rs`,
   `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens; in
   `crates/auth-prompt`, shared with the lock screen),
@@ -472,7 +481,7 @@ moved to `userVerifier.js` and the auth services):
   list, button, web login, answered through the same query sequence),
   `cancel_requested`, soft `restart`, and the entry area's visibility
   (`clear()` hides it until a question); of these the lock screen uses
-  the choice list.
+  the choice list, the button and web login.
 - `crates/osk` (`tuna-osk`): GNOME's on-screen keyboard, shared with the
   shell; the login screen uses its `PromptKeyboard`, which edits only the
   prompt, and GNOME Initial Setup's panel its `SessionKeyboard`, the
@@ -535,6 +544,19 @@ What the greeter itself reads, on the system bus unless noted:
   login screen; Large Text → `text-scaling-factor` 1.25 and the greeter's
   `gtk-xft-dpi`; High Contrast → the greeter's high-contrast style; Visual
   Alerts and the keyboard aids → the compositor (`SetInputSettings`).
+- **Menu motion:** every menu, and the on-screen keyboard's popups, opens
+  as GNOME's BoxPointer (`boxpointer.js`): it fades in, rises 6 px away from
+  its arrow and grows from 96% over 150 ms, following `enable-animations`
+  and `reduced-motion` live (`tuna_osk::boxpointer`, shared with the
+  shell's menus). The menus also close as GNOME's (`BoxPointer.close`): GTK
+  closes them at once, for focus and the accessible tree, and the
+  compositor draws the last frame fading out, moving 6 px back toward the
+  button and shrinking to 96% over 150 ms, under the same settings
+  (`crates/compositor/src/menu_close.rs`). The extended-key popups of the
+  login screen's on-screen keyboard close the same way, dropping toward
+  their key, as GNOME's and the shell's session keyboard's do. Another menu
+  taking over never makes that close fade-only (Reduced Motion still does).
+  The prompt keyboard has no language menu.
 - **Banner and logo** follow `org.gnome.login-screen` live: the banner
   shows `banner-message-text`, or with `banner-message-source` `file` the
   contents of `banner-message-path` (re-read when it changes); the logo is
@@ -620,7 +642,7 @@ and the compositor's state; `A-1-user-list.png`, `C-1-prompt.png`,
 `P-2-pin.png`, `P-3-touch.png`, `S-1-identity.png`, `X-2-new.png`,
 `J-1-policy.png`, `K-1-timed.png` and `L-1-prompt-timed.png` for the flows.
 Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-SERVICES`, `-IDLE-SHIELD`, `-LOGO`,
-`-INPUT-SOURCE`, `-A11Y-MENU`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
+`-INPUT-SOURCE`, `-A11Y-MENU`, `-MENU-MOTION`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
 `-NOT-LISTED`, `-GIVE-UP`, `-SESSION`, `-WRONG-PASSWORD`, `-PASSWORD`,
 `-START`, `-MULTISTEP`, `-SWITCH-RETURN`, `-CONFLICT`,
 `-CONFLICT-TIMEOUT`, `-SMARTCARD`, `-CHOICE-LIST`, `-WEB-LOGIN`,
@@ -742,7 +764,7 @@ Super+Alt+S then stops it and starts it again.
 | Login Options' mechanisms (`_onMechanismsChanged`, `selectMechanism`) | yes | yes | G-GREETER-SMARTCARD, G-GREETER-POLICY-AUTH; cargo: `login_options_select_the_first_mechanism_and_start_it`, `no_mechanism_is_chosen_while_an_answer_is_checked` |
 | Switchable auth, CustomJSON web login (`eidp`) | yes | yes | G-GREETER-WEB-LOGIN; cargo: `sssd_web_login_*`, `missing_switchable_service_cascades_to_password`, `plain_pam_on_the_switchable_service_is_not_sssd` |
 | SSSD passkey (insert key, PIN with the attempts warning, touch) | yes | yes, but a FIDO2 token plugged in does not restart the prompt (no udev watch: Back and choose again) | G-GREETER-PASSKEY; cargo: `sssd_passkey_without_the_key_asks_for_it`, `sssd_passkey_pin_then_touch_replies_json`, `sssd_passkey_warns_only_of_its_last_three_attempts` |
-| SSSD smartcard certificates ("Select Identity", PIN) | yes | yes | G-GREETER-SSSD-SMARTCARD; cargo: `sssd_smartcard_lists_certificates_then_asks_the_pin` |
+| SSSD smartcard certificates ("Select Identity", PIN) | yes | yes | G-GREETER-SSSD-SMARTCARD; cargo: `sssd_smartcard_lists_certificates_then_asks_the_pin`, `golden_smartcards_ask_the_pin_and_name_the_certificate`, `a_keypad_*` |
 | SSSD expired password (`_resettingPassword`) | yes | yes | G-GREETER-PASSWORD-EXPIRED; cargo: `an_expired_sssd_password_is_changed_through_pam_queries`, `only_the_password_mechanism_takes_the_expiry_notice` |
 | Multi-step (2FA after the password, Back at step 2 soft-resets) | yes | yes | G-GREETER-MULTISTEP; cargo: `a_second_query_after_the_password_is_the_next_step` |
 | Accessibility menu (bottom right, GNOME's ten toggles in order) and their effects: Orca, OSK, Zoom, Large Text, High Contrast, Visual Alerts, keyboard aids | yes | yes | G-GREETER-A11Y-MENU, G-GREETER-ORCA, G-GREETER-OSK, G-GREETER-LARGE-TEXT; cargo: `a11y::tests::*` (Screen Reader → `SetScreenReader`), `control::tests::*` (the control socket's frames and dial errors), `chrome::tests::*` (the prompt keyboard's focus and layout) |

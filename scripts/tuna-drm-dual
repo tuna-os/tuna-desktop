@@ -10,6 +10,11 @@ private seatd and session bus with the GTK shell, real GTK 4 clients and
 a uinput keyboard and mouse, and the leg asserts on the kernel's KMS
 state (scripts/lib/drm_kms_readback.py, read with GET ioctls) and on
 the compositor's state document:
+With TUNA_HW_CURSOR=1 (#1931) the device also has cursor planes, no
+refused plane call may appear in a session's log, and one more gate runs:
+  D-HW-CURSOR-PLANE after D-MIRROR-DISABLE, a tuna-input thread exists and
+                    over the desktop of A and of B that output's cursor
+                    plane shows the pointer
   D-MIRROR-DISABLE  both connectors enumerate side by side, each on its own
                     CRTC; GNOME Settings' ApplyMonitorsConfig mirroring A
                     and B lights both CRTCs in one mode, disabling B turns
@@ -20,6 +25,17 @@ the compositor's state document:
                     settings?" dialog, are saved to monitors.xml and the
                     next session starts mirrored, then with B off, in the
                     kernel (P-DS-02)
+  D-LEASE-CONFIGURED ApplyMonitorsConfig switching B off with it in
+                    monitors-for-lease turns its CRTC off, keeps it listed
+                    with is-for-lease and offers it, not A, over
+                    wp_drm_lease_device_v1 (without the property it is off
+                    and not offered; a lit monitor for lease is refused); a
+                    client leases it, it is withdrawn, then offered again,
+                    and A scans out throughout; kept on the dialog,
+                    monitors.xml holds <forlease> and the next session offers
+                    B; extending to B while a client scans out on the lease
+                    ends the lease, withdraws B and relights it in the kernel
+                    (P-SY-09, #364, mutter meta-drm-lease.c). Emulated: vkms
   D-WORKSPACES-PRIMARY with workspaces-only-on-primary a window on B stays
                     shown (unthrottled, drawing) when Super+Page_Down
                     switches workspace while A's window hides; with the key
@@ -46,7 +62,9 @@ the compositor's state document:
   D-SWIPE-RTL       in a Hebrew session fingers moving right hold the strip,
                     drawn shifted right, and switch to the next workspace; the
                     overview's cards and thumbnails run right to left and
-                    follow a held swipe right (P-IN-02, #593)
+                    follow a held swipe right; three fingers up reach the app
+                    grid, whose row of workspace cards runs right to left
+                    (P-IN-02, #593)
   D-SCALE-MIXED     monitors.xml gives A a fractional scale and B scale 2; a
                     GTK window dragged to span both gets B's scale when it
                     overlaps B most and A's when it overlaps A most, over
@@ -60,6 +78,10 @@ the compositor's state document:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-SCREENSHOT-WINDOWS-MULTI with a window on each output (B at scale 2),
+                    Print and W show each in its own monitor's selector; a
+                    click in B's and the arrows choose across monitors, and
+                    Enter saves the chosen window alone at its scale
   D-MAGNIFIER-MULTI with A at scale 1 and B at scale 2 and the screen
                     magnifier at 2 following the pointer, each output has its
                     own zoom region over its own physical pixels: the
@@ -103,6 +125,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import drm_dual as dual  # noqa: E402
+import drm_hw_cursor  # noqa: E402
 
 CONFIGFS = Path("/sys/kernel/config/vkms")
 INSTANCE = "tuna-dual"
@@ -291,7 +314,7 @@ class Vkms:
                               f"(running {os.uname().release})")
         if self.path.exists():
             sudo_sh(dual.configfs_teardown(self.path))
-        sudo_sh(dual.configfs_script(self.path, 2))
+        sudo_sh(dual.configfs_script(self.path, 2, cursor_planes=drm_hw_cursor.flag_on(os.environ)))
         deadline = time.monotonic() + 10
         while self.card is None:
             for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
@@ -309,6 +332,49 @@ class Vkms:
     def destroy(self):
         if self.path.exists():
             sudo_sh(dual.configfs_teardown(self.path))
+
+
+class CardAccess:
+    """The session user's read-write ACL on the card, as logind's uaccess
+    gives a seat session: the lease device opens its own fd for clients. A
+    udev rule grants it again after every change event (each lease is one),
+    which flushes foreign entries (see tuna-drm-smoke)."""
+
+    def __init__(self, card):
+        self.card = card
+        self.user = subprocess.check_output(["id", "-un"], text=True).strip()
+        self.rule = Path(f"/run/udev/rules.d/99-tuna-drm-dual-{Path(card).name}.rules")
+
+    def grant(self):
+        rule = (f'SUBSYSTEM=="drm", KERNEL=="{Path(self.card).name}", '
+                f'RUN+="/usr/bin/setfacl -m u:{self.user}:rw $devnode"\n')
+        subprocess.run(["sudo", "mkdir", "-p", str(self.rule.parent)], check=True)
+        subprocess.run(["sudo", "tee", str(self.rule)], input=rule, text=True, stdout=subprocess.DEVNULL, check=True)
+        subprocess.run(["sudo", "udevadm", "control", "--reload"])
+        subprocess.run(["sudo", "setfacl", "-m", f"u:{self.user}:rw", self.card], check=True)
+
+    def revoke(self):
+        subprocess.run(["sudo", "rm", "-f", str(self.rule)])
+        subprocess.run(["sudo", "udevadm", "control", "--reload"])
+        subprocess.run(["sudo", "setfacl", "-x", f"u:{self.user}", self.card], stderr=subprocess.DEVNULL)
+
+
+def build_lease_probe(out):
+    """scripts/lib/tuna-drm-lease-probe.c, built as tuna-drm-smoke does."""
+    def pkg_config(*words):
+        return subprocess.check_output(["pkg-config", *words], text=True).split()
+    build = out / "lease-probe"
+    build.mkdir()
+    xml = Path(pkg_config("--variable=pkgdatadir", "wayland-protocols")[0]) / "staging/drm-lease/drm-lease-v1.xml"
+    code = build / "drm-lease-v1-protocol.c"
+    subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "drm-lease-v1-client-protocol.h")],
+                   check=True)
+    subprocess.run(["wayland-scanner", "private-code", str(xml), str(code)], check=True)
+    probe = build / "tuna-drm-lease-probe"
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *pkg_config("--cflags", "wayland-client"),
+                    "-I", str(build), str(ROOT / "scripts/lib/tuna-drm-lease-probe.c"), str(code),
+                    *pkg_config("--libs", "wayland-client"), "-o", str(probe)], check=True)
+    return probe
 
 
 CORE_PATTERN = Path("/proc/sys/kernel/core_pattern")
@@ -401,6 +467,8 @@ def run(args):
     # D-LID-DOCKED's logind inhibitor (root), released after the seat's
     # lid switch is gone.
     lid_inhibitor = None
+    # D-LEASE-CONFIGURED's ACL on the vkms card.
+    card_access = None
     dbus_pid = None
     state_path = out / "state.json"
     current = {"log": None, "card": None}
@@ -517,6 +585,8 @@ def run(args):
         compositor = None
         if "panicked" in text:
             raise GateFailure(f"panic in {current['log'].name}")
+        if drm_hw_cursor.refusals(text):
+            raise GateFailure(f"{current['log'].name}: {drm_hw_cursor.refusals(text)[0]}")
 
     clients = {}
 
@@ -584,10 +654,14 @@ def run(args):
         def current_state():
             return display_call("GetCurrentState", None, STATE_SIG).unpack()
 
-        def apply(method, logical):
-            serial = current_state()[0]
+        def apply(method, logical, for_lease=()):
+            reply = current_state()
+            properties = {}
+            if for_lease:
+                specs = [spec for spec, _modes, _props in reply[1] if spec[0] in for_lease]
+                properties["monitors-for-lease"] = GLib.Variant("a(ssss)", specs)
             display_call("ApplyMonitorsConfig", GLib.Variant(
-                "(uua(iiduba(ssa{sv}))a{sv})", (serial, method, dual.apply_config(logical), {})))
+                "(uua(iiduba(ssa{sv}))a{sv})", (reply[0], method, dual.apply_config(logical), properties)))
 
         def pointer():
             return state().get("pointer_position")
@@ -607,6 +681,26 @@ def run(args):
         def point_into(name):
             rect = dual.outputs(state())[name]["rect"]
             point_to(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, min(rect[2], rect[3]) / 5)
+
+        def cursor_on_plane(name):
+            """The pointer into output `name`, over the bare desktop, shown
+            by that output's cursor plane."""
+            point_into(name)
+            found = []
+
+            def shown():
+                nonlocal found
+                found = drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(), connector=name)
+                if found:
+                    # A plane is shown by a frame: motion asks for one.
+                    send("move 1 0")
+                    send("move -1 0")
+                return not found
+            try:
+                wait_for(f"the cursor plane of {name}", shown, 10)
+            except GateFailure:
+                raise GateFailure("; ".join(found)) from None
+            shutil.copy(state_path, out / f"state-hw-cursor-{name}.json")
 
         def open_client(name, on):
             point_into(on)
@@ -690,6 +784,16 @@ def run(args):
                f"CRTCs in one mode, disabling {B} turned its CRTC off in the kernel with {A} scanning out, "
                f"extending relit {B}")
 
+        # With TUNA_HW_CURSOR=1 (#1931) the pass must be running on the
+        # plane, or every gate after it says nothing about the flag.
+        if drm_hw_cursor.flag_on(os.environ):
+            gate[0] = drm_hw_cursor.GATE
+            cursor_on_plane(A)
+            cursor_on_plane(B)
+            record(drm_hw_cursor.GATE, True,
+                   f"a tuna-input thread reads libinput, and over the desktop of {A} and of {B} that output's "
+                   "cursor plane shows the pointer")
+
         # D-LAYOUT-KEEP: persistent changes kept on the shell's dialog.
         gate[0] = "D-LAYOUT-KEEP"
         saved = config / "tuna/monitors.xml"
@@ -736,6 +840,108 @@ def run(args):
         record("D-LAYOUT-KEEP", True,
                f"a persistent mirror and a persistent disable of {B}, each kept with Enter on the shell's dialog, "
                f"were saved to monitors.xml; the next sessions started mirrored, then with {B}'s CRTC off")
+
+        # D-LEASE-CONFIGURED: a monitor the configuration offers for lease.
+        gate[0] = "D-LEASE-CONFIGURED"
+        card_access = CardAccess(current["card"])
+        card_access.grant()
+        lease_probe = build_lease_probe(out)
+        only_a = [(0, 0, 1.0, True, [(A, mode_a)])]
+
+        def probe_command():
+            return [str(lease_probe)], env | {"WAYLAND_DISPLAY": current["socket"]}
+
+        def probe(label, *words):
+            """Run the lease client to its end; its events."""
+            command, probe_env = probe_command()
+            result = subprocess.run([*command, *words], env=probe_env, capture_output=True, text=True, timeout=60)
+            (out / f"lease-{label}.jsonl").write_text(result.stdout)
+            if result.returncode != 0:
+                raise GateFailure(f"{label}: the lease client failed: {result.stderr.strip()}")
+            return [json.loads(line) for line in result.stdout.splitlines()]
+
+        def expect(label, problems):
+            if problems:
+                raise GateFailure(f"{label}: {'; '.join(problems)}")
+
+        def expect_flags(label, b):
+            flags = dual.lease_flags(current_state())
+            expect(label, [] if flags == {A: False, B: b} else [f"is-for-lease is {flags}, not {b} for {B} alone"])
+
+        def expect_events(label, events, names):
+            seen = [event["event"] for event in events]
+            expect(label, [] if seen == names else [f"the lease client saw {seen}, not {names}"])
+
+        start_session("lease")
+        # Off, but not for lease: listed and not offered.
+        apply(1, only_a)
+        wait_kernel("off-not-for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("off, not for lease", False)
+        expect("off, not for lease", dual.check_offered(probe("not-offered")[0], []))
+        # Verifying offers nothing; a lit monitor for lease is refused.
+        apply(0, only_a, for_lease=[B])
+        expect_flags("verified only", False)
+        try:
+            apply(1, only_a, for_lease=[A])
+        except GLib.Error as error:
+            if "For lease monitor must be explicitly disabled" not in error.message:
+                raise GateFailure(f"a lit monitor for lease: {error.message}") from None
+        else:
+            raise GateFailure("a lit monitor was accepted for lease")
+        apply(1, only_a, for_lease=[B])
+        wait_kernel("for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("for lease", True)
+        events = probe("destroyed", "--lease", B)
+        expect_events("a lease of the configured monitor", events, ["devices", "leased", "withdrawn", "reoffered"])
+        for event, names in zip(events, ([B], None, [], [B])):
+            if names is not None:
+                expect(event["event"], dual.check_offered(event, names))
+        wait_kernel("after-lease", lambda k: dual.check_disabled(k, B, [A]))
+        apply(2, only_a, for_lease=[B])
+        keep("persistent lease")
+        wait_for("the configuration for lease saved",
+                 lambda: not dual.check_kept(saved.read_text(), disabled=B, connectors=[A, B], for_lease=[B]), 5)
+        shutil.copy(saved, out / "monitors-kept-for-lease.xml")
+        stop_session()
+        start_session("kept-for-lease")
+        wait_kernel("restored-for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("restored for lease", True)
+        expect("restored for lease", dual.check_offered(probe("restored")[0], [B]))
+        # Extending to B while a client scans out on its lease.
+        held = out / "lease-held.jsonl"
+
+        def held_events():
+            return [json.loads(line) for line in held.read_text().splitlines() if line.endswith("}")]
+        command, probe_env = probe_command()
+        with held.open("w") as stream:
+            holder = launch([*command, "--lease", B, "--hold"], "lease-holder", probe_env, stdout=stream)
+        wait_for("the client scans out on the lease",
+                 lambda: holder.poll() is not None or any(e["event"] == "holding" for e in held_events()), 15)
+        if holder.poll() is not None:
+            raise GateFailure(f"the lease client ended early: {(out / 'lease-holder.log').read_text().strip()}")
+        wait_kernel("leased", lambda k: dual.check_extended(k, {A: size})
+                    + ([] if dual.lit(dual.by_connector(k).get(B)) else [f"the lessee does not scan out on {B}"]))
+        apply(1, [*only_a, (wa, 0, 1.0, False, [(B, mode_b)])])
+        wait_for("the held lease ends", lambda: holder.poll() is not None, 15)
+        if holder.returncode != 0:
+            raise GateFailure(f"the held lease did not end: {(out / 'lease-holder.log').read_text().strip()}")
+        events = held_events()
+        expect_events("the held lease", events, ["devices", "leased", "withdrawn", "holding", "finished", "ended"])
+        expect("after the held lease", dual.check_offered(events[-1], []))
+        # The client and its framebuffer are gone: what lights B is Tuna's.
+        wait_state("lit again after a lease", lambda s: dual.check_outputs(s, extended))
+        wait_kernel("relit-after-lease", lambda k: dual.check_extended(k, {A: size, B: size}))
+        expect_flags("lit again", False)
+        expect("lit again", dual.check_offered(probe("relit")[0], []))
+        stop_session()
+        saved.unlink()
+        card_access.revoke()
+        card_access = None
+        record("D-LEASE-CONFIGURED", True,
+               f"{B} off without the property was not offered; in monitors-for-lease its CRTC went off, "
+               f"GetCurrentState kept it with is-for-lease and wp_drm_lease_device_v1 offered it alone; leased, "
+               f"withdrawn and offered again with {A} scanning out; kept as <forlease>, the next session offered it; "
+               f"extending while a client scanned out on the lease ended it, withdrew {B} and relit it (vkms)")
 
         # D-WORKSPACES-PRIMARY: secondary-output windows on every workspace.
         gate[0] = "D-WORKSPACES-PRIMARY"
@@ -1062,6 +1268,17 @@ def run(args):
         hold_swipe("overview held right to left",
                    lambda s: dual.check_overview_swipe_right_to_left(s, home, rest_x), dx=15)
         swipe_rest("half swipe in the right-to-left overview went back", home, 1)
+        # The app grid's row of workspace cards mirrors too.
+        send("pad swipe 3 0 -25 300")
+        wait_state("app grid row right to left", lambda s: dual.check_app_grid_right_to_left(s, home, 4))
+        send("pad swipe 3 0 25 250")
+        wait_state("right-to-left app grid went back to the window picker",
+                   lambda s: [] if not s.get("touchpad_swipe", {}).get("active")
+                   and s.get("overview_open") is True and s.get("overview_state") == 1
+                   and s.get("overview_app_grid") is False and s.get("active_workspace") == home
+                   else [f"overview_open {s.get('overview_open')}, overview_state {s.get('overview_state')}, "
+                         f"overview_app_grid {s.get('overview_app_grid')}, workspace {s.get('active_workspace')}, "
+                         f"swipe {s.get('touchpad_swipe')}"])
         send("pad unplug")
         close_clients()
         stop_session()
@@ -1071,7 +1288,9 @@ def run(args):
         record("D-SWIPE-RTL", True,
                f"in a {RTL_LOCALE} session three fingers right held {A}'s window shifted right by the swipe's share "
                f"of {widths[A]} + {dual.SLIDE_SPACING} px and switched to the next workspace, fingers left came back; "
-               f"the overview's cards and four thumbnails ran right to left and followed a held swipe right")
+               f"the overview's cards and four thumbnails ran right to left and followed a held swipe right; three "
+               f"fingers up reached the app grid, whose row of four workspace cards ran right to left, "
+               f"and down came back")
 
         # D-SCALE-MIXED: a fractional and an integer output side by side.
         gate[0] = "D-SCALE-MIXED"
@@ -1217,6 +1436,68 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-SCREENSHOT-WINDOWS-MULTI: GNOME 51's window selector on each
+        # monitor; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.
+        gate[0] = "D-SCREENSHOT-WINDOWS-MULTI"
+        start_session("screenshot-windows")
+        wait_state("window selector outputs", lambda s: dual.check_outputs(s, monitors))
+        # The marker client on B, then another on A, which has the focus.
+        open_client(MARKER_CLIENT, B)
+        open_client("S", A)
+
+        def shoot_window(label, choose):
+            """Window mode's capture after `choose` picked a window."""
+            before = shots()
+            # GNOME names files to the second: a new second, a new file.
+            time.sleep(1.1)
+            send("tap KEY_SYSRQ")
+            wait_state(f"{label}: Print maps the screenshot UI",
+                       lambda s: dual.check_screenshot_layers(s, monitors))
+            send("tap KEY_W")
+            time.sleep(1)
+            choose()
+            send("tap KEY_ENTER")
+            new = wait_for(f"{label}: a new screenshot", lambda: shots() - before, 15)
+            wait_state(f"{label}: the screenshot UI closes", dual.check_no_screenshot_layers)
+            path = sorted(new)[-1]
+            shutil.copy(path, out / f"shot-{label}.png")
+            return picture(path)
+
+        def capture_window(label, name, scale, choose):
+            """The saved picture is `name`'s window alone, at its scale."""
+            _x, _y, w, h = window(name)["rect"]
+            got, share = measure(shoot_window(label, choose), dual.color_share)
+            marker = name == MARKER_CLIENT
+            problems = dual.check_capture(label, got, share, (w * scale, h * scale), marker)
+            # A window picture has nothing around the window.
+            if marker and share < dual.MARKER_MIN_FILL:
+                problems.append(f"{label}: the marker covers {share:.0%} of the window's own picture")
+            if problems:
+                raise GateFailure("; ".join(problems))
+            return f"{got[0]}x{got[1]}"
+
+        def click_middle_of_b():
+            # Alone in B's selector, a window is in the middle of B.
+            point_to(wa + lb // 2, lhb // 2)
+            send("button BTN_LEFT 1")
+            send("button BTN_LEFT 0")
+            time.sleep(0.5)
+
+        def arrows(*keys):
+            for key in keys:
+                send(f"tap {key}")
+
+        focused = capture_window("window-focused", "S", 1, lambda: None)
+        clicked = capture_window("window-clicked", MARKER_CLIENT, 2, click_middle_of_b)
+        right = capture_window("window-right", MARKER_CLIENT, 2, lambda: arrows("KEY_RIGHT"))
+        back = capture_window("window-back", "S", 1, lambda: arrows("KEY_RIGHT", "KEY_LEFT"))
+        close_clients()
+        stop_session()
+        record("D-SCREENSHOT-WINDOWS-MULTI", True,
+               f"a window on {A} at 1 (focused) and a marker window on {B} at 2: Print, W and Enter saved "
+               f"{A}'s alone {focused}; a click in the middle of {B} and Enter saved the marker window alone "
+               f"{clicked}; Right Enter saved it {right}; Right Left Enter saved {A}'s {back}")
 
         # D-MAGNIFIER-MULTI: a zoom region per output, each at its own
         # scale; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.
@@ -1408,6 +1689,8 @@ def run(args):
                 pass
         for log in logs:
             log.close()
+        if card_access is not None:
+            card_access.revoke()
         try:
             vkms.destroy()
         except subprocess.CalledProcessError as error:

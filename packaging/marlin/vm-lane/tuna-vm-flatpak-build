@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# CI image only: build tuna-vm-sandbox-client and a local Flatpak repository
-# holding it as the org.tuna.VmSandbox app on a minimal runtime made of the
-# client's own shared libraries. V-INTROSPECT installs it from that local
-# repository in the booted guest and runs it in Flatpak's real sandbox.
+# CI image only: build tuna-vm-sandbox-client, tuna-vm-shortcuts-client,
+# tuna-vm-documents-client and tuna-vm-xcb-client, and a local Flatpak
+# repository holding them as the org.tuna.VmSandbox, org.tuna.VmSandboxHost,
+# org.tuna.VmShortcuts, org.tuna.VmDocuments and org.tuna.VmSandboxX11 apps on
+# a minimal runtime made of the clients' own shared libraries. V-INTROSPECT,
+# V-GLOBAL-SHORTCUTS and V-PICKER-FLATPAK install them from that local
+# repository in the booted guest and run them in Flatpak's real sandbox. The
+# image needs libxcb and xorgproto too: xcb.pc requires xau.pc, and that
+# requires xorgproto's xproto.pc.
 set -euo pipefail
 [[ ${TUNA_CI_ONLY:-} == 1 ]] || { echo "sandbox fixture build is CI-only" >&2; exit 1; }
 build=$(mktemp -d)
@@ -10,19 +15,36 @@ trap 'rm -rf "$build"' EXIT
 xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
 wayland-scanner client-header "$xml" "$build/xdg-shell-client.h"
 wayland-scanner private-code "$xml" "$build/xdg-shell-protocol.c"
+foreign=/usr/share/wayland-protocols/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+wayland-scanner client-header "$foreign" "$build/xdg-foreign-client.h"
+wayland-scanner private-code "$foreign" "$build/xdg-foreign-protocol.c"
 # shellcheck disable=SC2046 # pkg-config flags are meant to split
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$build" /build/tuna-vm-sandbox-client.c \
-  "$build/xdg-shell-protocol.c" $(pkg-config --cflags --libs wayland-client) \
+  "$build/xdg-shell-protocol.c" "$build/xdg-foreign-protocol.c" $(pkg-config --cflags --libs wayland-client) \
   -o "$build/tuna-vm-sandbox-client"
 install -Dm755 "$build/tuna-vm-sandbox-client" /usr/libexec/tuna-vm-sandbox-client
+gio=$(pkg-config --cflags --libs gio-unix-2.0) # its own command, so a failure stops the build
+read -ra gio_flags <<< "$gio"
+cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-shortcuts-client.c \
+  "${gio_flags[@]}" -o "$build/tuna-vm-shortcuts-client"
+install -Dm755 "$build/tuna-vm-shortcuts-client" /usr/libexec/tuna-vm-shortcuts-client
+both=$(pkg-config --cflags --libs wayland-client gio-unix-2.0)
+read -ra both_flags <<< "$both"
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$build" /build/tuna-vm-documents-client.c \
+  "$build/xdg-shell-protocol.c" "$build/xdg-foreign-protocol.c" "${both_flags[@]}" \
+  -o "$build/tuna-vm-documents-client"
+xcb=$(pkg-config --cflags --libs xcb)
+read -ra xcb_flags <<< "$xcb"
+cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-xcb-client.c "${xcb_flags[@]}" -o "$build/tuna-vm-xcb-client"
+install -Dm755 "$build/tuna-vm-xcb-client" /usr/libexec/tuna-vm-xcb-client
 
-# Runtime: the client's dynamic loader and libraries under /usr/lib (with
+# Runtime: the clients' dynamic loader and libraries under /usr/lib (with
 # lib64 pointing there, as the ELF interpreter path needs), and ldconfig,
 # which flatpak runs in the sandbox to build its ld.so cache.
 runtime="$build/runtime"
 mkdir -p "$runtime/files/lib" "$runtime/files/bin" "$runtime/files/etc"
 ln -s lib "$runtime/files/lib64"
-for lib in $(ldd /usr/libexec/tuna-vm-sandbox-client | grep -o '/[^ ]*'); do
+for lib in $(ldd /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-shortcuts-client "$build/tuna-vm-documents-client" /usr/libexec/tuna-vm-xcb-client | grep -o '[[:space:]]/[^ ]*' | sort -u); do
   cp -L "$lib" "$runtime/files/lib/"
 done
 cp -L /usr/bin/ldconfig "$runtime/files/bin/ldconfig"
@@ -47,12 +69,84 @@ command=tuna-vm-sandbox-client
 sockets=wayland;
 EOF
 
+# The same client under a second app ID: the parent window of
+# V-INTROSPECT-TRANSIENT and V-INTROSPECT-PICK.
+host="$build/host"
+cp -a "$app" "$host"
+sed -i 's/^name=org\.tuna\.VmSandbox$/name=org.tuna.VmSandboxHost/' "$host/metadata"
+grep -qx 'name=org.tuna.VmSandboxHost' "$host/metadata"
+
+# V-INTROSPECT-X11's app: the X11 socket and nothing else, so its window can
+# only come through Xwayland.
+x11="$build/x11"
+mkdir -p "$x11/files/bin" "$x11/export"
+install -m755 /usr/libexec/tuna-vm-xcb-client "$x11/files/bin/tuna-vm-xcb-client"
+cat > "$x11/metadata" <<'EOF'
+[Application]
+name=org.tuna.VmSandboxX11
+runtime=org.tuna.VmProof.Platform/x86_64/1
+command=tuna-vm-xcb-client
+
+[Context]
+sockets=x11;
+EOF
+
+# The portal admits a Flatpak caller only when it finds the app's exported
+# desktop entry (xdg-desktop-portal XDP_APP_INFO_FLAG_REQUIRE_GAPPINFO).
+# Portals need no permission, so this app has none.
+shortcuts="$build/shortcuts"
+mkdir -p "$shortcuts/files/bin" "$shortcuts/export/share/applications"
+install -m755 /usr/libexec/tuna-vm-shortcuts-client "$shortcuts/files/bin/tuna-vm-shortcuts-client"
+cat > "$shortcuts/metadata" <<'EOF'
+[Application]
+name=org.tuna.VmShortcuts
+runtime=org.tuna.VmProof.Platform/x86_64/1
+command=tuna-vm-shortcuts-client
+EOF
+cat > "$shortcuts/export/share/applications/org.tuna.VmShortcuts.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Tuna VM Flatpak portal caller
+Exec=tuna-vm-shortcuts-client
+NoDisplay=true
+EOF
+
+# V-PICKER-FLATPAK's caller: a window, and no filesystem or session-bus
+# permission, so any file it reads came from the document portal.
+documents="$build/documents"
+mkdir -p "$documents/files/bin" "$documents/export/share/applications"
+install -m755 "$build/tuna-vm-documents-client" "$documents/files/bin/tuna-vm-documents-client"
+cat > "$documents/metadata" <<'EOF'
+[Application]
+name=org.tuna.VmDocuments
+runtime=org.tuna.VmProof.Platform/x86_64/1
+command=tuna-vm-documents-client
+
+[Context]
+sockets=wayland;
+EOF
+cat > "$documents/export/share/applications/org.tuna.VmDocuments.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Tuna VM Flatpak file chooser caller
+Exec=tuna-vm-documents-client
+NoDisplay=true
+EOF
+
 repo=/usr/share/tuna-vm/flatpak-repo
 mkdir -p "$repo"
 ostree init --mode=archive-z2 --repo="$repo"
 flatpak build-export --runtime --files=files --arch=x86_64 "$repo" "$runtime" 1
 flatpak build-export --arch=x86_64 "$repo" "$app" 1
+flatpak build-export --arch=x86_64 "$repo" "$host" 1
+flatpak build-export --arch=x86_64 "$repo" "$shortcuts" 1
+flatpak build-export --arch=x86_64 "$repo" "$documents" 1
+flatpak build-export --arch=x86_64 "$repo" "$x11" 1
 flatpak build-update-repo "$repo"
 mkdir -p /usr/share/tuna-vm-sandbox
-pacman -Q wayland wayland-protocols gcc flatpak ostree > /usr/share/tuna-vm-sandbox/packages.txt
-sha256sum /build/tuna-vm-sandbox-client.c /usr/libexec/tuna-vm-sandbox-client > /usr/share/tuna-vm-sandbox/build-sha256sums
+pacman -Q wayland wayland-protocols glib2 libxcb gcc flatpak ostree > /usr/share/tuna-vm-sandbox/packages.txt
+sha256sum /build/tuna-vm-sandbox-client.c /usr/libexec/tuna-vm-sandbox-client \
+  /build/tuna-vm-shortcuts-client.c /usr/libexec/tuna-vm-shortcuts-client \
+  /build/tuna-vm-documents-client.c "$documents/files/bin/tuna-vm-documents-client" \
+  /build/tuna-vm-xcb-client.c /usr/libexec/tuna-vm-xcb-client \
+  > /usr/share/tuna-vm-sandbox/build-sha256sums

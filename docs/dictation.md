@@ -38,7 +38,8 @@ While Dictation (Tuna) is the current input source:
 | Input source menu → Start/Stop dictation, Cancel dictation | The same, with the mouse. |
 
 Every other key, including Ctrl+F9 and other modified F9 presses, goes to
-the application as usual. The engine keeps your keyboard layout.
+the application as usual. The engine has no keyboard layout of its own: it
+types with the first one in your input sources.
 
 Moving focus to another field or window, or switching input source, cancels
 dictation, so text is never typed somewhere you did not start it. A

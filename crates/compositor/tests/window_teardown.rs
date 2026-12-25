@@ -675,3 +675,48 @@ fn large_first_maps_open_maximized_under_auto_maximize() {
         }
     }
 }
+
+/// #776: a window placed on a second output is maximized there, not in the
+/// primary's work area, and restores to where it was placed. Mutter
+/// maximizes in `meta_window_get_work_area_current_monitor`. The layout is
+/// V-PICKER-OUTPUTS': 1280x800 beside 1536x864, the pointer on the second.
+#[test]
+fn auto_maximize_uses_the_work_area_of_the_output_a_window_is_placed_on() {
+    use smithay::utils::{Logical, Rectangle};
+    use tuna_compositor::windows::WindowLayout;
+    let second: Rectangle<i32, Logical> = Rectangle::new((1280, 0).into(), (1536, 864).into());
+    let work: Rectangle<i32, Logical> = Rectangle::new((1280, 32).into(), (1536, 832).into());
+    for (size, maximized) in [((1500, 800), true), ((1100, 700), false)] {
+        let mut s = Session::new();
+        s.comp.state.add_output("Virtual-1", None, 1280, 800);
+        s.comp.state.add_output("Virtual-2", None, 1536, 864);
+        s.manager
+            .pointer_motion(&mut s.comp.state, (2048.0, 432.0).into(), 0);
+        let qh = s.qh.clone();
+        let surface = s.surface();
+        let xdg = s
+            .client
+            .xdg_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        s.pump(|c| c.configures >= 1);
+        let frame = s.buffer(size.0, size.1);
+        surface.attach(Some(&frame.1), 0, 0);
+        surface.commit();
+        s.roundtrip();
+        s.roundtrip();
+        let id = s.manager.model().windows().next().expect("mapped").id;
+        if maximized {
+            assert_eq!(s.manager.window_layout(id), Some(WindowLayout::Maximized));
+            assert_eq!(s.manager.geometry(id), Some(work), "{size:?}");
+            assert!(s.manager.restore_window(id));
+        }
+        assert_eq!(s.manager.window_layout(id), Some(WindowLayout::Floating));
+        let floating = s.manager.geometry(id).unwrap();
+        assert_eq!((floating.size.w, floating.size.h), size);
+        assert!(second.contains_rect(floating), "{size:?}: {floating:?}");
+    }
+}

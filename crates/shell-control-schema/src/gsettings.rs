@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The schemas [`input_settings`] reads, in the order of its slice.
-pub const INPUT_SCHEMAS: [&str; 15] = [
+pub const INPUT_SCHEMAS: [&str; 16] = [
     "org.gnome.desktop.input-sources",
     "org.gnome.desktop.peripherals.keyboard",
     "org.gnome.desktop.peripherals.touchpad",
@@ -27,6 +27,7 @@ pub const INPUT_SCHEMAS: [&str; 15] = [
     "org.gnome.desktop.peripherals.pointingstick",
     TOUCHSCREEN_SCHEMA,
     CORNER_TILING_SCHEMA,
+    PRIVACY_SCHEMA,
 ];
 /// GNOME's keyboard accessibility schema.
 pub const KEYBOARD_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
@@ -36,6 +37,8 @@ pub const MOUSE_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.mouse";
 pub const TOUCHSCREEN_SCHEMA: &str = "org.gnome.settings-daemon.peripherals.touchscreen";
 /// Tuna's opt-in quarter tiling preference.
 pub const CORNER_TILING_SCHEMA: &str = "org.tuna.shell.wm";
+/// Tuna's privacy schema (#1725): `capture-exclusion`.
+pub const PRIVACY_SCHEMA: &str = "org.tuna.shell.privacy";
 
 /// Tuna's colour-vision filter schema (#1643): `enabled` and `filter`.
 pub const COLOR_FILTER_SCHEMA: &str = "org.tuna.shell.color-filter";
@@ -223,6 +226,11 @@ pub fn input_settings(all: &[Option<gio::Settings>], right_to_left: bool) -> Inp
     if let Some(wm) = get(14) {
         if has(wm, "corner-tiling") {
             out.workspace_policy.corner_tiling = wm.boolean("corner-tiling");
+        }
+    }
+    if let Some(privacy) = get(15) {
+        if has(privacy, "capture-exclusion") {
+            out.workspace_policy.capture_exclusion = privacy.boolean("capture-exclusion");
         }
     }
     out.right_to_left = right_to_left;
@@ -516,12 +524,11 @@ mod pointer_tests {
 }
 
 #[cfg(test)]
-mod corner_tiling_tests {
+mod tuna_policy_tests {
     use super::*;
 
-    /// The shipped schema, compiled, reaches `WorkspacePolicy` (#1644).
-    #[test]
-    fn corner_tiling_is_read_from_org_tuna_shell_wm() {
+    /// The shipped schema, compiled, with nothing set.
+    fn shipped() -> Vec<Option<gio::Settings>> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("org.tuna.shell.gschema.xml"),
@@ -535,25 +542,45 @@ mod corner_tiling_tests {
         assert!(status.success());
         let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
         let backend = gio::memory_settings_backend_new();
-        let all: Vec<Option<gio::Settings>> = INPUT_SCHEMAS
+        INPUT_SCHEMAS
             .iter()
             .map(|id| {
                 let schema = source.lookup(id, false)?;
                 Some(gio::Settings::new_full(&schema, Some(&backend), None))
             })
-            .collect();
-        let corner_tiling = || input_settings(&all, false).workspace_policy.corner_tiling;
-        assert!(!corner_tiling(), "off by default, as GNOME 51");
+            .collect()
+    }
 
-        let at = INPUT_SCHEMAS
-            .iter()
-            .position(|id| *id == CORNER_TILING_SCHEMA)
-            .unwrap();
+    fn set(all: &[Option<gio::Settings>], schema: &str, key: &str) {
+        let at = INPUT_SCHEMAS.iter().position(|id| *id == schema).unwrap();
         all[at]
             .as_ref()
-            .expect("org.tuna.shell.wm ships")
-            .set_boolean("corner-tiling", true)
+            .unwrap_or_else(|| panic!("{schema} ships"))
+            .set_boolean(key, true)
             .unwrap();
+    }
+
+    /// The shipped schema reaches `WorkspacePolicy` (#1644).
+    #[test]
+    fn corner_tiling_is_read_from_org_tuna_shell_wm() {
+        let all = shipped();
+        let corner_tiling = || input_settings(&all, false).workspace_policy.corner_tiling;
+        assert!(!corner_tiling(), "off by default, as GNOME 51");
+        set(&all, CORNER_TILING_SCHEMA, "corner-tiling");
         assert!(corner_tiling());
+    }
+
+    /// The shipped schema reaches `WorkspacePolicy` (#1725).
+    #[test]
+    fn capture_exclusion_is_read_from_org_tuna_shell_privacy() {
+        let all = shipped();
+        let exclusion = || {
+            input_settings(&all, false)
+                .workspace_policy
+                .capture_exclusion
+        };
+        assert!(!exclusion(), "off by default, as GNOME 51");
+        set(&all, PRIVACY_SCHEMA, "capture-exclusion");
+        assert!(exclusion());
     }
 }

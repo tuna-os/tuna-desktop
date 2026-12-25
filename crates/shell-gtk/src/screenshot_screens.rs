@@ -22,28 +22,37 @@ pub struct ShotOutput {
     pub primary: bool,
     /// The output's picture at its own scale.
     pub path: String,
+    /// The same picture with the pointer in it, for the one output the
+    /// pointer was on, if it was drawn.
+    pub pointer_path: Option<String>,
 }
 
-/// Unpack a `ScreenshotOutputs` reply, `(a(siiiidbs))`.
+/// The type of a `ScreenshotOutputs` reply.
+pub const OUTPUTS_REPLY: &str = "(a(siiiidbss))";
+
+/// Unpack a `ScreenshotOutputs` reply, [`OUTPUTS_REPLY`].
 pub fn parse_outputs(reply: &glib::Variant) -> Vec<ShotOutput> {
     let Some(list) = reply.try_child_value(0) else {
         return Vec::new();
     };
     list.iter()
-        .filter_map(|o| o.get::<(String, i32, i32, i32, i32, f64, bool, String)>())
-        .filter(|(_, _, _, w, h, _, _, _)| *w > 0 && *h > 0)
-        .map(|(name, x, y, w, h, scale, primary, path)| ShotOutput {
-            name,
-            rect: Rect {
-                x: f64::from(x),
-                y: f64::from(y),
-                w: f64::from(w),
-                h: f64::from(h),
+        .filter_map(|o| o.get::<(String, i32, i32, i32, i32, f64, bool, String, String)>())
+        .filter(|(_, _, _, w, h, ..)| *w > 0 && *h > 0)
+        .map(
+            |(name, x, y, w, h, scale, primary, path, pointer_path)| ShotOutput {
+                name,
+                rect: Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    w: f64::from(w),
+                    h: f64::from(h),
+                },
+                scale,
+                primary,
+                path,
+                pointer_path: Some(pointer_path).filter(|path| !path.is_empty()),
             },
-            scale,
-            primary,
-            path,
-        })
+        )
         .collect()
 }
 
@@ -82,6 +91,17 @@ fn midpoint(r: &Rect) -> (i64, i64) {
     )
 }
 
+/// `filter_by_position`: `c` is wholly past `from`'s edge in `direction`,
+/// with 0.1px slack.
+fn lies(c: &Rect, from: &Rect, direction: Direction) -> bool {
+    match direction {
+        Direction::Up => c.y + c.h <= from.y + 0.1,
+        Direction::Down => c.y >= from.y + from.h - 0.1,
+        Direction::Left => c.x + c.w <= from.x + 0.1,
+        Direction::Right => c.x >= from.x + from.w - 0.1,
+    }
+}
+
 /// Where an arrow moves the checked screen selector (screenshot.js
 /// `_moveFocus` calling `navigate_focus(screen, direction, false)`):
 /// among the other monitors wholly past `from`'s edge in `direction`
@@ -95,20 +115,56 @@ pub fn neighbour(rects: &[Rect], from: usize, direction: Direction) -> Option<us
     rects
         .iter()
         .enumerate()
-        .filter(|&(i, c)| {
-            i != from
-                && match direction {
-                    Direction::Up => c.y + c.h <= r.y + 0.1,
-                    Direction::Down => c.y >= r.y + r.h - 0.1,
-                    Direction::Left => c.x + c.w <= r.x + 0.1,
-                    Direction::Right => c.x >= r.x + r.w - 0.1,
-                }
-        })
+        .filter(|&(i, c)| i != from && lies(c, r, direction))
         .min_by_key(|&(i, c)| {
             let (cx, cy) = midpoint(c);
             ((cx - fx).pow(2) + (cy - fy).pow(2), std::cmp::Reverse(i))
         })
         .map(|(i, _)| i)
+}
+
+/// Where an arrow moves the checked window when there are several window
+/// selectors (`_moveFocus` calling `navigate_focus(window, direction,
+/// false)`, which GTK's focus cannot do across layer surfaces). `windows`
+/// are `(monitor, slot local to it)`. As `st_widget_navigate_focus` walks
+/// the tree: the nearest window wholly past `from`'s edge in `direction`
+/// on its own monitor, else on the monitors wholly past that edge, the
+/// nearest monitor first. No wrap-around.
+pub fn window_neighbour(
+    monitors: &[Rect],
+    windows: &[(usize, Rect)],
+    from: usize,
+    direction: Direction,
+) -> Option<usize> {
+    let global = |&(monitor, slot): &(usize, Rect)| {
+        let m = monitors.get(monitor)?;
+        Some(Rect {
+            x: slot.x + m.x,
+            y: slot.y + m.y,
+            ..slot
+        })
+    };
+    let own = windows.get(from)?.0;
+    let start = global(windows.get(from)?)?;
+    let nearest = |monitor: usize| {
+        let (indexes, rects): (Vec<usize>, Vec<Rect>) = std::iter::once((from, start))
+            .chain(windows.iter().enumerate().filter_map(|(i, w)| {
+                (i != from && w.0 == monitor).then(|| Some((i, global(w)?)))?
+            }))
+            .unzip();
+        neighbour(&rects, 0, direction).map(|i| indexes[i])
+    };
+    nearest(own).or_else(|| {
+        let (fx, fy) = midpoint(&start);
+        let mut others: Vec<usize> = (0..monitors.len())
+            .filter(|&m| m != own && lies(&monitors[m], &start, direction))
+            .collect();
+        others.sort_by_key(|&m| {
+            let (x, y) = midpoint(&monitors[m]);
+            (x - fx).pow(2) + (y - fy).pow(2)
+        });
+        others.into_iter().find_map(nearest)
+    })
 }
 
 /// The global logical area a recording from the UI takes (screenshot.js
@@ -151,7 +207,36 @@ mod tests {
             scale: 1.0,
             primary,
             path: format!("/run/{name}.png"),
+            pointer_path: None,
         }
+    }
+
+    #[test]
+    fn arrows_move_between_windows_across_monitors() {
+        // A primary with two windows side by side, a monitor to its right
+        // with one, and an empty one below.
+        let monitors = [
+            rect(0.0, 0.0, 1000.0, 800.0),
+            rect(1000.0, 0.0, 500.0, 400.0),
+            rect(0.0, 800.0, 1000.0, 800.0),
+        ];
+        let windows = [
+            (0, rect(100.0, 100.0, 200.0, 150.0)),
+            (0, rect(600.0, 100.0, 200.0, 150.0)),
+            (1, rect(100.0, 100.0, 200.0, 150.0)),
+        ];
+        let go = |from, direction| window_neighbour(&monitors, &windows, from, direction);
+        // The window's own monitor first, then the next one that way.
+        assert_eq!(go(0, Direction::Right), Some(1));
+        assert_eq!(go(1, Direction::Right), Some(2));
+        // Slots are local: the third window is right of the second only
+        // once its monitor's origin is added.
+        assert_eq!(go(2, Direction::Left), Some(1));
+        // No wrapping, and a monitor without windows offers nothing.
+        assert_eq!(go(2, Direction::Right), None);
+        assert_eq!(go(0, Direction::Left), None);
+        assert_eq!(go(0, Direction::Down), None);
+        assert_eq!(go(7, Direction::Down), None);
     }
 
     #[test]
@@ -166,6 +251,7 @@ mod tests {
                 1.0f64,
                 true,
                 "/run/a.png".to_owned(),
+                "".to_owned(),
             ),
             (
                 "Virtual-2".to_owned(),
@@ -176,6 +262,7 @@ mod tests {
                 2.0,
                 false,
                 "/run/b.png".to_owned(),
+                "/run/b-pointer.png".to_owned(),
             ),
             // A zero-sized output has nothing to select.
             (
@@ -187,16 +274,23 @@ mod tests {
                 1.0,
                 false,
                 "/run/c.png".to_owned(),
+                "".to_owned(),
             ),
         ],)
             .to_variant();
-        assert_eq!(reply.type_().as_str(), "(a(siiiidbs))");
+        assert_eq!(reply.type_().as_str(), OUTPUTS_REPLY);
         let parsed = parse_outputs(&reply);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1].name, "Virtual-2");
         assert_eq!(parsed[1].rect, rect(1024.0, 0.0, 800.0, 600.0));
         assert_eq!(parsed[1].scale, 2.0);
         assert!(parsed[0].primary && !parsed[1].primary);
+        // Only the output under the pointer has a picture with it.
+        assert_eq!(parsed[0].pointer_path, None);
+        assert_eq!(
+            parsed[1].pointer_path.as_deref(),
+            Some("/run/b-pointer.png")
+        );
         assert!(parse_outputs(&().to_variant()).is_empty());
     }
 

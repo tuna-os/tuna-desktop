@@ -25,9 +25,11 @@ concurrency:
 jobs:
   published-flavor:
     runs-on: ubuntu-26.04
-    # The qualification boots take about 20 minutes; the bounded soak below
-    # adds its 50 minutes plus one boot and the file transfer.
-    timeout-minutes: 150
+    # The qualification boots take about 20 minutes; the app-integration boot
+    # is capped at 30 and the automatic time zone boot at 20, and the bounded
+    # soak below adds its 50 minutes plus one boot and the file transfer. That
+    # leaves about 50 minutes for the fixture build and the disk install.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -38,7 +40,11 @@ jobs:
           sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
           sudo apt-get -o Acquire::Retries=3 update -qq
           # python3-pil + fonts-dejavu-core: the lane renders its tour cards from source (as marlin-vm does).
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg podman skopeo python3-pil fonts-dejavu-core
+          # qemu-system-modules-opengl (QEMU's D-Bus display), dbus-daemon and libglib2.0-bin
+          # (gdbus): the app-integration boot's virtio-gpu output hotplug; dosfstools and mtools:
+          # the FAT images of its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks; cryptsetup-bin: the
+          # LUKS2 ones of V-ENCRYPTED-MEDIA (all as marlin-vm does).
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg podman skopeo python3-pil fonts-dejavu-core dbus-daemon libglib2.0-bin dosfstools mtools cryptsetup-bin
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -105,6 +111,35 @@ jobs:
             /usr/share/tuna-vm/shipped-package.txt | tee /mnt/vm/shipped-package
           test "$(cat /mnt/vm/shipped-package)" = "$package"
           sudo podman image inspect localhost/marlin-tuna-published-fixtures:ci --format '{{.Id}}' | tee /mnt/vm/fixture-image-id
+      # The automatic time zone boot (#359) needs a receipt of the hashes in
+      # this fixture image, so it is made here, before the disk step removes
+      # the images. Report-only, like the boot: it cannot fail the strict
+      # qualification, and without a receipt the boot below fails. The harness
+      # is the shipped release's: v1.0.0-beta.4 and earlier have no such boot.
+      - name: Does the release harness have a published automatic time zone boot? Record its image receipt
+        id: autotz-support
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if ! grep -Eq '^COPY .*/autotz_guest\.py /usr/libexec/tuna-native-session/$' release-harness/packaging/marlin/vm-lane/Containerfile.published; then
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "supported=true" >> "$GITHUB_OUTPUT"
+          receipt_tool=release-harness/scripts/tuna-vm-strip-image
+          image_id=$("$receipt_tool" --canonical-image-id "$(cat /mnt/vm/fixture-image-id)")
+          owned_container="tuna-autotz-inspect-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'sudo podman rm -f "$owned_container" >/dev/null 2>&1 || true' EXIT
+          "$receipt_tool" --fixture autotz --inspection-program > /mnt/vm/autotz-inspect.py
+          timeout --kill-after=5s 60s sudo podman run --rm --name "$owned_container" -i \
+            --entrypoint /usr/bin/python3 "$image_id" - "$image_id" \
+            < /mnt/vm/autotz-inspect.py > /mnt/vm/autotz-image-observed.json
+          "$receipt_tool" --fixture autotz --published \
+            --observed /mnt/vm/autotz-image-observed.json \
+            --commit "$(cat /mnt/vm/source-commit)" --capture-commit "$(cat /mnt/vm/harness-commit)" \
+            --image-id "$image_id" --base-image "ghcr.io/tuna-os/marlin@$(cat /mnt/vm/published-digest)" \
+            --shipped-package "$(cat /mnt/vm/shipped-package)" \
+            --out /mnt/vm/published-autotz-receipt.json
       - name: Install published flavor fixture to the existing raw-disk profile
         id: disk
         run: |
@@ -133,6 +168,57 @@ jobs:
           --meta "harness_commit=${{ github.sha }}"
           --meta "release_harness_tag=$(cat /mnt/vm/harness-tag)"
           --meta "release_harness_commit=$(cat /mnt/vm/harness-commit)"
+      # The harness is the shipped release's: v1.0.0-beta.4 and earlier cannot
+      # run the app-integration boot on this image. Their absence is reported
+      # as "not run" below, never as a pass.
+      - name: Does the release harness have a published app-integration boot?
+        id: app-integration-support
+        if: ${{ !cancelled() && steps.disk.outcome == 'success' }}
+        run: |
+          if grep -Eq '^COPY .* /usr/libexec/tuna-vm-app-integration$' release-harness/packaging/marlin/vm-lane/Containerfile.published; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+          fi
+      # The file-picker, Introspect, sandbox, output and IME gates on their own
+      # two-head boot (docs/testing/vm-proofs.md, #404). Report-only until a
+      # published run has passed: its verdicts have their own table and
+      # qualification.json section, apart from the strict five-boot checks.
+      - name: App-integration boot on the published image (report-only)
+        id: app-integration
+        if: ${{ !cancelled() && steps.disk.outcome == 'success' && steps.app-integration-support.outputs.supported == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: >-
+          release-harness/scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-app-integration
+          --published --require-kvm --app-integration
+          --meta "published_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/published-digest)"
+          --meta "fixture_image_id=$(cat /mnt/vm/fixture-image-id)"
+          --meta "shipped_tuna_package=$(cat /mnt/vm/shipped-package)"
+          --meta "run_id=${{ github.run_id }}"
+          --meta "harness_commit=${{ github.sha }}"
+          --meta "release_harness_tag=$(cat /mnt/vm/harness-tag)"
+          --meta "release_harness_commit=$(cat /mnt/vm/harness-commit)"
+      # gsd-datetime moves the zone from the image's own GeoClue (static source,
+      # stubbed reverse geocoder; docs/marlin-tuna-nightly.md). Report-only
+      # until a published run has passed, with its own table and
+      # qualification.json section.
+      - name: Automatic time zone boot on the published image (report-only)
+        id: autotz
+        if: ${{ !cancelled() && steps.disk.outcome == 'success' && steps.autotz-support.outputs.supported == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: >-
+          release-harness/scripts/tuna-vm-lane --profile autotz --disk /mnt/vm/disk.raw --out published-vm-autotz
+          --published --require-kvm --strip-image /mnt/vm/published-autotz-receipt.json
+          --meta "published_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/published-digest)"
+          --meta "fixture_image_id=$(cat /mnt/vm/fixture-image-id)"
+          --meta "shipped_tuna_package=$(cat /mnt/vm/shipped-package)"
+          --meta "run_id=${{ github.run_id }}"
+          --meta "harness_commit=${{ github.sha }}"
+          --meta "release_harness_tag=$(cat /mnt/vm/harness-tag)"
+          --meta "release_harness_commit=$(cat /mnt/vm/harness-commit)"
+          --meta "shipped_source_commit=$(cat /mnt/vm/source-commit)"
       - name: Bounded soak on a fresh pristine boot (memory and frame pacing; not the 24-hour qualification)
         id: soak
         if: ${{ !cancelled() && steps.disk.outcome == 'success' }}
@@ -167,6 +253,10 @@ jobs:
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          APP_INTEGRATION_SUPPORTED: ${{ steps.app-integration-support.outputs.supported }}
+          APP_INTEGRATION_OUTCOME: ${{ steps.app-integration.outcome }}
+          AUTOTZ_SUPPORTED: ${{ steps.autotz-support.outputs.supported }}
+          AUTOTZ_OUTCOME: ${{ steps.autotz.outcome }}
         run: |
           python3 - <<'PY'
           import importlib.machinery, importlib.util, json, os, pathlib
@@ -228,6 +318,39 @@ jobs:
               if (soak_dir / 'soak/summary.json').exists():
                   summary_json = json.loads((soak_dir / 'soak/summary.json').read_text())
                   soak['summary'] = {key: value for key, value in summary_json.items() if key != 'over_time'}
+          # The app-integration (#404) and automatic time zone (#359) boots are
+          # report-only: never part of `checks` or the strict repeat, and never
+          # a pass unless they ran and gave every required verdict.
+          def report_only(name, prefix, boot, required=()):
+              directory = pathlib.Path(f'published-vm-{name}')
+              section = {'report_only': True, 'status': None, 'artifact': None, 'checks': {}}
+              outcome = os.environ[f'{prefix}_OUTCOME']
+              if os.environ[f'{prefix}_SUPPORTED'] == 'false':
+                  section['status'] = f'not run: harness {harness_tag} has no published {boot} boot'
+                  return section
+              if outcome in ('', 'skipped'):
+                  section['status'] = 'not run: no installed disk to boot, or the run was cancelled'
+                  return section
+              section['artifact'] = f"published-marlin-tuna-{name}-{os.environ['RUN_ID']}"
+              manifest = directory / 'manifest.json'
+              booted = json.loads(manifest.read_text()) if manifest.exists() else {}
+              section.update({field: booted.get(field) for field in lane.qualification_receipt(True)})
+              if (directory / 'assertions.txt').exists():
+                  for line in (directory / 'assertions.txt').read_text().splitlines():
+                      check, verdict, detail = (line.split(' ', 2) + ['', ''])[:3]
+                      section['checks'][check] = {'pass': verdict == 'pass', 'detail': detail}
+              missing = [check for check in required if check not in section['checks']]
+              if not section['checks']:
+                  section['status'] = f'fail: the boot ended without any verdict (step {outcome})'
+              elif missing:
+                  section['status'] = f"fail: the boot ended without a verdict for {', '.join(missing)} (step {outcome})"
+              elif outcome == 'success' and all(c['pass'] for c in section['checks'].values()):
+                  section['status'] = 'pass'
+              else:
+                  section['status'] = 'fail'
+              return section
+          app = report_only('app-integration', 'APP_INTEGRATION', 'app-integration')
+          autotz = report_only('autotz', 'AUTOTZ', 'automatic time zone', ('V-AUTOTZ', 'V-NIGHT-LIGHT-GEOCLUE'))
           results = {
               'run_id': os.environ['RUN_ID'], 'run_url': os.environ['RUN_URL'],
               'published_image': f'ghcr.io/tuna-os/marlin@{digest}' if digest else None,
@@ -240,6 +363,8 @@ jobs:
               'repeat': repeat,
               'final_boot': final_boot,
               'soak': soak,
+              'app_integration': app,
+              'automatic_timezone': autotz,
           }
           (out / 'qualification.json').write_text(json.dumps(results, indent=2))
           if not checks or not all(c['pass'] for c in checks.values()):
@@ -251,6 +376,14 @@ jobs:
               for name, check in checks.items():
                   detail = check['detail'].replace('|', '\\|')
                   summary.write(f"| {name} | {'pass' if check['pass'] else '**FAIL**'} | {detail} |\n")
+              for title, section in (('App-integration', app), ('Automatic time zone', autotz)):
+                  summary.write(f'\n## {title} boot (report-only)\n\n'
+                                f"{section['status'].replace('fail', '**FAIL**', 1)}\n")
+                  if section['checks']:
+                      summary.write(f'\n| {title} check | Result | Detail |\n|---|---|---|\n')
+                      for name, check in section['checks'].items():
+                          detail = check['detail'].replace('|', '\\|')
+                          summary.write(f"| {name} | {'pass' if check['pass'] else '**FAIL**'} | {detail} |\n")
               if soak:
                   summary.write('\n## Bounded VM soak\n\n| Soak boot check | Result | Detail |\n|---|---|---|\n')
                   for name, check in soak['checks'].items():
@@ -272,4 +405,20 @@ jobs:
           name: published-marlin-tuna-soak-${{ github.run_id }}
           path: published-vm-soak/
           if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.app-integration.outcome != 'skipped' }}
+        with:
+          name: published-marlin-tuna-app-integration-${{ github.run_id }}
+          path: published-vm-app-integration/
+          # Report-only: a boot that wrote nothing is reported above.
+          if-no-files-found: warn
+          retention-days: 30
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.autotz.outcome != 'skipped' }}
+        with:
+          name: published-marlin-tuna-autotz-${{ github.run_id }}
+          path: published-vm-autotz/
+          # Report-only: a boot that wrote nothing is reported above.
+          if-no-files-found: warn
           retention-days: 30

@@ -5,9 +5,12 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
-(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off, osk,
-osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
-requests) and shell-off.offset (its size when the key was set). The
+(run-shell.sh), plus overview-style-light, overview-style-dark, overview-style-off, datemenu, banner, banner-off, dialog, dialog-off,
+screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
+live-window, static-window, power-saver,
+power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
+lock-pipeline, lock-effects, lock-effects-off and lock-off, shell-compositor.log (with the shell's
+WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
 stripes' full step through the bar's tint; blurred, they average out.
@@ -40,17 +43,48 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed under the vignette (against dialog-off, dimmed
                       alike) and white text keeps 4.5:1 on the card;
                       blur-behind-dialogs false leaves the card's region alone
+  G-SHELL-BLUR-SCREENSHOT the screenshot UI's panel shows the stripes of the
+                      frozen screen behind it smoothed, while those beside it
+                      stay sharp, with white text at 4.5:1; reopened with
+                      blur-screenshot false it is opaque. By pixels alone:
+                      GTK blurs that picture inside the window, so there
+                      may be no blur region
+  G-SHELL-BLUR-RESIZE resizing an X11 window with resize increments shows its
+                      columns and rows in the middle of it; the popup's layer
+                      commits a region and the window's stripes behind it are
+                      smoothed, while those beside it stay sharp, with white
+                      text at 4.5:1; blur-resize-popups false removes the
+                      region and leaves the popup showing, opaque
+  G-SHELL-BLUR-STATIC beside a white maximized window the live blur (panel
+                      static-blur false) lightens the bar's lowest rows; the
+                      static one, the default, leaves them as without the
+                      window, the stripes still smoothed, and the state
+                      snapshot names each blur's source
+  G-SHELL-BLUR-POWER-SAVER in the Power Saver profile no layer has a region
+                      and the bar is opaque; blur-my-shell power-saver false
+                      brings its blur back in that profile, and so does the
+                      balanced profile
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
                       whole blur live, each remove the region and leave the
                       keyboard showing, opaque
+  G-SHELL-BLUR-OVERVIEW-STYLE
+                      in the open overview Blur my Shell's style-components
+                      draws the search entry light (0) or dark (1), with
+                      text at 4.5:1, and override-overview-component-style
+                      false restores GNOME's opaque entry
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
   G-SHELL-BLUR-LOCK   with the blur on and no pipelines the lock screen is
                       GNOME 51's (the stripes blurred, at 0.65); a lockscreen
                       pipeline of brightness 0.3 set while locked dims it by
                       that ratio, still smooth; lockscreen blur false brings
                       GNOME's back
+  G-SHELL-BLUR-LOCK-EFFECTS
+                      a red colour effect on that pipeline, set while
+                      locked, tints the lock background with no channel
+                      over GNOME's brightness, and removing it brings the
+                      untinted look back
 Exits nonzero when a gate fails.
 """
 import json
@@ -96,9 +130,12 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
-         "dialog", "dialog-off", "osk", "osk-off", "osk-disabled",
-         "lock", "lock-pipeline", "lock-off")
+EXTRA = ("on-again", "overview-style-light", "overview-style-dark", "overview-style-off",
+         "datemenu", "banner", "banner-off", "parts", "parts-menu",
+         "dialog", "dialog-off", "screenshot", "screenshot-off",
+         "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
+         "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
+         "lock", "lock-pipeline", "lock-effects", "lock-effects-off", "lock-off")
 
 
 def luminance(value):
@@ -269,6 +306,200 @@ def judge_dialog(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+# The screenshot UI's panel (crates/shell-gtk/src/screenshot_ui.rs PANEL_W,
+# PANEL_H, PANEL_BOTTOM) and its side padding and corners (style.css).
+SHOT_PANEL_W, SHOT_PANEL_H, SHOT_PANEL_BOTTOM = 329, 168, 59
+SHOT_PADDING, SHOT_CORNER = 18, 32
+# Half of SHARP: the selection's 50% shade may dim the stripes there.
+SHOT_SHARP = SHARP / 2
+
+
+def screenshot_strips(rect):
+    """(inside, outside): the panel's left and right padding, which no
+    glyph reaches, and as wide a strip beside each, all between its
+    corners. region_stats insets them a few pixels more."""
+    x, y, width, height = rect
+    left = x + (width - SHOT_PANEL_W) // 2
+    right = left + SHOT_PANEL_W
+    top = y + height - SHOT_PANEL_BOTTOM - SHOT_PANEL_H + SHOT_CORNER
+    tall = SHOT_PANEL_H - 2 * SHOT_CORNER
+    # The border is one pixel wide.
+    inside = [[left + 1, top, SHOT_PADDING, tall],
+              [right - 1 - SHOT_PADDING, top, SHOT_PADDING, tall]]
+    outside = [[left - SHOT_PADDING, top, SHOT_PADDING, tall],
+               [right, top, SHOT_PADDING, tall]]
+    return inside, outside
+
+
+def judge_screenshot(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-SCREENSHOT: (passed, report, text) from the screenshot
+    and screenshot-off layers and frames. The UI paints the frozen screen in
+    its own surface and GTK blurs that, so a region is only reported."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-screenshot-ui"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    inside, outside = screenshot_strips(layers[0][0]["rect"]) if shown[0] else ([], [])
+    step, grey = region_stats(on, inside)
+    off_step, off_grey = region_stats(off, inside)
+    beside_step, _ = region_stats(on, outside)
+    report = {"shown": shown[0], "shown_when_off": shown[1], "strips": inside,
+              "strips_beside": outside, "mean_step": step, "median_grey": grey,
+              "off_mean_step": off_step, "off_median_grey": off_grey,
+              "beside_mean_step": beside_step,
+              "regions": regions_of(on_meta, "tuna-screenshot-ui"),
+              "regions_when_off": regions_of(off_meta, "tuna-screenshot-ui")}
+    ok = all(shown) and step is not None \
+        and beside_step > SHOT_SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the screenshot UI's panel blurs the frozen stripes behind it (mean step "
+            f"{round(step or 0, 2)} in its side padding against {round(beside_step or 0, 2)} "
+            f"beside it), white text keeps {TEXT_CONTRAST}:1 (median grey {grey}), and reopened "
+            f"with blur-screenshot false it is opaque (shown {shown[1]}, mean step "
+            f"{round(off_step or 0, 2)}, grey {off_grey})")
+    return ok, report, text
+
+
+# The increments of tests/blur-reference/x11-grid-client.py, and the columns
+# and rows it starts with.
+GRID_INCREMENT, GRID_START = (10, 20), (80, 20)
+
+
+def resize_strips(rect):
+    """(inside, outside) of the resize popup's pill: its side padding, 12px
+    inside a 1px border that no glyph reaches (style.css), and as wide a
+    strip of the window beside each. Only the middle rows, where the round
+    ends stay within the 4px region_stats leaves out at each edge."""
+    x, y, width, height = rect
+    top = y + height // 2 - 10
+    return ([[x + 1, top, 12, 20], [x + width - 13, top, 12, 20]],
+            [[x - 16, top, 12, 20], [x + width + 4, top, 12, 20]])
+
+
+def judge_resize(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-RESIZE: (passed, report, text) from the resize and
+    resize-off layers, popup states and frames. The popup is over the
+    striped window, so its padding is held to the stripes beside it."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-resize-popup"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    region = regions_of(on_meta, "tuna-resize-popup")
+    region_off = regions_of(off_meta, "tuna-resize-popup")
+    popup = on_meta.get("resize_popup") or {}
+    size = (popup.get("columns", 0), popup.get("rows", 0))
+    rect = layers[0][0]["rect"] if shown[0] else None
+    inside, outside = resize_strips(rect) if rect else ([], [])
+    counted = centred = False
+    if popup and rect:
+        x, y, width, height = popup["rect"]
+        counted = size == (width // GRID_INCREMENT[0], height // GRID_INCREMENT[1]) \
+            and size[0] > GRID_START[0] and size[1] > GRID_START[1]
+        centred = abs(2 * rect[0] + rect[2] - 2 * x - width) <= 2 \
+            and abs(2 * rect[1] + rect[3] - 2 * y - height) <= 2
+    step, grey = region_stats(on, inside)
+    beside_step, _ = region_stats(on, outside)
+    off_step, off_grey = region_stats(off, inside)
+    report = {"shown": shown[0], "shown_when_off": shown[1], "resize_popup": popup, "rect": rect,
+              "counted": counted, "centred": centred, "regions": region,
+              "regions_when_off": region_off, "strips": inside, "strips_beside": outside,
+              "mean_step": step, "median_grey": grey, "beside_mean_step": beside_step,
+              "off_mean_step": off_step, "off_median_grey": off_grey}
+    ok = all(shown) and counted and centred and bool(region) and not region_off \
+        and step is not None and beside_step > SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"resizing an X11 window with resize increments shows its size, {size[0]} by {size[1]}, "
+            f"in the middle of it (counted {counted}, centred {centred}); the popup commits a blur "
+            f"region ({len(region)} rectangles), the window's stripes behind it are blurred (mean "
+            f"step {round(step or 0, 2)} against {round(beside_step or 0, 2)} beside it), white "
+            f"text keeps {TEXT_CONTRAST}:1 (median grey {grey}), and blur-resize-popups false "
+            f"removes the region from the popup still showing (shown {shown[1]}, opaque grey "
+            f"{off_grey})")
+    return ok, report, text
+
+
+# How much lighter the live blur draws the bar's lowest rows beside a white
+# window: at sigma 30 nearly half of the kernel reaches it, about 17 of 255
+# through the bar's tint. And how far the static blur's may be from the same
+# rows without the window.
+STATIC_BLEED, STATIC_TOLERANCE = 8, 2
+
+
+def judge_static(metas, images, columns):
+    """G-SHELL-BLUR-STATIC: (passed, report, text) from the static-plain,
+    live-plain, live-window and static-window layers and frames, over the
+    bar's glyph-free columns."""
+    names = ("static-plain", "live-plain", "live-window", "static-window")
+    windowed = (False, False, True, True)
+    bars = [panel_of(meta) or {} for meta in metas]
+    sources = [bar.get("blur_source") for bar in bars]
+    if not all(bar.get("rect") for bar in bars):
+        return False, {"sources": sources}, "the bar is missing from a capture"
+    width, height = bars[0]["rect"][2:]
+    blurred = all(bar.get("blur_region") == [[0, 0, width, height]] for bar in bars)
+    lowest = range(height - 6, height - 2)
+    greys = [sum(image.getpixel((x, y)) for x in columns for y in lowest)
+             / (len(columns) * len(lowest)) if columns else 0 for image in images]
+    steps = [mean_step(image, columns, range(2, height - 2)) for image in images]
+    # Below the bar: the white window, or the wallpaper's sharp stripes.
+    below = [region_stats(image, [[0, height, width, 40]]) for image in images]
+    there = [step < 1 and grey >= 250 if window else step > SHARP
+             for (step, grey), window in zip(below, windowed)]
+    static_plain, live_plain, live, static = greys
+    report = {"sources": dict(zip(names, sources)), "regions": blurred,
+              "lowest_rows_mean": dict(zip(names, greys)), "mean_steps": dict(zip(names, steps)),
+              "scene_as_expected": dict(zip(names, there)), "columns": len(columns)}
+    ok = len(columns) >= 200 and blurred and all(there) \
+        and sources == ["static", "live", "live", "static"] \
+        and all(step is not None and step < SMOOTH for step in steps) \
+        and all(grey > BLACK for grey in greys) \
+        and live - live_plain >= STATIC_BLEED and live - static >= STATIC_BLEED \
+        and abs(static - static_plain) <= STATIC_TOLERANCE
+    text = (f"beside a white window the live blur lightens the bar's lowest rows from "
+            f"{round(live_plain, 1)} to {round(live, 1)}, while the static one keeps them at "
+            f"{round(static, 1)} ({round(static_plain, 1)} without the window), its stripes smooth "
+            f"(mean step {round(steps[3] or 0, 2)}); the state names their sources {sources}")
+    return ok, report, text
+
+
+def judge_power_saver(saver_meta, key_off_meta, over_meta, saver, key_off, over, columns):
+    """G-SHELL-BLUR-POWER-SAVER: (passed, report, text) from the power-saver,
+    power-saver-key-off and power-saver-over layers and frames, over the
+    bar's glyph-free `columns` of the balanced captures. The bar shows an icon
+    for the profile, which moves its neighbours: a few columns it now covers
+    are left out, and a bar not opaque would lose nearly all of them."""
+    bars = [panel_of(meta) or {} for meta in (saver_meta, key_off_meta, over_meta)]
+    regions = [bar.get("blur_region") for bar in bars]
+    layers = sorted(layer["namespace"] for layer in saver_meta["layers"]
+                    if layer.get("blur_region") is not None)
+    shown = all(bar.get("rect") for bar in bars)
+    width, height = bars[0]["rect"][2:] if shown else (0, 0)
+    box = [[0, 0, width, height]]
+    dark = set(blank_columns([saver], height)) if shown else set()
+    clear = [x for x in columns if x in dark]
+    rows = range(2, height - 2)
+    brightest = max((saver.getpixel((x, y)) for x in clear for y in rows), default=None)
+    steps = [mean_step(image, clear, rows) for image in (key_off, over)]
+    lightest = [max((image.getpixel((x, y)) for x in clear for y in rows), default=0)
+                for image in (key_off, over)]
+    report = {"layers_with_a_region": layers, "popup_regions": regions_of(saver_meta),
+              "panel_blur_regions": regions, "columns": len(columns),
+              "opaque_columns": len(clear), "brightest": brightest, "mean_steps": steps,
+              "brightest_when_back": lightest}
+    ok = shown and not layers and not report["popup_regions"] \
+        and len(clear) >= 200 and len(clear) >= 0.8 * len(columns) \
+        and brightest is not None and brightest <= BLACK \
+        and regions[1] == box and regions[2] == box \
+        and all(step is not None and step < SMOOTH for step in steps) \
+        and all(value > BLACK for value in lightest)
+    text = (f"in the Power Saver profile no shell surface keeps a blur region ({layers}) and the bar "
+            f"is opaque black (brightest {brightest} over {len(clear)} of {len(columns)} glyph-free "
+            f"columns); blur-my-shell power-saver false brings its {width}x{height} region back in "
+            f"that profile ({regions[1]}, mean step {round(steps[0] or 0, 2)}), and so does the "
+            f"balanced profile with the key on ({regions[2]}, mean step {round(steps[1] or 0, 2)})")
+    return ok, report, text
+
+
 # GNOME 51's lock-screen brightness (tuna_wallpaper::LOCK_BRIGHTNESS), the
 # lockscreen pipeline's in run-shell.sh, and how far a brightness measured
 # from the captures may be from either.
@@ -310,6 +541,68 @@ def judge_lock(on_meta, pipeline_meta, off_meta, on, pipeline, off, plain):
             f"{round(measured[1], 3)} (mean step {round(steps[1], 2)}, state {blurs[1]}), and "
             f"lockscreen blur false at {round(measured[2], 3)} again (mean step "
             f"{round(steps[2], 2)}; locked {locked})")
+    return ok, report, text
+
+
+def judge_lock_effects(before_meta, effects_meta, after_meta, before, tinted, after):
+    """G-SHELL-BLUR-LOCK-EFFECTS: (passed, report, text) from the
+    lock-pipeline, lock-effects and lock-effects-off states and RGB frames.
+    The pipeline's red colour effect, set while locked, would take the
+    margins past GNOME's brightness; it is capped there."""
+    metas = (before_meta, effects_meta, after_meta)
+    locked = [meta.get("locked") is True for meta in metas]
+    states = [meta.get("lock_effects") for meta in metas]
+    margins = dialog_sides([0, 0, tinted.width, tinted.height])
+    images = (before, tinted, after)
+    medians = [median_rgb(image, margins) for image in images]
+    brightest = max(max(tinted.getpixel((col, row))) for x, y, w, h in margins
+                    for row in range(y + 4, y + h - 4) for col in range(x + 4, x + w - 4))
+    cap = round(LOCK_BRIGHTNESS * 255)
+    step, _ = region_stats(tinted.convert("L"), margins)
+    report = {"locked": locked, "lock_effects": states, "median_rgb": medians,
+              "brightest": brightest, "cap": cap, "mean_step": step}
+    plain, (red, green, blue), again = medians
+    ok = all(locked) and states[0] is None and states[1] is not None and states[2] is None \
+        and max(plain) - min(plain) <= 4 \
+        and red - max(green, blue) >= 100 \
+        and brightest <= cap \
+        and step < SMOOTH \
+        and all(abs(got - want) <= 2 for got, want in zip(again, plain))
+    text = (f"a red colour effect set on the lockscreen pipeline while locked tints the lock "
+            f"background from median RGB {plain} to {medians[1]} (mean step {round(step, 2)}), "
+            f"no channel over GNOME's {cap} (brightest {brightest}), and removing it brings "
+            f"back {again} (state {states[1]}; locked {locked})")
+    return ok, report, text
+
+
+# The overview's search entry with GNOME's own #404045, as greyscale, and
+# the light style's #222226 text.
+ENTRY_GREY, DARK_TEXT_GREY = 65, 34
+
+
+def judge_overview_style(metas, images):
+    """G-SHELL-BLUR-OVERVIEW-STYLE: (passed, report, text) from the
+    overview-style-light, -dark and -off layers and frames. The median grey
+    of the search entry's surface is its fill: its text is a few pixels."""
+    found = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-shell-overview"]
+             for meta in metas]
+    if not all(len(layers) == 1 for layers in found):
+        return False, {"shown": [len(layers) for layers in found]}, \
+            "the overview's search entry is missing from a capture"
+    greys = [region_stats(image, [layers[0]["rect"]])[1] for layers, image in zip(found, images)]
+    if None in greys:
+        return False, {"median_grey": greys}, "the overview's search entry has no pixels"
+    light, dark, off = greys
+    white_on_dark = 1.05 / (luminance(dark) + 0.05)
+    dark_on_light = (luminance(light) + 0.05) / (luminance(DARK_TEXT_GREY) + 0.05)
+    report = {"median_grey": dict(zip(("light", "dark", "off"), greys)),
+              "white_on_dark": white_on_dark, "dark_on_light": dark_on_light}
+    ok = light - dark >= 64 and abs(off - ENTRY_GREY) <= 3 \
+        and white_on_dark >= TEXT_CONTRAST and dark_on_light >= TEXT_CONTRAST
+    text = (f"in the open overview style-components 0 draws the search entry light (median grey "
+            f"{light}, dark text at {round(dark_on_light, 1)}:1) and 1 dark ({dark}, white text at "
+            f"{round(white_on_dark, 1)}:1), and override-overview-component-style false restores "
+            f"GNOME's opaque #404045 ({off})")
     return ok, report, text
 
 
@@ -473,16 +766,43 @@ def main():
         extra_meta["dialog"], extra_meta["dialog-off"],
         extra_img["dialog"], extra_img["dialog-off"])
     verdict("G-SHELL-BLUR-DIALOG", dialog_ok, dialog_text)
+    shot_ok, report["screenshot"], shot_text = judge_screenshot(
+        extra_meta["screenshot"], extra_meta["screenshot-off"],
+        extra_img["screenshot"], extra_img["screenshot-off"])
+    verdict("G-SHELL-BLUR-SCREENSHOT", shot_ok, shot_text)
+    resize_ok, report["resize"], resize_text = judge_resize(
+        extra_meta["resize"], extra_meta["resize-off"],
+        extra_img["resize"], extra_img["resize-off"])
+    verdict("G-SHELL-BLUR-RESIZE", resize_ok, resize_text)
+    static_steps = ("static-plain", "live-plain", "live-window", "static-window")
+    static_ok, report["static"], static_text = judge_static(
+        [extra_meta[step] for step in static_steps],
+        [extra_img[step] for step in static_steps], columns)
+    verdict("G-SHELL-BLUR-STATIC", static_ok, static_text)
+    saver_ok, report["power_saver"], saver_text = judge_power_saver(
+        extra_meta["power-saver"], extra_meta["power-saver-key-off"],
+        extra_meta["power-saver-over"], extra_img["power-saver"],
+        extra_img["power-saver-key-off"], extra_img["power-saver-over"], columns)
+    verdict("G-SHELL-BLUR-POWER-SAVER", saver_ok, saver_text)
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
+    style_steps = ("overview-style-light", "overview-style-dark", "overview-style-off")
+    style_ok, report["overview_style"], style_text = judge_overview_style(
+        [extra_meta[step] for step in style_steps], [extra_img[step] for step in style_steps])
+    verdict("G-SHELL-BLUR-OVERVIEW-STYLE", style_ok, style_text)
     lock_ok, report["lock"], lock_text = judge_lock(
         extra_meta["lock"], extra_meta["lock-pipeline"], extra_meta["lock-off"],
         extra_img["lock"], extra_img["lock-pipeline"], extra_img["lock-off"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-LOCK", lock_ok, lock_text)
+    effect_steps = ("lock-pipeline", "lock-effects", "lock-effects-off")
+    effects_ok, report["lock_effects"], effects_text = judge_lock_effects(
+        *[extra_meta[step] for step in effect_steps],
+        *[Image.open(out / f"shell-{step}.png").convert("RGB") for step in effect_steps])
+    verdict("G-SHELL-BLUR-LOCK-EFFECTS", effects_ok, effects_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

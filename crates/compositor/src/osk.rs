@@ -37,6 +37,23 @@ pub enum InputPanel {
     Off,
 }
 
+/// Log one line of the `TUNA_POINTER_TRACE` focus trace: who took text
+/// input away, a keyboard focus change here or the client's own `disable`
+/// (#1288). Object ids only, never text.
+fn trace_focus(event: std::fmt::Arguments<'_>) {
+    if std::env::var_os("TUNA_POINTER_TRACE").is_some() {
+        eprintln!("tuna-compositor: focus trace: {event}");
+    }
+}
+
+/// Trace the seat's keyboard focus moving to `focus`.
+pub(crate) fn trace_keyboard_focus(focus: Option<&WlSurface>) {
+    match focus {
+        Some(surface) => trace_focus(format_args!("keyboard focus {}", surface.id())),
+        None => trace_focus(format_args!("keyboard focus none")),
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 struct Pending {
     enable: Option<bool>,
@@ -188,6 +205,13 @@ impl TextInputs {
                     focus.is_some_and(|surface| surface.id().same_client_as(&resource.id()));
                 if !focused {
                     return;
+                }
+                if let Some(enable) = pending.enable {
+                    trace_focus(format_args!(
+                        "{} {} by its client",
+                        resource.id(),
+                        if enable { "enabled" } else { "disabled" }
+                    ));
                 }
                 // mutter's text_input_commit_state.
                 let mut enable_panel_v1 = false;

@@ -14,7 +14,7 @@ git rev-parse HEAD > "$out/source.txt"
 git rev-parse --show-toplevel > "$out/root.txt"
 git diff --quiet
 git diff --cached --quiet
-sha256sum Cargo.lock crates/compositor/Cargo.toml scripts/lib/auth-owner-admission.py scripts/lib/auth-display-readiness.py scripts/tuna-auth-owner-ci-proof crates/compositor/src/auth_owner.rs crates/compositor/src/main.rs crates/compositor/src/lib.rs crates/compositor/src/control.rs crates/compositor/src/runtime.rs crates/compositor/src/runtime/auth.rs crates/compositor/src/sleep.rs crates/compositor/src/pam.rs crates/compositor/src/pam_backend.rs crates/compositor/src/pam_helper.rs crates/compositor/src/unlock.rs crates/compositor/src/fprintd.rs crates/compositor/tests/fixtures/pam_conversation.c crates/compositor/tests/fixtures/pam_confdir.c crates/compositor/tests/auth_owner_runtime.rs crates/compositor/examples/native-auth-owner-probe.rs > "$out/source-sha256.txt"
+sha256sum Cargo.lock crates/compositor/Cargo.toml scripts/lib/auth-owner-admission.py scripts/lib/auth-display-readiness.py scripts/tuna-auth-owner-ci-proof crates/compositor/src/auth_owner.rs crates/compositor/src/main.rs crates/compositor/src/lib.rs crates/compositor/src/control.rs crates/compositor/src/runtime.rs crates/compositor/src/runtime/auth.rs crates/compositor/src/sleep.rs crates/compositor/src/pam.rs crates/compositor/src/pam_backend.rs crates/compositor/src/pam_helper.rs crates/compositor/src/unlock.rs crates/compositor/src/fprintd.rs crates/compositor/src/logind_session.rs crates/compositor/tests/fixtures/pam_conversation.c crates/compositor/tests/fixtures/pam_confdir.c crates/compositor/tests/auth_owner_runtime.rs crates/compositor/examples/native-auth-owner-probe.rs > "$out/source-sha256.txt"
 cargo metadata --locked --no-deps --format-version=1 > "$out/metadata.json"
 pretest_phase=test_build
 cargo test --locked -p tuna-compositor --test auth_owner_runtime --no-run --message-format=json > "$out/build.json"
@@ -106,7 +106,7 @@ pam_receipt=json.loads((out/'runtime-pam/success.json').read_text())
 for key in ['closed_origin_canceled_retired','origin_loss_wakes_private_pam_without_fixture_release','fresh_origin_success','held_self_path_replaced']:assert pam_receipt[key] is True
 assert pam_receipt['compositor_sha256']==r['executables'][r['compositor']],'actual PAM main image differs'
 conversation=json.loads((out/'runtime-conversation/success.json').read_text())
-for key in ['fingerprint_unavailable_denied','second_password_conversation_denied','stale_sequence_dropped','distinct_answers_per_question','info_and_error_relayed','wrong_pin_denied_with_problem','cancel_denied_silently','fresh_answers_unlock','unlock_restores_session_intact']:assert conversation[key] is True,key
+for key in ['fingerprint_unavailable_denied','second_password_conversation_denied','stale_sequence_dropped','distinct_answers_per_question','info_and_error_relayed','wrong_pin_denied_with_problem','cancel_denied_silently','parental_limit_refuses_right_answers','parental_limit_refuses_logind_unlock','fresh_answers_unlock','unlock_restores_session_intact']:assert conversation[key] is True,key
 assert conversation['compositor_sha256']==r['executables'][r['compositor']],'actual conversation main image differs'
 fingerprint=json.loads((out/'runtime-fingerprint/success.json').read_text())
 for key in ['expired_account_match_denied','max_tries_unavailable','timed_out_unavailable','lock_budget_refuses_before_pam','password_unaffected','retry_then_match_unlocks']:assert fingerprint[key] is True,key

@@ -1,9 +1,9 @@
 frame: Search
 entry: Search
 frame: Dash
-push button: tuna-test-alpha
-push button: tuna-test-beta
-push button: tuna-test-gamma
+push button: Tuna Desktop Test alpha
+push button: Tuna Desktop Test beta
+push button: Tuna Desktop Test gamma
 toggle button: Show Apps
 frame: Window Previews
 push button: Close

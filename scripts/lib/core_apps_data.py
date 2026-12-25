@@ -772,19 +772,40 @@ def _contacts_in_app_import_cancel(desktop, actor, path, kind, name, source_uid,
     # supported_mime_types [] and declared_file_arguments false, so GIO
     # falls back through text/vcard's text/plain parent to Text Editor),
     # and upstream gnome-contacts handles vCards only through its in-app
-    # Import action (a file chooser, then the "Continue Import?" consent
-    # dialog previewing the names to import; no open() file handler,
-    # gnome-contacts commit fcbc87c). The leg therefore drives the app's
+    # Import action, "Import From File…" (contacts-main-window.blp): a
+    # file chooser, then the "Import Contacts" AdwDialog, which lists each
+    # contact's name between Cancel and Import (contacts-import-dialog.blp,
+    # 51.0); there is no open() file handler. The leg therefore drives the app's
     # real import path instead of asserting a handler that does not exist:
     # the exported vCard is offered, the consent dialog must show the
     # contact's name, and Cancel must leave EDS unchanged. The substantive
     # bar -- a real EDS round-trip with an explicit import consent --
     # is unchanged.
     press(desktop, actor, "Main Menu")
-    press(desktop, actor, "Import…")
+    # The popover may not be mapped on the first read after the press.
+    item, roles = "Import From File…", ("menu item",)
+    desktop.await_state(kind + "-import-menu-item", lambda: desktop.tree(actor),
+        lambda tree: any(n["name"] == item and n["role"] in roles and n["sensitive"] for n in visible(tree)),
+        timeout=10)
+    press(desktop, actor, item, roles)
     chosen = desktop.choose_file(actor, desktop.fixture + "/" + path, cancel_first=False)
-    consent = content(desktop, actor, kind + "-real-default-import-consent", name)
-    press(desktop, actor, "Cancel")
+
+    def in_dialog(tree):
+        # The window behind the dialog lists the same contact, so only the
+        # dialog's own subtree is evidence of consent.
+        shown = visible(tree)
+        dialogs = [n for n in shown if n["role"] == "dialog" and n["name"] == "Import Contacts"]
+        return [n for n in shown if n["path"][:len(dialogs[0]["path"])] == dialogs[0]["path"]] if len(dialogs) == 1 else []
+
+    def cancels(tree):
+        return [n for n in in_dialog(tree) if n["name"] == "Cancel" and n["sensitive"]
+                and n["role"] in ("push button", "button")]
+    label = kind + "-real-default-import-consent"
+    consent = desktop.await_state(label, lambda: desktop.observe(label, actor),
+        lambda tree: len(cancels(tree)) == 1 and any(
+            name in str(n.get(key) or "") for n in in_dialog(tree)
+            if n["role"] not in ("entry", "search box") for key in ("name", "text")))
+    desktop.press_observed(actor, consent, cancels(consent)[0])
     desktop.select(actor)
     unchanged = _eds_read(desktop, kind, kind + "-default-import-cancel-unchanged",
         lambda row: len(_records(row, name)) == 1 and _records(row, name)[0]["uid"] == uid, source_uid)
@@ -1055,9 +1076,16 @@ def _calendar(desktop):
 
 
 def _contacts_setup(desktop, actor, source):
+    # Contacts 51.0 format_persona_store_name shows "Local Address Book" for
+    # the system-address-book store only, and any other source's own name. An
+    # alias accepted for every source also matched the local row while the
+    # CardDAV row was wanted (run 51315164782).
+    names = (source["name"],)
+    if source["uid"] == "system-address-book":
+        names += ("Local Address Book", "On This Computer")
     tree = desktop.tree(actor)
     if any(n["name"] == "Contacts Setup" and n["role"] in ("frame", "dialog", "window") for n in visible(tree)):
-        target = unique(tree, lambda n: n["name"] in (source["name"], "Local Address Book", "On This Computer")
+        target = unique(tree, lambda n: n["name"] in names
                         and n["role"] in ("list item", "row", "radio button"), "actual local address book setup choice")
         desktop.click_path(actor, target["path"])
         chosen = desktop.observe("contacts-ordinary-local-addressbook-selection", actor)
@@ -1075,7 +1103,7 @@ def _contacts_setup(desktop, actor, source):
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Preferences")
     tree = desktop.tree(actor)
-    target = unique(tree, lambda n: n["name"] in (source["name"], "Local Address Book", "On This Computer")
+    target = unique(tree, lambda n: n["name"] in names
                     and n["role"] in ("list item", "row", "radio button"), "existing local addressbook preference")
     desktop.click_path(actor, target["path"])
     chosen = desktop.observe("contacts-ordinary-local-addressbook-preference", actor)

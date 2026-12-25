@@ -1,6 +1,7 @@
 # shellcheck shell=sh
 # The --close-dialog-only path of scripts/tuna-parity-capture (P-WM-11, #1035):
-# the waits it retries, and what it prints when one fails.
+# the waits it retries, and what it prints when one fails. --keyring-prompt-only
+# (P-SY-19, #2673) shares its overview wait and its failure report.
 #
 # Sourced. The caller sets OUT, WID, TUNA_COMPOSITOR_STATE, HUNG_PID and
 # cleanup(), and traps EXIT with: close_dialog_exit $?
@@ -53,6 +54,15 @@ close_dialog_close_overview() {
         xdotool key Super_L || true
         # The caller's own wait is the one that fails.
         close_dialog_poll "$CLOSE_DIALOG_KEY_WAIT" '.overview_open | not' || true
+    fi
+}
+
+# The welcome dialog's layer covers the whole output, so it would take the
+# pointer motion that has to ping the Hung window.
+close_dialog_check_welcome() {
+    CLOSE_DIALOG_STEP="checking for the welcome dialog"
+    if close_dialog_state 'any(.layers[]?; .namespace == "tuna-welcome")'; then
+        close_dialog_fail "the welcome dialog is open and would cover the Hung window"
     fi
 }
 
@@ -119,6 +129,7 @@ close_dialog_exit() {
     {
         close_dialog_log 60 "$OUT/nested.log"
         close_dialog_log 40 "$OUT/window-Hung.log"
+        close_dialog_log 40 "$OUT/keyring-client.log"
         echo "tuna-parity-capture: compositor state:"
         jq -c '{overview_open, focused_app_id, focused_rect,
             windows: [.windows[]? | {app_id, title, rect}],
@@ -126,10 +137,10 @@ close_dialog_exit() {
             sed 's/^/  | /'
         timeout -k 1 10 scrot -o "$OUT/close-dialog-failure.png" >/dev/null
         cause="${CLOSE_DIALOG_CAUSE:-$CLOSE_DIALOG_STEP failed with exit status $1}"
-        values="$(jq -r '"overview_open=\(.overview_open) focused_app_id=\(.focused_app_id) windows=\(.windows | length)"' \
+        values="$(jq -r '"overview_open=\(.overview_open) focused_app_id=\(.focused_app_id) windows=\(.windows | length) layers=\([.layers[]?.namespace] | if . == [] then "none" else join(",") end)"' \
             "${TUNA_COMPOSITOR_STATE:-$OUT/compositor-state.json}" 2>/dev/null)"
         cause="$(printf '%s (%s)' "$cause" \
-            "${values:-overview_open=unknown focused_app_id=unknown windows=unknown}" | tr '[:cntrl:]' ' ')"
+            "${values:-overview_open=unknown focused_app_id=unknown windows=unknown layers=unknown}" | tr '[:cntrl:]' ' ')"
         cleanup
         echo "tuna-parity-capture: $cause"
         if [ -n "${GITHUB_ACTIONS:-}" ]; then

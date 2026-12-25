@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Unit tests of scripts/tuna-drm-dual's checks (scripts/lib/drm_dual.py)
 and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
-scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE).
+scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE,
+scripts/lib/drm_primary_plane.py for its D-DIRECT-SCANOUT,
+scripts/lib/drm_async_flip.py for its D-TEARING-CONTROL), and of the
+main-loop stall its D-CURSOR-STALL and D-CURSOR-CONSTRAINED ask for
+(scripts/lib/drm_main_loop_stall.sh).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
 substitute for the real two-output vkms run in the drm-smoke lane.
 """
 import ctypes
+import errno
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_async_flip as async_flip  # noqa: E402
 import drm_cursor_plane as cursor  # noqa: E402
+import drm_primary_plane as primary  # noqa: E402
 import drm_dual as dual  # noqa: E402
 import drm_kms_readback as kms  # noqa: E402
 
@@ -41,6 +49,8 @@ plane[33]: plane-0
 \t\tsize=1024x768
 \t\tlayers:
 \t\t\tsize[0]=1024x768
+\t\t\tpitch[0]=4352
+\t\t\toffset[0]=0
 \tcrtc-pos=1024x768+0+0
 \tsrc-pos=1024.000000x768.000000+0.000000+0.000000
 \trotation=1
@@ -69,6 +79,13 @@ class CursorPlane(unittest.TestCase):
         hidden = DEBUGFS_STATE.replace("\tcrtc=crtc-0\n\tfb=46", "\tcrtc=(null)\n\tfb=0")
         self.assertEqual(cursor.cursor_planes([35], hidden)[0]["fb"], 0)
         self.assertIsNone(cursor.cursor_planes([35], hidden)[0]["crtc"])
+
+    def test_reads_the_primary_planes_framebuffer_not_the_cursors(self):
+        self.assertEqual(primary.primary_planes([33], DEBUGFS_STATE),
+                         [{"plane": 33, "crtc": "crtc-0", "fb": 44, "size": [1024, 768], "pitch": 4352}])
+        for ids in ([], [99]):
+            with self.assertRaises(ValueError):
+                primary.primary_planes(ids, DEBUGFS_STATE)
 
     def test_a_missing_cursor_plane_is_an_error(self):
         for ids in ([], [99]):
@@ -257,6 +274,34 @@ class Layout(unittest.TestCase):
         self.assertTrue(dual.check_kept(self.EXTENDED_XML, disabled="Virtual-3", connectors=both))
         self.assertTrue(dual.check_kept(self.MIRROR_XML, disabled="Virtual-3", connectors=both))
         self.assertTrue(dual.check_kept(self.DISABLED_XML, disabled="Virtual-3", connectors=["Virtual-2"]))
+
+    def test_kept_for_lease(self):
+        both = ["Virtual-2", "Virtual-3"]
+        leased = self.DISABLED_XML.replace(
+            "</configuration>", "<forlease><monitorspec><connector>Virtual-3</connector></monitorspec></forlease>"
+            "</configuration>")
+        kept = {"disabled": "Virtual-3", "connectors": both}
+        self.assertEqual(dual.check_kept(leased, for_lease=["Virtual-3"], **kept), [])
+        # Old behaviour: the flag was not saved; and a stray one is noticed.
+        self.assertTrue(dual.check_kept(self.DISABLED_XML, for_lease=["Virtual-3"], **kept))
+        self.assertTrue(dual.check_kept(leased, **kept))
+
+    def test_lease_flags_and_offers(self):
+        reply = (1, [(("Virtual-2", "", "", ""), [], {"is-for-lease": False}),
+                     (("Virtual-3", "", "", ""), [], {"is-for-lease": True})], [], {})
+        self.assertEqual(dual.lease_flags(reply), {"Virtual-2": False, "Virtual-3": True})
+
+        def event(*names, **changes):
+            device = {"version": 1, "drm_fd": True, "released": False,
+                      "connectors": [{"name": name} for name in names]}
+            return {"event": "devices", "devices": [device | changes]}
+        self.assertEqual(dual.check_offered(event("Virtual-3"), ["Virtual-3"]), [])
+        self.assertEqual(dual.check_offered(event(), []), [])
+        # Old behaviour: a configured monitor was never offered.
+        self.assertTrue(dual.check_offered(event(), ["Virtual-3"]))
+        self.assertTrue(dual.check_offered(event("Virtual-2", "Virtual-3"), ["Virtual-3"]))
+        self.assertTrue(dual.check_offered(event(drm_fd=False), []))
+        self.assertTrue(dual.check_offered({"event": "devices", "devices": []}, []))
 
 
 class Windows(unittest.TestCase):
@@ -753,12 +798,122 @@ class Swipe(unittest.TestCase):
         self.assertTrue(check(overview([500, -100], thumbs, held=False), 0, 200))
         self.assertTrue(check(self.held(), 0, 200))
 
+    def test_a_right_to_left_app_grid_row(self):
+        def grid(xs=(700, 500, 300, 100), **changed):
+            return {"touchpad_swipe": {"active": False}, "overview_open": True, "overview_app_grid": True,
+                    "overview_state": 2.0, "active_workspace": 0,
+                    "layers": [{"namespace": "tuna-shell-appgrid", "rect": [0, 232, 1024, 400]}],
+                    "workspace_cards": [{"workspace": w, "rect": [x, 100, 150, 90]}
+                                        for w, x in enumerate(xs)]} | changed
+        check = dual.check_app_grid_right_to_left
+        self.assertEqual(check(grid(), 0, 4), [])
+        # Regressions: the row runs left to right, or lacks a workspace.
+        self.assertTrue(check(grid((100, 300, 500, 700)), 0, 4))
+        self.assertTrue(check(grid((700, 500, 300)), 0, 4))
+        # Still the window picker, or on the way to the app grid.
+        self.assertTrue(check(grid(overview_open=False), 0, 4))
+        self.assertTrue(check(grid(overview_state=1), 0, 4))
+        self.assertTrue(check(grid(overview_app_grid=False), 0, 4))
+        self.assertTrue(check(grid(layers=[{"namespace": "tuna-shell-dash"}]), 0, 4))
+        self.assertTrue(check(grid(touchpad_swipe={"active": True}), 0, 4))
+        # The swipe up switched workspace.
+        self.assertTrue(check(grid(active_workspace=1), 0, 4))
+        self.assertTrue(check({}, 0, 4))
+
 
 class Sampler(unittest.TestCase):
     def test_sample_is_refused_without_a_card(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts/lib/drm_kms_readback.py"),
                                  "--sample", "0.1", "4", "/nonexistent/card"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+
+
+class AsyncFlip(unittest.TestCase):
+    def test_a_capability_is_what_the_kernel_answers(self):
+        self.assertEqual(async_flip.GET_CAP, 0xC010640C)
+
+        def kernel(answers):
+            def ioctl(_fd, request, cap):
+                self.assertEqual(request, async_flip.GET_CAP)
+                if cap.capability not in answers:
+                    raise OSError(errno.EINVAL, "unknown capability")
+                cap.value = answers[cap.capability]
+            return ioctl
+
+        legacy, atomic = async_flip.DRM_CAP_ASYNC_PAGE_FLIP, async_flip.DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP
+        old = kernel({legacy: 1})
+        self.assertTrue(async_flip.capable(3, legacy, old))
+        self.assertFalse(async_flip.capable(3, atomic, old))
+        self.assertFalse(async_flip.capable(3, atomic, kernel({atomic: 0})))
+
+        def denied(*_):
+            raise OSError(errno.EACCES, "denied")
+        with self.assertRaises(OSError):
+            async_flip.capable(3, atomic, denied)
+
+
+class MainLoopStall(unittest.TestCase):
+    """The log keeps the lines of every earlier stall, so only new ones count."""
+
+    BEGIN = "tuna-compositor: proof: main loop stall begin 3000\n"
+    END = "tuna-compositor: proof: main loop stall end\n"
+
+    def sh(self, log, script):
+        """`script` with the helpers, a log holding `log` and a live compositor."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "log").write_text(log)
+            return subprocess.run(
+                ["sh", "-euc", f"""
+. "{ROOT}/scripts/lib/drm_main_loop_stall.sh"
+STALL_LOG="$1/log" STALL_FILE="$1/request" COMP_PID=$$
+say() {{ printf '%s' "$1" >>"$STALL_LOG"; }}
+# sh -e ignores a failing "! command".
+no() {{ if "$@"; then echo "unexpected success: $*"; exit 1; fi; }}
+{script}""", "sh", directory, self.BEGIN, self.END],
+                capture_output=True, text=True, timeout=30)
+
+    def assert_sh(self, log, script):
+        result = self.sh(log, script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_stall_is_requested_begins_and_ends(self):
+        self.assert_sh("", """
+(sleep 0.3; say "$2") &
+stall_start 3000 5
+[ "$(cat "$STALL_FILE")" = 3000 ]
+[ ! -e "$STALL_FILE.new" ]
+no stall_over
+say "$3"
+stall_over
+stall_wait_end 1
+""")
+
+    def test_the_lines_of_an_earlier_stall_do_not_count(self):
+        earlier = self.BEGIN + self.END
+        self.assert_sh(earlier, "no stall_start 3000 0")
+        self.assert_sh(earlier, """
+(sleep 0.3; say "$2") &
+stall_start 3000 5
+no stall_over
+no stall_wait_end 0
+say "$3"
+stall_over
+""")
+
+    def test_a_stall_of_another_length_is_not_the_one_asked_for(self):
+        self.assert_sh("", """
+say "$2"
+no stall_start 500 0
+""")
+
+    def test_a_dead_compositor_ends_the_wait_at_once(self):
+        self.assert_sh("", """
+true &
+COMP_PID=$!
+wait "$COMP_PID"
+no stall_start 3000 60
+""")
 
 
 if __name__ == "__main__":

@@ -20,10 +20,13 @@
 //! (`.crate-boundaries.toml`, rule `extension-api`).
 
 pub mod broker;
+pub mod broker_process;
+pub mod bus_proxy;
 pub mod capability;
 pub mod decoration;
 pub mod dev_dir;
 pub mod discovery;
+pub mod image;
 pub mod journal;
 pub mod limits;
 pub mod link;
@@ -33,6 +36,7 @@ pub mod sandbox;
 pub mod scope;
 pub mod sdk;
 pub mod supervisor;
+pub mod system_status;
 pub mod tray;
 
 pub use capability::Capability;

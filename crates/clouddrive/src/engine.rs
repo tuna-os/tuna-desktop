@@ -21,6 +21,9 @@ impl Revision {
 pub enum ItemKind {
     Folder,
     File(Revision),
+    /// A document without bytes, which only the service's own web page can
+    /// open. It has no revision to sync.
+    WebOnly,
 }
 
 /// One entry of a remote folder. The name is untrusted: the drive checks it.
@@ -28,6 +31,62 @@ pub enum ItemKind {
 pub struct RemoteItem {
     pub name: String,
     pub kind: ItemKind,
+}
+
+/// A file that a search found. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    pub name: String,
+}
+
+/// A file among those changed last. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    /// When it was last modified, in seconds since the Unix epoch.
+    pub modified: i64,
+}
+
+/// An earlier version of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    /// The remote's name for it. Opaque and untrusted: the drive checks it.
+    pub id: String,
+    /// When its content was saved, in seconds since the Unix epoch.
+    pub modified: i64,
+    /// In bytes.
+    pub size: u64,
+}
+
+/// Who a share is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareKind {
+    Person,
+    Group,
+    /// Anybody who has its link.
+    PublicLink,
+    /// Any other, such as a chat room or a link sent by mail.
+    Other,
+}
+
+/// What a share lets its recipient do with the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    View,
+    Edit,
+}
+
+/// One share of a file. It has no link or token: those give access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub kind: ShareKind,
+    pub access: Access,
+    /// The recipient's name for people to read. Private and untrusted: the
+    /// drive checks it.
+    pub name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -38,6 +97,10 @@ pub enum EngineError {
     NotFound,
     /// The remote file is not at the revision the call named.
     RevisionMismatch,
+    /// The item has no bytes ([`ItemKind::WebOnly`]).
+    WebOnly,
+    /// This storage service cannot do what was asked.
+    Unsupported,
     /// Reading or writing the local content the drive passed in failed.
     Local(io::Error),
     /// Anything else. The text may hold request details, so it never leaves
@@ -51,6 +114,8 @@ impl fmt::Display for EngineError {
             Self::Offline => f.write_str("the storage service cannot be reached"),
             Self::NotFound => f.write_str("the storage service has no such file"),
             Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
+            Self::WebOnly => f.write_str("the file can only be opened in the browser"),
+            Self::Unsupported => f.write_str("the storage service cannot do this"),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Other(_) => f.write_str("the storage service reported an error"),
         }
@@ -65,16 +130,24 @@ impl std::error::Error for EngineError {}
 ///
 /// Only [`list`](Self::list) knows folders: to the other calls a folder is
 /// [`EngineError::NotFound`].
+///
+/// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
+/// [`fetch`](Self::fetch), [`upload`](Self::upload),
+/// [`versions`](Self::versions) and [`restore`](Self::restore) return [`EngineError::WebOnly`], and
+/// [`web_url`](Self::web_url) works as for a file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
 
     /// The current revision of a file.
     fn revision(&self, path: &str) -> Result<Revision, EngineError>;
 
-    /// Writes a file's content to `into` and returns the revision it had.
+    /// Writes a file's content to `into` and returns the revision it had. A
+    /// web-only item is refused before any byte is written.
     fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
 
-    /// Stores a file and returns its new revision. `replaces` is the
+    /// Stores a file and returns its new revision. `size` is the exact number
+    /// of bytes to send: success means that all of them were read from
+    /// `content` and stored, and no more. `replaces` is the
     /// revision being replaced, or `None` for a file that must not exist
     /// yet; otherwise nothing changes and the result is
     /// [`EngineError::RevisionMismatch`].
@@ -82,10 +155,67 @@ pub trait Engine: Send + Sync {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError>;
 
+    /// The address of a file's own page on the service, for a person signed in
+    /// there (Drive `webViewLink`, Graph `webUrl`), or `None` if it has none.
+    /// Asking must never create a sharing link or change permissions, and the
+    /// address must not contain a credential.
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError>;
+
+    /// The earlier versions of a file, in any order and without the current one,
+    /// or `None` if the service offers no version history for it. An empty list
+    /// means that it has a history but no earlier version. Read-only: asking
+    /// must never create, restore or delete a version.
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
+
+    /// The shares of a file, or `None` if the service offers no sharing for
+    /// it. Read-only: asking must never create, change or remove a share.
+    /// Works for a web-only item too.
+    fn shares(&self, _path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        Ok(None)
+    }
+
+    /// Files whose name contains every word of `query`, in any order, at most
+    /// `limit` of them, without regard to case if the service ignores it. Every
+    /// character of a word is literal. Read-only. Should give up after a few
+    /// seconds: a person is waiting, and later searches may wait for this one.
+    ///
+    /// `wanted` turns false when the drive is removed. An engine that sends
+    /// more than one request asks before each further one, and then returns no
+    /// hits instead.
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// The files that were modified last, the newest first, at most `limit` of
+    /// them. Read-only, and as for [`search`](Self::search) it should give up
+    /// after a few seconds and heed `wanted`.
+    fn recent(
+        &self,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<RecentFile>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// Makes the content of an earlier version, named by its id, that of a
+    /// file still at `expected`; otherwise nothing changes and the result is
+    /// [`EngineError::RevisionMismatch`]. The replaced content is kept as an
+    /// earlier version. `None` if the service offers no version history for
+    /// the file, and [`EngineError::NotFound`] for an id that
+    /// [`versions`](Self::versions) does not list.
+    fn restore(&self, path: &str, id: &str, expected: &Revision)
+        -> Result<Option<()>, EngineError>;
+
     /// Deletes a file still at `replaces`. The sync core does not call this
-    /// yet: a missing local file is a placeholder, not a deletion (ADR 0017).
+    /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError>;
 }

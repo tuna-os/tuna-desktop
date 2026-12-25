@@ -1,143 +1,31 @@
 //! The prompt's steps other than the entry (gnome-shell 51
 //! `js/gdm/authPrompt.js`): the choice list (`authList.js`, a ChoiceList
-//! query or SSSD's certificates; [`ChoiceList`], shared with the lock),
-//! the single button (`_authButton`, web login's "Log In") and the web
-//! login dialog (`webLogin.js`: message, QR code of the URL, the URL
-//! without its scheme, "Login code: ", Cancel and Done), plus the prompt's
+//! query or SSSD's certificates; [`ChoiceList`]) and web login's button and
+//! dialog ([`WebLogin`]), both shared with the lock, plus the prompt's
 //! timed login indicator.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
-use gtk4::glib;
 use gtk4::prelude::*;
 use tuna_auth_prompt::choice_list::ChoiceList;
-use tuna_auth_prompt::{Ask, View};
-
-/// webLogin.js `QR_CODE_SIZE`.
-const QR_CODE_SIZE: usize = 150;
-/// webLogin.js `URL_LABEL_LONG_THRESHOLD`.
-const URL_LABEL_LONG_THRESHOLD: usize = 45;
-
-/// webLogin.js `_formatURLForDisplay`: no scheme, no trailing slash.
-pub fn display_url(url: &str) -> String {
-    let url = url.strip_suffix('/').unwrap_or(url);
-    url.strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(url)
-        .to_owned()
-}
-
-/// The QR code of `text` as dark modules on light, with a quiet zone,
-/// scaled by whole pixels to at least [`QR_CODE_SIZE`]: RGB rows and the
-/// side length.
-pub fn qr_pixels(text: &str) -> Option<(Vec<u8>, usize)> {
-    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
-    let width = code.width();
-    let colors = code.to_colors();
-    let quiet = 2;
-    let modules = width + 2 * quiet;
-    let scale = QR_CODE_SIZE.div_ceil(modules);
-    let side = modules * scale;
-    let mut pixels = vec![255u8; side * side * 3];
-    for (index, color) in colors.iter().enumerate() {
-        if *color != qrcode::Color::Dark {
-            continue;
-        }
-        let (mx, my) = (index % width + quiet, index / width + quiet);
-        for y in my * scale..(my + 1) * scale {
-            let row = y * side * 3;
-            pixels[row + mx * scale * 3..row + (mx + 1) * scale * 3].fill(0);
-        }
-    }
-    Some((pixels, side))
-}
-
-fn qr_texture(text: &str) -> Option<gtk::gdk::Texture> {
-    let (pixels, side) = qr_pixels(text)?;
-    let side = i32::try_from(side).ok()?;
-    Some(
-        gtk::gdk::MemoryTexture::new(
-            side,
-            side,
-            gtk::gdk::MemoryFormat::R8g8b8,
-            &glib::Bytes::from_owned(pixels),
-            usize::try_from(side).ok()? * 3,
-        )
-        .upcast(),
-    )
-}
+use tuna_auth_prompt::web_login::WebLogin;
+use tuna_auth_prompt::View;
 
 pub struct AuthUi {
     /// Everything below the entry row that replaces it.
     pub root: gtk::Box,
     choices: Rc<ChoiceList>,
-    button: gtk::Button,
-    web: gtk::Box,
-    web_title: gtk::Label,
-    qr: gtk::Picture,
-    url: gtk::Label,
-    code_box: gtk::Box,
-    code: gtk::Label,
-    cancel: gtk::Button,
-    done: gtk::Button,
-    spinner: gtk::Spinner,
+    web: Rc<WebLogin>,
     /// The prompt's `login-dialog-timed-login-indicator` (shown when
     /// the user list is disabled).
     pub timed: gtk::ProgressBar,
-    shown: RefCell<Option<Ask>>,
 }
 
 impl AuthUi {
     pub fn new() -> Rc<Self> {
         let choices = ChoiceList::new();
-
-        let button = gtk::Button::new();
-        button.add_css_class("login-button");
-        button.set_halign(gtk::Align::Center);
-        button.set_visible(false);
-
-        let web_title = gtk::Label::new(None);
-        web_title.add_css_class("web-login-title-label");
-        web_title.set_wrap(true);
-        web_title.set_justify(gtk::Justification::Center);
-        let qr = gtk::Picture::new();
-        qr.set_can_shrink(false);
-        qr.set_halign(gtk::Align::Center);
-        let url = gtk::Label::new(None);
-        url.add_css_class("web-login-url-label");
-        url.set_selectable(true);
-        let code_title = gtk::Label::new(Some("Login code: "));
-        code_title.add_css_class("web-login-code-title-label");
-        let code = gtk::Label::new(None);
-        code.add_css_class("web-login-code-label");
-        code.set_selectable(true);
-        let code_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        code_box.set_halign(gtk::Align::Center);
-        code_box.append(&code_title);
-        code_box.append(&code);
-        let cancel = gtk::Button::with_label("Cancel");
-        cancel.add_css_class("web-login-prompt-button");
-        let done = gtk::Button::with_label("Done");
-        done.add_css_class("web-login-prompt-button");
-        done.add_css_class("default");
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.set_homogeneous(true);
-        buttons.append(&cancel);
-        buttons.append(&done);
-        let spinner = gtk::Spinner::new();
-        spinner.add_css_class("web-login-spinner");
-        spinner.set_visible(false);
-        let web = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        web.add_css_class("web-login-prompt");
-        web.append(&web_title);
-        web.append(&qr);
-        web.append(&url);
-        web.append(&code_box);
-        web.append(&buttons);
-        web.append(&spinner);
-        web.set_visible(false);
+        let web = WebLogin::new(true);
 
         let timed = gtk::ProgressBar::new();
         timed.add_css_class("login-dialog-timed-login-indicator");
@@ -147,24 +35,13 @@ impl AuthUi {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         root.add_css_class("login-dialog-input-well");
         root.append(&choices.root);
-        root.append(&button);
-        root.append(&web);
+        root.append(&web.root);
         root.append(&timed);
         Rc::new(Self {
             root,
             choices,
-            button,
             web,
-            web_title,
-            qr,
-            url,
-            code_box,
-            code,
-            cancel,
-            done,
-            spinner,
             timed,
-            shown: RefCell::default(),
         })
     }
 
@@ -174,106 +51,12 @@ impl AuthUi {
         let choose = Rc::new(choose);
         let pick = choose.clone();
         self.choices.connect(move |key| pick(key));
-        let press = choose.clone();
-        self.button.connect_clicked(move |_| press(String::new()));
-        self.done.connect_clicked(move |_| choose(String::new()));
-        self.cancel.connect_clicked(move |_| cancel());
+        self.web.connect(move || choose(String::new()), cancel);
     }
 
     /// Show the machine's step.
     pub fn render(&self, view: &View) {
-        let changed = *self.shown.borrow() != view.ask;
-        if changed {
-            self.show(view.ask.as_ref());
-        }
-        let ask = view.ask.as_ref();
         self.choices.render(view);
-        self.button.set_sensitive(view.sensitive);
-        self.done.set_sensitive(view.sensitive && !view.loading);
-        self.web_title
-            .set_opacity(if view.loading { 0.5 } else { 1.0 });
-        self.qr.set_opacity(if view.loading { 0.5 } else { 1.0 });
-        self.spinner.set_visible(view.loading);
-        self.spinner.set_spinning(view.loading);
-        if changed && view.sensitive {
-            // `updateSensitivity` gives the shown widget the focus (once it
-            // is mapped); the dialog's default button is Done.
-            let target: Option<gtk::Widget> = match ask {
-                // The list focuses its own first row.
-                Some(Ask::Choices { .. }) | None => None,
-                Some(Ask::Button { .. }) => Some(self.button.clone().upcast()),
-                Some(Ask::WebLogin { .. }) => Some(self.done.clone().upcast()),
-            };
-            if let Some(target) = target {
-                glib::idle_add_local_once(move || {
-                    target.grab_focus();
-                });
-            }
-        }
-        if view.loading && self.done.has_focus() {
-            self.cancel.grab_focus();
-        }
-    }
-
-    fn show(&self, ask: Option<&Ask>) {
-        *self.shown.borrow_mut() = ask.cloned();
-        self.button
-            .set_visible(matches!(ask, Some(Ask::Button { .. })));
-        self.web
-            .set_visible(matches!(ask, Some(Ask::WebLogin { .. })));
-        match ask {
-            Some(Ask::Button { label }) => self.button.set_label(label),
-            Some(Ask::WebLogin { message, url, code }) => {
-                self.web_title.set_label(message);
-                self.qr.set_paintable(
-                    qr_texture(url)
-                        .as_ref()
-                        .map(|t| t.upcast_ref::<gtk::gdk::Paintable>()),
-                );
-                self.qr
-                    .update_property(&[gtk::accessible::Property::Label(url)]);
-                let shown = display_url(url);
-                if shown.len() > URL_LABEL_LONG_THRESHOLD {
-                    self.url.add_css_class("web-login-url-label-long");
-                } else {
-                    self.url.remove_css_class("web-login-url-label-long");
-                }
-                self.url.set_label(&shown);
-                self.code.set_label(code.as_deref().unwrap_or_default());
-                self.code_box.set_visible(code.is_some());
-            }
-            Some(Ask::Choices { .. }) | None => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn urls_show_without_scheme_or_trailing_slash() {
-        assert_eq!(
-            display_url("https://idp.example/device/"),
-            "idp.example/device"
-        );
-        assert_eq!(display_url("http://a.example"), "a.example");
-        assert_eq!(display_url("idp.example/x"), "idp.example/x");
-    }
-
-    #[test]
-    fn qr_codes_are_whole_pixel_modules_with_a_quiet_zone() {
-        let (pixels, side) = qr_pixels("https://idp.example/device").unwrap();
-        assert!(side >= QR_CODE_SIZE);
-        assert_eq!(pixels.len(), side * side * 3);
-        // The quiet zone's corner is light; the finder pattern's is dark.
-        assert_eq!(pixels[0], 255);
-        let scale = side
-            / (qrcode::QrCode::new(b"https://idp.example/device")
-                .unwrap()
-                .width()
-                + 4);
-        let finder = (2 * scale * side + 2 * scale) * 3;
-        assert_eq!(pixels[finder], 0);
+        self.web.render(view);
     }
 }

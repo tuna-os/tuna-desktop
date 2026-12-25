@@ -27,4 +27,5 @@ toggle button: Power Mode Menu
 toggle button: Night Light
 toggle button: Dark Style
 toggle button: Do Not Disturb
-toggle button: Scrolling
+toggle button: Window Layout
+toggle button: Window Layout Menu

@@ -38,9 +38,20 @@
 //! fs-read = ["~/.config/syncthing"]
 //! fs-write = []
 //! net-connect = ["127.0.0.1:8384"]
+//! dbus-talk = ["org.freedesktop.UPower"]
 //! ```
 //!
-//! `dbus-talk` is not accepted yet.
+//! `dbus-talk` filters the session and system buses down to the names it
+//! lists; an empty list allows none. Leaving the key out leaves the buses
+//! unfiltered.
+//!
+//! An extension that answers overview searches (`add-search-provider`)
+//! declares the word that addresses it, ending in a space. It receives
+//! only what is typed after it:
+//!
+//! ```toml
+//! search-prefix = "ts "
+//! ```
 //!
 //! Screenshots describe the extension in a listing, as an app's do in a
 //! software store. The first is the primary one. `file` is relative to
@@ -62,6 +73,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::capability::Capability;
+use crate::limits::{valid_search_prefix, MAX_SEARCH_PREFIX};
 use crate::tray::SupersedeRule;
 use crate::API_VERSION;
 
@@ -94,6 +106,8 @@ struct Raw {
     #[serde(default)]
     supersedes_tray_item: Vec<SupersedeRule>,
     #[serde(default)]
+    search_prefix: Option<String>,
+    #[serde(default)]
     settings: Option<SettingsSpec>,
     #[serde(default)]
     sandbox: Option<SandboxSpec>,
@@ -119,6 +133,10 @@ pub struct Manifest {
     /// them in GNOME's `enabled-extensions` carries over (migration).
     pub gnome_uuids: Vec<String>,
     pub supersedes_tray_items: Vec<SupersedeRule>,
+    /// What a search starts with for the extension to receive the rest
+    /// (`"ts "`). Set exactly when [`Capability::AddSearchProvider`] is
+    /// declared.
+    pub search_prefix: Option<String>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
     /// What the extension asks of the OS sandbox beyond the default, or
@@ -147,6 +165,11 @@ pub struct SandboxSpec {
     /// documents intent.
     #[serde(default)]
     pub net_connect: Vec<String>,
+    /// The bus names it may talk to, on the session and system buses
+    /// ([`crate::bus_proxy`]). `None` leaves the buses unfiltered; an
+    /// empty list allows no name.
+    #[serde(default)]
+    pub dbus_talk: Option<Vec<String>>,
 }
 
 impl SandboxSpec {
@@ -164,10 +187,12 @@ impl SandboxSpec {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let dbus_talk = self.dbus_talk.as_deref().unwrap_or_default();
         for (key, list) in [
-            ("fs-read", &self.fs_read),
+            ("fs-read", self.fs_read.as_slice()),
             ("fs-write", &self.fs_write),
             ("net-connect", &self.net_connect),
+            ("dbus-talk", dbus_talk),
         ] {
             if list.len() > MAX_SANDBOX_ENTRIES {
                 return Err(format!(
@@ -198,8 +223,36 @@ impl SandboxSpec {
                 return Err(format!("sandbox net-connect `{entry}` is not host:port"));
             }
         }
+        for name in dbus_talk {
+            if !valid_bus_name(name) {
+                return Err(format!(
+                    "sandbox dbus-talk `{name}` is not a well-known bus name"
+                ));
+            }
+            if DBUS_TALK_REFUSED.contains(&name.as_str()) {
+                return Err(format!(
+                    "sandbox dbus-talk `{name}` can start unconfined programs"
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// Services that start programs outside the sandbox for any caller.
+const DBUS_TALK_REFUSED: &[&str] = &["org.freedesktop.systemd1", "org.freedesktop.Flatpak"];
+
+/// Whether `name` is a well-known D-Bus name: no unique name (`:1.5`)
+/// and no wildcard.
+fn valid_bus_name(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && name.split('.').all(|element| {
+            element.starts_with(|c: char| !c.is_ascii_digit())
+                && element
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
 }
 
 /// Split `host:port` (`[::1]:80` for IPv6); the port is 1-65535.
@@ -434,6 +487,20 @@ impl Manifest {
         for rule in &raw.supersedes_tray_item {
             rule.validate()?;
         }
+        match &raw.search_prefix {
+            None if capabilities.contains(&Capability::AddSearchProvider) => {
+                return Err("add-search-provider needs a search-prefix".into());
+            }
+            Some(_) if !capabilities.contains(&Capability::AddSearchProvider) => {
+                return Err("search-prefix needs the add-search-provider capability".into());
+            }
+            Some(prefix) if !valid_search_prefix(prefix) => {
+                return Err(format!(
+                    "search-prefix must be a word of 2-{MAX_SEARCH_PREFIX} lowercase letters, digits or `-`, then one space"
+                ));
+            }
+            _ => {}
+        }
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
@@ -452,10 +519,22 @@ impl Manifest {
             url: raw.url,
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
+            search_prefix: raw.search_prefix,
             settings: raw.settings,
             sandbox: raw.sandbox,
             screenshots,
         })
+    }
+
+    /// What granting `cap` allows this extension, for the permission list:
+    /// [`Capability::describe`], naming the search prefix.
+    pub fn describe(&self, cap: Capability) -> String {
+        match (cap, &self.search_prefix) {
+            (Capability::AddSearchProvider, Some(prefix)) => {
+                format!("See what you type in search after “{prefix}”")
+            }
+            _ => cap.describe().to_owned(),
+        }
     }
 }
 
@@ -555,13 +634,45 @@ process = "tailscale"
             .unwrap()
             .sandbox
             .is_some_and(|s| s.is_empty()));
+        // Undeclared leaves the buses alone; an empty list allows no name.
+        let talk = |line: &str| {
+            Manifest::parse(&format!("{base}[sandbox]\n{line}\n"), &p, true)
+                .map(|m| m.sandbox.unwrap().dbus_talk)
+        };
+        assert_eq!(talk("").unwrap(), None);
+        assert_eq!(talk("dbus-talk = []").unwrap(), Some(Vec::new()));
+        assert_eq!(
+            talk("dbus-talk = [\"org.freedesktop.UPower\", \"ca.desrt.dconf\", \"a-b._c9\"]")
+                .unwrap(),
+            Some(vec![
+                "org.freedesktop.UPower".to_owned(),
+                "ca.desrt.dconf".to_owned(),
+                "a-b._c9".to_owned()
+            ])
+        );
+        let entries = |n: usize| format!("dbus-talk = [{}]", "\"a.b\", ".repeat(n));
+        assert!(talk(&entries(MAX_SANDBOX_ENTRIES)).is_ok());
+        assert!(talk(&entries(MAX_SANDBOX_ENTRIES + 1)).is_err());
+        let long = |n: usize| format!("dbus-talk = [\"a.{}\"]", "b".repeat(n - 2));
+        assert!(talk(&long(255)).is_ok());
+        assert!(talk(&long(256)).is_err());
         for bad in [
             "fs-read = [\"relative\"]",
             "fs-read = [\"/a/../b\"]",
             "fs-write = [\"/\"]",
             "net-connect = [\"host\"]",
             "net-connect = [\"h:0\"]",
-            "dbus-talk = [\"org.freedesktop.UPower\"]",
+            "dbus-talk = [\"\"]",
+            "dbus-talk = [\"UPower\"]",
+            "dbus-talk = [\"org..UPower\"]",
+            "dbus-talk = [\"org.freedesktop.UPower.\"]",
+            "dbus-talk = [\"org.freedesktop.*\"]",
+            "dbus-talk = [\"org.1password\"]",
+            "dbus-talk = [\":1.5\"]",
+            "dbus-talk = [\"org.a.B=c\"]",
+            "dbus-talk = [\"org.freedesktop.systemd1\"]",
+            "dbus-talk = [\"org.freedesktop.Flatpak\"]",
+            "dbus-talk = \"org.freedesktop.UPower\"",
             "typo = []",
         ] {
             assert!(
@@ -643,6 +754,49 @@ process = "tailscale"
         assert!(Manifest::parse(&bad, &path(), true)
             .unwrap_err()
             .contains("supersede-tray-items"));
+    }
+
+    #[test]
+    fn search_is_granted_only_with_a_fixed_prefix() {
+        let with = |caps: &str, prefix: &str| {
+            let text = format!(
+                "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\ncapabilities = [{caps}]\n{prefix}\n"
+            );
+            Manifest::parse(&text, Path::new("/t/org.t.A.toml"), true)
+        };
+        let cap = "\"add-search-provider\"";
+        for good in ["ts ", "note-2 ", "abcdefghijklmnop "] {
+            let m = with(cap, &format!("search-prefix = \"{good}\""));
+            assert!(m.is_ok(), "{good:?}: {m:?}");
+        }
+        assert!(with(cap, "").unwrap_err().contains("search-prefix"));
+        assert!(with("", "search-prefix = \"ts \"")
+            .unwrap_err()
+            .contains("add-search-provider"));
+        // Nothing that ordinary typing would match: a whole word of at
+        // least two characters, ended by the space.
+        for bad in [
+            "",
+            " ",
+            "t ",
+            "ts",
+            " ts ",
+            "ts  ",
+            "t s ",
+            "TS ",
+            "é ",
+            "éé ",
+            "-- ",
+            "-t ",
+            "*? ",
+            "ts\\t",
+            "abcdefghijklmnopq ",
+        ] {
+            assert!(
+                with(cap, &format!("search-prefix = \"{bad}\"")).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

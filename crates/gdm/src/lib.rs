@@ -19,6 +19,8 @@
 
 use gio::prelude::*;
 
+pub mod sssd;
+
 pub const MANAGER_NAME: &str = "org.gnome.DisplayManager";
 pub const MANAGER_PATH: &str = "/org/gnome/DisplayManager/Manager";
 pub const MANAGER_INTERFACE: &str = "org.gnome.DisplayManager.Manager";

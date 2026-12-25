@@ -144,7 +144,7 @@ impl QuickSettings {
         column.append(&top);
         column.append(&power.menu);
         column.append(&network_row);
-        let popover = gtk::Popover::new();
+        let popover = tuna_osk::boxpointer::new_popover();
         popover.add_css_class("quick-settings");
         popover.set_child(Some(&column));
         let button = gtk::MenuButton::new();

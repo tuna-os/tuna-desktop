@@ -178,15 +178,29 @@ grep -q '^libei client disconnected ' /out/eis-revoke.log
 /usr/libexec/xdg-desktop-portal-gnome --replace >/out/backend-restarted-eis.log 2>&1 & pids="$pids $!"
 /usr/libexec/xdg-desktop-portal --replace >/out/frontend-restarted-eis.log 2>&1 & pids="$pids $!"
 sleep 2
+# R-EIS-REFRESH: a live libei connection is handed a new keyboard when the
+# layout changes, without a new consent session.
+python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/refresh.png refresh >/out/refresh.log 2>&1 & client=$!; pids="$pids $client"
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-refresh.json grant remote
+wait "$client"
+grep -q '^libei key sent on the new keyboard$' /out/refresh.log
 # Keep a genuine external portal stream active across the lock transition.
 python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/lock-grant.png revoke >/out/lock-grant.log 2>&1 & client=$!; pids="$pids $client"
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant remote
 end=$((SECONDS + 30))
 until [ -s /out/lock-grant.active ] && jq -e '.capture_streams > 0 and (.locked | not)' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || expired 'an active unlocked capture stream before the lock (30 s)'; sleep .1; done
+# R-EIS-TOUCH: a second grant, with the touchscreen, holds a contact when
+# the same lock revokes both.
+python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/touch.png touch >/out/touch.log 2>&1 & touch_client=$!; pids="$pids $touch_client"
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-touch.json grant remote
+end=$((SECONDS + 30))
+until [ -s /out/touch.active ]; do [ "$SECONDS" -lt "$end" ] || expired 'libei touch to reach the GTK client (30 s)'; sleep .1; done
 gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive true >/out/lock.log
 end=$((SECONDS + 5))
-touch /out/lock-grant.revoke
+touch /out/lock-grant.revoke /out/touch.revoke
 wait "$client"
+wait "$touch_client"
+grep -q '^libei touch disconnected$' /out/touch.log
 until jq -e '.locked and .capture_streams == 0' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || expired 'the lock to revoke every capture stream (5 s)'; sleep .1; done
 python3 /repo/scripts/lib/tuna-remote-security-client.py > /out/locked-denial.log
 python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/locked.png locked >/out/locked.log 2>&1 & client=$!; pids="$pids $client"
@@ -198,7 +212,9 @@ pw-dump > /out/locked-pipewire.json
 jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] // "" | contains("tuna-screen-cast") | not))' /out/locked-pipewire.json >/dev/null
 # One `<ID> pass <description>` line per gate, as scripts/tuna-ledger reads.
 printf '%s\n' \
-    'R-REMOTE-PORTAL pass GNOME51 genuine RemoteDesktop portal: Cancel, keyboard/pointer grant, linked PipeWire frame, foreign input denial, legacy GTK delivery, libei GTK delivery/FD revocation, Close/client/backend disconnect, active lock revocation and locked denial; touch unsupported' \
+    'R-REMOTE-PORTAL pass GNOME51 genuine RemoteDesktop portal: Cancel, keyboard/pointer grant, linked PipeWire frame, foreign input denial, legacy GTK delivery, libei GTK delivery/FD revocation, Close/client/backend disconnect, active lock revocation and locked denial' \
+    'R-EIS-TOUCH pass genuine GNOME51 portal touchscreen grant: libei touch down, motion and up reach the real GTK client; the lock takes back a held contact, disconnects the sender and nothing sent afterwards arrives; a keyboard and pointer grant gets no touch device' \
+    'R-EIS-REFRESH pass genuine GNOME51 portal grant: a layout change during a live libei connection replaces its keyboard with the new keymap, releases the held Shift and the new keyboard types in the real GTK client' \
     "R-EIS-REVOKE pass a delivered libei client held its EIS connection while granted and was $(grep -h '^libei client disconnected ' /out/eis-revoke.log | cut -d' ' -f3-) by the compositor" \
     "R-GRD-ENABLE pass genuine gnome-remote-desktop 51 Desktop Sharing daemon with RDP on in its own settings: a FreeRDP client is refused while the user's rdp enable is off, streams once it is on, and is dropped ${grd_dropped_ms} ms after it is switched off; in the genuine grd binary, Handover is refused with every sharing switch on, Headless follows only rdp.headless and User also vnc" \
     'R-REMOTE-INDICATOR pass an admitted grd remote control session shows the Stop Screen Sharing panel button, absent before and after it' \

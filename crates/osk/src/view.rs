@@ -140,8 +140,9 @@ thread_local! {
     static POPOVER_FACTORY: Cell<Option<fn() -> gtk::Popover>> = const { Cell::new(None) };
 }
 
-/// Make the extended-key and language popups with `factory` (the shell
-/// hands in its BoxPointer-motion popover; the login screen keeps GTK's).
+/// Make the extended-key and language popups with `factory`: the shell
+/// hands in its own menus' popover. Any other process (the login screen)
+/// keeps [`crate::boxpointer`]'s.
 pub fn set_popover_factory(factory: fn() -> gtk::Popover) {
     POPOVER_FACTORY.with(|f| f.set(Some(factory)));
 }
@@ -149,7 +150,7 @@ pub fn set_popover_factory(factory: fn() -> gtk::Popover) {
 fn new_popover() -> gtk::Popover {
     match POPOVER_FACTORY.with(Cell::get) {
         Some(factory) => factory(),
-        None => gtk::Popover::new(),
+        None => crate::boxpointer::new_popover(),
     }
 }
 
@@ -494,7 +495,9 @@ impl View {
     fn popup(&self, anchor: &gtk::Widget, child: &gtk::Widget, class: &str) {
         self.close_popover();
         let popover = new_popover();
-        // `NoGrabPopup`: no grab, so the text field keeps the keyboard.
+        // `NoGrabPopup`: no grab, so the text field keeps the keyboard. The
+        // compositor therefore takes every popup on the session keyboard's
+        // layer for one of these (`BoxPointerLayer::Keyboard`): no tooltips.
         popover.set_autohide(false);
         popover.set_can_focus(false);
         popover.set_focusable(false);

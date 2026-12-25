@@ -102,6 +102,8 @@ pub struct ShellModel {
     switcher_all_windows: bool,
     /// Which app a window belongs to (GNOME's WindowTracker).
     app_resolver: AppResolver,
+    /// The Flatpak or Snap app id of each sandboxed window.
+    sandboxes: std::collections::HashMap<u64, String>,
     switcher_workspace_policy: SwitcherWorkspacePolicy,
     fixed_workspace_count: Option<u32>,
 }
@@ -122,13 +124,13 @@ impl Default for SwitcherWorkspacePolicy {
     }
 }
 
-/// Maps a window's app id to the desktop entry it belongs to, or `None`
-/// when no entry claims it: GNOME then makes the window an app of its
+/// Maps a window's app id and its sandbox's to the desktop entry it
+/// belongs to, or `None` when no entry claims it: GNOME then makes the window an app of its
 /// own (a window-backed app). Unset, every app id is its own app.
 #[derive(Default)]
 pub struct AppResolver(Option<ResolveFn>);
 
-type ResolveFn = Box<dyn Fn(&str) -> Option<String>>;
+type ResolveFn = Box<dyn Fn(Option<&str>, Option<&str>) -> Option<String>>;
 
 impl std::fmt::Debug for AppResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -278,6 +280,46 @@ impl ShellModel {
         &self.mru
     }
 
+    /// The window `global.display.focus_default_window` gives the keyboard:
+    /// none while a window holds it, else the most recently used one of the
+    /// active workspace. Activating any other would switch workspace.
+    pub fn default_window(&self) -> Option<u64> {
+        if self.selected().is_some() {
+            return None;
+        }
+        self.mru.iter().copied().find(|id| self.is_here(*id))
+    }
+
+    /// Whether window `id` is on the active workspace or on all of them,
+    /// so that activating it does not switch workspace.
+    pub fn is_here(&self, id: u64) -> bool {
+        self.windows
+            .iter()
+            .any(|w| w.id == id && (w.on_all_workspaces || w.workspace == self.active_workspace))
+    }
+
+    /// `ids` in `shell_app_get_windows` order: the windows here first,
+    /// then the rest, each most recently used first.
+    pub fn raise_order(&self, mut ids: Vec<u64>) -> Vec<u64> {
+        ids.sort_by_key(|id| {
+            let recency = self.mru.iter().position(|known| known == id);
+            (!self.is_here(*id), recency.unwrap_or(usize::MAX))
+        });
+        ids
+    }
+
+    /// The window of the desktop app `app_id` to raise.
+    pub fn app_window(&self, app_id: &str) -> Option<u64> {
+        let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+        let windows = self
+            .windows
+            .iter()
+            .filter(|w| self.window_app(w.id).as_deref() == Some(app_id))
+            .map(|w| w.id)
+            .collect();
+        self.raise_order(windows).first().copied()
+    }
+
     /// Whether the Alt-Tab switcher overlay is open.
     pub fn is_switcher_open(&self) -> bool {
         self.switcher_open
@@ -316,6 +358,9 @@ impl ShellModel {
                     true
                 }
             })
+            // Apps keep their recency; each stands for the first of its
+            // windows.
+            .map(|id| self.app_windows(id).first().copied().unwrap_or(id))
             .collect()
     }
 
@@ -332,10 +377,42 @@ impl ShellModel {
             .count()
     }
 
-    /// Resolve app ids to desktop entries from now on (GNOME's
-    /// WindowTracker): windows no entry claims stop grouping by app id.
-    pub fn set_app_resolver(&mut self, resolve: impl Fn(&str) -> Option<String> + 'static) {
+    /// Resolve windows to desktop entries from now on (GNOME's
+    /// WindowTracker), from their app id and their sandbox's: windows no
+    /// entry claims stop grouping by app id in the switcher.
+    pub fn set_app_resolver(
+        &mut self,
+        resolve: impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static,
+    ) {
         self.app_resolver = AppResolver(Some(Box::new(resolve)));
+    }
+
+    /// The sandboxed windows, with the app id of the Flatpak or Snap each
+    /// comes from.
+    pub fn set_sandboxes(&mut self, sandboxes: std::collections::HashMap<u64, String>) {
+        self.sandboxes = sandboxes;
+    }
+
+    /// The desktop id (without `.desktop`) of the entry that claims window
+    /// `id`. Without one, the sandbox it comes from, else the app id its
+    /// client gave: a sandboxed window never passes for another app.
+    pub fn window_app(&self, id: u64) -> Option<String> {
+        self.claimed(id).or_else(|| {
+            self.sandboxes.get(&id).cloned().or_else(|| {
+                let window = self.windows.iter().find(|w| w.id == id)?;
+                window.app_id.clone()
+            })
+        })
+    }
+
+    fn claimed(&self, id: u64) -> Option<String> {
+        let window = self.windows.iter().find(|w| w.id == id)?;
+        let app_id = window.app_id.as_deref();
+        match &self.app_resolver.0 {
+            Some(resolve) => resolve(app_id, self.sandboxes.get(&id).map(String::as_str))
+                .map(|entry| entry.trim_end_matches(".desktop").to_owned()),
+            None => app_id.map(str::to_owned),
+        }
     }
 
     pub fn set_switcher_workspace_policy(&mut self, policy: SwitcherWorkspacePolicy) {
@@ -376,31 +453,15 @@ impl ShellModel {
             self.switcher_workspace_policy
                 .applications_current_workspace_only
         };
-        self.windows.iter().any(|window| {
-            window.id == id
-                && (!current_only
-                    || window.on_all_workspaces
-                    || window.workspace == self.active_workspace)
-        })
+        self.windows.iter().any(|window| window.id == id) && (!current_only || self.is_here(id))
     }
 
     fn app_key(&self, id: u64) -> String {
-        let app_id = self
-            .windows
-            .iter()
-            .find(|w| w.id == id)
-            .and_then(|w| w.app_id.as_deref());
-        match (app_id, &self.app_resolver.0) {
-            (Some(app_id), Some(resolve)) => resolve(app_id),
-            (Some(app_id), None) => Some(app_id.to_owned()),
-            (None, _) => None,
-        }
-        .unwrap_or_else(|| format!("window:{id}"))
+        self.claimed(id).unwrap_or_else(|| format!("window:{id}"))
     }
 
     /// Current switcher selection, if the switcher is open and nonempty:
-    /// the focused thumbnail's window, else the selected app's most
-    /// recent window.
+    /// the focused thumbnail's window, else the selected app's first.
     pub fn switcher_selection(&self) -> Option<u64> {
         let app = self
             .switcher_open
@@ -428,15 +489,17 @@ impl ShellModel {
         self.switcher_open.then_some(self.switcher_window).flatten()
     }
 
-    /// The windows of the app of window `id`, most recent first (GNOME's
-    /// `cachedWindows`).
+    /// The windows of the app of window `id` in
+    /// [`raise_order`](Self::raise_order) (GNOME's `cachedWindows`).
     pub fn app_windows(&self, id: u64) -> Vec<u64> {
         let key = self.app_key(id);
-        self.mru
+        let windows = self
+            .mru
             .iter()
             .copied()
             .filter(|w| self.app_key(*w) == key && self.switcher_window_allowed(*w, false))
-            .collect()
+            .collect();
+        self.raise_order(windows)
     }
 
     /// GNOME's `switch-group` (Alt+Above_Tab): open on the current app
@@ -566,9 +629,7 @@ impl ShellModel {
             .iter()
             .copied()
             .filter(|id| {
-                self.windows.iter().any(|w| {
-                    w.id == *id && (w.on_all_workspaces || w.workspace == self.active_workspace)
-                }) && (!group || self.app_key(*id) == self.app_key(focused))
+                self.is_here(*id) && (!group || self.app_key(*id) == self.app_key(focused))
             })
             .collect();
         let index = items.iter().position(|id| *id == focused).unwrap_or(0);
@@ -826,7 +887,9 @@ mod tests {
         // Only "editor" has a desktop entry (editor.desktop): the two
         // "tool" windows have none, so each is its own app.
         let mut model = ShellModel::new();
-        model.set_app_resolver(|app_id| (app_id == "editor").then(|| "editor.desktop".into()));
+        model.set_app_resolver(|app_id, _| {
+            (app_id == Some("editor")).then(|| "editor.desktop".into())
+        });
         model.apply_window_list(
             vec![
                 WindowEntry::new(1, "Doc 1", true).with_app_id(Some("editor".into())),
@@ -840,6 +903,31 @@ mod tests {
         assert_eq!(model.app_window_count(1), 2);
         assert_eq!(model.app_window_count(2), 1);
         assert_eq!(model.app_windows(4), vec![4]);
+    }
+
+    #[test]
+    fn a_window_is_its_entrys_app_else_its_sandboxs_else_its_own() {
+        let mut model = ShellModel::new();
+        model.set_app_resolver(|app_id, _| {
+            (app_id == Some("rio")).then(|| "com.rioterm.Rio.desktop".into())
+        });
+        model.apply_window_list(
+            vec![
+                WindowEntry::new(1, "Shell", true).with_app_id(Some("rio".into())),
+                WindowEntry::new(2, "Claims Rio", false)
+                    .with_app_id(Some("com.rioterm.Rio".into())),
+                WindowEntry::new(3, "Tool", false).with_app_id(Some("tool".into())),
+                WindowEntry::new(4, "Nameless", false),
+            ],
+            vec![0],
+        );
+        model.set_sandboxes([(2, "org.example.Other".to_owned())].into());
+        let app = |id| model.window_app(id);
+        assert_eq!(app(1).as_deref(), Some("com.rioterm.Rio"));
+        assert_eq!(app(2).as_deref(), Some("org.example.Other"));
+        assert_eq!(app(3).as_deref(), Some("tool"));
+        assert_eq!(app(4), None);
+        assert_eq!(app(5), None);
     }
 
     fn editor_and_browser() -> ShellModel {
@@ -1022,6 +1110,89 @@ mod tests {
         // Unknown selections change nothing.
         assert!(!model.select_window(99));
         assert_eq!(model.mru_order(), &[2, 3, 1]);
+    }
+
+    #[test]
+    fn default_window_stays_on_the_active_workspace() {
+        let mut model = ShellModel::new();
+        let windows = vec![
+            WindowEntry::new(1, "elsewhere", false).with_workspace(1),
+            WindowEntry::new(2, "here", false).with_workspace(0),
+        ];
+        model.apply_window_list(windows.clone(), vec![0, 1, 2]);
+        // The most recent window is on another workspace: skip it, since
+        // activating it would switch there.
+        assert_eq!(model.mru_order().first(), Some(&1));
+        assert_eq!(model.default_window(), Some(2));
+
+        // An empty workspace has no default window.
+        model.set_active_workspace(2);
+        assert_eq!(model.default_window(), None);
+
+        // A window on all workspaces counts on any of them.
+        let mut sticky = windows;
+        sticky[0].on_all_workspaces = true;
+        model.apply_window_list(sticky, vec![0, 1, 2]);
+        assert_eq!(model.default_window(), Some(1));
+
+        // A focused window keeps the keyboard.
+        assert!(model.select_window(1));
+        assert_eq!(model.default_window(), None);
+    }
+
+    /// One app with windows 1 (elsewhere, most recent), 2 and 3 (here),
+    /// and another app with window 4 only elsewhere.
+    fn split_app_model() -> ShellModel {
+        let mut model = ShellModel::new();
+        let window = |id, app: &str, workspace| {
+            WindowEntry::new(id, app, false)
+                .with_app_id(Some(app.into()))
+                .with_workspace(workspace)
+        };
+        model.apply_window_list(
+            vec![
+                window(1, "files", 1),
+                window(2, "files", 0),
+                window(3, "files", 0),
+                window(4, "web", 1),
+            ],
+            vec![0, 1],
+        );
+        assert_eq!(model.mru_order(), &[1, 2, 3, 4]);
+        model
+    }
+
+    #[test]
+    fn raising_an_app_prefers_the_active_workspace() {
+        let mut model = split_app_model();
+        assert_eq!(model.app_window("files"), Some(2));
+        assert_eq!(model.app_window("files.desktop"), Some(2));
+        // Only elsewhere: go there.
+        assert_eq!(model.app_window("web"), Some(4));
+        assert_eq!(model.app_window("absent"), None);
+        // A window on all workspaces is here too.
+        model.set_active_workspace(2);
+        assert_eq!(model.app_window("files"), Some(1));
+        let mut windows = model.windows().to_vec();
+        windows[2].on_all_workspaces = true;
+        model.apply_window_list(windows, vec![0, 1, 2]);
+        assert_eq!(model.app_window("files"), Some(3));
+    }
+
+    #[test]
+    fn switcher_lists_an_apps_active_workspace_windows_first() {
+        let mut model = split_app_model();
+        // Apps keep their most-recently-used order; each stands for its
+        // window here, if it has one.
+        assert_eq!(model.switcher_items(), vec![2, 4]);
+        assert_eq!(model.app_windows(1), vec![2, 3, 1]);
+        model.switcher_step(true);
+        model.switcher_step(true);
+        assert_eq!(model.switcher_commit(), Some(2));
+        // Picking the thumbnail of the window elsewhere still goes there.
+        model.switcher_step_window(true);
+        model.switcher_key(switcher_keys::RIGHT);
+        assert_eq!(model.switcher_selection(), Some(1));
     }
 
     #[test]

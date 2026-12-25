@@ -1,0 +1,272 @@
+{
+ "gnome": {
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/swipeTracker.js",
+  "capture_run": "https://github.com/tuna-os/tuna-desktop/actions/runs/51289451038",
+  "identity_note": "The exact package versions and image digest are in capture_run's gnome-reference-swipe-motion artifact and job notice; they are not transcribed here."
+ },
+ "input": "synthetic events passed to GNOME's TouchpadSwipeGesture._handleEvent; not libinput, not a physical touchpad",
+ "fingers": 3,
+ "natural_scroll": true,
+ "cases": [
+  {
+   "name": "overview-return",
+   "axis": "vertical",
+   "initial_progress": 0,
+   "events": [
+    {
+     "phase": "BEGIN",
+     "t_ms": 0,
+     "dx": 0,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 100,
+     "dx": 0,
+     "dy": -8
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 200,
+     "dx": 0,
+     "dy": -12
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 300,
+     "dx": 0,
+     "dy": -24
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 400,
+     "dx": 0,
+     "dy": -24
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 500,
+     "dx": 0,
+     "dy": -30
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 600,
+     "dx": 0,
+     "dy": -30
+    },
+    {
+     "phase": "END",
+     "t_ms": 616,
+     "dx": 0,
+     "dy": 0
+    }
+   ],
+   "held": [
+    {
+     "t_ms": 400,
+     "progress": 0.2
+    },
+    {
+     "t_ms": 600,
+     "progress": 0.4
+    }
+   ],
+   "release": {
+    "duration_ms": 400,
+    "end_progress": 0
+   },
+   "settled": {
+    "progress": 0,
+    "overview_visible": false,
+    "active_workspace": 0
+   }
+  },
+  {
+   "name": "overview-flick",
+   "axis": "vertical",
+   "initial_progress": 0,
+   "events": [
+    {
+     "phase": "BEGIN",
+     "t_ms": 0,
+     "dx": 0,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 16,
+     "dx": 0,
+     "dy": -20
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 32,
+     "dx": 0,
+     "dy": -30
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 48,
+     "dx": 0,
+     "dy": -30
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 64,
+     "dx": 0,
+     "dy": -30
+    },
+    {
+     "phase": "END",
+     "t_ms": 80,
+     "dx": 0,
+     "dy": 0
+    }
+   ],
+   "held": [],
+   "release": {
+    "duration_ms": 248,
+    "end_progress": 1
+   },
+   "settled": {
+    "progress": 1,
+    "overview_visible": true,
+    "active_workspace": 0
+   }
+  },
+  {
+   "name": "workspace-return",
+   "axis": "horizontal",
+   "base_distance": 1380,
+   "initial_progress": 0,
+   "events": [
+    {
+     "phase": "BEGIN",
+     "t_ms": 0,
+     "dx": 0,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 100,
+     "dx": -8,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 200,
+     "dx": -12,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 300,
+     "dx": -34,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 400,
+     "dx": -34,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 500,
+     "dx": -40,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 600,
+     "dx": -40,
+     "dy": 0
+    },
+    {
+     "phase": "END",
+     "t_ms": 616,
+     "dx": 0,
+     "dy": 0
+    }
+   ],
+   "held": [
+    {
+     "t_ms": 400,
+     "progress": 0.2,
+     "container_x": -276
+    },
+    {
+     "t_ms": 600,
+     "progress": 0.4,
+     "container_x": -552
+    }
+   ],
+   "release": {
+    "duration_ms": 400,
+    "end_progress": 0
+   },
+   "settled": {
+    "progress": 0,
+    "container_x": 0,
+    "overview_visible": false,
+    "active_workspace": 0
+   }
+  },
+  {
+   "name": "workspace-flick",
+   "axis": "horizontal",
+   "base_distance": 1380,
+   "initial_progress": 0,
+   "events": [
+    {
+     "phase": "BEGIN",
+     "t_ms": 0,
+     "dx": 0,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 16,
+     "dx": -20,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 32,
+     "dx": -40,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 48,
+     "dx": -40,
+     "dy": 0
+    },
+    {
+     "phase": "UPDATE",
+     "t_ms": 64,
+     "dx": -40,
+     "dy": 0
+    },
+    {
+     "phase": "END",
+     "t_ms": 80,
+     "dx": 0,
+     "dy": 0
+    }
+   ],
+   "held": [],
+   "release": {
+    "duration_ms": 267,
+    "end_progress": 1
+   },
+   "settled": {
+    "progress": 1,
+    "container_x": -1380,
+    "overview_visible": false,
+    "active_workspace": 1
+   }
+  }
+ ]
+}

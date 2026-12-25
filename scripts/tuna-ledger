@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""tuna-ledger — check docs/parity-ledger.md against real test results (#66).
+"""tuna-ledger — check docs/parity/<ID>.md against real test results (#66).
 
 Usage:
-  scripts/tuna-ledger check --tests LIST [--assertions FILE ...] [--ledger PATH]
+  scripts/tuna-ledger check --tests LIST [--assertions FILE ...] [--ledger DIR]
                             [--require-complete]
-  scripts/tuna-ledger summary [--ledger PATH]
+  scripts/tuna-ledger summary [--ledger DIR]
+  scripts/tuna-ledger table [--ledger DIR]
 
 LIST is `cargo test --workspace -- --list --format terse` output. Each
 --assertions file is a journey's assertions.txt ("<ID> pass|fail <desc>").
@@ -13,57 +14,34 @@ Fails (exit 1) when:
   - a row whose status starts with "pass" cites no test;
   - a cited cargo test does not exist in LIST;
   - a cited journey assertion is not recorded as passing;
-  - the table is malformed or a row ID repeats.
-Writes a status summary to stdout and to $GITHUB_STEP_SUMMARY when set.
+  - a row file is malformed (scripts/lib/parity_ledger.py has the format).
+check and summary write a status summary to stdout and to
+$GITHUB_STEP_SUMMARY when set. table prints every row as one Markdown table,
+with links relative to docs/; it is not committed, or parallel pull requests
+would conflict in it (#2292).
 """
 import argparse
 import os
 import sys
 from collections import Counter
+from pathlib import Path
 
-HEADER = ["ID", "GNOME 51 behavior", "Tuna Desktop status", "Tests",
-          "Evidence / notes", "Deviation and owner"]
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
+
+STATUSES = {"pass", "partial", "missing", "deviation", "untested"}
 
 
-def parse_ledger(path):
-    rows, header, errors = [], None, []
-    with open(path, encoding="utf-8") as fh:
-        for n, line in enumerate(fh, 1):
-            if not line.startswith("|"):
-                continue
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if cells and cells[0] == "ID":
-                header = cells
-                if header != HEADER:
-                    errors.append(f"ledger header must be {HEADER}, got {header}")
-                    return [], errors
-                continue
-            if set("".join(cells)) <= set("-: "):
-                continue
-            if header is None:
-                continue
-            if len(cells) != len(header):
-                errors.append(f"line {n}: {len(cells)} cells, header has {len(header)}")
-                continue
-            rows.append(dict(zip(header, cells), _line=n))
-    if header != HEADER:
-        errors.append(f"ledger header must be {HEADER}, got {header}")
-        return [], errors
+def load_rows(directory):
+    rows, errors = parity_ledger.load(directory)
     if not rows:
-        errors.append("ledger has no capability rows")
+        errors.append(f"ledger has no capability rows in {directory}")
     for row in rows:
-        if not row["ID"] or not row["GNOME 51 behavior"]:
-            errors.append(f"line {row['_line']}: capability ID and behavior must be nonempty")
-        status = row["Tuna Desktop status"].split(" ")[0]
-        if status not in {"pass", "partial", "missing", "deviation", "untested"}:
-            errors.append(f"{row['ID']}: unsupported status '{row['Tuna Desktop status']}'")
-    ids = Counter(r["ID"] for r in rows)
-    errors += [f"duplicate row id {i}" for i, c in ids.items() if c > 1]
+        if not row["behavior"]:
+            errors.append(f"{row['id']}: behavior must be nonempty")
+        if row["status"].split(" ")[0] not in STATUSES:
+            errors.append(f"{row['id']}: unsupported status '{row['status']}'")
     return rows, errors
-
-
-def refs(cell):
-    return [r.strip() for r in cell.split(",") if r.strip()]
 
 
 def load_tests(path):
@@ -90,11 +68,11 @@ def load_assertions(paths):
 
 
 def summary(rows):
-    counts = Counter(r["Tuna Desktop status"].split(" ")[0] for r in rows)
+    counts = Counter(r["status"].split(" ")[0] for r in rows)
     lines = ["## Parity ledger (GNOME 51 baseline)", "",
              "| Status | Rows |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in sorted(counts.items())]
-    untested = [r["ID"] for r in rows if not refs(r["Tests"])]
+    untested = [r["id"] for r in rows if not r["tests"]]
     lines += ["", f"Rows citing no test: {len(untested)} ({', '.join(untested)})"]
     text = "\n".join(lines) + "\n"
     print(text)
@@ -106,8 +84,8 @@ def summary(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["check", "summary"])
-    ap.add_argument("--ledger", default="docs/parity-ledger.md")
+    ap.add_argument("cmd", choices=["check", "summary", "table"])
+    ap.add_argument("--ledger", default=parity_ledger.DIRECTORY)
     ap.add_argument("--tests")
     ap.add_argument("--require-complete", action="store_true",
                     help="fail unless every row is exactly 'pass' (v1 qualification)")
@@ -115,29 +93,32 @@ def main():
     a = ap.parse_args()
     if a.require_complete and a.cmd != "check":
         ap.error("--require-complete needs check with proof inputs")
-    rows, errors = parse_ledger(a.ledger)
+    rows, errors = load_rows(a.ledger)
     if a.cmd == "check":
         if not a.tests:
             ap.error("check needs --tests")
         tests = load_tests(a.tests)
         passed = load_assertions(a.assertions)
         for r in rows:
-            if a.require_complete and r["Tuna Desktop status"] != "pass":
-                errors.append(f"{r['ID']}: v1 requires pass; got '{r['Tuna Desktop status']}'")
-            cited = refs(r["Tests"])
-            if r["Tuna Desktop status"].startswith("pass") and not cited:
-                errors.append(f"{r['ID']}: status is pass but cites no test")
+            if a.require_complete and r["status"] != "pass":
+                errors.append(f"{r['id']}: v1 requires pass; got '{r['status']}'")
+            cited = r["tests"]
+            if r["status"].startswith("pass") and not cited:
+                errors.append(f"{r['id']}: status is pass but cites no test")
             for ref in cited:
                 kind, _, name = ref.partition(":")
                 if kind == "cargo":
                     if name not in tests:
-                        errors.append(f"{r['ID']}: cargo test '{name}' does not exist")
+                        errors.append(f"{r['id']}: cargo test '{name}' does not exist")
                 elif kind in ("journey", "proof"):
                     if name not in passed:
-                        errors.append(f"{r['ID']}: {kind} assertion '{name}' did not pass")
+                        errors.append(f"{r['id']}: {kind} assertion '{name}' did not pass")
                 else:
-                    errors.append(f"{r['ID']}: unknown test reference '{ref}'")
-    summary(rows)
+                    errors.append(f"{r['id']}: unknown test reference '{ref}'")
+    if a.cmd == "table":
+        print(parity_ledger.table(rows), end="")
+    else:
+        summary(rows)
     for e in errors:
         print(f"tuna-ledger: {e}", file=sys.stderr)
     sys.exit(1 if errors else 0)

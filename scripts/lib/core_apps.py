@@ -13,7 +13,44 @@ import unicodedata
 import time
 
 import core_apps_legs
-from vm_native_desktop import NativeDesktop
+from vm_native_desktop import LegBudgetExhausted, NativeDesktop, PointerTargetGone
+
+# A leg job is killed at 60 minutes, without a receipt, after about 12 minutes
+# to a logged-in session. Run 51399409689's data leg ended that way and named
+# no cause. The leg stops itself first, with time left to restore its fixtures
+# and write its report.
+LEG_BUDGET_SECONDS = 40 * 60
+
+# Domains undo their own effects in `finally` blocks, before `Desktop.run`
+# reaches its cleanup: those guest operations still run on a spent budget.
+RESTORATIONS = frozenset((
+    'cleanup', 'dav-stop', 'dconf-restore', 'finish', 'fixture-restore', 'geocode-stub-stop',
+    'ime-monitor-stop', 'location-restore', 'location-watch-stop', 'night-light-restore',
+    'permission-restore', 'restore', 'retire-frontends', 'service-restore', 'stop-endpoint'))
+
+
+def _restores(request):
+    """Whether a guest request only puts back what the leg itself changed."""
+    operation, arguments = request.get('operation'), request.get('arguments', {})
+    return (operation in RESTORATIONS or arguments.get('mode') == 'restore'
+            or (operation == 'display-scale' and arguments.get('scale') == 1.0)
+            or (operation == 'ime-engine' and arguments.get('select') is False))
+
+
+def _caused_by(error, cause):
+    """Whether `error` is `cause` or was raised while handling it."""
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        if current is cause:
+            return True
+        seen.add(id(current))
+        pending += [current.__cause__, current.__context__]
+    return False
+
+
 PLAIN_KEYS = {' ': 'spc', '\n': 'ret', '\r': 'ret', '\t': 'tab', '-': 'minus', '=': 'equal',
               '[': 'bracket_left', ']': 'bracket_right', '\\': 'backslash', ';': 'semicolon',
               "'": 'apostrophe', ',': 'comma', '.': 'dot', '/': 'slash', '`': 'grave_accent'}
@@ -276,6 +313,11 @@ def _isolate_preedit_ink(crop):
 
 
 class Desktop(NativeDesktop):
+    # The leg budget runs only inside run(), up to its cleanup.
+    _run_began = _budget_ends = _budget_spent = None
+    _last_step = 'none'
+    _announced = ()
+
     def __init__(self, qmp, agent_factory, out, metadata, select_mouse, nonce=None,
                  auth_records=None, auth_refusal=None, *, leg):
         if leg not in core_apps_legs.LEGS:
@@ -305,8 +347,36 @@ class Desktop(NativeDesktop):
         self._ime = {}
         self._actors = {}
 
+    def _within_budget(self, step):
+        """Refuse `step` once the leg budget is spent, with one lasting error."""
+        if self._budget_ends is None:
+            return
+        if self._budget_spent is None:
+            now = time.monotonic()
+            if now < self._budget_ends:
+                return
+            self._budget_spent = LegBudgetExhausted(
+                'native Core leg budget of %d s exhausted after %d s, before %s; last operation: %s' % (
+                    LEG_BUDGET_SECONDS, now - self._run_began, step, self._last_step))
+        raise self._budget_spent
 
+    def _execute(self, action, arguments, label, request):
+        if not _restores(request):
+            self._within_budget(label)
+            self._last_step = label
+        return super()._execute(action, arguments, label, request)
 
+    def await_state(self, label, read, predicate, timeout=10):
+        def within_budget():
+            self._within_budget('readiness ' + label)
+            self._last_step = 'readiness ' + label
+            return read()
+        return super().await_state(label, within_budget, predicate, timeout=timeout)
+
+    def _announce(self, app_id, event):
+        """One flushed job-log line, so a leg killed mid-application still shows where."""
+        if self._run_began is not None:
+            print('native Core: %s %s at %d s' % (app_id, event, time.monotonic() - self._run_began), flush=True)
 
     def lifecycle(self, action):
         if action not in ('capture-input', 'lock'):
@@ -530,9 +600,18 @@ class Desktop(NativeDesktop):
     def start(self, app_id, search_name):
         if app_id not in self.inventory['apps']:
             raise ValueError('app outside actual installed native Core inventory')
+        # Files also opens default handlers in legs that do not own it, and
+        # every application restarts: only an owned one's first start counts.
+        if self._run_began is not None and app_id in (self.assigned or ()) and app_id not in self._announced:
+            self._announced += (app_id,)
+            self._announce(app_id, 'started')
         self._dismiss_welcome()
         before = self.state()
-        self.keys('meta_l')
+        # A login opens the overview, and since #2595 Escape on the welcome
+        # dialog leaves it open. Meta would close it, and the search below
+        # would type into the bare desktop (run 51452332841, all five legs).
+        if not before['overview_open']:
+            self.keys('meta_l')
         # Overview search is an unranked substring match over name, id,
         # generic name and keywords, so a display name hits whichever entry
         # sorts first: "Document Viewer" launched the image's own Evince
@@ -645,7 +724,7 @@ class Desktop(NativeDesktop):
         tree = self.tree(actor)
         found = [node for node in tree['nodes'] if node['path'] == list(path)]
         if len(found) != 1 or not found[0]['showing'] or not found[0]['sensitive']:
-            raise RuntimeError('actual pointer target no longer showing/sensitive')
+            raise PointerTargetGone('actual pointer target no longer showing/sensitive')
         return self._point(actor, tree, found[0], x_fraction, y_fraction, button)
 
     def _move_to(self, actor, tree, node, fx, fy):
@@ -711,6 +790,28 @@ class Desktop(NativeDesktop):
         origin = self._extents_origin(actor, tree, node)
         left, top = origin[0] + bounds[0], origin[1] + bounds[1]
         return left <= position[0] < left + bounds[2] and top <= position[1] < top + bounds[3]
+
+    def _clear_web_field(self, actor, tree, path):
+        """Move a pointer resting on a web page's entry off it, unpressed.
+
+        The compositor draws the pointer into the frame. GTK hides it from a
+        field being typed into, WebKit does not: with the I-beam left on
+        Epiphany's entry by the #1288 click, its lower serif can share the
+        composition underline's row, which then no longer reads as an
+        underline, and the whole entry goes to OCR (#2626).
+        """
+        node = next(node for node in tree['nodes'] if node['path'] == path)
+        if self._web_document(tree, node) is None or not self._pointer_rests_on(actor, tree, node):
+            return
+        left, top = self._extents_origin(actor, tree, node)
+        x, y, width, _ = node['bounds']
+        # Above, as the candidate popup opens below; 48 px, twice the default
+        # cursor size, keeps the whole pointer image off the field.
+        self._pointer_to(left + x + width / 2, top + y - 48)
+        self.await_state('pointer-off-ime-field', lambda: self.tree(actor),
+                         lambda value: any(row['path'] == path and row['focused']
+                                           and not self._pointer_rests_on(actor, value, row)
+                                           for row in value['nodes']))
 
     def _field_pixels(self, actor, tree, node):
         if node['bounds'] is None:
@@ -1326,9 +1427,10 @@ class Desktop(NativeDesktop):
             # preedit rows, and the engine idles while the await burns the
             # budget (run 41865506509 attempts 1-2). Settle the
             # exact field first; selection and typing follow only then.
-            self.await_state('real-ime-field-focused', lambda: self.tree(actor),
-                             lambda value: any(node['path'] == field['path'] and node['focused']
-                                               and node['editable'] for node in value['nodes']))
+            settled = self.await_state('real-ime-field-focused', lambda: self.tree(actor),
+                                       lambda value: any(node['path'] == field['path'] and node['focused']
+                                                         and node['editable'] for node in value['nodes']))
+            self._clear_web_field(actor, settled, field['path'])
             self.keys('ctrl', 'a')
             self.guest('desktop', 'ime-monitor-start', actor=actor)
             monitor_started = True
@@ -1588,6 +1690,7 @@ class Desktop(NativeDesktop):
         result['completed_frontend_surface_retired'] = True
         self._results.append(result)
         self.retain('app-result-' + app_id, result)
+        self._announce(app_id, 'completed')
         return result
 
     @staticmethod
@@ -1598,6 +1701,23 @@ class Desktop(NativeDesktop):
             + (row['failure_type'] + ': ' + core_apps_legs.one_line(row['failure_message'], 200)
                if row['status'] == 'failed' else row['status'])
             for row in cleanup_errors), 500)
+
+    @staticmethod
+    def _on_screen(failure):
+        """One bounded line of what a failed wait last saw, or '' without a tree.
+
+        Roles and names only, dialogs first: never a node's text, and nothing
+        of a password field.
+        """
+        observation = getattr(failure, 'last_observation', None)
+        nodes = observation.get('nodes') if isinstance(observation, dict) else None
+        if not isinstance(nodes, list):
+            return ''
+        named = [node for node in nodes if node.get('showing') and node.get('name')
+                 and node.get('role') != 'password text']
+        named.sort(key=lambda node: node.get('role') not in ('dialog', 'alert'))
+        rows = dict.fromkeys('%s "%s"' % (node.get('role'), node['name']) for node in named)
+        return core_apps_legs.one_line('last on screen: ' + ', '.join(rows), 597) if rows else ''
 
     def _incomplete(self, failure, cleanup_errors):
         """One bounded line for assertions.txt: the cause and how far the leg got."""
@@ -1611,8 +1731,10 @@ class Desktop(NativeDesktop):
             opened = [app for app in self._actors if app not in completed]
             if opened:
                 progress += ', opened but not completed: ' + ', '.join(opened)
+        on_screen = self._on_screen(failure)
         return ('actual Core matrix incomplete: ' + type(failure).__name__ + ': ' + cause
                 + ' (' + progress + ')'
+                + ('; ' + on_screen if on_screen else '')
                 + ('; ' + self._unrestored(cleanup_errors) if cleanup_errors else '')
                 + '; original failure evidence retained')
 
@@ -1623,6 +1745,11 @@ class Desktop(NativeDesktop):
         fixture_attempted = False
         prepared = False
         domains = core_apps_legs.LEGS[self.leg]['domains']
+        self._run_began = time.monotonic()
+        self._budget_ends = self._run_began + LEG_BUDGET_SECONDS
+        self._budget_spent = None
+        self._last_step = 'none'
+        self._announced = ()
         try:
             prepared = True
             self.inventory = self.guest('desktop', 'prepare')
@@ -1660,6 +1787,9 @@ class Desktop(NativeDesktop):
                 importlib.import_module('core_apps_web').run(
                     self, prepared=endpoint['prepared'], endpoint=endpoint['endpoint'])
                 self.timezone = importlib.import_module('core_apps_autotz').run(self, manage_fixture=False)
+            if self._budget_spent is not None:
+                # A domain that caught the refusal has not qualified anything.
+                raise self._budget_spent
             observed = {row['app']['app_id'] for row in self._results}
             if observed != set(self.assigned) or len(self._results) != len(observed):
                 raise RuntimeError(
@@ -1667,15 +1797,22 @@ class Desktop(NativeDesktop):
                     + ', '.join(self.assigned) + '; completed '
                     + (', '.join(row['app']['app_id'] for row in self._results) or 'none'))
         except Exception as error:
+            if self._budget_spent is not None and _caused_by(error, self._budget_spent):
+                # Domains reword an expired wait; the spent budget is the cause.
+                error = self._budget_spent
             failure = error
             completed = {row['app']['app_id'] for row in self._results}
             self.retain('incomplete-core-apps-matrix', {
                 'source': self.metadata, 'leg': self.leg, 'completed_actual_app_results': self._results,
                 'not_qualified_apps': sorted(set(self.assigned or ()) - completed),
+                'opened_apps': list(self._actors),
                 'failure_type': type(error).__name__, 'failure_message': str(error)[:2000],
                 'unconfirmed_guest_child': self._uncertain,
                 'installed_signed_release_qualified': False})
         finally:
+            # Restoration is not bounded by the leg budget.
+            self._budget_ends = None
+
             def cleanup(domain, operation, **arguments):
                 if self._uncertain is not None:
                     cleanup_errors.append({'domain': domain, 'operation': operation,

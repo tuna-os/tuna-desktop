@@ -43,6 +43,87 @@ pub fn scope_name(app_id: &str, pid: u32) -> String {
     format!("app-gnome-{}-{pid}.scope", escape(id))
 }
 
+/// [`escape`] undone; `None` for a malformed `\xNN` or a result that is
+/// not UTF-8.
+fn unescape(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            rest = tail;
+            continue;
+        }
+        let hex = tail.strip_prefix(b"x")?.get(..2)?;
+        bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+        rest = &tail[3..];
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The application id a systemd unit is named for: `app-[<launcher>-]<id>-
+/// <random>.scope`, `app-[<launcher>-]<id>[@<instance>].service` (systemd's
+/// desktop-environment naming, which xdg-desktop-portal also reads), or a
+/// D-Bus activated app's `dbus-<bus>-<name>@<instance>.service`.
+fn unit_app_id(unit: &str) -> Option<String> {
+    let id = if let Some(name) = unit.strip_suffix(".scope") {
+        let (name, _random) = name.strip_prefix("app-")?.rsplit_once('-')?;
+        name.split_once('-').map_or(name, |(_launcher, id)| id)
+    } else {
+        let name = unit.strip_suffix(".service")?;
+        let name = name.split_once('@').map_or(name, |(name, _instance)| name);
+        match name.strip_prefix("app-") {
+            Some(name) => name.split_once('-').map_or(name, |(_launcher, id)| id),
+            None => name.strip_prefix("dbus-")?.split_once('-')?.1,
+        }
+    };
+    unescape(id).filter(|id| valid_id(id))
+}
+
+/// Whether `id` can name a desktop file and not a path elsewhere.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\0'])
+}
+
+/// The desktop id GLib started this very process for: it sets
+/// `GIO_LAUNCHED_DESKTOP_FILE` with the process's own pid beside it, so a
+/// child that only inherited the pair does not match.
+fn environ_app_id(environ: &[u8], pid: u32) -> Option<String> {
+    let value = |key: &str| {
+        environ
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok())
+            .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+    };
+    if value("GIO_LAUNCHED_DESKTOP_FILE_PID")?.parse() != Ok(pid) {
+        return None;
+    }
+    let file = value("GIO_LAUNCHED_DESKTOP_FILE")?.rsplit('/').next()?;
+    let id = file.strip_suffix(".desktop")?;
+    valid_id(id).then(|| id.to_owned())
+}
+
+/// The application (a desktop id without `.desktop`) process `pid` belongs
+/// to. The launch GLib recorded in its environment comes first: an app
+/// opened from another app (a viewer from Files) stays in that app's
+/// scope. The innermost app unit of its cgroup is next. The process can
+/// write its own environment, so this names an app for display only and
+/// never grants anything.
+pub fn app_of_process(pid: u32) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    environ_app_id(&environ, pid).or_else(|| {
+        let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+        cgroup_app_id(&cgroup)
+    })
+}
+
+fn cgroup_app_id(cgroup: &str) -> Option<String> {
+    cgroup
+        .lines()
+        .filter_map(|line| line.strip_prefix("0::"))
+        .find_map(|path| path.rsplit('/').find_map(unit_app_id))
+}
+
 /// Whether `cgroup` (`/proc/self/cgroup`) puts this process in the user
 /// manager's `session.slice`, where `tuna-session` runs the session.
 pub fn in_session_slice(cgroup: &str) -> bool {
@@ -71,6 +152,10 @@ pub fn start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
 
 /// Memory ceiling for an extension's scope (`MemoryMax`): 512 MiB.
 pub const EXTENSION_MEMORY_MAX: u64 = 512 * 1024 * 1024;
+/// Swap ceiling for an extension's scope (`MemorySwapMax`): none. `MemoryMax`
+/// does not count swap, so with any a hog would be paged out at the limit
+/// instead of killed.
+pub const EXTENSION_MEMORY_SWAP_MAX: u64 = 0;
 /// Task ceiling for an extension's scope (`TasksMax`).
 pub const EXTENSION_TASKS_MAX: u64 = 256;
 /// CPU ceiling (`CPUQuotaPerSecUSec`): 100% of one CPU, in microseconds
@@ -92,6 +177,10 @@ pub fn extension_start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
         ("CollectMode".into(), "inactive-or-failed".to_variant()),
         ("Description".into(), "Tuna Desktop extension".to_variant()),
         ("MemoryMax".into(), EXTENSION_MEMORY_MAX.to_variant()),
+        (
+            "MemorySwapMax".into(),
+            EXTENSION_MEMORY_SWAP_MAX.to_variant(),
+        ),
         ("TasksMax".into(), EXTENSION_TASKS_MAX.to_variant()),
         (
             "CPUQuotaPerSecUSec".into(),
@@ -205,6 +294,61 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_named_by_the_unit_that_holds_it() {
+        let app = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
+        for (unit, id) in [
+            // This module's own names, back again.
+            (scope_name("firefox-esr.desktop", 9), Some("firefox-esr")),
+            (
+                "app-flatpak-org.gnome.Loupe-412.scope".into(),
+                Some("org.gnome.Loupe"),
+            ),
+            (
+                "app-org.gnome.Loupe-412.scope".into(),
+                Some("org.gnome.Loupe"),
+            ),
+            (
+                "app-org.gnome.Software@autostart.service".into(),
+                Some("org.gnome.Software"),
+            ),
+            (
+                "app.slice/dbus-:1.2-org.gnome.Nautilus@0.service".into(),
+                Some("org.gnome.Nautilus"),
+            ),
+            // A group the app made inside its own scope.
+            (
+                "app-gnome-org.gnome.Builder-7.scope/worker".into(),
+                Some("org.gnome.Builder"),
+            ),
+            // Not an app, or not an id that may reach a file lookup.
+            ("vte-spawn-0b1c.scope".into(), None),
+            ("org.gnome.Shell@wayland.service".into(), None),
+            ("app-gnome-..\\x2fsecret-7.scope".into(), None),
+            ("app-gnome-a\\x2fb-7.scope".into(), None),
+            ("app-gnome-bad\\xz-7.scope".into(), None),
+            ("app-gnome-bad\\x2-7.scope".into(), None),
+        ] {
+            assert_eq!(
+                cgroup_app_id(&format!("{app}{unit}\n")).as_deref(),
+                id,
+                "{unit}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gio_launch_names_only_the_process_it_started() {
+        let environ = b"HOME=/h\0GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.gnome.Loupe.desktop\0GIO_LAUNCHED_DESKTOP_FILE_PID=77\0";
+        assert_eq!(
+            environ_app_id(environ, 77).as_deref(),
+            Some("org.gnome.Loupe")
+        );
+        assert_eq!(environ_app_id(environ, 78), None, "inherited by a child");
+        assert_eq!(environ_app_id(b"HOME=/h\0", 77), None);
+        assert_eq!(app_of_process(u32::MAX), None, "no such process");
+    }
+
+    #[test]
     fn only_a_shell_in_session_slice_moves_its_launches() {
         assert!(in_session_slice(
             "0::/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-2563.scope\n"
@@ -260,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_scope_carries_the_four_limit_properties() {
+    fn the_extension_scope_carries_its_limit_properties() {
         let arguments = extension_start_arguments("app-tuna-ext-x-5.scope", 5);
         assert_eq!(arguments.type_().as_str(), "(ssa(sv)a(sa(sv)))");
         let properties = arguments.child_value(2);
@@ -274,6 +418,7 @@ mod tests {
         assert_eq!(lookup("Slice"), Some("app.slice".to_variant()));
         for (name, value) in [
             ("MemoryMax", 512u64 * 1024 * 1024),
+            ("MemorySwapMax", 0),
             ("TasksMax", 256),
             ("CPUQuotaPerSecUSec", 1_000_000),
         ] {

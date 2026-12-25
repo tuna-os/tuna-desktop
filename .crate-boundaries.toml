@@ -36,7 +36,8 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
-             "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts"]
+             "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
+             "tuna-clouddrive"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -83,9 +84,28 @@ permission store sit behind traits, so the core links no toolkit, compositor or 
 name = "cloud-drive"
 crates = ["tuna-clouddrive"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
-reason = """The cloud drive service (#1977, ADR 0017) speaks to the shell and apps only over D-Bus and
+reason = """The cloud drive service (#1977, ADR 0020) speaks to the shell and apps only over D-Bus and
 to a storage service only through its Engine trait, so it links no toolkit, compositor, wire protocol
 or other workspace crate."""
+
+[[rule]]
+name = "remote-assist"
+crates = ["tuna-assist"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The attended-help library (#1825, ADR 0022, ADR 0023) only keeps an invitation's life
+cycle and runs its pairing handshake over byte messages: transport stays with a later service, consent and capture stay with the portal and the compositor, and a later split into its own
+repository must stay a file move, so it links no toolkit, IPC, media or other workspace crate."""
+
+[[rule]]
+name = "remote-assist-transport"
+crates = ["tuna-assisted"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-assist", "postcard"]
+reason = """The attended-help LAN transport (#1825, ADR 0023 steps 3a and 3b-i) runs tuna-assist's handshake over
+QUIC and takes the identity signature through a trait: it links tuna-assist and no other workspace
+crate, toolkit, D-Bus or media, so consent and capture stay with the portal and the compositor.
+postcard is iroh's own encoding (iroh-relay), not the control protocol: tuna-shell-control stays
+forbidden."""
 
 # --- Wire protocol ----------------------------------------------------------
 
@@ -147,6 +167,13 @@ reason = """IBus's GVariant wire values, bus discovery and engine property model
 bridge and the GTK shell's panel (#751); it links GIO for the wire types and no display server,
 toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
 host."""
+
+[[rule]]
+name = "print-client"
+crates = ["tuna-ipp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The CUPS client (#1435) decodes IPP and HTTP from a peer $CUPS_SERVER can name, so the
+fuzzer links it: std and libc only, with the tile and menu left in the GTK shell."""
 
 # --- Decoders ----------------------------------------------------------------
 
@@ -282,7 +309,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts", "tuna-clouddrive"]
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-ipp"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

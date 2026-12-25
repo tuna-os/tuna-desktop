@@ -2,7 +2,9 @@
 
 Pure host logic only. Nothing here boots a VM or qualifies an application.
 """
+import contextlib
 import copy
+import fnmatch
 import importlib.machinery
 import importlib.util
 import io
@@ -17,13 +19,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/tuna-native-session'))
 import core_apps
 import core_apps_legs as legs
+import vm_native_desktop
 import vm_shell_gates
 
 _spec = importlib.util.spec_from_file_location(
@@ -270,6 +273,52 @@ class LegRun(unittest.TestCase):
         self.assertNotIn('\n', message)
         self.assertLess(len(message), 1000)
 
+    def incomplete(self, observation=None):
+        """The leg's row for a readiness timeout that last saw `observation`."""
+        desktop = self.desktop('web', self.own)
+        failure = TimeoutError('actual readiness absolute deadline expired: clocks-real-alarm-config')
+        if observation is not None:
+            failure.last_observation = observation
+        return desktop._incomplete(failure, [])
+
+    PLAIN = ('actual Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+             'clocks-real-alarm-config (before any application was assigned)')
+    RETAINED = '; original failure evidence retained'
+
+    @staticmethod
+    def shown(role, name, **changes):
+        return {'role': role, 'name': name, 'showing': True, 'text': None} | changes
+
+    def test_failed_wait_names_what_was_on_screen_dialogs_first(self):
+        message = self.incomplete({'nodes': [
+            self.shown('frame', 'Clocks'), self.shown('panel', ''), self.shown('panel', None),
+            self.shown('label', 'Hidden', showing=False), self.shown('text', 'Title', text='typed value'),
+            self.shown('label', 'two\nlines'), self.shown('frame', 'Clocks'),
+            self.shown('dialog', 'New Alarm')]})
+        self.assertEqual(message, self.PLAIN + '; last on screen: dialog "New Alarm", frame "Clocks", '
+                                               'text "Title", label "two lines"' + self.RETAINED)
+
+    def test_on_screen_summary_never_carries_a_password_field(self):
+        message = self.incomplete({'nodes': [
+            self.shown('password text', 'secret-name', text='secret-text'), self.shown('frame', 'Clocks')]})
+        self.assertNotIn('secret', message)
+        self.assertIn('last on screen: frame "Clocks"', message)
+        self.assertEqual(self.incomplete({'nodes': [self.shown('password text', 'secret-name')]}),
+                         self.PLAIN + self.RETAINED)
+
+    def test_on_screen_summary_is_one_bounded_line(self):
+        message = self.incomplete({'nodes': [self.shown('label', 'row %d\n' % n) for n in range(500)]})
+        summary = message.removeprefix(self.PLAIN + '; ').removesuffix(self.RETAINED)
+        self.assertNotIn('\n', message)
+        self.assertGreater(len(summary), 500)
+        self.assertLessEqual(len(summary), 600)
+
+    def test_failure_without_an_observed_tree_keeps_its_row(self):
+        # await_state also polls state, counts and file rows, which hold no tree.
+        for observation in (None, {'nodes': 3}, {'nodes': []}, {'locked': False}, [{'path': 'x'}]):
+            with self.subTest(observation=observation):
+                self.assertEqual(self.incomplete(observation), self.PLAIN + self.RETAINED)
+
     def test_leg_that_fails_before_its_assignment_says_so(self):
         desktop = self.desktop('data', self.own)
         desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
@@ -322,6 +371,165 @@ class LegRun(unittest.TestCase):
                 core_apps.Desktop(None, None, '/nonexistent', metadata(), None, leg=leg)
         with self.assertRaises(TypeError):
             core_apps.Desktop(None, None, '/nonexistent', metadata(), None)
+
+
+class LegBudget(unittest.TestCase):
+    """A leg killed at the job limit leaves no receipt; it stops itself first."""
+
+    APP = 'org.gnome.Nautilus'
+
+    def run_leg(self, journey, leg='data'):
+        """Run a leg whose guest actions each take a second of a fake clock."""
+        desktop = LegRun().desktop(leg, lambda domain: ())
+        del desktop.guest
+        self.now, self.actions, self.evidence = 100.0, [], {}
+        desktop.nonce, desktop._action, desktop._deadline = 'n' * 32, 'core-apps', None
+        desktop.retain = self.evidence.__setitem__
+        installed = inventory()
+        members = desktop._observer_members
+        installed |= {'fixture': '/f', 'observer_sha256': members, 'identity': {
+            'compositor': {'exe': '/usr/bin/tuna-compositor', 'exe_sha256': '1' * 64},
+            'shell': {'exe': '/usr/bin/tuna-shell-gtk', 'exe_sha256': '4' * 64}},
+            'installation': {'source_commit': COMMIT, 'observer_sha256': members,
+                             'after': {row['package']: row['version'] for row in installed['apps'].values()}}}
+
+        def execute(current, action, arguments, label, request):
+            self.now += 1
+            self.actions.append(label)
+            return installed if label == 'guest-desktop-prepare' else {'ready': False, 'nodes': []}
+
+        def sleep(seconds):
+            self.now += seconds
+        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)
+        failure, printed = None, io.StringIO()
+        with patch.object(core_apps, 'time', clock), patch.object(vm_native_desktop, 'time', clock), \
+                patch.object(vm_native_desktop.NativeDesktop, '_execute', execute), \
+                patch.object(core_apps.importlib, 'import_module', return_value=SimpleNamespace(run=journey)), \
+                contextlib.redirect_stdout(printed):
+            try:
+                desktop.run()
+            except RuntimeError as error:
+                failure = str(error)
+        self.printed = printed.getvalue()
+        return failure
+
+    def spend(self, seconds=core_apps.LEG_BUDGET_SECONDS):
+        self.now += seconds
+
+    def complete(self, desktop):
+        desktop._results += [{'app': {'app_id': app}} for app in desktop.assigned]
+
+    def test_budget_not_reached_changes_nothing(self):
+        def journey(desktop):
+            self.spend(core_apps.LEG_BUDGET_SECONDS - 10)
+            desktop.await_state('late', lambda: desktop.guest('data', 'eds'), lambda row: True)
+            self.complete(desktop)
+        self.assertIsNone(self.run_leg(journey))
+        self.assertIn('core-apps-component-results', self.evidence)
+
+    def test_exhausted_inside_a_wait_reports_and_still_cleans_up(self):
+        def journey(desktop):
+            desktop._actors[self.APP] = {'id': self.APP}
+            self.spend(core_apps.LEG_BUDGET_SECONDS - 12)
+            try:
+                desktop.await_state('eds-event', lambda: desktop.guest('data', 'eds'), lambda row: False, timeout=30)
+            finally:
+                desktop.guest('data', 'service-restore', kind='calendar')
+                desktop.guest('data', 'dav-stop')
+        message = self.run_leg(journey)
+        self.assertRegex(message, 'incomplete: LegBudgetExhausted: native Core leg budget of 2400 s exhausted '
+                                  'after 240[01] s, before readiness eds-event; last operation: guest-data-eds')
+        self.assertIn('0 of 5 applications completed, opened but not completed: ' + self.APP, message)
+        self.assertEqual(self.actions[-6:], ['guest-data-service-restore', 'guest-data-dav-stop',
+                         'guest-desktop-retire-frontends', 'guest-basic-cleanup', 'guest-web-stop-endpoint',
+                         'guest-desktop-finish'])
+        matrix = self.evidence['incomplete-core-apps-matrix']
+        self.assertEqual((matrix['failure_type'], matrix['opened_apps']), ('LegBudgetExhausted', [self.APP]))
+        self.assertEqual(self.evidence['core-apps-owned-fixture-retirement']['cleanup_errors'], [])
+
+    def test_wait_never_swallows_the_exhausted_budget_and_keeps_what_it_saw(self):
+        caught = []
+
+        def journey(desktop):
+            reads = []
+
+            def read():
+                reads.append(1)
+                if len(reads) == 2:
+                    # Past both this wait's own deadline and the leg's.
+                    self.spend()
+                    return desktop.guest('data', 'eds')
+                return {'nodes': [{'role': 'frame', 'name': 'Contacts', 'showing': True}]}
+            try:
+                desktop.await_state('contacts', read, lambda row: False)
+            except TimeoutError as error:
+                caught.append(error)
+                raise
+        message = self.run_leg(journey)
+        self.assertIsInstance(caught[0], core_apps.LegBudgetExhausted)
+        self.assertIn('before guest-data-eds; last operation: readiness contacts', message)
+        self.assertIn('last on screen: frame "Contacts"', message)
+
+    def test_a_domain_that_rewords_or_catches_the_refusal_cannot_hide_it(self):
+        def reworded(desktop):
+            self.spend()
+            try:
+                desktop.guest('data', 'eds')
+            except TimeoutError:
+                raise RuntimeError('entry did not take focus')
+
+        def caught(desktop):
+            self.spend()
+            for _ in range(2):
+                with contextlib.suppress(TimeoutError):
+                    desktop.guest('data', 'eds')
+            self.complete(desktop)
+        for journey in (reworded, caught):
+            with self.subTest(journey.__name__):
+                message = self.run_leg(journey)
+                self.assertIn('leg budget of 2400 s exhausted', message)
+                self.assertIn('before guest-data-eds; last operation: guest-desktop-prepare', message)
+                self.assertNotIn('guest-data-eds', self.actions)
+                self.assertNotIn('core-apps-component-results', self.evidence)
+
+    def test_an_earlier_failure_keeps_its_own_cause(self):
+        def journey(desktop):
+            try:
+                raise RuntimeError('chooser listed nothing')
+            except RuntimeError:
+                self.spend()
+                with contextlib.suppress(TimeoutError):
+                    desktop.guest('desktop', 'tree')
+                raise
+        self.assertIn('RuntimeError: chooser listed nothing', self.run_leg(journey))
+
+    def test_only_restoring_requests_are_exempt(self):
+        def request(operation, **arguments):
+            return {'domain': 'desktop', 'operation': operation, 'arguments': arguments}
+        for exempt in (request('display-scale', scale=1.0), request('audio-service', mode='restore'),
+                       request('ime-engine', select=False), request('retire-frontends', actors=[])):
+            self.assertTrue(core_apps._restores(exempt), exempt)
+        for ordinary in (request('display-scale', scale=1.25), request('audio-service', mode='stop'),
+                         request('ime-engine', select=True), request('tree'), {'action': 'lock'}):
+            self.assertFalse(core_apps._restores(ordinary), ordinary)
+
+    def test_job_log_gets_one_line_per_start_and_completion(self):
+        def journey(desktop):
+            desktop._dismiss_welcome = Mock(side_effect=InterruptedError)
+            for app in (self.APP, self.APP, 'org.gnome.Loupe'):
+                # A restart, and an application another leg owns, print nothing.
+                with contextlib.suppress(InterruptedError):
+                    desktop.start(app, 'label')
+            self.spend(59)
+            desktop._cuts, desktop._ime = {self.APP: {}}, {}
+            actor = dict.fromkeys(('exe', 'exe_sha256', 'package', 'version', 'desktop_sha256',
+                                   'code_entrypoints')) | {'id': self.APP}
+            desktop._actors[self.APP] = actor
+            desktop.close = lambda current: None
+            desktop.result(actor, 'operation', {}, ime_applicability='x')
+        self.run_leg(journey)
+        self.assertEqual(self.printed, f'native Core: {self.APP} started at 1 s\n'
+                                       f'native Core: {self.APP} completed at 60 s\n')
 
 
 class Receipt(unittest.TestCase):
@@ -527,6 +735,186 @@ class JoinCommand(unittest.TestCase):
                 self.assertEqual((code, verdict['passed'], passed), (1, False, set()))
 
 
+class Evidence(unittest.TestCase):
+    """The bounded diagnostic copy of a finished lane directory; it judges nothing."""
+    MATRIX = '00004-incomplete-core-apps-matrix.json'
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.lane, self.out = self.root / 'lane', self.root / 'evidence'
+
+    def lane_file(self, name, content='{"completed_actual_app_results": []}', at=0):
+        path = self.lane / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        os.utime(path, (1000 + at, 1000 + at))
+        return path
+
+    def collect(self, **caps):
+        timeline = legs.evidence(self.lane, self.out, **caps)
+        self.assertEqual(json.loads((self.out / 'timeline.json').read_text()), timeline)
+        return timeline
+
+    def copied(self):
+        return {str(path.relative_to(self.out)) for path in self.out.rglob('*')
+                if path.is_file()} - {'timeline.json'}
+
+    def core(self, *names):
+        return {'core-apps/' + name for name in names}
+
+    def test_timeline_orders_files_and_measures_gaps_and_labels(self):
+        # Created out of order; a frame precedes the JSON that shares its number.
+        self.lane_file('core-apps/00003-tree.json', 'x' * 30, at=10.5)
+        self.lane_file('core-apps/00002-tree.json', 'x' * 20, at=4)
+        self.lane_file('core-apps/00002-window.png', 'x' * 7, at=3)
+        self.lane_file('core-apps/00001-app-result-org.gnome.Contacts.json', 'x' * 5, at=1)
+        self.lane_file('core-apps/notes.txt', 'not numbered', at=2)
+        timeline = self.collect()
+        self.assertEqual(
+            [(row['sequence'], row['label'], row['bytes'], row['mtime'], row['seconds_since_previous_file'])
+             for row in timeline['files']],
+            [(1, 'app-result-org.gnome.Contacts', 5, 1001, None), (2, 'window', 7, 1003, 2),
+             (2, 'tree', 20, 1004, 1), (3, 'tree', 30, 1010.5, 6.5)])
+        self.assertEqual(timeline['labels'], [
+            {'label': 'tree', 'count': 2, 'seconds': 7.5, 'bytes': 50},
+            {'label': 'window', 'count': 1, 'seconds': 2, 'bytes': 7},
+            {'label': 'app-result-org.gnome.Contacts', 'count': 1, 'seconds': 0, 'bytes': 5}])
+        self.assertIn('everything since the previous retained file', timeline['gap_meaning'])
+        self.assertIn('no verdict', timeline['scope'])
+
+    def test_matrix_copy_is_reduced_to_the_completed_application_ids(self):
+        full = {'leg': 'data', 'completed_actual_app_results': [
+                    {'app': {'app_id': 'org.gnome.Nautilus'}, 'trees': ['x' * 5000]},
+                    {'app': {'app_id': 'org.gnome.Console'}, 'trees': ['x' * 5000]}],
+                'not_qualified_apps': ['org.gnome.Contacts'], 'opened_apps': ['org.gnome.Contacts'],
+                'failure_type': 'LegBudgetExhausted', 'failure_message': 'exhausted',
+                'unconfirmed_guest_child': {'pending_guest_pid': 7}}
+        original = self.lane_file('core-apps/' + self.MATRIX, json.dumps(full))
+        timeline = self.collect()
+        copy_path = self.out / 'core-apps' / self.MATRIX
+        self.assertEqual(json.loads(copy_path.read_text()), full | {
+            'completed_actual_app_results': ['org.gnome.Nautilus', 'org.gnome.Console']})
+        self.assertLess(copy_path.stat().st_size, 1000)
+        self.assertEqual(timeline['files'][0]['bytes'], original.stat().st_size)
+        self.assertEqual(json.loads(original.read_text()), full)
+
+    def test_selection_goes_back_from_the_matrix_and_cleanup_only_fills_room(self):
+        self.lane_file('assertions.txt', 'V-CORE-APPS-LEG fail\n')
+        self.lane_file(legs.RECEIPT_NAME)
+        for name in ('00001-failed-early.json', '00002-tree.json', '00003-window.png', self.MATRIX,
+                     '00005-cleanup-basic-cleanup.json', '00006-failed-late.json'):
+            self.lane_file('core-apps/' + name)
+        always = {'assertions.txt', legs.RECEIPT_NAME} | self.core(
+            self.MATRIX, '00001-failed-early.json', '00006-failed-late.json')
+        for files, more in ((6, ()), (7, ('00003-window.png',)), (8, ('00003-window.png', '00002-tree.json')),
+                            (9, ('00003-window.png', '00002-tree.json', '00005-cleanup-basic-cleanup.json'))):
+            with self.subTest(files=files):
+                shutil.rmtree(self.out, ignore_errors=True)
+                timeline = self.collect(max_files=files)
+                self.assertEqual(self.copied(), always | self.core(*more))
+                self.assertEqual(timeline['anchor'], {'file': self.MATRIX, 'kind': 'incomplete-matrix'})
+                self.assertEqual({row['file'] for row in timeline['files'] if row['copied']},
+                                 {Path(name).name for name in self.copied() if name.startswith('core-apps/')})
+                self.assertEqual(len(timeline['files']), 6)
+
+    def test_failures_are_copied_newest_first(self):
+        for name in ('00001-failed-early.json', '00002-data-required-operation-incomplete.json',
+                     '00003-failed-late.json', self.MATRIX):
+            self.lane_file('core-apps/' + name)
+        timeline = self.collect(max_files=4)
+        self.assertEqual(self.copied(), self.core(
+            self.MATRIX, '00003-failed-late.json', '00002-data-required-operation-incomplete.json'))
+        self.assertEqual(timeline['omitted']['failed_files'], ['00001-failed-early.json'])
+
+    def test_without_a_matrix_selection_goes_back_from_the_last_file(self):
+        for number in range(1, 6):
+            self.lane_file('core-apps/%05d-tree.json' % number)
+        timeline = self.collect(max_files=3)
+        self.assertEqual(self.copied(), self.core('00005-tree.json', '00004-tree.json'))
+        self.assertEqual(timeline['anchor'], {'file': '00005-tree.json', 'kind': 'last-numbered-file'})
+
+    def test_byte_cap_skips_an_oversized_file_and_continues(self):
+        self.lane_file('core-apps/00001-tree.json', 'a' * 100)
+        self.lane_file('core-apps/00002-failed-huge.json', 'b' * 50000)
+        self.lane_file('core-apps/00003-tree.json', 'c' * 100)
+        cap = 20000
+        timeline = self.collect(max_bytes=cap)
+        self.assertEqual(self.copied(), self.core('00001-tree.json', '00003-tree.json'))
+        self.assertEqual(timeline['omitted'], {
+            'files': 1, 'bytes': 50000, 'failed_files': ['00002-failed-huge.json']})
+        self.assertEqual(timeline['caps'], {'files': legs.EVIDENCE_MAX_FILES, 'bytes': cap})
+
+    def test_caps_cover_everything_written_and_all_legs_together(self):
+        for number in range(1, 200):
+            self.lane_file('core-apps/%05d-failed-tree.json' % number, 'x' * 997)
+        for files, size in ((50, 10 ** 6), (800, 100000)):
+            with self.subTest(files=files, size=size):
+                shutil.rmtree(self.out, ignore_errors=True)
+                timeline = self.collect(max_files=files, max_bytes=size)
+                written = [path for path in self.out.rglob('*') if path.is_file()]
+                self.assertLessEqual(len(written), files)
+                self.assertLessEqual(sum(path.stat().st_size for path in written), size)
+                self.assertGreater(len(written), 10)
+                self.assertEqual(timeline['omitted']['files'], 199 - (len(written) - 1))
+                self.assertEqual(len(timeline['omitted']['failed_files']), timeline['omitted']['files'])
+        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4000)
+        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 480 * 1024 * 1024)
+
+    def test_symlinks_and_special_files_are_refused(self):
+        secret = self.root / 'outside.json'
+        secret.write_text('outside')
+        self.lane_file('core-apps/00001-tree.json')
+        (self.lane / 'core-apps/00002-tree.json').symlink_to(secret)
+        os.mkfifo(self.lane / 'core-apps/00003-tree.json')
+        (self.lane / 'assertions.txt').symlink_to(secret)
+        timeline = self.collect()
+        self.assertEqual(self.copied(), self.core('00001-tree.json'))
+        self.assertEqual([row['file'] for row in timeline['files']], ['00001-tree.json'])
+        for name in ('core-apps/00002-tree.json', 'core-apps/00003-tree.json', 'assertions.txt'):
+            self.assertIn('refused, not a regular file: ' + name, timeline['problems'])
+
+    def test_symlinked_evidence_directory_is_refused(self):
+        real = self.root / 'real'
+        real.mkdir()
+        (real / '00001-tree.json').write_text('{}')
+        self.lane.mkdir()
+        (self.lane / 'core-apps').symlink_to(real)
+        self.assertEqual(self.collect()['files'], [])
+        self.assertEqual(self.copied(), set())
+
+    def test_output_directory_must_be_new_or_empty(self):
+        self.lane_file('core-apps/00001-tree.json')
+        self.out.mkdir()
+        self.collect()
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            legs.evidence(self.lane, self.out)
+
+    def test_missing_empty_and_malformed_lanes_say_so_and_exit_zero(self):
+        def command():
+            shutil.rmtree(self.out, ignore_errors=True)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(legs.main(['evidence', '--lane', str(self.lane), '--out', str(self.out)]), 0)
+            return json.loads((self.out / 'timeline.json').read_text())
+        self.assertIn('lane directory missing', command()['problems'])
+        self.lane.mkdir()
+        self.assertIn('no numbered evidence in core-apps/', command()['problems'])
+        self.lane_file('core-apps/00001-tree.json', '{truncated')
+        for content in ('{truncated', '[]', '{"completed_actual_app_results": [{}]}', '[' * 200000):
+            with self.subTest(content=content[:40]):
+                self.lane_file('core-apps/' + self.MATRIX, content)
+                timeline = command()
+                self.assertTrue(any(problem.startswith('malformed JSON: core-apps/' + self.MATRIX)
+                                    for problem in timeline['problems']), timeline['problems'])
+                self.assertEqual(timeline['anchor']['file'], self.MATRIX)
+                self.assertEqual(self.copied(), self.core('00001-tree.json'))
+                self.assertEqual(timeline['omitted']['files'], 1)
+        self.lane_file(legs.RECEIPT_NAME, '{truncated')
+        self.assertTrue(any(problem.startswith('malformed JSON: ' + legs.RECEIPT_NAME)
+                            for problem in command()['problems']))
+
+
 class Workflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -543,7 +931,9 @@ class Workflow(unittest.TestCase):
         # fail fast on pull requests only (55c957aec); main and dispatch runs every leg
         self.assertEqual(leg['strategy']['fail-fast'], "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(leg['timeout-minutes'], 60)
-        self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'], 60)
+        # Only the lifecycle leg, with five boots and every installed gate, gets longer.
+        self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'],
+                         "${{ matrix.profile == 'lifecycle' && 90 || 60 }}")
         run = self.step(leg, "Complete this leg's original native Core applications")
         self.assertEqual(run['env'], {'CORE_LEG': '${{ matrix.leg }}'})
         self.assertIn('--profile core-apps --core-leg "$CORE_LEG" --require-kvm --boots 1', run['run'])
@@ -590,8 +980,14 @@ class Workflow(unittest.TestCase):
                     "needs.select-lanes.outputs.core_apps == 'true'")
         # Each names its needs' results: the implicit success() would also
         # need the schedule gate above select-lanes (#2105).
-        for name in ('core-apps-image', 'core-apps-leg'):
-            passed = ''.join(f"needs.{need}.result == 'success' && " for need in self.jobs[name]['needs'])
+        # Only a pull request asks the check jobs to have passed (#2055).
+        checks = ['check', 'check-scripts', 'check-lint']
+        checked = ("(github.event_name != 'pull_request' || (needs.check.result == 'success' && "
+                   "needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && ")
+        for name, gate in (('core-apps-image', checked), ('core-apps-leg', '')):
+            needs = self.jobs[name]['needs']
+            self.assertEqual([need for need in needs if need in checks], checks if gate else [])
+            passed = ''.join(f"needs.{need}.result == 'success' && " for need in needs if need not in checks) + gate
             self.assertEqual(self.jobs[name]['if'], '${{ !cancelled() && ' + passed + selected + ' }}')
         self.assertEqual(self.jobs['native-core-apps']['if'], '${{ always() && ' + selected + ' }}')
         self.assertEqual(self.jobs['select-lanes']['outputs']['core_apps'],
@@ -620,6 +1016,35 @@ class Workflow(unittest.TestCase):
                          [('always()', 'vm-lane-artifacts/' + legs.RECEIPT_NAME)])
         download = next(step['with'] for step in job['steps'] if 'pattern' in step.get('with', {}))
         self.assertEqual(download['pattern'], 'native-core-apps-receipt-*')
+
+    def test_bounded_evidence_is_uploaded_beside_the_unchanged_receipt_and_full_record(self):
+        steps = self.jobs['core-apps-leg']['steps']
+        collector = self.step(self.jobs['core-apps-leg'], 'Collect the bounded diagnostic evidence')
+        # It judges nothing, so it cannot fail the leg.
+        self.assertEqual((collector['if'], collector['continue-on-error']), ('always()', True))
+        self.assertEqual(collector['run'], 'python3 scripts/lib/core_apps_legs.py evidence '
+                                           '--lane vm-lane-artifacts --out native-core-apps-evidence')
+        lane = next(index for index, step in enumerate(steps) if '--core-leg' in step.get('run', ''))
+        self.assertGreater(steps.index(collector), lane)
+        uploads = {step['with']['name']: step for step in steps
+                   if step.get('uses', '').startswith('actions/upload-artifact@')}
+        receipt, evidence, full = (uploads.pop('native-core-apps-' + name + '${{ matrix.leg }}')
+                                   for name in ('receipt-', 'evidence-', ''))
+        self.assertEqual(uploads, {})
+        self.assertGreater(steps.index(evidence), steps.index(collector))
+        for step, path in ((receipt, 'vm-lane-artifacts/' + legs.RECEIPT_NAME),
+                           (evidence, 'native-core-apps-evidence/'), (full, 'vm-lane-artifacts/')):
+            self.assertEqual((step['if'], step['with']['path']), ('always()', path))
+            self.assertEqual((step['uses'], step['with']['retention-days']),
+                             (receipt['uses'], receipt['with']['retention-days']))
+        # The join downloads by pattern; no evidence artifact may match it.
+        pattern = next(step['with']['pattern'] for step in self.jobs['native-core-apps']['steps']
+                       if 'pattern' in step.get('with', {}))
+        for leg in legs.LEGS:
+            self.assertFalse(fnmatch.fnmatch('native-core-apps-evidence-' + leg, pattern))
+            self.assertTrue(fnmatch.fnmatch('native-core-apps-receipt-' + leg, pattern))
+        self.assertNotIn('evidence', self.step(
+            self.jobs['native-core-apps'], 'Join every leg into the complete native Core verdict')['run'])
 
     def test_ledger_reads_only_the_join_and_requires_it_when_selected(self):
         job = self.jobs['parity-ledger']
@@ -665,11 +1090,31 @@ class Workflow(unittest.TestCase):
 
     def test_sound_feedback_report_covers_every_report_only_gate(self):
         job = self.jobs['sound-feedback-report']
-        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
+        self.assertIs(job['strategy']['fail-fast'], False)
+        rows = job['strategy']['matrix']['include']
+        # A promoted gate writes no result file: its row would report MISSING.
+        self.assertEqual([row['gate'] for row in rows],
+                         ['V-SOUND-PROFILE', 'V-SETTINGS-USERS', 'V-SETTINGS-NETWORK', 'V-SOUND-PROFILE-RESTART'])
+        self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
+                                for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
-        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
+
+    def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
+        job = self.jobs['sound-feedback-report']
+        report = self.step(job, 'Report gate result')
+        upload = job['steps'][-2]
+        self.assertEqual(upload['uses'], 'actions/upload-artifact@v7.0.2')
+        self.assertEqual(upload['with']['name'],
+                         f"${{{{ matrix.report }}}}-${{{{ steps.{report['id']}.outputs.verdict || 'MISSING' }}}}")
+        self.assertEqual(upload['with']['path'], 'report-out/')
+        self.assertEqual(upload['with']['if-no-files-found'], 'ignore')
+        # It runs whatever happened before it and cannot turn the job red.
+        self.assertEqual(upload['if'], 'always()')
+        self.assertIs(upload['continue-on-error'], True)
+        self.assertEqual(job['permissions'], {'contents': 'read'})
 
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
         job = self.jobs['sound-feedback-report']
@@ -681,17 +1126,25 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = step['env']['REPORT'], step['env']['GATE']
+        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
 
         def run_step(root):
             summary = root / 'summary.md'
             summary.unlink(missing_ok=True)
+            # Each case is a fresh job: no earlier output or upload directory.
+            output = root / 'output.txt'
+            output.unlink(missing_ok=True)
+            shutil.rmtree(root / 'report-out', ignore_errors=True)
             ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 env={**os.environ, 'REPORT': report, 'GATE': gate,
+                                      'GITHUB_STEP_SUMMARY': str(summary),
+                                      'GITHUB_OUTPUT': str(output)},
                                  capture_output=True, text=True, timeout=30)
-            return ran, summary.read_text() if summary.exists() else ''
+            uploaded = {path.name: path.read_text() for path in (root / 'report-out').glob('*')}
+            return (ran, summary.read_text() if summary.exists() else '',
+                    output.read_text() if output.exists() else '', uploaded)
 
-        def assert_reported(ran, summary, verdict):
+        def assert_reported(ran, summary, output, uploaded, verdict, content=None, evidence=None):
             # Release tooling needs every job of the run green, so a FAIL
             # verdict is an annotation and a summary line, never a red job.
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
@@ -704,6 +1157,15 @@ class Workflow(unittest.TestCase):
             self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
             self.assertEqual(len(summary.splitlines()), 1, summary)
             self.assertTrue(summary.startswith(line), summary)
+            # The artifact name carries one of three fixed words, never result text.
+            word = 'MISSING' if content is None else verdict.split()[0]
+            self.assertEqual(output, f'verdict={word}\n')
+            files = {'verdict.txt': summary}
+            if content is not None:
+                files[f'{report}-result.json'] = content
+            if evidence is not None:
+                files[f'{report}.json'] = evidence
+            self.assertEqual(uploaded, files)
 
         with tempfile.TemporaryDirectory() as tmp:
             # A failed download leaves no directory at all.
@@ -737,11 +1199,78 @@ class Workflow(unittest.TestCase):
                 # Evidence is only printed: absent or malformed, the verdict stands.
                 for evidence in (None, '{"peak": 4242}', '{broken evidence'):
                     with self.subTest(content=content, evidence=evidence):
-                        ran, summary = run_report(content, evidence)
-                        assert_reported(ran, summary, verdict)
+                        ran, *published = run_report(content, evidence)
+                        assert_reported(ran, *published, verdict, content, evidence)
                         self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
+
+    def test_only_a_sound_gates_only_dispatch_fails_a_report_that_did_not_pass(self):
+        job = self.jobs['sound-feedback-report']
+        step = job['steps'][-1]
+        self.assertEqual(step['name'], 'Fail a sound-only measurement with its reason')
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
+        self.assertNotIn('${{', step['run'])
+        # `inputs` is empty on push, schedule and pull requests, and the input
+        # is false on an ordinary dispatch. An empty verdict is a missing one.
+        self.assertEqual(step['if'], "${{ !cancelled() && inputs.sound_gates_only && "
+                                     "steps.report.outputs.verdict != 'PASS' }}")
+        self.assertEqual([other.get('name') for other in job['steps'] if 'exit 1' in other.get('run', '')],
+                         [step['name']])
+
+    def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
+        step = self.jobs['sound-feedback-report']['steps'][-1]
+        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+
+        def run_step(files):
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, text in files.items():
+                    path = Path(tmp, 'report-out', name)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text)
+                ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=tmp,
+                                     env={**os.environ, 'REPORT': report, 'GATE': gate},
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+            lines = ran.stdout.splitlines()
+            # Everything but the last line is printed with commands stopped.
+            stop = re.fullmatch(r'::stop-commands::([0-9a-f]{32})', lines[0])
+            self.assertTrue(stop, lines[0])
+            self.assertEqual(lines[-2], f'::{stop[1]}::')
+            return stop[1], lines[1:-2], lines[-1]
+
+        verdict = f'{gate} (report-only): FAIL no profile row'
+        token, body, last = run_step({
+            'verdict.txt': verdict + '\n',
+            # Neither file ends in a newline: the resume line stays its own.
+            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no profile row"}',
+            f'{report}.json': 'EARLY' + 'x' * 20000 + 'LATE'})
+        self.assertEqual((body[0], last), (verdict, verdict))
+        text = '\n'.join(body)
+        self.assertLess(text.index('::error::injected'), text.index('LATE'))
+        self.assertNotIn('EARLY', text)
+        self.assertLess(len(text), 8192 + 1000)
+        # A new token every time, so evidence cannot know it.
+        other, body, last = run_step({'verdict.txt': f'{gate} (report-only): FAIL result file missing\n'})
+        self.assertNotEqual(token, other)
+        self.assertEqual(last, f'{gate} (report-only): FAIL result file missing')
+        # The report step itself died: still a named reason.
+        self.assertEqual(run_step({})[2], f'{gate} (report-only): MISSING no verdict was written')
+
+    def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
+        # A portal left behind by activation inherits the caller's stdout: read
+        # through a pipe, it hung arch-package and so skipped marlin-vm (#1734).
+        run, = (step['run'] for step in self.jobs['arch-package']['steps']
+                if '--dest org.tunaos.portal.Accounts' in step.get('run', ''))
+        script = '\n'.join(line for line in run.replace('\\\n', ' ').splitlines()
+                           if not line.lstrip().startswith('#'))
+        call, = (line.strip() for line in script.splitlines() if 'dbus-run-session' in line)
+        # The whole line: bounded, not captured, and both streams sent to
+        # files. "[^|`]" leaves no room for a pipe before the final "||".
+        self.assertRegex(call, r'^timeout --kill-after=\d+ \d+ dbus-run-session -- gdbus introspect '
+                               r'[^|`]*>"\$[\w/]+" 2>(?:"\$[\w/]+"|&1)(?: \|\|.*)?$')
+        self.assertRegex(script, r'for method in GetIdentity ResolveCollaborators SignIn; do\n'
+                                 r'(?:(?!\ndone\b)[\s\S])*\$method\((?:(?!\ndone\b)[\s\S])*exit 1\n')
 
 
 if __name__ == '__main__':

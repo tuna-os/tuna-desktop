@@ -23,13 +23,12 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-#[cfg(not(test))]
 use gio::prelude::*;
 
+use crate::malcontent_usage::RECORD_TYPE;
 #[cfg(not(test))]
 use crate::malcontent_usage::{
     record_usage_args, EstimateTrigger, RecordNext, RecordReply, UsageRecorder, UsageSpan,
-    RECORD_TYPE,
 };
 #[cfg(not(test))]
 use crate::wellbeing::ClockSample;
@@ -50,6 +49,9 @@ const TIMER_CHILD: &str = "org.freedesktop.MalcontentTimer1.Child";
 /// GDBus's own default: both services may have to be started first.
 #[cfg(not(test))]
 const TIMEOUT_MS: i32 = -1;
+/// GDBus's "no timeout": a parent may be authenticating during the call.
+#[cfg(not(test))]
+const NO_TIMEOUT: i32 = i32::MAX;
 
 /// A failed read is tried again after this long, then after twice as long
 /// each time, up to [`RETRY_MAX`].
@@ -307,6 +309,78 @@ impl FeedState {
     }
 }
 
+/// The body of `RequestExtension`: more time for the login session as a whole.
+/// A duration of zero lets the parent choose it.
+fn extension_args() -> glib::Variant {
+    let extra_data = HashMap::<String, glib::Variant>::new();
+    (RECORD_TYPE, "", 0u64, extra_data).to_variant()
+}
+
+/// Whether an `ExtensionResponse` signal grants the request, and that
+/// request's cookie; `None` is a signal of another type.
+fn decode_extension_response(parameters: &glib::Variant) -> Option<(bool, String)> {
+    type Response = (
+        bool,
+        glib::variant::ObjectPath,
+        HashMap<String, glib::Variant>,
+    );
+    let (granted, cookie, _extra_data) = parameters.get::<Response>()?;
+    Some((granted, cookie.as_str().to_owned()))
+}
+
+/// The request for more time the lock screen's Ignore sends to a parent, one
+/// at a time. A parent's answer only ends it: the limit is released by the
+/// new estimate, never from here.
+#[derive(Debug, Default)]
+struct ExtensionRequest {
+    state: ExtensionState,
+    /// Numbers the calls, so a late reply to an ended request does not count.
+    call: u64,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ExtensionState {
+    #[default]
+    Idle,
+    /// `RequestExtension` has not returned.
+    Calling,
+    /// Waiting for the `ExtensionResponse` with this cookie.
+    Waiting(String),
+}
+
+impl ExtensionRequest {
+    /// Number a new request, or `None` while one is under way.
+    fn begin(&mut self) -> Option<u64> {
+        if self.state != ExtensionState::Idle {
+            return None;
+        }
+        self.state = ExtensionState::Calling;
+        self.call += 1;
+        Some(self.call)
+    }
+
+    /// Take the reply to `call`: the cookie, or `None` for a failed call.
+    /// Returns whether the request was still under way.
+    fn called(&mut self, call: u64, cookie: Option<String>) -> bool {
+        if self.state != ExtensionState::Calling || call != self.call {
+            return false;
+        }
+        self.state = cookie.map_or(ExtensionState::Idle, ExtensionState::Waiting);
+        true
+    }
+
+    /// Take an `ExtensionResponse`, returning whether it answers this request.
+    fn answered(&mut self, cookie: &str) -> bool {
+        matches!(&self.state, ExtensionState::Waiting(ours) if ours == cookie) && self.end()
+    }
+
+    /// Nobody will answer any more, or nobody has to. Returns whether a
+    /// request was under way.
+    fn end(&mut self) -> bool {
+        std::mem::take(&mut self.state) != ExtensionState::Idle
+    }
+}
+
 /// The live client. It reports each new snapshot to `apply`, always from the
 /// main loop and never from inside a call into the feed.
 #[cfg(not(test))]
@@ -315,6 +389,7 @@ pub struct MalcontentFeed {
     usage: RefCell<UsageRecorder>,
     /// Counts `RecordUsage` calls, so a retry can tell it is outdated.
     record_calls: std::cell::Cell<u64>,
+    extension: RefCell<ExtensionRequest>,
     bus: RefCell<Option<gio::DBusConnection>>,
     user_path: String,
     failure_logged: std::cell::Cell<bool>,
@@ -328,6 +403,7 @@ impl MalcontentFeed {
             state: RefCell::default(),
             usage: RefCell::default(),
             record_calls: std::cell::Cell::default(),
+            extension: RefCell::default(),
             bus: RefCell::default(),
             user_path: format!(
                 "/org/freedesktop/Accounts/User{}",
@@ -357,7 +433,8 @@ impl MalcontentFeed {
     }
 
     fn subscribe(self: &Rc<Self>, bus: &gio::DBusConnection) {
-        let on_signal = |name, interface, member, path: &str, arg0, react: fn(&Rc<Self>)| {
+        type React = fn(&Rc<MalcontentFeed>, &glib::Variant);
+        let on_signal = |name, interface, member, path: &str, arg0, react: React| {
             let weak = Rc::downgrade(self);
             let subscription = bus.subscribe_to_signal(
                 Some(name),
@@ -366,9 +443,9 @@ impl MalcontentFeed {
                 Some(path),
                 arg0,
                 gio::DBusSignalFlags::NONE,
-                move |_| {
+                move |signal| {
                     if let Some(me) = weak.upgrade() {
-                        react(&me);
+                        react(&me, signal.parameters);
                     }
                 },
             );
@@ -381,7 +458,7 @@ impl MalcontentFeed {
             "PropertiesChanged",
             &self.user_path,
             Some(SESSION_LIMITS),
-            Self::read_limits,
+            |me, _| me.read_limits(),
         );
         on_signal(
             TIMER,
@@ -389,7 +466,15 @@ impl MalcontentFeed {
             "EstimatedTimesChanged",
             TIMER_PATH,
             None,
-            |me| me.read_estimate_for(EstimateTrigger::Announced),
+            |me, _| me.read_estimate_for(EstimateTrigger::Announced),
+        );
+        on_signal(
+            TIMER,
+            TIMER_CHILD,
+            "ExtensionResponse",
+            TIMER_PATH,
+            None,
+            Self::extension_answered,
         );
         let weak = Rc::downgrade(self);
         crate::services::watch_name(bus, ACCOUNTS, move |owned| {
@@ -404,6 +489,9 @@ impl MalcontentFeed {
                 if owned {
                     me.read_estimate();
                 } else {
+                    if me.extension.borrow_mut().end() {
+                        eprintln!("tuna-shell-gtk: wellbeing: malcontent-timerd left before a parent answered the request for more screen time");
+                    }
                     me.timerd_left();
                 }
             }
@@ -645,6 +733,71 @@ impl MalcontentFeed {
         }
     }
 
+    /// Whether a parent has set session limits, by the last policy read.
+    /// Losing AccountsService or timerd does not change the answer.
+    pub fn session_limits_enabled(&self) -> bool {
+        self.state.borrow().enabled()
+    }
+
+    /// Ask a parent for more time, unless they are being asked already.
+    pub fn request_extension(self: &Rc<Self>) {
+        let Some(bus) = self.bus.borrow().clone() else {
+            eprintln!(
+                "tuna-shell-gtk: wellbeing: no system bus to ask a parent for more screen time"
+            );
+            return;
+        };
+        let Some(call) = self.extension.borrow_mut().begin() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        // `call` rather than `call_future`: the cookie is known before the
+        // signal behind it on the bus is handled.
+        bus.call(
+            Some(TIMER),
+            TIMER_PATH,
+            TIMER_CHILD,
+            "RequestExtension",
+            Some(&extension_args()),
+            glib::VariantTy::new("(o)").ok(),
+            gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+            NO_TIMEOUT,
+            gio::Cancellable::NONE,
+            move |reply| {
+                let Some(me) = weak.upgrade() else {
+                    return;
+                };
+                let cookie = reply.as_ref().ok().and_then(|reply| {
+                    let (cookie,) = reply.get::<(glib::variant::ObjectPath,)>()?;
+                    Some(cookie.as_str().to_owned())
+                });
+                let current = me.extension.borrow_mut().called(call, cookie);
+                if let (true, Err(e)) = (current, &reply) {
+                    eprintln!(
+                        "tuna-shell-gtk: wellbeing: the request for more screen time failed: {e}"
+                    );
+                }
+            },
+        );
+    }
+
+    /// A parent answered. Granted or not, only the estimate timerd announces
+    /// with it moves the limit.
+    fn extension_answered(self: &Rc<Self>, parameters: &glib::Variant) {
+        let Some((granted, cookie)) = decode_extension_response(parameters) else {
+            return;
+        };
+        let ours = self.extension.borrow_mut().answered(&cookie);
+        if ours && !granted {
+            eprintln!("tuna-shell-gtk: wellbeing: the request for more screen time was refused");
+        }
+    }
+
+    /// The limit is not reached (any more): nothing is left to ask for.
+    pub fn limit_released(&self) {
+        self.extension.borrow_mut().end();
+    }
+
     /// timerd has no owner. A service the bus can start again may only have
     /// exited idle: its last estimate stands, and asking it now would keep
     /// it running for good. One the bus cannot start is gone.
@@ -711,7 +864,6 @@ impl MalcontentFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glib::prelude::*;
 
     const NOW: u64 = 1_760_000_000;
 
@@ -897,6 +1049,26 @@ mod tests {
         assert!(feed.enabled());
     }
 
+    /// What the run dialog's internal commands follow: off before the first
+    /// read, and neither a failed read nor a lost timerd turns limits off.
+    #[test]
+    fn malcontent_session_limits_stay_on_until_a_read_finds_them_off() {
+        let mut feed = FeedState::default();
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Failed);
+        assert!(!feed.enabled(), "no policy has been read");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Enabled(true));
+        answer(&mut feed, EstimateReply::Absent);
+        assert!(feed.enabled(), "timerd is gone");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Failed);
+        assert!(feed.enabled(), "a later read failed");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Enabled(false));
+        assert!(!feed.enabled(), "a parent turned them off");
+    }
+
     /// A daily limit, a schedule or an extension changes without `LimitType`
     /// becoming zero in between.
     #[test]
@@ -1026,6 +1198,62 @@ mod tests {
             answer(&mut feed, EstimateReply::Failed).retry,
             Some(RETRY_FIRST)
         );
+    }
+
+    #[test]
+    fn malcontent_extension_is_requested_for_the_login_session() {
+        let args = extension_args();
+        assert_eq!(args.type_().as_str(), "(ssta{sv})");
+        assert_eq!(args.print(false), "('login-session', '', 0, {})");
+    }
+
+    #[test]
+    fn malcontent_extension_response_carries_the_answer_and_the_cookie() {
+        let cookie = || glib::variant::ObjectPath::try_from("/request/1").unwrap();
+        let extra = || HashMap::from([("k".to_owned(), 1u32.to_variant())]);
+        for granted in [true, false] {
+            assert_eq!(
+                decode_extension_response(&(granted, cookie(), extra()).to_variant()),
+                Some((granted, "/request/1".to_owned()))
+            );
+        }
+        let other = (true, "/request/1", extra()).to_variant();
+        assert_eq!(decode_extension_response(&other), None, "not a path");
+    }
+
+    #[test]
+    fn malcontent_extension_has_one_request_under_way() {
+        let mut request = ExtensionRequest::default();
+        let call = request.begin().expect("idle: the first press asks");
+        assert_eq!(request.begin(), None, "the call is in flight");
+        assert!(request.called(call, Some("/request/1".into())));
+        assert_eq!(request.begin(), None, "waiting for the parent");
+        assert!(!request.answered("/request/2"), "somebody else's answer");
+        assert_eq!(request.begin(), None);
+        assert!(request.answered("/request/1"));
+        assert!(!request.answered("/request/1"), "answered once");
+        assert!(request.begin().is_some(), "the button works again");
+    }
+
+    #[test]
+    fn malcontent_extension_can_be_asked_for_again_after_a_failure() {
+        let mut request = ExtensionRequest::default();
+        let call = request.begin().unwrap();
+        assert!(request.called(call, None), "a failed call is reported");
+        assert!(!request.called(call, None), "once");
+        // timerd left, or the limit was released: in the call, or after it.
+        let call = request.begin().unwrap();
+        assert!(request.end());
+        assert!(!request.end());
+        let next = request.begin().expect("the button works again");
+        assert!(!request.called(call, Some("/request/1".into())), "stale");
+        assert!(!request.called(call, None), "stale");
+        assert_eq!(request.begin(), None, "a stale reply ended the new call");
+        assert!(request.called(next, Some("/request/2".into())));
+        assert!(!request.answered("/request/1"));
+        assert!(request.end());
+        assert!(!request.answered("/request/2"));
+        assert!(request.begin().is_some());
     }
 
     #[test]

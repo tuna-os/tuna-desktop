@@ -1,6 +1,8 @@
 //! Actual runtimes, supervised control peer and a controlled delayed PAM
 //! module (a preloaded pam_start): outer ownership, lock epochs and private PAM
-//! helper retirement. Not GTK UI, installed DRM, logind or S3.
+//! helper retirement. The conversation proof also takes `Lock` and `Unlock`
+//! from a logind stub on a private bus. Not GTK UI, installed DRM, a real
+//! logind or S3.
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -514,6 +516,55 @@ fn conversation_client() {
     assert_eq!(state(&root)["locked"], true, "cancel cannot unlock");
     // A late answer to the cancelled conversation goes nowhere.
     answer(&mut a, 33, 2, "first-secret");
+    // The parental limit is reached (#1637). The shell that said so goes
+    // away, which clears nothing.
+    let mut b = connect();
+    send(&mut b, 34, CommandKind::SetParentalLock { locked: true });
+    result(&mut b, 34, true);
+    drop(b);
+    wait(|| state(&root)["parental_locked"] == true);
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
+    let epoch = state(&root)["auth_owner"]["epoch"].clone();
+    // Every answer is right: PAM accepts them and the session stays locked,
+    // with the reason instead of a wrong-password message.
+    begin(&mut a, 35, AuthService::Password);
+    query(&mut a, 35, 1, "Visible account challenge", false);
+    answer(&mut a, 36, 1, "visible-answer");
+    query(&mut a, 35, 2, "First secret challenge", true);
+    answer(&mut a, 37, 2, "first-secret");
+    assert!(matches!(auth_event(&mut a, 35), AuthEvent::Info { .. }));
+    assert!(matches!(auth_event(&mut a, 35), AuthEvent::Problem { .. }));
+    query(&mut a, 35, 3, "Separate PIN challenge", true);
+    answer(&mut a, 38, 3, "pin-secret");
+    assert_eq!(
+        auth_event(&mut a, 35),
+        AuthEvent::Problem {
+            text: "Screen time limit reached. Ask a parent for more time.".into()
+        }
+    );
+    result(&mut a, 35, false);
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
+    assert_eq!(state(&root)["locked"], true, "the limit keeps it locked");
+    assert_eq!(
+        state(&root)["auth_owner"]["epoch"],
+        epoch,
+        "no epoch is spent"
+    );
+    // Neither does logind's Unlock. The log line proves that the signal
+    // arrived: without it, a lost one would look like a refusal.
+    let refused = "logind unlock refused: parental time limit reached";
+    let log = || std::fs::read_to_string(root.join("compositor.log")).unwrap_or_default();
+    assert!(!log().contains(refused), "nothing has asked logind yet");
+    logind_emit("Unlock");
+    wait(|| log().contains(refused));
+    assert_eq!(state(&root)["locked"], true, "logind bypassed the limit");
+    // The release does not unlock by itself. The state file trails the log,
+    // so the one checked here is also the first surely from after the refusal.
+    send(&mut a, 39, CommandKind::SetParentalLock { locked: false });
+    result(&mut a, 39, true);
+    wait(|| state(&root)["parental_locked"] == false);
+    assert_eq!(state(&root)["locked"], true, "a release cannot unlock");
+    assert_eq!(state(&root)["auth_owner"]["epoch"], epoch);
     // Third conversation: every fresh correct answer unlocks.
     begin(&mut a, 40, AuthService::Password);
     query(&mut a, 40, 1, "Visible account challenge", false);
@@ -530,6 +581,11 @@ fn conversation_client() {
             && state(&root)["auth_owner"]["conversations"]["password"] == false
     });
     assert_unlock_restored_session_intact(&mut a);
+    // Without the limit the same signals lock and unlock.
+    logind_emit("Lock");
+    wait(|| state(&root)["locked"] == true);
+    logind_emit("Unlock");
+    wait(|| state(&root)["locked"] == false);
     // Unlocked: nothing to verify, so a new conversation is denied.
     begin(&mut a, 50, AuthService::Password);
     result(&mut a, 50, false);
@@ -544,12 +600,34 @@ fn conversation_client() {
             "info_and_error_relayed": true,
             "wrong_pin_denied_with_problem": true,
             "cancel_denied_silently": true,
+            "parental_limit_refuses_right_answers": true,
+            "parental_limit_refuses_logind_unlock": true,
             "fresh_answers_unlock": true,
             "unlock_restores_session_intact": true,
-            "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module; no GTK, reader or installed stack"
+            "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module + private-bus logind stub; no GTK, reader, real logind or installed stack"
         }),
     );
     std::thread::sleep(Duration::from_secs(2));
+}
+
+/// Have the logind stub emit `signal` (`Lock` or `Unlock`) for the session.
+#[track_caller]
+fn logind_emit(signal: &str) {
+    zbus::block_on(async {
+        let bus = zbus::connection::Builder::system()
+            .method_timeout(Duration::from_secs(10))
+            .build()
+            .await?;
+        bus.call_method(
+            Some(LOGIND),
+            LOGIND_PATH,
+            Some(LOGIND_PROOF),
+            "Emit",
+            &(signal,),
+        )
+        .await
+    })
+    .unwrap();
 }
 
 /// The production unlock (`Runtime::apply_verified_unlock`) hands the
@@ -625,12 +703,15 @@ fn actual_main_runtime_pam_conversation_relay() {
     );
 }
 
-/// Wait for the attempt `id` asked for to reach its PAM module. A refused
+/// Wait for the attempt `id` asked for to reach its PAM module and the state
+/// file, so that a later `outer_pending: false` is its retirement. A refused
 /// attempt never does, and one never answered is a different bug: say which
 /// it was (#2305 hung here and could not tell).
 fn started(conn: &mut ControlConn, id: u64, root: &Path, attempt: u32) -> Result<(), String> {
     let asked = Instant::now();
-    while !root.join(format!("started-{attempt}")).exists() {
+    while !root.join(format!("started-{attempt}")).exists()
+        || state(root)["auth_owner"]["outer_pending"] != true
+    {
         match conn.read_frame() {
             Ok(Message::CommandResult { id: got, status }) if got == id => {
                 return Err(format!(
@@ -642,7 +723,7 @@ fn started(conn: &mut ControlConn, id: u64, root: &Path, attempt: u32) -> Result
         }
         if asked.elapsed() >= LIMIT / 2 {
             return Err(format!(
-                "attempt {attempt} was never answered: {}",
+                "attempt {attempt} neither started nor was answered: {}",
                 state(root)["auth_owner"]
             ));
         }
@@ -677,6 +758,34 @@ fn an_attempt_refused_before_its_module_is_named_not_waited_out() {
         refused.starts_with("attempt 1 was answered before its module ran: Denied"),
         "{refused}"
     );
+}
+
+/// The marker of a started module can overtake the state file, which then
+/// still says that nothing is pending. A proof that cancels the attempt and
+/// waits for `false` would take that one for its retirement, and the next
+/// attempt would be refused while the old one still owns the slot (#2500).
+#[test]
+fn a_started_attempt_is_in_the_state_file_before_the_proof_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let publish = |pending: bool| {
+        publish_json(
+            &root.path().join("state.json"),
+            &serde_json::json!({ "auth_owner": { "outer_pending": pending } }),
+        );
+    };
+    publish(false);
+    std::fs::write(root.path().join("started-1"), b"1").unwrap();
+    let (_compositor, driver) = UnixStream::pair().unwrap();
+    let mut driver = ControlConn::new(driver).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            publish(true);
+        });
+        let started = started(&mut driver, 1, root.path(), 1);
+        let pending = state(root.path())["auth_owner"]["outer_pending"].clone();
+        assert_eq!((started, pending), (Ok(()), true.into()));
+    });
 }
 
 #[track_caller]
@@ -990,6 +1099,10 @@ fn smartcard_client() {
     let mut b = connect();
     ask_pin(&mut b, 60);
     answer_for(&mut a, 61, AuthService::Smartcard, 1, PIN);
+    // The state file trails the control replies: see this conversation in
+    // it first, or the wait after the drop could end on the `false` from
+    // before it began, and the next one be denied while its helper retires.
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == true);
     drop(b);
     wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
     assert!(locked(), "a stale origin's card unlocked the session");
@@ -1128,23 +1241,93 @@ impl StubDevice {
 
 const STUB_DEVICE: &str = "/net/reactivated/Fprint/Device/0";
 
-/// fprintd's probe surface (a swipe reader with one enrolled print) on a
-/// private bus handed to the compositor as its system bus. Verification
-/// itself is the PAM module's: the stub has no Claim or VerifyStart.
-struct FprintdStub {
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_SESSION: &str = "/org/freedesktop/login1/session/_31";
+const LOGIND_PROOF: &str = "org.tuna.Proof.Logind";
+
+struct StubLogindManager;
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl StubLogindManager {
+    fn get_session(&self, _id: String) -> zbus::OwnedObjectPath {
+        zbus::OwnedObjectPath::try_from(LOGIND_SESSION).unwrap()
+    }
+
+    #[zbus(name = "GetSessionByPID")]
+    fn get_session_by_pid(&self, _pid: u32) -> zbus::OwnedObjectPath {
+        zbus::OwnedObjectPath::try_from(LOGIND_SESSION).unwrap()
+    }
+}
+
+struct StubLogindSession;
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl StubLogindSession {
+    fn set_locked_hint(&self, _locked: bool) {}
+}
+
+/// Lets the supervised client, another process, have the owner of logind's
+/// name emit a session signal: the compositor ignores anyone else's.
+struct StubLogindProof;
+
+#[zbus::interface(name = "org.tuna.Proof.Logind")]
+impl StubLogindProof {
+    async fn emit(
+        &self,
+        signal: String,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> zbus::fdo::Result<()> {
+        bus.emit_signal(
+            None::<()>,
+            LOGIND_SESSION,
+            "org.freedesktop.login1.Session",
+            signal.as_str(),
+            &(),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// A service on a private bus handed to the compositor as its system bus.
+struct SystemBusStub {
     daemon: Child,
     address: String,
     _service: zbus::Connection,
 }
 
-impl FprintdStub {
-    fn spawn() -> Self {
+impl SystemBusStub {
+    /// fprintd's probe surface: a swipe reader with one enrolled print.
+    /// Verification itself is the PAM module's: the stub has no Claim or
+    /// VerifyStart.
+    fn fprintd() -> Self {
+        Self::spawn(|bus| {
+            bus.serve_at("/net/reactivated/Fprint/Manager", StubManager)
+                .serve_at(STUB_DEVICE, StubDevice)
+                .name("net.reactivated.Fprint")
+        })
+    }
+
+    /// The part of logind the compositor's session follows.
+    fn logind() -> Self {
+        Self::spawn(|bus| {
+            bus.serve_at(LOGIND_PATH, StubLogindManager)
+                .serve_at(LOGIND_PATH, StubLogindProof)
+                .serve_at(LOGIND_SESSION, StubLogindSession)
+                .name(LOGIND)
+        })
+    }
+
+    fn spawn(
+        serve: impl FnOnce(zbus::connection::Builder<'_>) -> zbus::connection::Builder<'_>,
+    ) -> Self {
         use std::io::BufRead;
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn()
-            .expect("private fprintd bus starts");
+            .expect("private system bus starts");
         let mut address = String::new();
         std::io::BufReader::new(daemon.stdout.take().unwrap())
             .read_line(&mut address)
@@ -1155,12 +1338,11 @@ impl FprintdStub {
         // listening in the background, so a client's first call could
         // arrive before it does and go unanswered.
         let service = zbus::block_on(
-            zbus::connection::Builder::address(address.as_str())
-                .method_timeout(Duration::from_secs(10))
-                .serve_at("/net/reactivated/Fprint/Manager", StubManager)
-                .serve_at(STUB_DEVICE, StubDevice)
-                .name("net.reactivated.Fprint")
-                .build(),
+            serve(
+                zbus::connection::Builder::address(address.as_str())
+                    .method_timeout(Duration::from_secs(10)),
+            )
+            .build(),
         )
         .unwrap();
         Self {
@@ -1171,7 +1353,7 @@ impl FprintdStub {
     }
 }
 
-impl Drop for FprintdStub {
+impl Drop for SystemBusStub {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
@@ -1220,6 +1402,85 @@ fn compile_fixture(root: &Path, name: &str) -> PathBuf {
         .success());
     object
 }
+/// Keep one client on the X server for the life of this test process.
+/// xvfb-run's Xvfb resets when its last client leaves and drops whoever is
+/// connecting at that moment: a compositor started as another proof's ended
+/// exited with `XOpenDisplayFailed` (#2500). The reset can also meet this
+/// connection, so it is retried.
+#[track_caller]
+fn hold_display() {
+    static HELD: std::sync::OnceLock<x11rb::rust_connection::RustConnection> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let mut held = None;
+        wait(|| {
+            held = x11rb::connect(None).ok();
+            held.is_some()
+        });
+        held.unwrap().0
+    });
+}
+
+/// The X server keeps its state when a client leaves: it was not reset.
+#[test]
+fn the_display_is_not_reset_between_compositors() {
+    use x11rb::protocol::xproto::ConnectionExt;
+    if std::env::var_os(ROLE).is_some() {
+        return;
+    }
+    if std::env::var_os("DISPLAY").is_none() {
+        assert!(
+            std::env::var_os("TUNA_REQUIRE_AUTH_OWNER_RUNTIME").is_none(),
+            "Xvfb runtime proof required"
+        );
+        return;
+    }
+    hold_display();
+    // A reset server forgets every atom a client interned.
+    let atom = |only_if_exists: bool| {
+        let (conn, _) = x11rb::connect(None).unwrap();
+        let name = format!("_TUNA_AUTH_OWNER_{}", std::process::id());
+        conn.intern_atom(only_if_exists, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    };
+    let interned = atom(false);
+    // The server handles the first client's exit on its own time.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(atom(true), interned, "the X server was reset");
+}
+
+/// Why the proof has no result: the exit status and the end of the
+/// compositor's own output, which holds its startup error.
+fn exited_before_proof(status: std::process::ExitStatus, root: &Path) -> String {
+    let log = std::fs::read(root.join("compositor.log")).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    let lines: Vec<_> = log.lines().collect();
+    format!(
+        "actual compositor exited before proof: {status:?}; the end of its output:\n{}",
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    )
+}
+
+// Every supervised driver runs this too, so it must not panic to prove itself.
+#[test]
+fn an_early_compositor_exit_reports_its_own_output() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = tempfile::tempdir().unwrap();
+    let log: String = (0..100).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(
+        root.path().join("compositor.log"),
+        log + "tuna-compositor: no display",
+    )
+    .unwrap();
+    let report = exited_before_proof(std::process::ExitStatus::from_raw(256), root.path());
+    assert!(report.contains("256"), "{report}");
+    assert!(report.ends_with("tuna-compositor: no display"), "{report}");
+    assert!(!report.contains("line 10\n"), "bounded: {report}");
+}
+
 fn run_parent(bin: &Path, role: &str, kind: &str) {
     if std::env::var_os("DISPLAY").is_none() {
         assert!(
@@ -1231,6 +1492,7 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         );
         return;
     }
+    hold_display();
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(tuna_compositor::control::is_private_dir(root.path()));
@@ -1295,7 +1557,9 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     .unwrap();
     // A reader with an enrolled print, and GNOME's login-screen setting:
     // on for role 5, off for role 6.
-    let fprintd = fingerprint.then(FprintdStub::spawn);
+    let fprintd = fingerprint.then(SystemBusStub::fprintd);
+    // logind for the conversation proof, whose reader stays off.
+    let logind = (role == "4").then(SystemBusStub::logind);
     if fingerprint {
         login_screen_setting(
             root.path(),
@@ -1379,6 +1643,11 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
             command.env("TUNA_FPRINTD_OFF", "1");
         }
     }
+    if let Some(stub) = &logind {
+        command
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &stub.address)
+            .env("TUNA_PROOF_LOGIND_SESSION", "1");
+    }
     let mut child = OwnedChild(command.spawn().unwrap());
     publish_json(
         &root.path().join("compositor-pid"),
@@ -1386,10 +1655,9 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     );
     while !root.path().join("success.json").exists() {
         let status = child.0.try_wait().unwrap();
-        assert!(
-            status.is_none(),
-            "actual compositor exited before proof: {status:?}"
-        );
+        if let Some(status) = status {
+            panic!("{}", exited_before_proof(status, root.path()));
+        }
         // The supervised driver is libtest: its panic is in compositor.log,
         // and the restarted driver cannot finish the proof it began.
         let log = std::fs::read_to_string(root.path().join("compositor.log")).unwrap_or_default();

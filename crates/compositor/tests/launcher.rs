@@ -357,7 +357,11 @@ fn read_control_message(client: &mut UnixStream) -> Message {
     client.read_exact(&mut body).unwrap();
     let mut frame = prefix.to_vec();
     frame.extend_from_slice(&body);
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => read_control_message(client),
+        message => message,
+    }
 }
 
 #[test]
@@ -693,6 +697,8 @@ fn verified_launcher_dropped_on_a_mosaic_slot_keeps_the_order() {
         serde_json::json!([launcher, normal])
     );
 
+    // At their places, where the press aims.
+    while manager.step_mosaic(1.0 / 60.0) {}
     let centre = |manager: &WindowManager, id: u64| {
         let g = manager.geometry(id).unwrap();
         (g.loc + Point::from((g.size.w / 2, g.size.h / 2))).to_f64()

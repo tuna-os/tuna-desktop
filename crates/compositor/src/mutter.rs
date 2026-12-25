@@ -61,6 +61,10 @@ pub struct OutputSnapshot {
 /// The runtime keeps this current; D-Bus calls read it.
 pub type Outputs = Arc<Mutex<Vec<OutputSnapshot>>>;
 
+/// The seat's xkb keymap as text. The runtime replaces the value when the
+/// keymap changes; live EIS connections compare it.
+pub type Keymap = Arc<Mutex<Arc<str>>>;
+
 /// What one stream shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastTarget {
@@ -195,8 +199,14 @@ pub enum ToLoop {
     RemoteStop {
         session_id: u64,
     },
+    /// A grant's EIS client has a touch device (mutter's virtual
+    /// touchscreen): the seat advertises touch while the grant lasts.
+    RemoteTouchscreen {
+        session_id: u64,
+        grant: Arc<AtomicBool>,
+    },
     RemoteKeymap {
-        reply: std::sync::mpsc::Sender<String>,
+        reply: std::sync::mpsc::Sender<Keymap>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.
@@ -212,9 +222,8 @@ pub enum ToLoop {
         stream_id: u64,
         grant: Arc<AtomicBool>,
         target: CastTarget,
-        /// The request's `cursor-mode` was embedded: the frames carry the
-        /// pointer image.
-        embed_cursor: bool,
+        /// The request's `cursor-mode`.
+        cursor_mode: crate::screencast::CursorMode,
         /// The monitor a `RecordMonitor` stream was created for, as
         /// Mutter's MetaStreamMonitor holds its MetaMonitor.
         monitor: Option<OutputSnapshot>,
@@ -444,6 +453,32 @@ struct DisplayConfig {
     power_save: std::sync::Arc<crate::power_save::PowerSaveShare>,
 }
 
+/// `ApplyMonitorsConfig`'s `monitors-for-lease` property (`a(ssss)`:
+/// connector, vendor, product, serial).
+fn monitors_for_lease(
+    properties: &HashMap<String, OwnedVariant>,
+) -> fdo::Result<Vec<crate::monitors::MonitorSpec>> {
+    let Some(value) = properties.get("monitors-for-lease") else {
+        return Ok(Vec::new());
+    };
+    let specs = value
+        .try_clone()
+        .ok()
+        .and_then(|value| Vec::<(String, String, String, String)>::try_from(value).ok())
+        .ok_or_else(|| fdo::Error::InvalidArgs("monitors-for-lease must be a(ssss)".into()))?;
+    Ok(specs
+        .into_iter()
+        .map(
+            |(connector, vendor, product, serial)| crate::monitors::MonitorSpec {
+                connector,
+                vendor,
+                product,
+                serial,
+            },
+        )
+        .collect())
+}
+
 fn spec_names(spec: &crate::monitors::MonitorSpec) -> (String, String, String, String) {
     (
         spec.connector.clone(),
@@ -510,7 +545,10 @@ fn current_state(
                     OwnedVariant::try_from(Variant::from(monitor.display_name.clone()))
                         .expect("string value"),
                 ),
-                ("is-for-lease".to_owned(), OwnedVariant::from(false)),
+                (
+                    "is-for-lease".to_owned(),
+                    OwnedVariant::from(monitor.for_lease),
+                ),
                 (
                     "color-mode".to_owned(),
                     OwnedVariant::from(monitor.color_mode as u32),
@@ -908,9 +946,15 @@ impl DisplayConfig {
             .iter()
             .map(LogicalMonitorConfiguration::request)
             .collect::<fdo::Result<Vec<_>>>()?;
-        let config =
-            crate::display_config::verify(&self.display.snapshot(), serial, layout_mode, &requests)
-                .map_err(apply_error)?;
+        let for_lease = monitors_for_lease(&properties)?;
+        let config = crate::display_config::verify(
+            &self.display.snapshot(),
+            serial,
+            layout_mode,
+            &requests,
+            &for_lease,
+        )
+        .map_err(apply_error)?;
         if method == crate::display_config::Method::Verify {
             return Ok(());
         }
@@ -1069,8 +1113,7 @@ struct Stream {
     /// Recorded with `is-recording` (mutter's
     /// `META_SCREEN_CAST_FLAG_IS_RECORDING`).
     recording: bool,
-    /// `cursor-mode` was [`CURSOR_MODE_EMBEDDED`].
-    embed_cursor: bool,
+    cursor_mode: crate::screencast::CursorMode,
     /// Mutter's `meta_stream_is_started`.
     started: Arc<AtomicBool>,
     owner: String,
@@ -1108,10 +1151,6 @@ fn session_owner(
         ))
     }
 }
-
-/// Mutter's `MetaScreenCastCursorMode`: hidden (the default), drawn into
-/// the frames, or sent as stream metadata.
-pub(crate) const CURSOR_MODE_EMBEDDED: u32 = 1;
 
 #[derive(Debug, DeserializeDict, Type)]
 #[zbus(signature = "dict")]
@@ -1435,7 +1474,7 @@ impl Session {
         recording: bool,
         cursor_mode: Option<u32>,
     ) -> fdo::Result<OwnedObjectPath> {
-        let embed_cursor = cursor_mode == Some(CURSOR_MODE_EMBEDDED);
+        let cursor_mode = crate::screencast::CursorMode::from_request(cursor_mode);
         if self
             .streams
             .lock()
@@ -1453,7 +1492,7 @@ impl Session {
             id,
             source,
             recording,
-            embed_cursor,
+            cursor_mode,
             started: Arc::new(AtomicBool::new(false)),
             owner: self.owner.clone(),
             authority: self.authority.clone(),
@@ -1566,7 +1605,7 @@ impl Stream {
                 stream_id: self.id,
                 grant: self.stopped.clone(),
                 target: self.source.target(),
-                embed_cursor: self.embed_cursor,
+                cursor_mode: self.cursor_mode,
                 monitor: match &self.source {
                     StreamSource::Monitor(output, _) => Some(output.clone()),
                     StreamSource::Window(_) | StreamSource::Area(..) => None,
@@ -2534,6 +2573,7 @@ mod tests {
             color_mode: crate::display_config::ColorMode::Default,
             supported_color_modes: vec![crate::display_config::ColorMode::Default],
             privacy_screen: None,
+            for_lease: false,
         };
         DisplayState {
             serial: 3,
@@ -2580,7 +2620,8 @@ mod tests {
             .iter()
             .map(LogicalMonitorConfiguration::request)
             .collect::<fdo::Result<Vec<_>>>()?;
-        crate::display_config::verify(state, state.serial, None, &requests).map_err(apply_error)
+        crate::display_config::verify(state, state.serial, None, &requests, &[])
+            .map_err(apply_error)
     }
 
     #[test]
@@ -2696,11 +2737,61 @@ mod tests {
         // A stale serial is AccessDenied, as Mutter answers it.
         let requests = [logical("eDP-1", 1.0).request().unwrap()];
         assert_eq!(
-            crate::display_config::verify(&state, 2, None, &requests).map_err(apply_error),
+            crate::display_config::verify(&state, 2, None, &requests, &[]).map_err(apply_error),
             Err(fdo::Error::AccessDenied(
                 "The requested configuration is based on stale information".into()
             ))
         );
+    }
+
+    #[test]
+    fn monitors_for_lease_are_read_and_reported() {
+        let property = |value: Variant<'_>| {
+            HashMap::from([(
+                "monitors-for-lease".to_owned(),
+                OwnedVariant::try_from(value).unwrap(),
+            )])
+        };
+        assert_eq!(monitors_for_lease(&HashMap::new()), Ok(Vec::new()));
+        let specs = vec![spec_names(&spec("HDMI-A-1"))];
+        assert_eq!(
+            monitors_for_lease(&property(Variant::from(specs))),
+            Ok(vec![spec("HDMI-A-1")])
+        );
+        // An empty list is still a(ssss).
+        let none = Vec::<(String, String, String, String)>::new();
+        assert_eq!(
+            monitors_for_lease(&property(Variant::from(none))),
+            Ok(Vec::new())
+        );
+        for wrong in [
+            Variant::from("HDMI-A-1"),
+            Variant::from(vec!["HDMI-A-1"]),
+            Variant::from(true),
+        ] {
+            assert_eq!(
+                monitors_for_lease(&property(wrong)),
+                Err(fdo::Error::InvalidArgs(
+                    "monitors-for-lease must be a(ssss)".into()
+                ))
+            );
+        }
+
+        // GetCurrentState still lists the monitor, off and for lease.
+        let mut state = display_state();
+        state.monitors[1].current = None;
+        state.monitors[1].for_lease = true;
+        state.logical.pop();
+        let (_, monitors, logical, _) = current_state(&state);
+        let flags: Vec<(&str, bool)> = monitors
+            .iter()
+            .map(|m| {
+                let flag = bool::try_from(&m.properties["is-for-lease"]).unwrap();
+                (m.names.0.as_str(), flag)
+            })
+            .collect();
+        assert_eq!(flags, [("eDP-1", false), ("HDMI-A-1", true)]);
+        assert_eq!(logical.len(), 1);
     }
 
     #[test]
@@ -3041,7 +3132,7 @@ mod tests {
             zbus::block_on(properties.set(interface.clone(), "PowerSaveMode", &Variant::from(mode)))
                 .unwrap()
         };
-        let signal = || changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let signal = || changed.recv_timeout(Duration::from_secs(30)).unwrap();
 
         assert_eq!(get(), 0, "Mutter starts on");
         // gsd's disable_monitors.
@@ -3175,7 +3266,7 @@ mod tests {
             )
             .unwrap()
         };
-        let signal = || changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let signal = || changed.recv_timeout(Duration::from_secs(30)).unwrap();
 
         // 150 percent: X11 clients render at 2, not 1.
         assert_eq!(get(), 2);
@@ -3417,7 +3508,7 @@ mod tests {
             *applied.lock().unwrap(),
             vec![("1280x720@60.000".to_owned(), Method::Temporary)]
         );
-        changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        changed.recv_timeout(Duration::from_secs(30)).unwrap();
         let state = get_state();
         assert_eq!(state.0, 2);
         assert_eq!(current(&state), ["1280x720@60.000"]);

@@ -7,6 +7,8 @@ import re
 import time
 import uuid
 
+from vm_strip_image import validate_published
+
 # Readiness budgets are designed, not tuned: 10 s for a local reaction, 30 s
 # for a service or network round trip, and 180 s only where
 # the app itself waits that long on a public service: gnome-maps asks
@@ -15,14 +17,26 @@ import uuid
 READINESS_BUDGETS = (10, 30, 180)
 
 
+class LegBudgetExhausted(TimeoutError):
+    """The whole consumer's time is spent: no readiness wait may retry past it."""
+
+
+class PointerTargetGone(RuntimeError):
+    """The page changed before a click: no pointer input was sent for it."""
+
+
 class NativeDesktop:
     def __init__(self, qmp, agent_factory, out, metadata, *, action, source_members, nonce=None):
         if action not in ('core-apps', 'autotz'):
             raise ValueError('fixed native consumer action required')
         required = ('commit', 'image_id', 'base_image', 'package_sha256', 'member_sha256')
-        if not all(key in metadata for key in required):
+        if metadata.get('acquisition') == 'published':
+            if action != 'autotz':
+                raise ValueError('only the automatic-timezone consumer takes a published image')
+            validate_published(metadata)
+        elif not all(key in metadata for key in required):
             raise ValueError('existing exact native image admission required')
-        if (metadata.get('schema') != 1 or metadata.get('installed_signed_release_qualified') is not False
+        elif (metadata.get('schema') != 1 or metadata.get('installed_signed_release_qualified') is not False
                 or re.fullmatch('[0-9a-f]{40}', metadata['commit']) is None
                 or re.fullmatch('[0-9a-f]{64}', metadata['package_sha256']) is None
                 or re.fullmatch('(sha256:)?[0-9a-f]{64}', metadata['image_id']) is None
@@ -57,7 +71,13 @@ class NativeDesktop:
 
     def _execute(self, action, arguments, label, request):
         if self._uncertain is not None:
-            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required')
+            first = self._uncertain
+            name = ' '.join(first['request'][key] for key in ('domain', 'operation', 'action')
+                            if key in first['request'])
+            raise RuntimeError('previous owned guest-exec child retirement unconfirmed; VM retirement required'
+                               f"; first failure: {name}: {first['error_type']}"
+                               f" (guest_exec_state {first['guest_exec_state']}): "
+                               + ' '.join(first['message'].split())[:200])
         deadline = time.monotonic() + 30
         if self._deadline is not None:
             deadline = min(deadline, self._deadline)
@@ -110,6 +130,11 @@ class NativeDesktop:
             while time.monotonic() < deadline:
                 try:
                     observed = read()
+                except LegBudgetExhausted as error:
+                    # The spent leg is the verdict, whatever this wait had left.
+                    if getattr(error, 'last_observation', None) is None:
+                        error.last_observation = observed
+                    raise
                 except TimeoutError as error:
                     # A read the readiness deadline cut short is that deadline's
                     # verdict, once its guest child is retired. Timeouts with
@@ -140,12 +165,13 @@ class NativeDesktop:
                 failure['late_observation_error'] = str(late)[:2000]
             failure['last_read_error'] = None if last_error is None else repr(last_error)
             self.retain('failed-' + label, failure)
-            if late is not None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label) from late
-            if last_error is None:
-                raise TimeoutError('actual readiness absolute deadline expired: ' + label)
-            raise TimeoutError('actual readiness absolute deadline expired: ' + label
-                               + '; last read error: ' + repr(last_error)) from last_error
+            message = 'actual readiness absolute deadline expired: ' + label
+            if late is None and last_error is not None:
+                message += '; last read error: ' + repr(last_error)
+            expired = TimeoutError(message)
+            # The caller's failure report can then say what was on screen.
+            expired.last_observation = observed
+            raise expired from (last_error if late is None else late)
         finally:
             self._deadline = previous
 

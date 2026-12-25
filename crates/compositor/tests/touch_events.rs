@@ -12,8 +12,10 @@
 
 use std::os::unix::net::UnixStream;
 
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
+use tuna_compositor::strip_swipe::SwipeTuning;
+use tuna_compositor::touch_gesture::{Allowed, Gesture, Output, TouchGestures};
 use tuna_compositor::windows::{ManagerInput, WindowManager};
 use tuna_compositor::TestCompositor;
 use wayland_client::{
@@ -35,6 +37,10 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, xdg_wm_base::XdgWmBase,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{Anchor, Event as LayerEvent, ZwlrLayerSurfaceV1},
 };
 
 const PUMP_ROUNDS: usize = 200;
@@ -58,10 +64,14 @@ struct Client {
     data_manager: Option<WlDataDeviceManager>,
     data_device: Option<WlDataDevice>,
     touch: Option<WlTouch>,
+    /// Bound by the shell's connection only.
+    layer_shell: Option<ZwlrLayerShellV1>,
     synced: bool,
     /// Which surface each live touch id went down on, as a toolkit keeps.
     sequences: std::collections::HashMap<i32, u32>,
     events: Vec<Seen>,
+    /// Where on its surface the last touch went down or moved to.
+    touch_at: Option<(f64, f64)>,
     /// Where each down landed, surface-local.
     down_points: Vec<(f64, f64)>,
     pointer_buttons: u32,
@@ -125,6 +135,9 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "wl_data_device_manager" => {
                     state.data_manager = Some(registry.bind(name, version.min(3), qh, ()));
                 }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
+                }
                 _ => {}
             }
             if state.data_device.is_none() {
@@ -180,6 +193,7 @@ impl Dispatch<WlTouch, ()> for Client {
                 y,
                 ..
             } => {
+                state.touch_at = Some((x, y));
                 state.down_points.push((x, y));
                 let surface = surface.id().protocol_id();
                 state.sequences.insert(id, surface);
@@ -189,10 +203,13 @@ impl Dispatch<WlTouch, ()> for Client {
                     serial,
                 }
             }
-            TouchEvent::Motion { id, .. } => Seen::Motion {
-                surface: state.sequences.get(&id).copied().unwrap_or(0),
-                id,
-            },
+            TouchEvent::Motion { id, x, y, .. } => {
+                state.touch_at = Some((x, y));
+                Seen::Motion {
+                    surface: state.sequences.get(&id).copied().unwrap_or(0),
+                    id,
+                }
+            }
             TouchEvent::Up { id, .. } => Seen::Up {
                 surface: state.sequences.remove(&id).unwrap_or(0),
                 id,
@@ -290,6 +307,22 @@ impl Dispatch<XdgSurface, WlSurface> for Client {
     }
 }
 
+impl Dispatch<ZwlrLayerSurfaceV1, WlSurface> for Client {
+    fn event(
+        _: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: LayerEvent,
+        surface: &WlSurface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let LayerEvent::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+            surface.commit();
+        }
+    }
+}
+
 macro_rules! empty_dispatch {
     ($iface:ty) => {
         impl Dispatch<$iface, ()> for Client {
@@ -312,6 +345,7 @@ empty_dispatch!(XdgToplevel);
 empty_dispatch!(WlDataDeviceManager);
 empty_dispatch!(WlDataSource);
 empty_dispatch!(WlDataOffer);
+empty_dispatch!(ZwlrLayerShellV1);
 
 struct Fixture {
     comp: TestCompositor,
@@ -353,11 +387,18 @@ fn sync(f: &mut Fixture) {
 
 /// Alpha at (100, 100) and beta at (600, 100), both 400x300, apart.
 fn fixture() -> Fixture {
+    fixture_admitted(TestCompositor::add_client)
+}
+
+/// [`fixture`] with its client let in by `admit`.
+fn fixture_admitted(
+    admit: fn(&mut TestCompositor, UnixStream) -> smithay::reexports::wayland_server::Client,
+) -> Fixture {
     let mut comp = TestCompositor::new();
     let mut manager = comp.window_manager();
     manager.set_touch_capability(&mut comp.state, true);
     let (server, client_stream) = UnixStream::pair().unwrap();
-    comp.add_client(server);
+    admit(&mut comp, server);
     let conn = Connection::from_socket(client_stream).unwrap();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -715,6 +756,60 @@ fn the_keyboard_slides_a_covered_fields_window_up_and_back() {
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, 100);
 }
 
+/// The fixture with alpha on its way to its place in the mosaic.
+fn springing_alpha() -> Fixture {
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    f.manager.set_motion_allowed(true);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.resize_window(f.ids[1], 700, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    f
+}
+
+/// A touch on a window springing to its place in the mosaic lands on the
+/// point of its surface that is drawn there, and each finger held on it
+/// stays on the point it is over as the window moves on (#2035).
+#[test]
+fn a_touch_on_a_springing_mosaic_window_lands_where_it_is_drawn() {
+    let mut f = springing_alpha();
+    let alpha = f.ids[0];
+    let drawn = f.manager.render_geometry(alpha).unwrap();
+    assert_ne!(drawn.loc, f.manager.geometry(alpha).unwrap().loc);
+    let fingers = [(25, 35), (125, 85)].map(|at| (drawn.loc + Point::from(at)).to_f64());
+    for (slot, pos) in fingers.into_iter().enumerate() {
+        let slot = slot as u32;
+        f.manager.touch_down(&mut f.comp.state, slot, pos, 1);
+        f.manager.touch_frame(&mut f.comp.state);
+        sync(&mut f);
+        let at = pos - drawn.loc.to_f64();
+        assert_eq!(f.client.touch_at, Some((at.x, at.y)));
+    }
+    let mut last = drawn.loc;
+    for landed in [false, true] {
+        if landed {
+            while f.manager.step_mosaic(1.0 / 60.0) {}
+        } else {
+            assert!(f.manager.step_mosaic(0.03));
+        }
+        let now = f.manager.render_geometry(alpha).unwrap().loc;
+        assert_ne!(now, last);
+        last = now;
+        for (slot, pos) in fingers.into_iter().enumerate() {
+            let pos = pos + Point::from((1.0, 0.0));
+            f.manager
+                .touch_motion(&mut f.comp.state, slot as u32, pos, 2);
+            f.manager.touch_frame(&mut f.comp.state);
+            sync(&mut f);
+            let at = pos - now.to_f64();
+            assert_eq!(f.client.touch_at, Some((at.x, at.y)));
+        }
+    }
+}
+
 /// Mosaic (#1722): a touch on a stashed window's miniature reaches the
 /// client at the matching point of its full-size surface.
 #[test]
@@ -751,4 +846,105 @@ fn a_touch_on_a_mosaic_miniature_lands_at_the_matching_client_point() {
         (x - 650.0).abs() < 6.0 && (y - 350.0).abs() < 6.0,
         "the touch landed at {x},{y}"
     );
+}
+
+/// The runtime's path for a one-finger drag from the top bar (#2013): the
+/// recognizer claims it, the bar's touch is cancelled, and the scroll-mode
+/// strip follows the finger 1:1 and settles on a column.
+#[test]
+fn a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip() {
+    // Only the shell's connection may map a bar.
+    let mut f = fixture_admitted(TestCompositor::add_shell_client);
+    f.comp.state.set_output_size(1280, 800);
+    let qh = f.queue.handle();
+    let compositor = f.client.compositor.clone().unwrap();
+    // A third column, so the strip overflows the output.
+    let gamma = compositor.create_surface(&qh, ());
+    let xdg = f.client.xdg_base.as_ref().unwrap();
+    let xdg = xdg.get_xdg_surface(&gamma, &qh, gamma.clone());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    gamma.commit();
+    let bar = compositor.create_surface(&qh, ());
+    let layer = f.client.layer_shell.as_ref().unwrap().get_layer_surface(
+        &bar,
+        None,
+        Layer::Top,
+        tuna_shell_control::GTK_PANEL_NAMESPACE.into(),
+        &qh,
+        bar.clone(),
+    );
+    layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    layer.set_size(0, tuna_shell_control::PANEL_HEIGHT);
+    bar.commit();
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let first = f.ids[0];
+    assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    let at = |x: f64, y: f64| Point::<f64, Logical>::from((x, y));
+    assert!(f
+        .manager
+        .touch_lands_on_top_bar(&f.comp.state, at(600.0, 16.0)));
+    assert!(!f
+        .manager
+        .touch_lands_on_top_bar(&f.comp.state, at(600.0, 200.0)));
+
+    let allowed = Allowed {
+        strip_swipe: true,
+        ..Allowed::default()
+    };
+    let monitors = [Rectangle::from_size(f.comp.state.primary_size())];
+    let mut gestures = TouchGestures::default();
+    f.down(0, at(600.0, 16.0));
+    f.frame();
+    gestures.down(0, at(600.0, 16.0), 1000, &monitors, allowed);
+    gestures.arm_top_bar(0, allowed);
+    sync(&mut f);
+    assert_eq!(f.client.downs()[0].0, bar.id().protocol_id());
+
+    let mut moved = 0.0;
+    for (x, time) in [(580.0, 1010), (500.0, 1020), (450.0, 1030)] {
+        for output in gestures.motion(0, at(x, 16.0), time, allowed) {
+            match output {
+                Output::Claim(gesture) => {
+                    assert_eq!(gesture, Gesture::StripSwipe);
+                    f.manager.claim_touches(&mut f.comp.state);
+                    assert!(f.manager.strip_swipe_begin(
+                        &mut f.comp.state,
+                        time,
+                        SwipeTuning::default()
+                    ));
+                }
+                Output::PanUpdate { delta, time } => {
+                    moved -= delta.x;
+                    let units = f.manager.strip_touch_units(&f.comp.state);
+                    f.manager
+                        .strip_swipe_update(&mut f.comp.state, -delta.x * units, time);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    sync(&mut f);
+    assert_eq!(f.client.count(&Seen::Cancel), 1, "the bar's touch ends");
+    assert_eq!(moved, 150.0);
+    assert!((f.manager.strip_view() - moved).abs() < 0.01, "1:1");
+    assert_eq!(f.manager.model().focused(), Some(first));
+
+    assert_eq!(
+        gestures.up(0, 1040),
+        vec![Output::PanEnd {
+            cancelled: false,
+            time: 1040
+        }]
+    );
+    f.manager.strip_swipe_end(&mut f.comp.state, 1040);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    // The flick's momentum carries it to the last column.
+    assert!(f.manager.strip_view() > moved);
+    assert_eq!(f.manager.strip_view(), f.manager.strip_offset());
+    assert_ne!(f.manager.model().focused(), Some(first));
 }

@@ -13,12 +13,40 @@ import vm_guest_agent
 from vm_guest_agent import GuestAgent
 import vm_native_desktop
 from vm_native_desktop import NativeDesktop
+from vm_strip_image import PUBLISHED_SCOPE, inspected_members
 
 
 METADATA = {'schema': 1, 'installed_signed_release_qualified': False,
             'commit': 'a' * 40, 'package_sha256': 'b' * 64,
             'image_id': 'c' * 64, 'base_image': 'example@sha256:' + 'd' * 64,
             'member_sha256': {}}
+
+
+class PublishedAdmission(unittest.TestCase):
+    RECEIPT = {'schema': 1, 'acquisition': 'published', 'commit': 'a' * 40, 'harness_commit': 'b' * 40,
+               'image_id': 'sha256:' + 'c' * 64, 'base_image': 'ghcr.io/tuna-os/marlin@sha256:' + 'd' * 64,
+               'package': {'name': 'tuna-desktop', 'version': '1.0.0beta.5-1'},
+               'member_sha256': {name: 'e' * 64 for name in inspected_members('autotz')},
+               'installed_signed_release_qualified': False, 'scope': PUBLISHED_SCOPE}
+
+    def admit(self, metadata, action='autotz'):
+        with tempfile.TemporaryDirectory() as out:
+            return NativeDesktop(None, None, out, metadata, action=action, source_members={})
+
+    def test_a_published_receipt_is_admitted_for_the_timezone_consumer_only(self):
+        self.assertEqual(self.admit(self.RECEIPT).metadata, self.RECEIPT)
+        with self.assertRaises(ValueError):
+            self.admit(self.RECEIPT, action='core-apps')
+
+    def test_neither_variant_borrows_from_the_other(self):
+        for metadata in ({**self.RECEIPT, 'package_sha256': 'f' * 64},
+                         {**self.RECEIPT, 'package': None},
+                         {key: value for key, value in self.RECEIPT.items() if key != 'acquisition'},
+                         {key: value for key, value in METADATA.items() if key != 'package_sha256'},
+                         {**METADATA, 'package_sha256': 'unknown'},
+                         {**METADATA, 'acquisition': 'published'}):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                self.admit(metadata)
 
 
 class FakeClock:
@@ -140,6 +168,7 @@ class ReadinessVerdict(FakeGuestCase):
         self.assertEqual(guest.children, {})
         failed = self.retained('failed-ime-ready')
         self.assertEqual(failed['last_observation']['observation'], 2)
+        self.assertEqual(caught.exception.last_observation, failed['last_observation'])
         self.assertEqual(failed['readiness_timeout_sec'], 10)
         self.assertIn('child retired late', failed['late_observation_error'])
         poll = self.retained('failed-guest-desktop-ime-state')
@@ -160,8 +189,31 @@ class ReadinessVerdict(FakeGuestCase):
         self.assertEqual(desktop._uncertain['guest_exec_state'], 'known')
         self.assertIn(desktop._uncertain['pending_guest_pid'], guest.children)
         self.assertEqual(list(self.out.glob('*-failed-ime-ready.json')), [])
-        with self.assertRaisesRegex(RuntimeError, 'VM retirement required'):
-            desktop.guest('desktop', 'state')
+        starts = len(guest.starts)
+        for _ in range(2):  # every later action, naming the first failure
+            with self.assertRaises(RuntimeError) as refused:
+                desktop.guest('desktop', 'state', actor='later-argument')
+            self.assertEqual(str(refused.exception),
+                             'previous owned guest-exec child retirement unconfirmed; VM retirement required'
+                             '; first failure: desktop ime-state: TimeoutError (guest_exec_state known): '
+                             + desktop._uncertain['message'])
+        self.assertEqual(len(guest.starts), starts)
+
+    def test_refusal_bounds_the_first_cause_and_omits_arguments(self):
+        desktop = self.desktop(FakeGuest(self.clock, runtime=1))
+        agent = mock.Mock(guest_exec_state='unknown', pending_guest_pid=None)
+        agent.run.side_effect = TimeoutError('line one\n  line two ' + 'y' * 500)
+        desktop._agent_factory = lambda deadline: agent
+        for call, name in ((lambda: desktop.guest('media', 'camera', secret='argument-value'), 'media camera'),
+                           (lambda: desktop._execute('lock', (), 'lifecycle-lock', {'action': 'lock'}), 'lock')):
+            desktop._uncertain = None
+            with self.assertRaises(TimeoutError):
+                call()
+            with self.assertRaises(RuntimeError) as refused:
+                desktop.guest('desktop', 'state')
+            cause = str(refused.exception).partition('; first failure: ')[2]
+            head = name + ': TimeoutError (guest_exec_state unknown): '
+            self.assertEqual(cause, head + ('line one line two ' + 'y' * 500)[:200])
 
     def test_timeout_with_budget_left_is_not_a_readiness_verdict(self):
         desktop = self.desktop(FakeGuest(self.clock, runtime=1))

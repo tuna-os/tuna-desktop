@@ -1,0 +1,74 @@
+#!/bin/sh
+# tuna-extension-memory-proof — an extension's memory limit, enforced (#1903).
+#
+# Usage:
+#   scripts/tuna-extension-memory-proof [--artifacts DIR] [--assertions FILE]
+#
+# Runs crates/extension/tests/memory_limit.rs in the systemd user manager's
+# session.slice, where tuna-session runs the desktop, so the real
+# tuna-extension-broker gives its extension a resource-limited scope:
+#   D-EXTENSION-MEMORY  an extension that takes 1 GiB is killed by its
+#                       scope's 512 MiB cgroup limit (the kernel's oom_kill
+#                       count says so), and the broker counts one failure
+#                       and restarts it.
+# Needs a running systemd user manager with its D-Bus session bus
+# (`loginctl enable-linger` starts one without a login). The line
+# "<ID> pass|fail <detail>" is appended to FILE (default
+# DIR/assertions.txt), which the parity ledger reads with drm-smoke's.
+# Exits nonzero on failure.
+set -eu
+unset CDPATH
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+ARTIFACTS="$ROOT/drm-smoke-artifacts/extension-memory"
+ASSERTIONS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --assertions) ASSERTIONS="$2"; shift 2 ;;
+        --help|-h) sed -n '2,18p' "$0"; exit 0 ;;
+        *) echo "tuna-extension-memory-proof: unknown argument $1" >&2; exit 1 ;;
+    esac
+done
+mkdir -p "$ARTIFACTS"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+[ -n "$ASSERTIONS" ] || ASSERTIONS="$ARTIFACTS/assertions.txt"
+TEST=a_memory_hog_is_killed_by_its_scope_and_counts_as_one_failure
+
+fail() {
+    echo "D-EXTENSION-MEMORY fail $1" >>"$ASSERTIONS"
+    echo "tuna-extension-memory-proof: D-EXTENSION-MEMORY FAIL: $1" >&2
+    exit 1
+}
+
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR
+# The user manager's own bus: the scope is requested on it.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+busctl --user --timeout=10 call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+    org.freedesktop.DBus.Peer Ping ||
+    fail "no systemd user manager on $DBUS_SESSION_BUS_ADDRESS"
+
+cd "$ROOT"
+cargo test --locked -p tuna-extension --test memory_limit --no-run --message-format=json \
+    >"$ARTIFACTS/build.json" || fail "the test did not build"
+BIN="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "memory_limit")
+    | .executable // empty' "$ARTIFACTS/build.json")"
+[ -x "$BIN" ] || fail "no memory_limit test executable"
+
+# A service, so the manager itself starts it in session.slice.
+if ! systemd-run --user --quiet --wait --pipe --collect --same-dir \
+    --slice=session.slice --property=RuntimeMaxSec=180 \
+    --setenv=PATH="$PATH" --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    --setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+    --setenv=TUNA_REQUIRE_SESSION_SLICE=1 \
+    "$BIN" --exact "$TEST" --nocapture >"$ARTIFACTS/test.log" 2>&1; then
+    cat "$ARTIFACTS/test.log" >&2
+    journalctl --user --no-pager --lines=50 >"$ARTIFACTS/journal.txt" 2>&1 || true
+    fail "the memory hog was not killed by its scope as one failure (test.log)"
+fi
+cat "$ARTIFACTS/test.log"
+# A renamed test would run nothing and still exit 0.
+grep -q "^test result: ok\. 1 passed" "$ARTIFACTS/test.log" || fail "the test did not run"
+DETAIL="an extension taking 1 GiB was killed at its scope's 512 MiB cgroup limit, and the broker counted one failure and restarted it"
+echo "D-EXTENSION-MEMORY pass $DETAIL" >>"$ASSERTIONS"
+echo "tuna-extension-memory-proof: D-EXTENSION-MEMORY pass: $DETAIL"

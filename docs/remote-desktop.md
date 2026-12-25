@@ -30,7 +30,11 @@ deprecated PipeWireStreamAdded go to the session's owner only, as mutter's
 mutter. Every Start, Stop and Record call checks the owner, lock and
 revocation.
 
-Advertised devices are keyboard and pointer (bitmask 3). Legacy evdev keycodes,
+Advertised devices are keyboard, pointer and touchscreen
+(`SupportedDeviceTypes` 7). As in mutter 51's `handle_connect_to_eis`
+(`meta-remote-desktop-session.c`), ConnectToEIS offers the `device-types` it is
+given, and all three when the option is absent (as gnome-remote-desktop calls
+it). Legacy evdev keycodes,
 keysyms, relative/stream-relative absolute motion, buttons and scroll are
 supported. NotifyKeyboardKeysym follows mutter's `notify_keyval`: the first key
 of the effective layout typing the keysym, with Shift or AltGr pressed before
@@ -38,7 +42,7 @@ and released after it for its level; a keysym the layout lacks types nothing.
 ConnectToEIS supplies one Unix descriptor per session and, as in mutter, may be
 called before Start (gnome-remote-desktop does); input sent before Start is
 dropped. Its EIS sender
-seat exposes only requested keyboard/pointer capabilities, a sealed current XKB
+seat exposes only requested keyboard/pointer/touch capabilities, a sealed current XKB
 keymap and logical output regions. The per-grant queue is limited to 256 events;
 legacy calls over that bound are rejected. EIS overflow or disconnect permanently
 revokes that grant. Runtime delivery
@@ -50,11 +54,40 @@ checks revocation on its 20 ms dispatch loop. Runtime input also checks lock and
 revocation before delivery. These intervals are scheduling bounds, not real-time
 guarantees. Capture nodes share the revocation flag and stop with their grant.
 
-The legacy `NotifyTouchDown`/`Motion`/`Up` calls deliver `wl_touch` contacts at stream coordinates, in a slot namespace of their own per session (so they never collide with a physical contact). Held contacts are lifted on Stop, revocation and lock. EIS touch is not implemented, and `SupportedDeviceTypes` and `ConnectToEIS` still offer keyboard and pointer only. Touch is untested against a real consumer.
-EIS output regions and keymap are snapshots at connection time;
-clients need a new consent session after output/keymap changes. Rebinding is
-limited to 32 device generations per connection to bound unacknowledged object
-and outgoing keymap-FD churn. The vendored reis 0.7.1 transport additionally fails
+Touch reaches clients as `wl_touch`, from the legacy
+`NotifyTouchDown`/`Motion`/`Up` calls at stream coordinates and from EIS
+TouchDown/Motion/Up at the pointer's region coordinates (same regions and
+mapping ids). Each session has its own contact slots, the two paths apart, so
+contacts never collide with each other or with a physical touchscreen. The seat
+advertises touch while a grant has a touch device (mutter's virtual
+touchscreen: from the EIS bind, or the first NotifyTouchDown), and stops when
+the last such grant ends and no physical touchscreen is present; a first
+NotifyTouchDown can therefore arrive before a client has bound `wl_touch`. A
+contact that begins outside every output, or before Start, is dropped. As in
+mutter 51 (`meta-eis-client.c`), a cancelled EIS contact is lifted like a touch
+up. Held contacts are lifted on Stop, revocation, lock, EIS disconnect, device
+release and seat rebind (a lock first sends clients `wl_touch.cancel`). EIS
+touch is proven only in the remote-security lane's container (R-EIS-TOUCH: the
+genuine GNOME 51 portal, libei and a GTK client), not on a booted Marlin image
+or with gnome-remote-desktop.
+A live EIS connection follows output and keymap changes without a new consent
+session, as mutter 51 does (`meta-eis-client.c` `on_keymap_changed` and
+`update_viewports`): it removes the device and adds a resumed one on the same
+seat, which the client must start emulating on again. Tuna Desktop has one
+device for all capabilities, so either change replaces it, but only if the
+device has the affected capability: a keymap for a keyboard, or a region's
+position, logical size (with rotation), scale or connector for absolute pointer
+and touch. Held keys, buttons and contacts are released first. Changes within
+100 ms of the last replacement are coalesced, and nothing is sent before the
+client binds. While the outputs are empty or invalid, the replacement has no
+absolute pointer or touch capability and no regions; the grant stays, and a
+valid snapshot brings them back. A device the client released stays gone until
+it rebinds. Client rebinding is limited to 32 device generations per connection
+to bound unacknowledged object and outgoing keymap-FD churn; these
+compositor-driven replacements do not count. The keymap change is proven
+through a genuine portal only in the remote-security lane's container
+(R-EIS-REFRESH), and output changes only by unit tests; neither on a booted
+Marlin image or with gnome-remote-desktop. The vendored reis 0.7.1 transport additionally fails
 when undecoded incoming or unread outgoing bytes exceed 2 MiB or FD
 storage exceeds 64; FD-clone failure closes the connection; its upstream
 1 MiB message limit remains. See third-party/reis/ROOST-PATCH.md and regression tests. EIS receiver contexts are
@@ -163,11 +196,10 @@ in Settings and restarting grd end the session, and a new connection works
 afterwards.
 
 Not covered: RecordVirtual (so grd's extend mode and remote login through
-GDM's headless sessions), cursor metadata (`cursor-mode` metadata is treated as hidden: embedded
-(1) draws the pointer into monitor and area frames, but hidden and metadata
-frames carry no pointer, so grd sends no pointer updates and the RDP client
-keeps its local pointer, so pointer shapes are not mirrored), `disable-animations`,
-touch, smartcard and Kerberos redirection, and physical hardware. The
+GDM's headless sessions), pointer shapes in grd (monitor, area and window casts
+now send `cursor-mode` metadata, proven with the repository's own PipeWire
+consumer and not with grd or an RDP client), `disable-animations`,
+touch from grd, smartcard and Kerberos redirection, and physical hardware. The
 published Marlin image does not ship gnome-remote-desktop, so Settings shows
 no Remote Desktop row there.
 

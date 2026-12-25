@@ -204,7 +204,7 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
 
     def test_greeter_ships_beside_the_compositor_and_inactive(self):
         body, _ = self.greeter_checks()
-        self.assertIn('tuna-x11-frames tuna-greeter; do', body)
+        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive; do', body)
         self.assertIn('/usr/lib/systemd/user/tuna-greeter.service \\\n'
                       '    /usr/share/tuna-desktop/greeter/gnome-login.session.conf', body)
         result = self.run_greeter_checks()
@@ -222,6 +222,133 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         result = self.run_greeter_checks(drop_in=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('the package enabled the Tuna login screen by itself', result.stderr)
+
+    def run_identity_probe(self, *, status, stderr, installed=0):
+        """Run the container's identity activation probe against stand-in tools.
+
+        The stand-ins record their arguments; the bus runner answers with
+        `status` and `stderr`, as gdbus does for the daemon's reply.
+        """
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        probe = body[body.index('# The identity service starts from its packaged activation file'):]
+        fixture = Path(tempfile.mkdtemp(dir=self.root))
+        log = fixture / 'calls'
+        for name, code in (('apt-get', installed), ('dbus-run-session', status)):
+            tool = fixture / name
+            tool.write_text('#!/bin/sh\necho "' + name + ' $*" >>"$CALLS"\n'
+                            + ('printf "%s\\n" "$REPLY_ERROR" >&2\n' if name == 'dbus-run-session' else '')
+                            + f'exit {code}\n')
+            tool.chmod(0o755)
+        script = 'fail() { echo "check-deb-clean-install (container): $1" >&2; exit 1; }\n' + probe
+        ran = subprocess.run(['/bin/sh', '-euc', script],
+                             env={'PATH': f'{fixture}{os.pathsep}{os.environ["PATH"]}', 'CALLS': str(log),
+                                  'REPLY_ERROR': stderr, 'TMPDIR': str(fixture)},
+                             text=True, capture_output=True, timeout=30)
+        return ran, log.read_text().splitlines()
+
+    IDENTITY_LINE = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
+
+    def test_identity_service_files_are_checked_after_install(self):
+        self.assertEqual(self.run_check().returncode, 0)
+        body = json.loads(self.log.read_text())[-1]
+        self.assertIn('for path in /usr/lib/systemd/user/tuna-identityd.service \\\n'
+                      '    /usr/share/dbus-1/services/org.tunaos.Identity1.service; do\n'
+                      '    [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid identity service file $path"\n'
+                      '    [ "$(stat -c "%u:%g %a" "$path")" = "0:0 644" ]', body)
+
+    def test_identity_probe_accepts_only_the_no_account_error(self):
+        no_account = ('Error: GDBus.Error:org.tunaos.Identity1.Error.NoAccount: '
+                      'No Matrix account in Online Accounts')
+        ran, calls = self.run_identity_probe(status=1, stderr=no_account)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout.splitlines(), [self.IDENTITY_LINE])
+        # The tools come last, so they cannot hide a missing dependency, and
+        # nothing but the bus starts the daemon.
+        self.assertEqual(calls, [
+            'apt-get install -y --no-install-recommends dbus-daemon libglib2.0-bin',
+            'dbus-run-session -- gdbus call --session --timeout 30 --dest org.tunaos.Identity1 '
+            '--object-path /org/tunaos/Identity1 --method org.tunaos.Identity1.WhoAmI'])
+        for status, stderr in (
+                (0, ''), (0, no_account), (124, ''),
+                (1, 'Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable'),
+                (1, 'Error: GDBus.Error:org.freedesktop.DBus.Error.Spawn.ChildExited: exited with status 127'),
+                (1, 'Error: GDBus.Error:org.tunaos.Identity1.Error.Failed: Online Accounts')):
+            with self.subTest(status=status, stderr=stderr):
+                ran, _ = self.run_identity_probe(status=status, stderr=stderr)
+                self.assertEqual(ran.returncode, 1)
+                self.assertIn('did not answer WhoAmI with NoAccount', ran.stderr)
+                self.assertNotIn(self.IDENTITY_LINE, ran.stdout)
+
+    def test_identity_probe_needs_its_bus_tools(self):
+        ran, calls = self.run_identity_probe(status=1, stderr='', installed=100)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(self.IDENTITY_LINE, ran.stdout)
+
+    CLOUD_DRIVE_LINE = 'cloud drive service: installed, not enabled'
+
+    def run_cloud_drive_checks(self, added=None, *, unit=True, link=None, unit_text='[Service]\n'):
+        """Run the container's cloud drive checks on a fixture /etc and /usr."""
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        start = body.index('# The cloud drive service (#1977')
+        end = body.index('\n', body.index(f'echo "{self.CLOUD_DRIVE_LINE}"')) + 1
+        fixture = Path(tempfile.mkdtemp(dir=self.root))
+        for directory in ('etc', 'usr/lib/systemd/user', 'usr/share/dbus-1/services'):
+            (fixture / directory).mkdir(parents=True)
+        if unit:
+            path = fixture / 'usr/lib/systemd/user/tuna-clouddrive.service'
+            path.write_text(unit_text)
+            path.chmod(0o644)
+        for name, text in (added or {}).items():
+            path = fixture / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        if link:
+            path = fixture / link
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to('/usr/lib/systemd/user/tuna-clouddrive.service')
+        checks = body[start:end].replace('/usr/', f'{fixture}/usr/').replace('/etc', f'{fixture}/etc')
+        # The fixture is not root-owned.
+        checks = checks.replace('"0:0 644"', f'"{os.getuid()}:{os.getgid()} 644"')
+        script = 'fail() { echo "check-deb-clean-install (container): $1" >&2; exit 1; }\n' + checks
+        return subprocess.run(['/bin/sh', '-euc', script], text=True, capture_output=True, timeout=30)
+
+    def test_cloud_drive_service_is_installed_and_not_enabled(self):
+        result = self.run_cloud_drive_checks()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [self.CLOUD_DRIVE_LINE])
+        # Ordering and comments do not start anything.
+        result = self.run_cloud_drive_checks({'usr/lib/systemd/user/x.service':
+                                              '[Unit]\nAfter=tuna-clouddrive.service\n'
+                                              '# Wants=tuna-clouddrive.service\n'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_enabled_or_activatable_cloud_drive_service_fails(self):
+        for case in (
+                {'unit': False},
+                {'link': 'etc/systemd/user/graphical-session.target.wants/tuna-clouddrive.service'},
+                {'link': 'etc/systemd/user/alias.service'},
+                {'added': {'usr/lib/systemd/user/tuna-session.target.wants/tuna-clouddrive.service': ''}},
+                {'added': {'usr/share/dbus-1/services/x.service': '[D-BUS Service]\nName=org.tuna.CloudDrive\n'}},
+                *({'added': {'usr/lib/systemd/user/tuna-session.target': f'[Unit]\n{key}=tuna-clouddrive.service\n'}}
+                  for key in ('Wants', 'Requires', 'BindsTo', 'Upholds', 'OnFailure', 'OnSuccess')),
+                {'added': {'etc/systemd/user/x.service.d/drive.conf':
+                           '[Unit]\nWants=a.service tuna-clouddrive.service\n'}},
+                {'added': {'usr/share/tuna-desktop/greeter/gnome-login.session.conf':
+                           '[Unit]\nRequires=tuna-clouddrive.service\n'}},
+                {'added': {'usr/lib/systemd/user/x.timer': '[Timer]\nUnit=tuna-clouddrive.service\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.timer': '[Timer]\nOnStartupSec=1\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.socket': '[Socket]\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.path': '[Path]\n'}},
+                {'unit_text': '[Service]\n[Install]\nWantedBy=default.target\n'}):
+            with self.subTest(case=case):
+                result = self.run_cloud_drive_checks(**case)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn(self.CLOUD_DRIVE_LINE, result.stdout)
 
     def test_container_failure_is_not_a_pass(self):
         self.env['ENGINE_FAILURE'] = '8'

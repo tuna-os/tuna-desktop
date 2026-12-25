@@ -776,6 +776,20 @@ fn ibus_content_type(hint: u32, purpose: u32) -> (u32, u32) {
     (purpose, hints)
 }
 
+/// What the context of a field that lost the focus is told. First that it is
+/// no password field (inputMethod.js `_fullReset`): without a focused context
+/// ibus-daemon goes on with the last one's content type, and the shell would
+/// keep its IBus input sources dropped after a password field.
+fn retirement_calls() -> [(&'static str, &'static str, Option<glib::Variant>); 4] {
+    let (interface, member, args) = content_type_call(0, 0);
+    [
+        (interface, member, Some(args)),
+        (CONTEXT, "Reset", None),
+        (CONTEXT, "FocusOut", None),
+        ("org.freedesktop.IBus.Service", "Destroy", None),
+    ]
+}
+
 /// `org.freedesktop.DBus.Properties.Set(InputContext, "ContentType", <(uu)>)`.
 fn content_type_call(purpose: u32, hints: u32) -> (&'static str, &'static str, glib::Variant) {
     (
@@ -1259,9 +1273,9 @@ impl Bridge {
     fn retire_context(&mut self) {
         self.repeat.cancel();
         if let Some(context) = self.context.take() {
-            context.send("Reset", None);
-            context.send("FocusOut", None);
-            context.send_to("org.freedesktop.IBus.Service", "Destroy", None);
+            for (interface, member, args) in retirement_calls() {
+                context.send_to(interface, member, args);
+            }
         }
     }
 }
@@ -1555,6 +1569,15 @@ mod tests {
         assert_eq!(args.child_value(1).str(), Some("ContentType"));
         let value = args.child_value(2).as_variant().unwrap();
         assert_eq!(value.get::<(u32, u32)>(), Some((8, 2048)));
+    }
+
+    #[test]
+    fn a_left_fields_context_ends_its_content_type_before_the_focus() {
+        let calls = retirement_calls();
+        let members: Vec<&str> = calls.iter().map(|(_, member, _)| *member).collect();
+        let (interface, set, args) = content_type_call(0, 0);
+        assert_eq!(members, [set, "Reset", "FocusOut", "Destroy"]);
+        assert_eq!(calls[0], (interface, set, Some(args)));
     }
 
     /// #503: the loop sleeps until the Wayland socket or GLib has

@@ -347,67 +347,9 @@ pub fn diagram_css(active_buttons: &[u32], active_color: &str) -> String {
 }
 
 /// padOsd.js `ACTIVE_COLOR`, `st-lighten(-st-accent-color, 15%)`, resolved
-/// as St does (`get_color_from_lighten_term`: HSL luminance + 0.15) so the
-/// SVG renderer gets a plain color. `accent` is `#rrggbb`.
+/// so the SVG renderer gets a plain color. `accent` is `#rrggbb`.
 pub fn active_color(accent: &str) -> String {
-    let hex = accent.trim_start_matches('#');
-    let channel = |i: usize| {
-        hex.get(i..i + 2)
-            .and_then(|c| u8::from_str_radix(c, 16).ok())
-            .map_or(0.0, |c| f64::from(c) / 255.0)
-    };
-    let (r, g, b) = (channel(0), channel(2), channel(4));
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let l = (max + min) / 2.0;
-    let (h, s) = if max == min {
-        (0.0, 0.0)
-    } else {
-        let d = max - min;
-        let s = if l > 0.5 {
-            d / (2.0 - max - min)
-        } else {
-            d / (max + min)
-        };
-        let h = if max == r {
-            (g - b) / d + if g < b { 6.0 } else { 0.0 }
-        } else if max == g {
-            (b - r) / d + 2.0
-        } else {
-            (r - g) / d + 4.0
-        };
-        (h / 6.0, s)
-    };
-    let l = (l + 0.15).clamp(0.0, 1.0);
-    let (r, g, b) = if s == 0.0 {
-        (l, l, l)
-    } else {
-        let q = if l < 0.5 {
-            l * (1.0 + s)
-        } else {
-            l + s - l * s
-        };
-        let p = 2.0 * l - q;
-        let hue = |mut t: f64| {
-            if t < 0.0 {
-                t += 1.0;
-            }
-            if t > 1.0 {
-                t -= 1.0;
-            }
-            if t < 1.0 / 6.0 {
-                p + (q - p) * 6.0 * t
-            } else if t < 0.5 {
-                q
-            } else if t < 2.0 / 3.0 {
-                p + (q - p) * (2.0 / 3.0 - t) * 6.0
-            } else {
-                p
-            }
-        };
-        (hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0))
-    };
-    let byte = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+    crate::logic::lighten(accent, 0.15)
 }
 
 /// Splice `<style>` in as the root element's first child.
@@ -632,7 +574,7 @@ fn edition_available() -> bool {
 }
 
 /// `-st-accent-color` from `org.gnome.desktop.interface accent-color`.
-fn current_accent() -> &'static str {
+pub(crate) fn current_accent() -> &'static str {
     let name = gio::SettingsSchemaSource::default()
         .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
         .filter(|schema| schema.has_key("accent-color"))

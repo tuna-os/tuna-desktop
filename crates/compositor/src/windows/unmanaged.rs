@@ -54,6 +54,8 @@
 
 use super::WindowManager;
 use crate::State;
+use std::collections::HashSet;
+
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -271,6 +273,14 @@ impl WindowManager {
     /// logical coordinates. What a frame draws and what the pointer can
     /// reach.
     pub fn x11_unmanaged_entries(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        self.x11_unmanaged_entries_without(&HashSet::new())
+    }
+
+    /// [`Self::x11_unmanaged_entries`] less those of the windows in `excluded`.
+    pub(crate) fn x11_unmanaged_entries_without(
+        &self,
+        excluded: &HashSet<u64>,
+    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
         if !self.x11_unmanaged_on_screen() {
             return Vec::new();
         }
@@ -282,7 +292,11 @@ impl WindowManager {
         self.x11_unmanaged
             .iter()
             .filter(|surface| surface.alive() && surface.is_override_redirect())
-            .filter(|surface| self.x11_unmanaged_shows(self.x11_unmanaged_owner(surface), &visible))
+            .filter(|surface| {
+                let owner = self.x11_unmanaged_owner(surface);
+                self.x11_unmanaged_shows(owner, &visible)
+                    && !owner.is_some_and(|id| excluded.contains(&id))
+            })
             .filter_map(|surface| Some((surface.wl_surface()?, surface.geometry())))
             .collect()
     }

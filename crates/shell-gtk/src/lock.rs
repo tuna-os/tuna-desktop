@@ -25,14 +25,18 @@ use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
 use tuna_auth_prompt::choice_list::ChoiceList;
 use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::secret_buffer;
+use tuna_auth_prompt::web_login::WebLogin;
 use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
 
 use crate::grid_animation::Zoom;
 use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
+use crate::lock_shield::Shield;
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
+use crate::polkit::{detach, LockDialog};
 use crate::power::DialogPlace;
 
 /// GNOME's touchpad settings, whose `natural-scroll` turns a swipe's
@@ -66,6 +70,9 @@ pub struct AuthPort {
     /// Whether the smart card is offered (`org.gnome.login-screen
     /// enable-smartcard-authentication`).
     pub smartcard_enabled: Rc<dyn Fn() -> bool>,
+    /// Whether web login may run (`org.gnome.login-screen
+    /// enable-switchable-authentication`).
+    pub web_login_enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl Host for AuthPort {
@@ -87,6 +94,9 @@ impl Host for AuthPort {
     fn smartcard_enabled(&self) -> bool {
         (self.smartcard_enabled)()
     }
+    fn web_login_enabled(&self) -> bool {
+        (self.web_login_enabled)()
+    }
     fn wiggle_ms(&self) -> u64 {
         crate::lock_wiggle::duration_ms()
     }
@@ -105,18 +115,29 @@ fn trace(line: &str) {
 /// items in a scroll view), pixels.
 const CHOICES_MAX_HEIGHT: i32 = 320;
 
-/// What takes the prompt's keys: the entry, or the choice list shown in
-/// its place.
+/// What takes the prompt's keys: the entry, or the choice list, web login or
+/// parental shield shown in its place.
 #[derive(Clone)]
 struct PromptInput {
     entry: Rc<PromptEntry>,
     choices: Rc<ChoiceList>,
+    web_login: Rc<WebLogin>,
+    shield: Rc<Shield>,
 }
 
 impl PromptInput {
+    /// Whether something stands in the entry's place.
+    fn replaced(&self) -> bool {
+        self.shield.is_shown() || self.choices.is_shown() || self.web_login.is_shown()
+    }
+
     fn focus(&self) {
-        if self.choices.is_shown() {
+        if self.shield.is_shown() {
+            self.shield.focus();
+        } else if self.choices.is_shown() {
             self.choices.focus();
+        } else if self.web_login.is_shown() {
+            self.web_login.focus();
         } else {
             self.entry.focus();
         }
@@ -124,7 +145,7 @@ impl PromptInput {
 
     /// Give the focus back to whichever takes input now, if either does.
     fn refocus(&self) {
-        if self.choices.is_shown() || self.entry.current().is_sensitive() {
+        if self.replaced() || self.entry.current().is_sensitive() {
             self.focus();
         }
     }
@@ -154,6 +175,8 @@ struct Screen {
     message_wiggle: Wiggle,
     /// The clock's hint; the [`lock_curtain::HintWatch`] holds it weakly.
     _hint: Rc<lock_curtain::Hint>,
+    #[cfg(test)]
+    hint_label: gtk::Label,
     /// The unseen notifications (unlockDialog.js `NotificationsBox`).
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
@@ -170,6 +193,12 @@ struct Screen {
     card_body: gtk::Label,
     card_cancel: gtk::Button,
     card_confirm: gtk::Button,
+    /// Everything under the shades: it takes no focus while the polkit
+    /// dialog is open.
+    covered: gtk::Overlay,
+    /// The polkit agent's shade, on every monitor while its dialog is open;
+    /// one of them holds the dialog's card.
+    dialog_shade: gtk::Box,
     auth_menu: AuthMenu,
     /// The methods running beside the prompt (unlockDialog.js
     /// `_authIndicatorButton`).
@@ -243,11 +272,15 @@ impl AuthMenu {
         heading.add_css_class("login-dialog-auth-menu-item-section-label");
         list.append(&heading);
         let select = Rc::new(select);
-        // authServicesLegacy.js `Mechanisms`, in order; the one in use is
+        // authServicesLegacy.js `Mechanisms`, in order, then SSSD's; the one in use is
         // the pressed one (GNOME's dot).
         let items: Vec<_> = [
             (AuthService::Password, "Password"),
+            // One smart card is ever listed: GDM's own, or SSSD's in its place.
             (AuthService::Smartcard, tuna_auth_prompt::SMARTCARD_NAME),
+            (AuthService::SssdSmartcard, tuna_auth_prompt::SMARTCARD_NAME),
+            (AuthService::Passkey, tuna_auth_prompt::PASSKEY_NAME),
+            (AuthService::WebLogin, tuna_auth_prompt::WEB_LOGIN_NAME),
         ]
         .into_iter()
         .map(|(service, name)| {
@@ -303,11 +336,11 @@ impl Screen {
     /// focus back.
     fn show_card(&self, card: Option<&crate::power::LockCard>) {
         let was_open = self.card.is_visible();
-        self.input.choices.hold_focus(card.is_some());
         let Some(card) = card else {
             self.card.set_visible(false);
-            if was_open && self.curtain.active() == Page::Prompt {
-                self.input.refocus();
+            self.sync_modal();
+            if was_open {
+                self.refocus_prompt();
             }
             return;
         };
@@ -318,15 +351,39 @@ impl Screen {
             self.card.set_visible(true);
             self.card_cancel.grab_focus();
         }
+        self.sync_modal();
     }
 
-    /// Show the shared prompt state on this monitor.
-    fn apply(&self, view: &View) {
+    /// Whether the confirmation or the polkit dialog's shade is up.
+    fn modal(&self) -> bool {
+        self.card.is_visible() || self.dialog_shade.is_visible()
+    }
+
+    /// Nothing under an open dialog or behind the shield takes the focus.
+    fn sync_modal(&self) {
+        let held = self.modal() || self.input.shield.is_shown();
+        self.input.choices.hold_focus(held);
+        self.input.web_login.hold_focus(held);
+        self.covered.set_can_focus(!self.dialog_shade.is_visible());
+    }
+
+    /// The prompt has its focus back once nothing modal is over it.
+    fn refocus_prompt(&self) {
+        if !self.modal() && self.curtain.active() == Page::Prompt {
+            self.input.refocus();
+        }
+    }
+
+    /// Show the shared prompt state on this monitor, behind the parental
+    /// shield while the limit is reached.
+    fn apply(&self, view: &View, limit_reached: bool) {
+        self.input.shield.set_shown(limit_reached);
+        self.sync_modal();
         self.entry.set_secret(view.secret);
         self.entry.set_hint(&view.hint);
         // authPrompt.js `_onShowChoiceList`: the list takes the entry's
         // place, and the entry takes nothing while it is up.
-        let entry_open = view.sensitive && view.ask.is_none();
+        let entry_open = view.sensitive && view.ask.is_none() && !limit_reached;
         if !entry_open && self.entry.has_focus() {
             // `updateSensitivity(false)` gives the focus to the prompt.
             if let Some(root) = self.entry.current().root() {
@@ -336,7 +393,8 @@ impl Screen {
         self.entry.set_sensitive(entry_open);
         self.next.set_can_target(entry_open);
         self.input.choices.render(view);
-        let listed = self.input.choices.is_shown();
+        self.input.web_login.render(view);
+        let listed = self.input.replaced();
         self.entry_wiggle.set_visible(!listed);
         // authPrompt.js `_updateCancelButton`: Back keeps its room (its
         // spacer-sized well) but is shown, and reachable, only from a
@@ -447,7 +505,8 @@ pub struct LockUi {
     /// GNOME's on-screen keyboard, whose lock-screen keys edit only the
     /// unlock prompt (#349).
     osk: RefCell<Option<Rc<crate::osk::Osk>>>,
-    /// What the clocks' hints follow (idle time, power save, touch-mode).
+    /// What the clocks' hints follow (idle time, power save, touch-mode,
+    /// the chosen mechanism).
     hints: Rc<lock_curtain::HintWatch>,
     /// The display's monitor list while the lock screens are up, with
     /// the `items-changed` handler that keeps one screen per monitor.
@@ -473,6 +532,12 @@ pub struct LockUi {
     /// The open end-session confirmation, for a lock screen that comes up
     /// while it is open (a monitor plugged in, a lock granted again).
     open_card: RefCell<Option<crate::power::LockCard>>,
+    /// The polkit agent's open dialog, likewise.
+    open_dialog: RefCell<Option<LockDialog>>,
+    /// The parental limit is reached: the shield is up.
+    parental_limit: Cell<bool>,
+    /// Asks a parent for more time.
+    request_extension: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl LockUi {
@@ -510,6 +575,9 @@ impl LockUi {
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
             power_ui: RefCell::new(None),
             open_card: RefCell::new(None),
+            open_dialog: RefCell::new(None),
+            parental_limit: Cell::new(false),
+            request_extension: RefCell::new(None),
         });
         if let Some(settings) = crate::power::restart_settings() {
             use gio::prelude::SettingsExt;
@@ -822,6 +890,8 @@ impl LockUi {
         if !added.is_empty() {
             self.refresh_clock();
         }
+        // Its monitor may be the one that went.
+        self.place_dialog();
         if !gone.is_empty() || !added.is_empty() {
             let connectors = |list: &[gtk::gdk::Monitor]| {
                 list.iter()
@@ -937,21 +1007,34 @@ impl LockUi {
     }
 
     fn render(self: &Rc<Self>) {
-        let (view, effects, mechanisms, selected) = {
+        let (view, effects, mechanisms, selected, verifying) = {
             let mut auth = self.auth.borrow_mut();
             (
                 auth.view(),
                 auth.take_effects(),
                 auth.mechanisms(&self.port),
                 auth.selected(),
+                auth.verifying(),
             )
         };
+        // unlockDialog.js `_selectAuthMechanism`, `selectAuthHint`. Going
+        // back to the clock deselects the mechanism but, as in GNOME, keeps
+        // its hint until the next prompt begins with the password.
+        if verifying {
+            self.hints.set_auth_hint(match selected {
+                AuthService::Smartcard | AuthService::SssdSmartcard => {
+                    Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT)
+                }
+                _ => None,
+            });
+        }
+        let limit_reached = self.parental_limit.get();
         let was_applying = self.applying.replace(true);
         {
             let screens = self.screens.borrow();
             for screen in screens.iter() {
-                screen.apply(&view);
-                screen.auth_menu.apply(&mechanisms, selected);
+                screen.apply(&view, limit_reached);
+                screen.auth_menu.apply(self.offered(&mechanisms), selected);
             }
             for effect in effects {
                 match effect {
@@ -971,6 +1054,9 @@ impl LockUi {
                             screen.entry.clear();
                         }
                     }
+                    // The entry is not there to take it, and a control
+                    // focused beside the shield keeps it.
+                    Effect::Focus if limit_reached => {}
                     Effect::Focus => {
                         for screen in screens.iter() {
                             if view.sensitive && screen.curtain.active() == Page::Prompt {
@@ -990,6 +1076,8 @@ impl LockUi {
                     }
                     // GNOME's assertive notification, once (every monitor
                     // shows the same message).
+                    // Behind the shield the message is not shown either.
+                    Effect::Announce(_) if limit_reached => {}
                     Effect::Announce(text) => {
                         let screen = screens
                             .iter()
@@ -1055,26 +1143,162 @@ impl LockUi {
         };
         *self.open_card.borrow_mut() = card.filter(|_| place != DialogPlace::Overlay);
         let card = self.open_card.borrow();
-        if card.is_some() && !self.card_open() {
+        let was_open = self.card_open();
+        if card.is_some() && !was_open {
             self.close_power_rows();
         }
         for screen in screens.iter() {
             screen.show_card(card.as_ref());
         }
+        if card.is_none() && was_open {
+            self.focus_dialog();
+        }
         place
     }
 
-    /// The prompt's entry, or the choice list in its place, takes the
-    /// focus, unless the confirmation card is open and holds it.
+    /// What the parental shield's Ignore does: ask a parent for more time.
+    pub fn set_extension_request(&self, request: Rc<dyn Fn()>) {
+        *self.request_extension.borrow_mut() = Some(request);
+    }
+
+    /// Show the parental shield in the prompt's place on every monitor while
+    /// the parental limit is reached, and give the prompt back after.
+    ///
+    /// authPrompt.js `setAuthBlocked`. A verification under way goes on
+    /// underneath: the compositor refuses to unlock whatever it says.
+    pub fn set_parental_limit(self: &Rc<Self>, reached: bool) {
+        if self.parental_limit.replace(reached) == reached {
+            return;
+        }
+        for screen in self.screens.borrow().iter() {
+            screen.entry.clear();
+        }
+        if !reached && self.prompt_up() {
+            // A new prompt, with nothing left of the last one.
+            self.drive(|auth, port| {
+                auth.stop(port);
+                auth.show_prompt(port, false);
+            });
+        } else {
+            self.render();
+        }
+        for screen in self.screens.borrow().iter() {
+            screen.refocus_prompt();
+        }
+    }
+
+    /// The mechanisms Login Options lists: none behind the shield, which
+    /// hides the menu.
+    fn offered<'a>(&self, mechanisms: &'a [AuthService]) -> &'a [AuthService] {
+        if self.parental_limit.get() {
+            &[]
+        } else {
+            mechanisms
+        }
+    }
+
+    /// Ignore was pressed.
+    fn ignore_limit(&self) {
+        let request = self.request_extension.borrow().clone();
+        if let Some(request) = request.filter(|_| self.parental_limit.get()) {
+            request();
+        }
+    }
+
+    /// Host the polkit agent's dialog while the session is locked.
+    pub fn host_polkit(self: &Rc<Self>, agent: &crate::polkit::PolkitAgent) {
+        let weak = Rc::downgrade(self);
+        agent.set_lock_dialog_host(Rc::new(move |dialog| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_dialog(dialog);
+            }
+        }));
+    }
+
+    /// Show the polkit agent's dialog, or give it the focus again; `None`
+    /// takes it away and the prompt has the focus back.
+    fn set_dialog(&self, dialog: Option<LockDialog>) {
+        let opening = dialog.is_some();
+        let was = self.open_dialog.replace(dialog);
+        if !opening && was.is_none() {
+            return;
+        }
+        if was.is_none() {
+            self.close_power_rows();
+        }
+        if let Some(was) = was.filter(|_| !opening) {
+            detach(&was.card);
+        }
+        self.place_dialog();
+        if opening {
+            self.focus_dialog();
+        } else {
+            for screen in self.screens.borrow().iter() {
+                screen.refocus_prompt();
+            }
+        }
+    }
+
+    /// Shade every lock screen under the open polkit dialog and draw its
+    /// card on one: the one with the keyboard (the compositor gives it to
+    /// the primary monitor's lock surface, wherever the clicks go), else
+    /// where the card is, else the one whose prompt is up, else the first.
+    /// Without a lock screen the dialog waits for the next one.
+    fn place_dialog(&self) {
+        let dialog = self.open_dialog.borrow().clone();
+        let screens = self.screens.borrow();
+        for screen in screens.iter() {
+            screen.dialog_shade.set_visible(dialog.is_some());
+            screen.sync_modal();
+        }
+        let Some(dialog) = dialog else { return };
+        let find = |is: &dyn Fn(&Screen) -> bool| screens.iter().find(|s| is(s));
+        let host = find(&|s| s.window.is_active())
+            .or_else(|| find(&|s| dialog.card.is_ancestor(&s.dialog_shade)))
+            .or_else(|| find(&|s| s.curtain.active() == Page::Prompt))
+            .or_else(|| screens.first());
+        let Some(host) = host else { return };
+        if !dialog.card.is_ancestor(&host.dialog_shade) {
+            detach(&dialog.card);
+            host.dialog_shade.append(&dialog.card);
+            self.focus_dialog();
+        }
+    }
+
+    /// The polkit dialog's entry takes the focus, unless the end-session
+    /// confirmation is over it.
+    fn focus_dialog(&self) {
+        if let Some(dialog) = self.open_dialog.borrow().as_ref() {
+            if !self.card_open() {
+                dialog.entry.grab_focus();
+            }
+        }
+    }
+
+    fn cancel_dialog(&self) {
+        let dialog = self.open_dialog.borrow().clone();
+        if let Some(dialog) = dialog {
+            (dialog.cancel)();
+        }
+    }
+
+    /// Whether the end-session confirmation or the polkit dialog has the
+    /// lock screen's input.
+    fn modal_open(&self) -> bool {
+        self.screens.borrow().iter().any(Screen::modal)
+    }
+
+    /// The prompt's entry, or the choice list or web login in its place,
+    /// takes the focus, unless a dialog is open and holds it.
     fn focus_input(&self, input: &PromptInput) {
-        if !self.card_open() {
+        if !self.modal_open() {
             input.focus();
         }
     }
 
     /// [`PromptInput::refocus`], under the same rule.
     fn refocus_input(&self, input: &PromptInput) {
-        if !self.card_open() {
+        if !self.modal_open() {
             input.refocus();
         }
     }
@@ -1177,11 +1401,13 @@ impl LockUi {
     /// answer (`startPreemptiveInput`).
     fn lift(self: &Rc<Self>, curtain: &Curtain, input: &PromptInput, preemptive: Option<char>) {
         self.close_power_rows();
+        // The shield takes no text.
+        let preemptive = preemptive.filter(|_| !self.parental_limit.get());
         curtain.show_page(Page::Prompt);
         self.drive(|auth, port| auth.show_prompt(port, preemptive.is_some()));
         self.focus_input(input);
-        // A list still up takes no text.
-        if let Some(c) = preemptive.filter(|_| !input.choices.is_shown()) {
+        // Nor does a list or web login still up.
+        if let Some(c) = preemptive.filter(|_| !input.replaced()) {
             // `startPreemptiveInput(unichar)`: inserted after the reset, at
             // the end of whatever the reset kept.
             let editable = input.entry.editable();
@@ -1192,18 +1418,29 @@ impl LockUi {
     }
 
     /// Back or Escape (authPrompt.js `cancel`): a later step goes back to
-    /// the first; otherwise the clock comes back.
+    /// the first; otherwise the clock comes back. No step shows behind the
+    /// shield, so from there it is always the clock.
     fn cancel_prompt(self: &Rc<Self>) {
         self.close_power_rows();
-        if self.drive(|auth, port| auth.cancel(port)) {
+        let limit_reached = self.parental_limit.get();
+        let clock = self.drive(|auth, port| {
+            if limit_reached {
+                auth.stop(port);
+            }
+            limit_reached || auth.cancel(port)
+        });
+        if clock {
             for screen in self.screens.borrow().iter() {
                 screen.curtain.show_page(Page::Clock);
             }
         }
     }
 
-    /// Enter or Submit on an entry.
+    /// Enter or Submit on an entry; the shield takes no answer.
     fn submit(self: &Rc<Self>, text: String) {
+        if self.parental_limit.get() {
+            return;
+        }
         self.drive(|auth, port| auth.submit(port, text));
     }
 
@@ -1354,10 +1591,26 @@ impl LockUi {
             .sync_create()
             .build();
         button_box.append(&choices_scroller);
-        let input = PromptInput {
-            entry: entry.clone(),
-            choices,
-        };
+        // Web login's button and dialog, there too.
+        let web_login = WebLogin::new(false);
+        {
+            let (press, cancel) = (Rc::downgrade(self), Rc::downgrade(self));
+            web_login.connect(
+                move || {
+                    if let Some(ui) = press.upgrade() {
+                        ui.drive(|auth, port| auth.choose(port, String::new()));
+                    }
+                },
+                move || {
+                    if let Some(ui) = cancel.upgrade() {
+                        ui.cancel_prompt();
+                    }
+                },
+            );
+        }
+        web_login.root.set_hexpand(true);
+        web_login.root.set_halign(gtk::Align::Center);
+        button_box.append(&web_login.root);
         button_box.append(&spacer);
         let caps = gtk::Label::new(None);
         caps.add_css_class("caps-lock-warning-label");
@@ -1368,18 +1621,45 @@ impl LockUi {
         message.set_yalign(0.0);
         // A fingerprint problem wiggles the message.
         let message_wiggle = Wiggle::new(&message);
+        // authPrompt.js `_inputWell`, or the parental shield in its place.
+        let well = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        well.append(&button_box);
+        well.append(&caps);
+        well.append(&message_wiggle);
+        let shield = Rc::new(Shield::new(&well, {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.ignore_limit();
+                }
+            }
+        }));
+        let input = PromptInput {
+            entry: entry.clone(),
+            choices,
+            web_login,
+            shield,
+        };
         let prompt = gtk::Box::new(gtk::Orientation::Vertical, 0);
         prompt.add_css_class("login-dialog-prompt-layout");
-        prompt.set_halign(gtk::Align::Center);
-        prompt.set_valign(gtk::Align::Start);
         prompt.append(&avatar);
         prompt.append(&name);
-        prompt.append(&button_box);
-        prompt.append(&caps);
-        prompt.append(&message_wiggle);
+        prompt.append(&well);
+        prompt.append(input.shield.widget());
+
+        // A prompt taller than the output (web login's dialog on a small
+        // one) scrolls, following the focus. Not a Tab stop itself.
+        let prompt_scroller = gtk::ScrolledWindow::new();
+        prompt_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        prompt_scroller.set_propagate_natural_width(true);
+        prompt_scroller.set_propagate_natural_height(true);
+        prompt_scroller.set_focusable(false);
+        prompt_scroller.set_halign(gtk::Align::Center);
+        prompt_scroller.set_valign(gtk::Align::Start);
+        prompt_scroller.set_child(Some(&prompt));
 
         // The clock curtain over the prompt, on GNOME's transition.
-        let curtain = Curtain::new(&clock_box, &prompt);
+        let curtain = Curtain::new(&clock_box, &prompt_scroller);
         curtain.set_vexpand(true);
 
         // GNOME's #panel.unlock-screen: transparent, the system menu's
@@ -1530,8 +1810,12 @@ impl LockUi {
         // when the prompt takes the focus and types into that prompt
         // alone (`_onKeyFocusChanged`).
         let keyboard = self.osk.borrow().as_ref().map(|osk| {
-            let prompt = Rc::downgrade(&entry);
-            osk.lock_keyboard(Rc::new(move || prompt.upgrade().map(|e| e.editable())))
+            let (ui, prompt) = (Rc::downgrade(self), Rc::downgrade(&entry));
+            osk.lock_keyboard(Rc::new(move || {
+                // The shield takes no text.
+                ui.upgrade().filter(|ui| !ui.parental_limit.get())?;
+                prompt.upgrade().map(|e| e.editable())
+            }))
         });
         if let Some(keyboard) = &keyboard {
             overlay.add_overlay(keyboard.widget());
@@ -1566,12 +1850,17 @@ impl LockUi {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("unlock-power-shade");
         card.set_visible(false);
-        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card_box.add_css_class("unlock-power-card");
         card_box.set_halign(gtk::Align::Center);
         card_box.set_valign(gtk::Align::Center);
         card_box.set_vexpand(true);
         card.append(&card_box);
+        // The card's inset is this box's margin, not the card's padding,
+        // which GTK leaves out of the buttons' AT-SPI extents.
+        let card_content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card_content.add_css_class("unlock-power-content");
+        card_box.append(&card_content);
         let card_title = gtk::Label::new(None);
         card_title.add_css_class("message-dialog-title");
         card_title.set_wrap(true);
@@ -1585,9 +1874,9 @@ impl LockUi {
         card_confirm.add_css_class("destructive-action");
         card_buttons.append(&card_cancel);
         card_buttons.append(&card_confirm);
-        card_box.append(&card_title);
-        card_box.append(&card_body);
-        card_box.append(&card_buttons);
+        card_content.append(&card_title);
+        card_content.append(&card_body);
+        card_content.append(&card_buttons);
         {
             let weak = Rc::downgrade(self);
             card_cancel.connect_clicked(move |_| {
@@ -1605,8 +1894,27 @@ impl LockUi {
                 }
             });
         }
-        overlay.add_overlay(&card);
-        window.set_child(Some(&overlay));
+        // The polkit agent's dialog (a parent's approval), likewise; the
+        // confirmation goes over it.
+        let dialog_shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // The classes its overlay window has, for the card's style.
+        for class in ["unlock-power-shade", "tuna-end-session", "tuna-polkit"] {
+            dialog_shade.add_css_class(class);
+        }
+        dialog_shade.set_visible(false);
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&overlay));
+        layers.add_overlay(&dialog_shade);
+        layers.add_overlay(&card);
+        window.set_child(Some(&layers));
+        {
+            let weak = Rc::downgrade(self);
+            window.connect_is_active_notify(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.place_dialog();
+                }
+            });
+        }
 
         // Vertical placement: GNOME puts the stack a third of the way
         // down (UnlockDialogLayout), which lands the 1280x800 clock at
@@ -1622,7 +1930,7 @@ impl LockUi {
         // widget queueing a resize (the clock's text) lays the surface
         // out again.
         {
-            let (clock_box, prompt) = (clock_box.clone(), prompt.clone());
+            let (clock_box, prompt) = (clock_box.clone(), prompt_scroller.clone());
             let scroller = notifications.widget().clone();
             let notes_height = Rc::new(notifications.natural_height());
             let last = Rc::new(Cell::new((-1, -1)));
@@ -1648,18 +1956,19 @@ impl LockUi {
                     // (with its top margin) and the prompt. Measures
                     // include margins, and may still hold the old ones
                     // for a layout: take each one's own height.
-                    let own = |w: &gtk::Box| {
+                    let own = |w: &gtk::Widget| {
                         let (_, natural, _, _) = w.measure(gtk::Orientation::Vertical, -1);
                         natural - w.margin_top() - w.margin_bottom()
                     };
-                    let stack = (logic::LOCK_CLOCK_MARGIN + own(&clock_box))
-                        .max(prompt_top - stack_top + own(&prompt));
+                    let stack = (logic::LOCK_CLOCK_MARGIN + own(clock_box.upcast_ref()))
+                        .max(prompt_top - stack_top + own(prompt.upcast_ref()));
                     let (rise, shown) =
                         logic::lock_notifications_layout(height, stack_top, stack, notes_height());
                     if (height, rise) != last.get() {
                         last.set((height, rise));
-                        clock_box.set_margin_top(clock_top - rise);
-                        prompt.set_margin_top(prompt_top - rise);
+                        // A stack taller than the output starts at its top.
+                        clock_box.set_margin_top((clock_top - rise).max(0));
+                        prompt.set_margin_top((prompt_top - rise).max(0));
                     }
                     if scroller.max_content_height() != shown {
                         scroller.set_max_content_height(shown);
@@ -1695,6 +2004,7 @@ impl LockUi {
             let menu = auth_menu.clone();
             let (card_cancel, card_confirm) = (card_cancel.clone(), card_confirm.clone());
             let input = input.clone();
+            let shade = dialog_shade.clone();
             keys.connect_key_pressed(move |controller, key, _, _| {
                 if let Some(ui) = weak.upgrade() {
                     if ui.card_open() {
@@ -1711,6 +2021,16 @@ impl LockUi {
                                 card_cancel.grab_focus();
                             }
                             (CardKey::Ignore, _) => {}
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    // The polkit dialog takes every key of its monitor;
+                    // nothing else there can have the focus.
+                    if ui.modal_open() {
+                        if key == gtk::gdk::Key::Escape {
+                            ui.cancel_dialog();
+                        } else if shade.first_child().is_some() {
+                            return glib::Propagation::Proceed;
                         }
                         return glib::Propagation::Stop;
                     }
@@ -1745,6 +2065,11 @@ impl LockUi {
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
                     );
+                    // Behind the shield Return answers nothing; a focused
+                    // control (Ignore, the power menu) still takes it.
+                    if enter && input.shield.stops_return() {
+                        return glib::Propagation::Stop;
+                    }
                     if enter {
                         trace(&format!(
                             "lock Return received sensitive={}",
@@ -1804,8 +2129,8 @@ impl LockUi {
                 (Rc::downgrade(self), curtain.clone(), show_prompt.clone());
             click.connect_released(move |_, _, _, _| {
                 if let Some(ui) = weak.upgrade() {
-                    // The confirmation card is modal.
-                    if ui.card_open() {
+                    // An open dialog is modal.
+                    if ui.modal_open() {
                         return;
                     }
                     // A click elsewhere dismisses the open power rows first.
@@ -1868,8 +2193,8 @@ impl LockUi {
                         return;
                     };
                     if !dragging.get() {
-                        // The confirmation card is modal: no new swipe.
-                        if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                        // An open dialog is modal: no new swipe.
+                        if weak.upgrade().is_some_and(|ui| ui.modal_open()) {
                             return;
                         }
                         let Some(page) = curtain.swipe_begin(Source::Drag) else {
@@ -1931,9 +2256,9 @@ impl LockUi {
             let (weak, curtain, input) = (Rc::downgrade(self), curtain.clone(), input.clone());
             move |source: Source, step: lock_curtain::Step| {
                 let Some(ui) = weak.upgrade() else { return };
-                // The confirmation card is modal: no new swipe, while one
-                // under way still settles.
-                if matches!(step, lock_curtain::Step::Begin { .. }) && ui.card_open() {
+                // An open dialog is modal: no new swipe, while one under
+                // way still settles.
+                if matches!(step, lock_curtain::Step::Begin { .. }) && ui.modal_open() {
                     return;
                 }
                 let begin = || {
@@ -2015,8 +2340,8 @@ impl LockUi {
                         touchpad_step(Source::Scroll, step);
                         return glib::Propagation::Stop;
                     }
-                    // The confirmation card is modal.
-                    if weak.upgrade().is_some_and(|ui| ui.card_open()) {
+                    // An open dialog is modal.
+                    if weak.upgrade().is_some_and(|ui| ui.modal_open()) {
                         wheel.set(0.0);
                         return glib::Propagation::Stop;
                     }
@@ -2046,6 +2371,8 @@ impl LockUi {
             // the conversation ends once no monitor shows the prompt.
             let (weak, entry) = (Rc::downgrade(self), Rc::downgrade(&entry));
             let choices = Rc::downgrade(&input.choices);
+            let web_login = Rc::downgrade(&input.web_login);
+            let shield = Rc::downgrade(&input.shield);
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
                 // The curtain changed pages: the power rows go away.
@@ -2059,10 +2386,25 @@ impl LockUi {
                     // keyboard users can type immediately. Already-focused
                     // entries are unaffected.
                     if page == Page::Prompt {
-                        if let (Some(ui), Some(entry), Some(choices)) =
-                            (weak.upgrade(), entry.upgrade(), choices.upgrade())
-                        {
-                            ui.refocus_input(&PromptInput { entry, choices });
+                        if let (
+                            Some(ui),
+                            Some(entry),
+                            Some(choices),
+                            Some(web_login),
+                            Some(shield),
+                        ) = (
+                            weak.upgrade(),
+                            entry.upgrade(),
+                            choices.upgrade(),
+                            web_login.upgrade(),
+                            shield.upgrade(),
+                        ) {
+                            ui.refocus_input(&PromptInput {
+                                entry,
+                                choices,
+                                web_login,
+                                shield,
+                            });
                         }
                     }
                     return;
@@ -2106,7 +2448,7 @@ impl LockUi {
             let weak = Rc::downgrade(self);
             password.connect_activate(move |entry| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.submit(entry.text().to_string());
+                    ui.submit(secret_buffer::typed(entry).to_string());
                 }
             });
         }
@@ -2152,6 +2494,8 @@ impl LockUi {
             _keyboard: keyboard,
             message_wiggle,
             _hint: hint_fade,
+            #[cfg(test)]
+            hint_label: hint,
             notifications,
             other_user,
             power_icon: power.clone(),
@@ -2162,6 +2506,8 @@ impl LockUi {
             card_body,
             card_cancel,
             card_confirm,
+            covered: overlay,
+            dialog_shade,
             auth_menu,
             auth_indicator,
             #[cfg(test)]
@@ -2169,14 +2515,15 @@ impl LockUi {
         };
         {
             let auth = self.auth.borrow();
-            screen.apply(&auth.view());
+            screen.apply(&auth.view(), self.parental_limit.get());
             screen
                 .auth_menu
-                .apply(&auth.mechanisms(&self.port), auth.selected());
+                .apply(self.offered(&auth.mechanisms(&self.port)), auth.selected());
         }
         screen.show_card(self.open_card.borrow().as_ref());
         self.screens.borrow_mut().push(screen);
         self.sync_power_menu();
+        self.place_dialog();
         window
     }
 }
@@ -2185,6 +2532,10 @@ impl Drop for Screen {
     fn drop(&mut self) {
         // Never leave typed text behind in a dead window.
         self.entry.clear();
+        // The polkit dialog outlives the window it was drawn on.
+        if let Some(card) = self.dialog_shade.first_child() {
+            detach(&card);
+        }
     }
 }
 
@@ -2214,6 +2565,7 @@ mod auth_transport_ui_tests {
         cancels: Cell<u32>,
         unlocks: Cell<u32>,
         smartcard: Cell<bool>,
+        web_login: Cell<bool>,
         /// The id the next `Unlock` gets, `None` = unsendable.
         unlock_next: Cell<Option<u64>>,
     }
@@ -2257,6 +2609,10 @@ mod auth_transport_ui_tests {
             smartcard_enabled: {
                 let calls = calls.clone();
                 Rc::new(move || calls.smartcard.get())
+            },
+            web_login_enabled: {
+                let calls = calls.clone();
+                Rc::new(move || calls.web_login.get())
             },
         }
     }
@@ -2444,7 +2800,7 @@ mod auth_transport_ui_tests {
         // The question refocused the entry: the wake character is kept,
         // unselected, so the next keys follow it.
         let typing = entry.editable();
-        assert_eq!(typing.text(), "f");
+        assert_eq!(secret_buffer::typed(&typing), "f");
         assert_eq!(typing.selection_bounds(), None);
         assert_eq!(typing.position(), 1);
         let mut at = typing.position();
@@ -2597,7 +2953,7 @@ mod auth_transport_ui_tests {
         lone.text.set_text("visible");
         lone.set_secret(true);
         assert!(lone.area.child().unwrap().is::<gtk::PasswordEntry>());
-        assert_eq!(lone.password.text(), "visible");
+        assert_eq!(secret_buffer::typed(&lone.password), "visible");
         assert_eq!(lone.text.text(), "");
         // Unlocked: the lock window goes, not just its state.
         entry.text.set_text("typed-after");
@@ -2632,29 +2988,63 @@ mod auth_transport_ui_tests {
             false, false, 1.0,
         ));
         let calls = Rc::new(Calls::default());
-        let (ui, _window) = lock_ui(&calls);
-        let (menu, entry) = {
+        let (ui, window) = lock_ui(&calls);
+        let (menu, entry, other_user) = {
             let s = &ui.screens.borrow()[0];
-            (s.auth_menu.clone(), s.entry.clone())
+            (s.auth_menu.clone(), s.entry.clone(), s.other_user.clone())
         };
         let item = |service| {
             let (_, item) = menu.items.iter().find(|(s, _)| *s == service).unwrap();
             item.clone()
         };
+        // What every monitor's clock says.
+        let clock_hints = || -> Vec<String> {
+            let screens = ui.screens.borrow();
+            let texts = screens.iter().map(|s| s.hint_label.label().to_string());
+            texts.collect()
+        };
+        assert_eq!(clock_hints(), ["Click or press a key"]);
         let (password, fingerprint) = lift(&ui, &calls, Some('f'));
         assert!(!menu.button.is_visible(), "one method is no choice");
         calls.smartcard.set(true);
         ui.drive(|_, _| ());
         assert!(menu.button.is_visible());
         assert!(!menu.list.is_visible());
+        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-MISSING
+        // (scripts/lib/vm_lock_smartcard.py) drives it blind: Shift+Tab from
+        // the entry, Space, Tab three times, whether or not another user may
+        // log in.
+        let go = |direction: gtk::DirectionType| {
+            window.emit_by_name::<()>("move-focus", &[&direction]);
+        };
+        let settle = || pump_until(Duration::from_millis(300), || false);
+        let card = item(AuthService::Smartcard);
+        for another in [true, false] {
+            other_user.set_visible(another);
+            entry.focus();
+            settle();
+            go(gtk::DirectionType::TabBackward);
+            assert!(menu.button.is_focus(), "Shift+Tab misses Login Options");
+            menu.button.emit_by_name::<()>("activate", &[]);
+            assert!(pump_until(Duration::from_secs(10), || card.is_mapped()));
+            settle();
+            for _ in 0..3 {
+                go(gtk::DirectionType::TabForward);
+            }
+            assert!(card.is_focus(), "Tab misses Smartcard");
+            menu.close();
+        }
+        entry.focus();
         menu.button.emit_clicked();
         assert!(menu.list.is_visible());
         assert!(item(AuthService::Password).is_active());
+        assert_eq!(clock_hints(), ["Click or press a key"]);
         entry.password.set_text("typed-password");
         item(AuthService::Smartcard).emit_clicked();
         assert!(!menu.list.is_visible(), "choosing closes the menu");
         assert_eq!(entry.password.text(), "", "typed text went");
         assert!(!entry.current().is_sensitive(), "no PIN is asked yet");
+        assert_eq!(clock_hints(), ["Insert smartcard"]);
         let begun = calls.begins.borrow().len();
         ui.command_result(password, false);
         ui.command_result(fingerprint, false);
@@ -2688,6 +3078,481 @@ mod auth_transport_ui_tests {
         entry.password.set_text("4711");
         entry.password.emit_by_name::<()>("activate", &[]);
         assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
+        // Back at the clock the card's hint stays, on a monitor plugged in
+        // now too, until the next prompt begins with the password.
+        ui.cancel_prompt();
+        assert_eq!(ui.screens.borrow()[0].curtain.active(), Page::Clock);
+        assert_eq!(clock_hints(), ["Insert smartcard"]);
+        let _late = ui.screen(None, None);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        // Both cancelled conversations end: the next prompt may begin.
+        let reader = *calls.begins.borrow().last().unwrap();
+        assert_eq!(reader.0, AuthService::Fingerprint);
+        ui.command_result(card, false);
+        ui.command_result(reader.1, false);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        let (password, fingerprint) = lift(&ui, &calls, None);
+        assert!(item(AuthService::Password).is_active());
+        assert_eq!(
+            clock_hints(),
+            ["Click or press a key", "Click or press a key"]
+        );
+        // An unavailable card goes back to the password, and so does the hint.
+        ui.select_mechanism(AuthService::Smartcard);
+        assert_eq!(clock_hints(), ["Insert smartcard", "Insert smartcard"]);
+        let begun = calls.begins.borrow().len();
+        ui.command_result(password, false);
+        ui.command_result(fingerprint, false);
+        let (service, card) = calls.begins.borrow()[begun];
+        assert_eq!(service, AuthService::Smartcard);
+        ui.auth_event(card, AuthService::Smartcard, &AuthEvent::Unavailable);
+        ui.command_result(card, false);
+        assert!(pump_until(Duration::from_secs(15), || {
+            clock_hints() == ["Click or press a key", "Click or press a key"]
+        }));
+        // The next lock starts with the default text.
+        ui.hints
+            .set_auth_hint(Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT));
+        ui.release_screens();
+        let _next = ui.screen(None, None);
+        assert_eq!(clock_hints(), ["Click or press a key"]);
+    }
+
+    /// Web login (#366) in the entry's place: a choice only once offered, its
+    /// button, dialog, Cancel and Done, and the password's question still
+    /// there behind it.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_web_login_replaces_the_entry_and_done_answers_once() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("web login GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        calls.web_login.set(true);
+        let (ui, window) = lock_ui(&calls);
+        let (curtain, input) = {
+            let s = &ui.screens.borrow()[0];
+            (s.curtain.clone(), s.input.clone())
+        };
+        ui.lift(&curtain, &input, None);
+        let begun = |service| {
+            let begins = calls.begins.borrow();
+            begins.iter().find(|(s, _)| *s == service).unwrap().1
+        };
+        let (password, web_id) = (begun(AuthService::Password), begun(AuthService::WebLogin));
+        let (menu, entry, wiggle, web) = {
+            let s = &ui.screens.borrow()[0];
+            (
+                s.auth_menu.clone(),
+                s.entry.clone(),
+                s.entry_wiggle.clone(),
+                input.web_login.clone(),
+            )
+        };
+        ui.auth_event(
+            password,
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 1,
+                question: "Password: ".into(),
+                secret: true,
+            },
+        );
+        assert!(!menu.button.is_visible(), "nothing is offered yet");
+        ui.auth_event(
+            web_id,
+            AuthService::WebLogin,
+            &AuthEvent::WebLogin {
+                sequence: 1,
+                button: Some("Log In".into()),
+                message: "Log in online".into(),
+                url: "https://idp.example/device/".into(),
+                code: Some("1234-5678".into()),
+            },
+        );
+        assert!(menu.button.is_visible() && wiggle.is_visible());
+        entry.password.set_text("typed-password");
+        let begins = calls.begins.borrow().len();
+        ui.select_mechanism(AuthService::WebLogin);
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert!(web.is_shown() && !wiggle.is_visible());
+        let named = |class| by_class(web.root.upcast_ref(), class);
+        let press = |label: &str| {
+            let button = button_labelled(web.root.upcast_ref(), label);
+            button.expect(label).emit_clicked();
+        };
+        let text = |class| {
+            let label = named(class).unwrap();
+            assert!(label.is_focusable(), "{class}");
+            label.downcast::<gtk::Label>().unwrap().label()
+        };
+        let dialog = || named("web-login-prompt").unwrap().is_visible();
+        assert!(!dialog());
+        press("Log In");
+        assert!(dialog());
+        assert_eq!(text("web-login-url-label"), "idp.example/device");
+        assert_eq!(text("web-login-code-label"), "1234-5678");
+        press("Cancel");
+        assert!(!dialog() && web.is_shown(), "back at the button");
+        press("Log In");
+        assert!(calls.answers.borrow().is_empty());
+        press("Done");
+        press("Done");
+        assert_eq!(*calls.answers.borrow(), [(1, String::new())]);
+        ui.select_mechanism(AuthService::Password);
+        assert!(!web.is_shown() && wiggle.is_visible());
+        assert!(entry.current().is_sensitive(), "the question still waits");
+        assert_eq!(calls.begins.borrow().len(), begins, "nothing restarted");
+        assert_eq!(calls.cancels.get(), 0);
+        window.destroy();
+    }
+
+    /// The passkey chosen in Login Options (#366): the instruction to insert
+    /// the key in the entry's place, then with the key in the PIN on the same
+    /// entry, which never carries the typed password over, and the touch
+    /// instruction once it was sent.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("passkey GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        calls.web_login.set(true);
+        let (ui, window) = lock_ui(&calls);
+        let (curtain, input) = {
+            let s = &ui.screens.borrow()[0];
+            (s.curtain.clone(), s.input.clone())
+        };
+        ui.lift(&curtain, &input, None);
+        let begun = |service| {
+            let begins = calls.begins.borrow();
+            begins.iter().rev().find(|(s, _)| *s == service).unwrap().1
+        };
+        let ask_password = || {
+            ui.auth_event(
+                begun(AuthService::Password),
+                AuthService::Password,
+                &AuthEvent::Query {
+                    sequence: 1,
+                    question: "Password: ".into(),
+                    secret: true,
+                },
+            );
+        };
+        let offer = |key_connected| {
+            ui.auth_event(
+                begun(AuthService::WebLogin),
+                AuthService::Passkey,
+                &AuthEvent::Passkey {
+                    sequence: 1,
+                    key_connected,
+                    init_instruction: "Insert your passkey".into(),
+                    pin_prompt: "Security key PIN".into(),
+                    pin_attempts: 2,
+                    touch_instruction: "Touch security key".into(),
+                },
+            );
+        };
+        let (menu, entry, message) = {
+            let s = &ui.screens.borrow()[0];
+            (s.auth_menu.clone(), s.entry.clone(), s.message.clone())
+        };
+        let title = || {
+            let title = by_class(
+                input.choices.root.upcast_ref(),
+                "login-dialog-auth-list-title-label",
+            );
+            title.unwrap().downcast::<gtk::Label>().unwrap().label()
+        };
+        ask_password();
+        offer(false);
+        assert!(menu.button.is_visible() && !input.choices.is_shown());
+        entry.password.set_text("typed-password");
+        ui.select_mechanism(AuthService::Passkey);
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        assert_eq!(title(), "Insert your passkey");
+        // Back starts over, with the password; the key is in by now.
+        let ended = [
+            AuthService::Password,
+            AuthService::Fingerprint,
+            AuthService::WebLogin,
+        ]
+        .map(begun);
+        ui.cancel_prompt();
+        assert_eq!(calls.cancels.get(), 1);
+        for request in ended {
+            ui.command_result(request, false);
+        }
+        assert!(!input.choices.is_shown());
+        ask_password();
+        offer(true);
+        ui.select_mechanism(AuthService::Passkey);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(
+            entry.password.placeholder_text().unwrap(),
+            "Security key PIN"
+        );
+        assert!(message.label().starts_with("You have 2 attempts left."));
+        assert!(calls.answers.borrow().is_empty());
+        entry.password.set_text("4711");
+        entry.password.emit_activate();
+        assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
+        assert_eq!(entry.password.text(), "", "the PIN went");
+        assert!(input.choices.is_shown());
+        assert_eq!(title(), "Touch security key");
+        // The password's question is still there, and has nothing of the PIN.
+        ui.select_mechanism(AuthService::Password);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "");
+        assert_eq!(calls.cancels.get(), 1, "leaving restarts nothing");
+        window.destroy();
+    }
+
+    /// SSSD's smart card chosen in Login Options (#366), where it takes the
+    /// place of GDM's: its certificates in the entry's place, then the PIN on
+    /// the same entry, which never carries the typed password over; Back to
+    /// the list, and a keypad's instruction alone.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_sssd_smart_card_lists_its_certificates_and_asks_the_pin() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("SSSD smart card GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        calls.web_login.set(true);
+        calls.smartcard.set(true);
+        let (ui, window) = lock_ui(&calls);
+        let (curtain, input, menu, entry, hint) = {
+            let s = &ui.screens.borrow()[0];
+            (
+                s.curtain.clone(),
+                s.input.clone(),
+                s.auth_menu.clone(),
+                s.entry.clone(),
+                s.hint_label.clone(),
+            )
+        };
+        ui.lift(&curtain, &input, None);
+        let begun = |service| {
+            let begins = calls.begins.borrow();
+            begins.iter().rev().find(|(s, _)| *s == service).unwrap().1
+        };
+        ui.auth_event(
+            begun(AuthService::Password),
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 1,
+                question: "Password: ".into(),
+                secret: true,
+            },
+        );
+        let listed = || -> Vec<AuthService> {
+            let shown = menu.items.iter().filter(|(_, item)| item.get_visible());
+            shown.map(|(service, _)| *service).collect()
+        };
+        assert_eq!(listed(), [AuthService::Password, AuthService::Smartcard]);
+        let certificate = |sequence, uses_keypad| tuna_shell_control::SmartcardCertificate {
+            sequence,
+            title: format!("Ada {sequence}"),
+            subtitle: Some("Signing".into()),
+            pin_prompt: format!("PIN {sequence}"),
+            uses_keypad,
+        };
+        ui.auth_event(
+            begun(AuthService::WebLogin),
+            AuthService::SssdSmartcard,
+            &AuthEvent::SssdSmartcard {
+                certificates: vec![certificate(2, false), certificate(3, false)],
+            },
+        );
+        assert_eq!(
+            listed(),
+            [AuthService::Password, AuthService::SssdSmartcard]
+        );
+        assert!(!input.choices.is_shown(), "an offer alone changes nothing");
+        entry.password.set_text("typed-password");
+        let item = menu
+            .items
+            .iter()
+            .find(|(s, _)| *s == AuthService::SssdSmartcard);
+        let item = item.unwrap().1.clone();
+        assert_eq!(item.label().unwrap(), "Smartcard");
+        item.emit_clicked();
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert_eq!(hint.label(), "Insert smartcard");
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        let root = input.choices.root.clone().upcast::<gtk::Widget>();
+        let title = by_class(&root, "login-dialog-auth-list-title-label").unwrap();
+        let title = title.downcast::<gtk::Label>().unwrap();
+        assert_eq!(title.label(), "Select Identity");
+        let rows = by_class(&root, "login-dialog-auth-list").unwrap();
+        let rows = rows.downcast::<gtk::ListBox>().unwrap();
+        assert!(rows.row_at_index(1).is_some() && rows.row_at_index(2).is_none());
+        let second = || rows.row_at_index(1).unwrap();
+        rows.emit_by_name::<()>("row-activated", &[&second()]);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(entry.password.placeholder_text().unwrap(), "PIN 3");
+        // Back: the list, and nothing of the PIN.
+        entry.password.set_text("47");
+        ui.cancel_prompt();
+        assert!(input.choices.is_shown());
+        assert_eq!(entry.password.text(), "");
+        rows.emit_by_name::<()>("row-activated", &[&second()]);
+        assert!(calls.answers.borrow().is_empty());
+        entry.password.set_text("4711");
+        entry.password.emit_activate();
+        assert_eq!(*calls.answers.borrow(), [(3, "4711".to_owned())]);
+        assert_eq!(entry.password.text(), "", "the PIN went");
+        assert!(!entry.current().is_sensitive(), "it is being checked");
+        // The password's question is still there, and has nothing of the PIN.
+        ui.select_mechanism(AuthService::Password);
+        assert!(entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "");
+        assert_eq!(calls.cancels.get(), 0, "nothing restarted");
+        // A reader with its own keypad: its instruction, answered empty.
+        ui.auth_event(
+            begun(AuthService::WebLogin),
+            AuthService::SssdSmartcard,
+            &AuthEvent::SssdSmartcard {
+                certificates: vec![certificate(4, true)],
+            },
+        );
+        ui.select_mechanism(AuthService::SssdSmartcard);
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        assert_eq!(title.label(), "PIN 4");
+        assert!(rows.row_at_index(0).is_none());
+        assert_eq!(calls.answers.borrow()[1..], [(4, String::new())]);
+        window.destroy();
+    }
+
+    /// The web login dialog never asks for more than a small output, whose
+    /// size a session-lock surface must have exactly (#2468): the prompt
+    /// scrolls instead, and Cancel and Done come into view with the focus.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_web_login_dialog_fits_small_outputs() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("web login size GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        // 1280x800 (the nested proof), 1280x720, and 800x600 at scale 2,
+        // each with a short address and one wider than any of them.
+        let short = "https://idp.example.org/device/".to_owned();
+        let long = format!("https://idp.example/{}", "device".repeat(40));
+        let sizes = [(1280, 800), (1280, 720), (400, 300)];
+        for ((width, height), url) in [&short, &long]
+            .into_iter()
+            .flat_map(|url| sizes.map(|size| (size, url)))
+        {
+            let calls = Rc::new(Calls::default());
+            calls.web_login.set(true);
+            let (ui, window) = lock_ui(&calls);
+            window.set_default_size(width, height);
+            let (curtain, input) = {
+                let s = &ui.screens.borrow()[0];
+                (s.curtain.clone(), s.input.clone())
+            };
+            ui.lift(&curtain, &input, None);
+            let web_id = {
+                let begins = calls.begins.borrow();
+                begins
+                    .iter()
+                    .find(|(s, _)| *s == AuthService::WebLogin)
+                    .unwrap()
+                    .1
+            };
+            ui.auth_event(
+                web_id,
+                AuthService::WebLogin,
+                &AuthEvent::WebLogin {
+                    sequence: 1,
+                    button: Some("Log In".into()),
+                    message: "Log in online with another device".into(),
+                    url: url.clone(),
+                    code: Some("1234-5678".into()),
+                },
+            );
+            ui.select_mechanism(AuthService::WebLogin);
+            let web = input.web_login.root.clone().upcast::<gtk::Widget>();
+            let button = |label: &str| button_labelled(&web, label).expect(label);
+            // Placed for this output: the prompt's margin counts too.
+            assert!(
+                pump_until(Duration::from_secs(5), || button("Log In").has_focus()
+                    && (window.width(), window.height()) == (width, height)),
+                "{width}x{height}: got {}x{}, focus {}",
+                window.width(),
+                window.height(),
+                button("Log In").has_focus()
+            );
+            pump_until(Duration::from_millis(200), || false);
+            button("Log In").emit_clicked();
+            // Measured before the next layout: the first surface committed
+            // with the dialog already has to fit.
+            let (min_width, ..) = window.measure(gtk::Orientation::Horizontal, -1);
+            let (min_height, ..) = window.measure(gtk::Orientation::Vertical, width.max(min_width));
+            assert!(
+                min_width <= width && min_height <= height,
+                "the lock window needs {min_width}x{min_height} on {width}x{height}"
+            );
+            // Done has the focus; Shift+Tab and Tab go to Cancel and back.
+            let in_view = |label: &str| {
+                let bounds = button(label).compute_bounds(&window).unwrap();
+                bounds.height() > 0.0
+                    && bounds.x() >= 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.x() + bounds.width() <= width as f32
+                    && bounds.y() + bounds.height() <= height as f32
+            };
+            for (direction, label) in [
+                (None, "Done"),
+                (Some(gtk::DirectionType::TabBackward), "Cancel"),
+                (Some(gtk::DirectionType::TabForward), "Done"),
+            ] {
+                if let Some(direction) = direction {
+                    window.child_focus(direction);
+                }
+                assert!(
+                    pump_until(Duration::from_secs(2), || button(label).has_focus()
+                        && in_view(label)),
+                    "{label} on {width}x{height}: {:?}",
+                    button(label).compute_bounds(&window)
+                );
+            }
+            assert_eq!((window.width(), window.height()), (width, height));
+            window.destroy();
+        }
     }
 
     /// GDM's choice list (#366) in the entry's place: named rows, the first
@@ -2716,7 +3581,7 @@ mod auth_transport_ui_tests {
                 s.input.choices.clone(),
             )
         };
-        assert_eq!(entry.password.text(), "f");
+        assert_eq!(secret_buffer::typed(&entry.password), "f");
         let list = |sequence| AuthEvent::ChoiceQuery {
             sequence,
             prompt: "Select a certificate".into(),
@@ -2795,6 +3660,15 @@ mod auth_transport_ui_tests {
         assert_eq!(calls.answers.borrow().len(), 1);
     }
 
+    fn button_labelled(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+        let own = root.downcast_ref::<gtk::Button>();
+        if let Some(button) = own.filter(|b| b.label().as_deref() == Some(label)) {
+            return Some(button.clone());
+        }
+        std::iter::successors(root.first_child(), |w| w.next_sibling())
+            .find_map(|child| button_labelled(&child, label))
+    }
+
     fn by_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
         if root.has_css_class(class) {
             return Some(root.clone());
@@ -2830,6 +3704,24 @@ mod auth_transport_ui_tests {
             .emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
     }
 
+    /// Where AT-SPI puts `widget` in its window, and where it is drawn.
+    /// GTK adds up each ancestor's position within its parent's content,
+    /// which loses every ancestor's CSS padding and border
+    /// (docs/upstream-reports/gtk-atspi-extents-ignore-padding.md).
+    fn announced_and_drawn(widget: &gtk::Widget) -> ((f32, f32), (f32, f32)) {
+        let at = |of: &gtk::Widget, within: &gtk::Widget| {
+            let bounds = of.compute_bounds(within).expect("a laid out widget");
+            (bounds.x(), bounds.y())
+        };
+        let (mut child, mut announced) = (widget.clone(), (0.0, 0.0));
+        while let Some(parent) = child.parent() {
+            let (x, y) = at(&child, &parent);
+            announced = (announced.0 + x, announced.1 + y);
+            child = parent;
+        }
+        (announced, at(widget, &child))
+    }
+
     fn wheel_down(window: &gtk::Window) {
         controller::<gtk::EventControllerScroll>(window)
             .emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]);
@@ -2853,6 +3745,13 @@ mod auth_transport_ui_tests {
         }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
             false, false, 1.0,
         ));
@@ -2883,6 +3782,17 @@ mod auth_transport_ui_tests {
         let (card, cancel, confirm, curtain) = parts();
         assert!(card.is_visible() && cancel.is_focus());
         assert!(!power.open_state().1, "no overlay behind the lock");
+        // A pointer driven by AT-SPI extents hits the card's buttons.
+        assert!(pump_until(Duration::from_secs(3), || cancel.width() > 0));
+        for button in [&cancel, &confirm] {
+            let (announced, drawn) = announced_and_drawn(button.upcast_ref());
+            assert_eq!(
+                announced,
+                drawn,
+                "{:?} is announced off itself",
+                button.label()
+            );
+        }
         assert!(press(&window, Key::a));
         click(&window);
         wheel_down(&window);
@@ -2905,7 +3815,7 @@ mod auth_transport_ui_tests {
         // neither the prompt's focus effect nor a list that arrives behind
         // the card takes the focus, and the list has it once the card is
         // gone.
-        let (password, _) = lift(&ui, &calls, None);
+        let (password, fingerprint) = lift(&ui, &calls, None);
         let choices = ui.screens.borrow()[0].input.choices.clone();
         let list = |sequence| AuthEvent::ChoiceQuery {
             sequence,
@@ -2933,6 +3843,47 @@ mod auth_transport_ui_tests {
         assert!(cancel.is_focus(), "an arriving list took the card's focus");
         cancel.emit_clicked();
         assert!(listed(), "the new list has the focus");
+
+        ui.cancel_prompt();
+        curtain.show_page(Page::Clock);
+
+        // And with web login there (#366), begun once the cancelled
+        // conversations have retired.
+        ui.command_result(password, false);
+        ui.command_result(fingerprint, false);
+        calls.web_login.set(true);
+        let input = ui.screens.borrow()[0].input.clone();
+        ui.lift(&curtain, &input, None);
+        let web_id = {
+            let begins = calls.begins.borrow();
+            let web = begins.iter().rev().find(|b| b.0 == AuthService::WebLogin);
+            web.expect("web login begins with the prompt").1
+        };
+        let offer = |sequence| AuthEvent::WebLogin {
+            sequence,
+            button: None,
+            message: "Log in online".into(),
+            url: format!("https://idp.example/{sequence}"),
+            code: None,
+        };
+        let in_web = || {
+            gtk::prelude::GtkWindowExt::focus(&window)
+                .is_some_and(|focus| focus.is_ancestor(&input.web_login.root))
+        };
+        ui.auth_event(web_id, AuthService::WebLogin, &offer(1));
+        ui.select_mechanism(AuthService::WebLogin);
+        assert!(input.web_login.is_shown());
+        assert!(pump_until(Duration::from_secs(3), in_web));
+        power.open_restart(60);
+        assert!(cancel.is_focus(), "the card opens on Cancel over web login");
+        ui.auth_event(web_id, AuthService::WebLogin, &offer(2));
+        pump(300);
+        assert!(input.web_login.is_shown());
+        assert!(cancel.is_focus(), "a web login offer took the card's focus");
+        cancel.emit_clicked();
+        assert!(in_web(), "web login has the focus back");
+        ui.select_mechanism(AuthService::Password);
+        calls.web_login.set(false);
         ui.cancel_prompt();
         curtain.show_page(Page::Clock);
 
@@ -3019,6 +3970,480 @@ mod auth_transport_ui_tests {
         );
     }
 
+    /// Two ends of a private D-Bus connection, with no bus between them.
+    fn dbus_pair() -> (gio::DBusConnection, gio::DBusConnection) {
+        let end = |socket: std::os::unix::net::UnixStream, guid: Option<&str>| {
+            let socket = gio::Socket::from_fd(std::os::fd::OwnedFd::from(socket)).unwrap();
+            let flags = match guid {
+                Some(_) => gio::DBusConnectionFlags::AUTHENTICATION_SERVER,
+                None => gio::DBusConnectionFlags::AUTHENTICATION_CLIENT,
+            };
+            gio::DBusConnection::new_sync(
+                &socket.connection_factory_create_connection(),
+                guid,
+                flags,
+                None,
+                gio::Cancellable::NONE,
+            )
+            .unwrap()
+        };
+        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let guid = gio::dbus_generate_guid();
+        let server = std::thread::spawn(move || end(server, Some(guid.as_str())));
+        let client = end(client, None);
+        (server.join().unwrap(), client)
+    }
+
+    /// The polkit agent's dialog on the lock screen (#1637), with the
+    /// production agent asked over D-Bus and a stand-in helper: only a
+    /// parent's approval of more time is asked for there; it is modal,
+    /// survives the lock windows being rebuilt, and answering it neither
+    /// unlocks nor reaches the prompt; everything else waits for the
+    /// unlock. Admitted like the test above.
+    #[test]
+    fn actual_gtk_polkit_dialog_on_the_lock_screen() {
+        use gtk::gdk::Key;
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var("TUNA_REQUIRE_LOCK_POLKIT").as_deref() != Ok("1") {
+            eprintln!("lock polkit GTK test: needs TUNA_REQUIRE_LOCK_POLKIT=1, skipped");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("helper");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nread c\necho \"PAM_PROMPT_ECHO_OFF Password: \"\nread p\n\
+             [ \"$p\" = right ] && echo SUCCESS || echo FAILURE\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("TUNA_POLKIT_HELPER", &helper);
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        let (ui, window) = lock_ui(&calls);
+        ui.wants_lock.set(true);
+        let app = gtk::Application::new(
+            Some("org.tuna.LockPolkitProof"),
+            gtk::gio::ApplicationFlags::NON_UNIQUE,
+        );
+        app.register(gio::Cancellable::NONE).unwrap();
+        let power = crate::power::PowerUi::new(&app, Rc::new(|| {}));
+        ui.set_power_ui(power.clone());
+        let agent = crate::polkit::PolkitAgent::new(&app);
+        ui.host_polkit(&agent);
+
+        let (served, bus) = dbus_pair();
+        agent.serve(&served).unwrap();
+        // polkit's side: each call's outcome, once it is answered.
+        type Reply = Rc<RefCell<Option<Result<(), String>>>>;
+        let call = |method: &str, args: glib::Variant| -> Reply {
+            let reply = Reply::default();
+            let answered = reply.clone();
+            bus.call(
+                None,
+                "/org/tuna/PolkitAgent",
+                "org.freedesktop.PolicyKit1.AuthenticationAgent",
+                method,
+                Some(&args),
+                None,
+                gio::DBusCallFlags::NONE,
+                60_000,
+                gio::Cancellable::NONE,
+                move |result| {
+                    let result = result.map(|_| ()).map_err(|e| e.to_string());
+                    *answered.borrow_mut() = Some(result);
+                },
+            );
+            reply
+        };
+        let begin = |action: &str, cookie: &str| {
+            let uid = rustix::process::getuid().as_raw();
+            let who = std::collections::HashMap::from([("uid".to_owned(), uid.to_variant())]);
+            let details = std::collections::HashMap::<String, String>::new();
+            call(
+                "BeginAuthentication",
+                (
+                    action,
+                    "Proof",
+                    "",
+                    details,
+                    cookie,
+                    vec![("unix-user", who)],
+                )
+                    .to_variant(),
+            )
+        };
+        let extend = |cookie| begin("org.freedesktop.Malcontent.SessionLimits.Extend", cookie);
+        let soon = |done: &dyn Fn() -> bool| pump_until(Duration::from_secs(3), done);
+        let cancelled = |reply: &Reply| matches!(&*reply.borrow(), Some(Err(e)) if e.contains("Error.Cancelled"));
+        let overlay = || {
+            gtk::Window::list_toplevels()
+                .iter()
+                .any(|w| w.has_css_class("tuna-polkit") && w.is_visible())
+        };
+        // The dialog's card, where it is drawn on a lock screen.
+        let card = || {
+            let screens = ui.screens.borrow();
+            let shades = screens.iter().filter(|s| s.dialog_shade.is_visible());
+            shades.filter_map(|s| s.dialog_shade.first_child()).next()
+        };
+        let password = |card: &gtk::Widget| {
+            by_class(card, "prompt-dialog-password-entry")
+                .and_downcast::<gtk::PasswordEntry>()
+                .unwrap()
+        };
+        let focused = |window: &gtk::Window, inside: &gtk::Widget| {
+            gtk::prelude::GtkWindowExt::focus(window).is_some_and(|f| f.is_ancestor(inside))
+        };
+        let screen = |i: usize| {
+            let screens = ui.screens.borrow();
+            let s = &screens[i];
+            (s.curtain.clone(), s.entry.clone(), s.input.clone())
+        };
+
+        // Locked: another action waits, unseen.
+        agent.set_locked(true);
+        let first = begin("org.tuna.proof", "first");
+        let second = begin("org.tuna.proof", "second");
+        let dropped = begin("org.tuna.proof", "dropped");
+        pump_until(Duration::from_millis(300), || false);
+        assert!(card().is_none() && !overlay(), "a waiting request showed");
+        for reply in [&first, &second, &dropped] {
+            assert!(reply.borrow().is_none(), "answered while locked");
+        }
+        call("CancelAuthentication", ("dropped",).to_variant());
+        assert!(soon(&|| cancelled(&dropped)), "a waiting cookie's cancel");
+
+        // The approval shows, over the prompt that is up, and is modal.
+        let (curtain, entry, input) = screen(0);
+        ui.lift(&curtain, &input, None);
+        assert!(entry.has_focus());
+        entry.editable().set_text("half");
+        let begun = calls.begins.borrow().len();
+        let approval = extend("approval");
+        assert!(soon(&|| card().is_some()), "no dialog on the lock screen");
+        assert!(!overlay());
+        let shown = card().unwrap();
+        let secret = password(&shown);
+        assert!(focused(&window, &shown), "its entry has no focus");
+        for key in [Key::a, Key::Return, Key::Tab] {
+            assert!(!press(&window, key), "the dialog's own window took {key:?}");
+        }
+        click(&window);
+        wheel_down(&window);
+        for _ in 0..8 {
+            window.child_focus(gtk::DirectionType::TabForward);
+            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            assert!(
+                focus.is_none_or(|f| f.is_ancestor(&shown)),
+                "Tab left the dialog"
+            );
+        }
+        ui.focus_input(&input);
+        assert!(!entry.has_focus(), "the prompt took the dialog's focus");
+
+        // Wrong, then right: polkit has its answer, the prompt has none.
+        let label = |class| {
+            by_class(&shown, class)
+                .filter(|l| l.is_visible())
+                .and_downcast::<gtk::Label>()
+                .map(|l| l.label().to_string())
+        };
+        let answer = |secret: &gtk::PasswordEntry, text: &str| {
+            assert!(
+                soon(&|| {
+                    secret.set_text(text);
+                    secret.emit_activate();
+                    !secret.is_sensitive()
+                }),
+                "the helper never asked"
+            );
+        };
+        answer(&secret, "wrong");
+        assert!(soon(&|| label("prompt-dialog-error-label").is_some()));
+        assert!(label("prompt-dialog-error-label")
+            .unwrap()
+            .starts_with("Sorry"));
+        assert!(approval.borrow().is_none());
+        assert!(soon(&|| focused(&window, &shown)));
+
+        // The end-session confirmation goes over it, and gives the focus
+        // back.
+        power.open_restart(60);
+        let confirm = ui.screens.borrow()[0].card_cancel.clone();
+        assert!(confirm.is_focus());
+        assert!(press(&window, Key::a));
+        assert!(press(&window, Key::Escape));
+        assert_eq!(power.open_state().0, None);
+        assert!(card().is_some(), "Escape went through the confirmation");
+        assert!(focused(&window, &shown));
+
+        // Its lock window goes: the dialog is on the next one.
+        ui.release_screens();
+        assert!(card().is_none() && shown.parent().is_none());
+        let window = ui.screen(None, None);
+        window.present();
+        assert_eq!(card().as_ref(), Some(&shown), "lost with its window");
+        assert!(focused(&window, &shown));
+        // On two monitors both are shaded and one has the card.
+        let other = ui.screen(None, None);
+        other.present();
+        assert!(ui.screens.borrow().iter().all(Screen::modal));
+        let (curtain, _, _) = screen(1);
+        click(&other);
+        wheel_down(&other);
+        assert_eq!(curtain.active(), Page::Clock, "the other monitor's curtain");
+        // The monitor with the card is unplugged.
+        let at = ui
+            .screens
+            .borrow()
+            .iter()
+            .position(|s| shown.is_ancestor(&s.dialog_shade))
+            .unwrap();
+        let gone = ui.screens.borrow_mut().remove(at);
+        gone.window.destroy();
+        drop(gone);
+        ui.place_dialog();
+        assert_eq!(card().as_ref(), Some(&shown), "lost with its monitor");
+        let window = ui.screens.borrow()[0].window.clone();
+        let (curtain, entry, input) = screen(0);
+        assert!(focused(&window, &shown));
+
+        curtain.show_page(Page::Prompt);
+        answer(&secret, "right");
+        assert!(soon(&|| approval.borrow().is_some()));
+        assert_eq!(*approval.borrow(), Some(Ok(())));
+        assert!(card().is_none() && !overlay());
+        assert!(secret.text().is_empty());
+        assert_eq!(calls.unlocks.get(), 0, "answering it unlocked");
+        assert!(calls.answers.borrow().is_empty(), "the prompt was answered");
+        assert_eq!(calls.begins.borrow().len(), begun);
+        assert!(ui.wants_lock.get() && first.borrow().is_none());
+        input.refocus();
+        assert!(entry.has_focus(), "the prompt can have its focus");
+
+        // Escape cancels the next one and the prompt has the focus back.
+        let escaped = extend("escaped");
+        assert!(soon(&|| card().is_some()));
+        assert!(!entry.has_focus());
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&escaped)));
+        assert!(card().is_none());
+        assert_eq!(curtain.active(), Page::Prompt, "Escape reached the prompt");
+        assert!(entry.has_focus(), "the prompt has its focus back");
+
+        // The parental limit is reached: the shield replaces the prompt.
+        let asked = Rc::new(Cell::new(0));
+        {
+            let asked = asked.clone();
+            ui.set_extension_request(Rc::new(move || asked.set(asked.get() + 1)));
+        }
+        calls.smartcard.set(true);
+        ui.render();
+        let menu = ui.screens.borrow()[0].auth_menu.button.clone();
+        assert!(menu.is_visible());
+        entry.editable().set_text("half");
+        ui.set_parental_limit(true);
+        ui.set_parental_limit(true);
+        let shield = |window: &gtk::Window| {
+            by_class(window.upcast_ref(), "parental-controls-shield").expect("no shield")
+        };
+        let shown = shield(&window);
+        assert!(soon(&|| shown.is_mapped()), "the shield does not show");
+        assert!(!entry.area.is_mapped() && !menu.is_visible());
+        assert_eq!(entry.editable().text(), "", "typed text stayed");
+        for (class, text) in [
+            (
+                "parental-controls-shield-title",
+                "Screen Time Limit Reached",
+            ),
+            (
+                "parental-controls-shield-description",
+                "Daily limit for screen time on this device has been reached. Resume tomorrow.",
+            ),
+        ] {
+            let label = by_class(&shown, class).and_downcast::<gtk::Label>();
+            assert_eq!(label.unwrap().label(), text);
+        }
+        let ignore = button_labelled(&shown, "Ignore").unwrap();
+        let answered = calls.answers.borrow().len();
+        // What a typed password and Return do: nothing.
+        let type_password = |window: &gtk::Window| {
+            for key in [Key::s, Key::Return] {
+                press(window, key);
+            }
+            entry.editable().emit_by_name::<()>("activate", &[]);
+            if let Some(focus) = gtk::prelude::GtkWindowExt::focus(window) {
+                focus.activate();
+            }
+        };
+        assert!(!ignore.is_focus(), "Ignore took the focus by itself");
+        type_password(&window);
+        assert_eq!((asked.get(), calls.unlocks.get()), (0, 0));
+        assert_eq!(calls.answers.borrow().len(), answered);
+        assert!(entry.editable().text().is_empty());
+        window.child_focus(gtk::DirectionType::TabForward);
+        assert!(ignore.is_focus(), "Tab does not reach Ignore");
+        for key in [Key::Return, Key::space] {
+            assert!(!press(&window, key), "the window took Ignore's {key:?}");
+        }
+        ignore.activate();
+        assert!(soon(&|| asked.get() == 1), "Ignore asked for nothing");
+
+        // The controls around the shield keep their Return; with the focus
+        // on the shield itself, or nowhere, it presses nothing.
+        let (toggle, rows, other_user) = {
+            let screens = ui.screens.borrow();
+            let s = &screens[0];
+            (
+                s.power_toggle.clone(),
+                s.power_rows.clone(),
+                s.other_user.clone(),
+            )
+        };
+        toggle.set_visible(true);
+        toggle.set_active(true);
+        other_user.set_visible(true);
+        let row = rows.first_child().expect("no power rows");
+        let enters = [Key::Return, Key::KP_Enter, Key::ISO_Enter];
+        for (name, control) in [
+            ("Power", toggle.upcast_ref::<gtk::Widget>()),
+            ("Restart…", &row),
+            ("the switch-user button", other_user.upcast_ref()),
+        ] {
+            assert!(control.grab_focus(), "{name} takes no focus");
+            for key in enters {
+                assert!(!press(&window, key), "the window took {name}'s {key:?}");
+            }
+            assert!(control.is_focus(), "{name} lost the focus");
+        }
+        // Nor does the verification running underneath take their focus.
+        let running = calls
+            .begins
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|(service, id)| (*service == AuthService::Password).then_some(*id));
+        ui.auth_event(
+            running.expect("no verification"),
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 0,
+                question: "Password:".into(),
+                secret: true,
+            },
+        );
+        assert!(ui.auth.borrow().view().sensitive, "the question is up");
+        assert!(other_user.is_focus(), "the question took the focus");
+        toggle.set_active(false);
+        toggle.set_visible(false);
+        other_user.set_visible(false);
+        assert!(shown.grab_focus() && shown.is_focus());
+        for key in enters {
+            assert!(press(&window, key), "{key:?} went through the shield");
+        }
+        gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+        for key in enters {
+            assert!(press(&window, key), "{key:?} without a focus was kept");
+        }
+        assert_eq!(asked.get(), 1);
+
+        // The approval opens over the shield and leaves it usable, without
+        // the focus going to Ignore by itself.
+        let over = extend("over-the-shield");
+        assert!(soon(&|| card().is_some()));
+        assert!(focused(&window, &card().unwrap()));
+        assert!(shown.is_mapped());
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&over)));
+        pump_until(Duration::from_millis(300), || false);
+        assert!(shown.is_mapped() && !ignore.is_focus());
+        type_password(&window);
+        assert_eq!(asked.get(), 1);
+        window.child_focus(gtk::DirectionType::TabForward);
+        assert!(ignore.is_focus());
+
+        // A monitor plugged in meanwhile shows it too.
+        let other = ui.screen(None, None);
+        other.present();
+        assert!(shield(&other).get_visible());
+        drop(ui.screens.borrow_mut().pop());
+        other.destroy();
+
+        // Escape goes back to the clock, and the key that lifts the curtain
+        // again is not kept.
+        assert!(press(&window, Key::Escape));
+        assert_eq!(curtain.active(), Page::Clock);
+        assert!(soon(&|| !curtain.prompt_shown()));
+        assert!(press(&window, Key::s));
+        assert_eq!(curtain.active(), Page::Prompt);
+        assert!(shown.is_visible() && entry.editable().text().is_empty());
+        assert!(!ignore.is_focus());
+
+        // A release behind the clock takes the shield away as well.
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| !curtain.prompt_shown()));
+        ui.set_parental_limit(false);
+        assert!(!shown.get_visible() && entry.area.get_visible());
+        ui.set_parental_limit(true);
+        assert!(shown.get_visible());
+        assert!(press(&window, Key::Return));
+        assert!(shown.is_visible());
+
+        // The release gives a clean prompt back, still locked; under a
+        // dialog without the focus.
+        ui.set_parental_limit(false);
+        assert!(!shown.is_visible() && menu.is_visible());
+        assert!(entry.has_focus() && entry.current().is_sensitive());
+        assert!(entry.editable().text().is_empty());
+        assert!(ui.wants_lock.get());
+        ui.set_parental_limit(true);
+        let over = extend("released-under-it");
+        assert!(soon(&|| card().is_some()));
+        ui.set_parental_limit(false);
+        assert!(focused(&window, &card().unwrap()));
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&over)));
+        assert!(entry.has_focus());
+        assert_eq!((asked.get(), calls.unlocks.get()), (1, 0));
+
+        // The unlock cancels one still open; what waited is asked for in
+        // turn, on the overlay.
+        let unanswered = extend("unanswered");
+        assert!(soon(&|| card().is_some()));
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        agent.set_locked(false);
+        assert!(soon(&|| cancelled(&unanswered)));
+        assert!(soon(&overlay), "what waited is not shown");
+        // Locked again over it: hidden, still waiting, still first.
+        ui.wants_lock.set(true);
+        ui.screen(None, None).present();
+        agent.set_locked(true);
+        assert!(!overlay() && card().is_none());
+        pump_until(Duration::from_millis(200), || false);
+        assert!(first.borrow().is_none() && second.borrow().is_none());
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        agent.set_locked(false);
+        assert!(soon(&overlay));
+        answer(&secret, "right");
+        assert!(soon(&|| first.borrow().is_some()));
+        assert_eq!(*first.borrow(), Some(Ok(())));
+        assert!(second.borrow().is_none());
+        assert!(soon(&overlay), "the second one's turn");
+        call("CancelAuthentication", ("second",).to_variant());
+        assert!(soon(&|| cancelled(&second)));
+        assert!(soon(&|| !overlay()));
+        println!(
+            "LOCK-POLKIT pass only a parent's approval of more time is asked for on the lock screen, modally and without unlocking or answering the prompt; it survives its lock window; other requests wait for the unlock, oldest first; at the parental limit a shield replaces the prompt, takes no password, asks for more time by its Ignore alone and goes with the limit"
+        );
+    }
+
     /// #1122: a settled lock screen asks its frame clock for nothing, so
     /// the session owes it no frame callbacks while it sits (blanked or
     /// not), and the clock and prompt still sit a third of the way down.
@@ -3048,7 +4473,10 @@ mod auth_transport_ui_tests {
         pump_until(Duration::from_secs(2), || false);
         let (clock_top, prompt_top) = logic::lock_offsets(window.height());
         let clock_box = by_class(window.upcast_ref(), "unlock-dialog-clock").unwrap();
-        let prompt = by_class(window.upcast_ref(), "login-dialog-prompt-layout").unwrap();
+        // The page the curtain places is the prompt's scroller.
+        let prompt = by_class(window.upcast_ref(), "login-dialog-prompt-layout")
+            .and_then(|prompt| prompt.ancestor(gtk::ScrolledWindow::static_type()))
+            .unwrap();
         // Not the unallocated window's: the placement followed the layout.
         assert_ne!(clock_top, logic::lock_offsets(0).0);
         assert_eq!(clock_box.margin_top(), clock_top);

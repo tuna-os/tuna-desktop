@@ -19,14 +19,15 @@ not provide Marlin or physical hardware qualification.
 5. From a clean checkout of the tag, build the package:
    `scripts/tuna-release` — writes `dist/tuna-desktop_X.Y.Z_amd64.deb`.
    Use `--allow-dirty` only for throwaway dev builds, never for a release.
-6. Run `scripts/check-release-package` on the artifact. Require all seven
+6. Run `scripts/check-release-package` on the artifact. Require all nine
    binaries, complete version agreement and the generated ELF dependency
    closure plus explicit runtime floors. Install it on the selected target
    with apt, retaining package/hash/distro dependency receipts and the
    installed GTK control proof; an extracted/debug binary is insufficient.
    Verify the artifact with `scripts/check-deb-clean-install`: require a
    root-owned archive with the GTK shell, then install on a pristine
-   `ubuntu:26.04` container without recommendations. Separately confirm the
+   `ubuntu:26.04` container without recommendations, where the packaged D-Bus
+   activation file must start `tuna-identityd`. Separately confirm the
    login screen lists Tuna Desktop on a real install and every binary's
    `--version` matches the tag.
 7. Capture the demo media from the same tag:
@@ -53,6 +54,17 @@ not provide Marlin or physical hardware qualification.
    walkthrough-media/*.mp4 walkthrough-media/*.png`.
    Link the media index from the release notes. Refresh the canonical feature
    walkthrough only through its [visual capture workflow](visual-capture-refresh.md).
+10. Run the hardware benchmark by hand on the himachal laptop, on battery,
+    with the same brightness as last time. The laptop must be running the
+    release being measured. Follow [Every release](benchmarks.md#every-release):
+    - Keep the last release's results: `mv ~/bench ~/bench-<last release>`.
+    - Run `sudo ./himachal-bench.sh --previous ~/bench-<last release>`. If
+      there are no earlier results, run it without `--previous` (and skip
+      the `mv`).
+    - Post the *Against the previous release* section of `~/bench/report.md`
+      to [#1518](https://github.com/tuna-os/tuna-desktop/issues/1518).
+    - Read any `REGRESSION`, `not compared` and `left out` lines before
+      calling the release clean.
 
 The package version, the binaries' `--version` output, and the notes must
 agree — the release script enforces the first two by construction.
@@ -383,6 +395,43 @@ Try it without publishing: `gh workflow run beta-release.yml -f dry_run=true`
 plans, then builds and checks the package (the last tag, as a rehearsal,
 when there is nothing new), and publishes nothing. Set the repository
 variable `TUNA_AUTO_BETA` to `off` to stop the automation.
+
+## Publishing to COPR and the AUR
+
+Neither package is published yet (#1365). CI builds both on every full run
+and runs the nested smoke proof on the installed package, but it holds no
+COPR or AUR credentials and pushes nothing. A maintainer has to set up each
+account once.
+
+**Fedora COPR.** `.copr/Makefile` is what COPR's `make_srpm` method calls.
+It runs `scripts/tuna-copr-srpm`, which writes the version of the release
+tag on HEAD into the source RPM and refuses an untagged commit. The
+`fedora-package` job builds the same way. Still to do, once:
+
+1. Create a COPR project with the Fedora 45 chroot.
+2. Turn on network access during builds: the spec runs `cargo fetch`.
+3. Add a `tuna-desktop` package with source type SCM, clone URL
+   `https://github.com/tuna-os/tuna-desktop.git` and SRPM build method
+   `make_srpm`.
+4. Start a build for each release tag, with the tag as the committish.
+
+`v1.0.0-beta.4` and older tags predate the spec and cannot be built this
+way, so the first COPR build is the next release tag.
+
+**AUR (`tuna-desktop-git`).** `scripts/tuna-aur-recipe` writes the PKGBUILD;
+the `aur-package` job builds it and uploads it with its `.SRCINFO` as the
+`tuna-aur-recipe` artifact. Still to do, once:
+
+1. Create an AUR account and add an SSH key to it.
+2. Start from the `tuna-aur-recipe` artifact of a green `main` run. Its
+   `source` is the CI runner's own checkout (`file://…#commit=…`), so do not
+   push it unchanged: on Arch, at the same commit, run
+   `scripts/tuna-aur-recipe OUTDIR` and, in `OUTDIR`,
+   `makepkg --printsrcinfo > .SRCINFO`. Only the source URL (and a `pkgver`
+   that `makepkg` updated) may differ from the artifact.
+3. Push both files to `ssh://aur@aur.archlinux.org/tuna-desktop-git.git`.
+
+Pushing later recipe changes to the AUR is not automated yet.
 
 ## Upgrade and uninstall
 

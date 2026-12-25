@@ -48,6 +48,14 @@
 #   - usbguard, installed but never enabled: the image does not ship it, and
 #     only V-USB-PROTECTION (scripts/lib/vm_usb_protection.py) starts it, then
 #     stops it, to prove gsd's usb-protection plugin for users who install it;
+#   - fprintd, for its pam_fprintd.so (GDM's gdm-fingerprint service names it;
+#     shipped-packages.txt records whether the image already had it), and
+#     tuna-fprintd-mock, which stands in for the daemon and a reader; only
+#     V-LOCK-FPRINT (scripts/lib/vm_lock_fprint.py) starts the mock, then
+#     stops it;
+#   - tuna-vm-retention-tick.so, a preload that shortens gsd's trash purge
+#     timer; only V-RETENTION (scripts/lib/vm_retention.py) loads it, through
+#     a runtime drop-in on gsd-housekeeping's unit that it removes again;
 #   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
 #     update in the guest and its critical banner broke the gates
 #     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the
@@ -62,20 +70,33 @@ FROM ${BASE_IMAGE} AS constraint-builder
 COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c /build/tuna-vm-shortcuts-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-documents-client.c /build/tuna-vm-documents-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-remote-eis-client.c /build/tuna-vm-remote-eis-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-xcb-client.c /build/tuna-vm-xcb-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
-RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
+COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-tick.c
+RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols glib2 libxcb xorgproto flatpak ostree libei \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
-    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
+    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build \
+    && cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-remote-eis-client.c -o /usr/libexec/tuna-vm-remote-eis-client \
+         $(pkg-config --cflags --libs libei-1.0)
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
 COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
+COPY --from=constraint-builder /usr/libexec/tuna-vm-retention-tick.so /usr/libexec/tuna-vm-retention-tick.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
-# ScreenSize subscriber, the root probe, and the sandbox client with its
-# local Flatpak repository (installed in the booted guest, not here).
+# ScreenSize subscriber, the root probe, and the sandbox client and the
+# V-GLOBAL-SHORTCUTS portal caller with their local Flatpak repository, which
+# also holds V-PICKER-FLATPAK's caller (installed in the booted guest, not here).
 COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-sandbox-client
+COPY --from=constraint-builder /usr/libexec/tuna-vm-shortcuts-client /usr/libexec/tuna-vm-shortcuts-client
+# V-REMOTE-LOCK's libei sender; libei itself is installed below.
+COPY --from=constraint-builder /usr/libexec/tuna-vm-remote-eis-client /usr/libexec/tuna-vm-remote-eis-client
+COPY --from=constraint-builder /usr/libexec/tuna-vm-xcb-client /usr/libexec/tuna-vm-xcb-client
 COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
 COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
@@ -96,7 +117,18 @@ COPY packaging/marlin/vm-lane/tuna-vm-shell-focus /usr/libexec/tuna-vm-shell-foc
 # nested proof's tray stub.
 COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop-gates
 COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
+COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
+# The FlatPark suite search journey (--profile suite-search, #1756).
+COPY packaging/marlin/vm-lane/tuna-vm-suite-search /usr/libexec/tuna-vm-suite-search
+# The GNOME Settings panel probe (--settings-probe, #1206).
+COPY packaging/marlin/vm-lane/tuna-vm-settings-probe /usr/libexec/tuna-vm-settings-probe
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
+# V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
+COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
+# V-IME's engine (the nested G-IME proof's); IBus itself is the image's own.
+COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
+# V-LOCK-FPRINT's emulated fprintd and reader (the nested lock proof's too).
+COPY --chmod=0755 scripts/lib/tuna-fprintd-mock.py /usr/libexec/tuna-fprintd-mock
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
@@ -133,7 +165,7 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify usbguard \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
@@ -165,6 +197,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-fresh-accounts /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
+         /usr/libexec/tuna-vm-input-aids /usr/libexec/tuna-vm-suite-search /usr/libexec/tuna-vm-settings-probe \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
@@ -188,32 +221,9 @@ RUN mkdir -p /usr/share/tuna-vm \
 # regenerates, the receipt before later Orca/GDM upgrades must preserve it.
 RUN python3 /tmp/tuna-vm-admin-policy && rm /tmp/tuna-vm-admin-policy
 
-# V-AUTOTZ reverse-geocode stub (core-apps/autotz.py STUB_*). GNOME 51.1's
-# gsd-datetime keeps only the country code of geocode-glib's reverse lookup at
-# https://nominatim.gnome.org, which answers from the requester's IP and
-# ignores lat/lon; neither library offers a base-URL override. During the
-# stage only, the guest points that host at an owned loopback stub that
-# answers for the fixture's point. This layer trusts a CA limited by name
-# constraints to that one host; its key is discarded after signing the leaf.
-RUN set -eu; work="$(mktemp -d)"; stub=/usr/share/tuna-vm/geocode-stub; mkdir -p "$stub" \
-    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
-         -subj '/CN=Tuna VM geocode stub CA' -keyout "$work/ca.key" -out "$work/ca.pem" \
-         -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
-         -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-         -addext 'nameConstraints=critical,permitted;DNS:nominatim.gnome.org' \
-    && openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-         -subj '/CN=nominatim.gnome.org' -keyout "$stub/key.pem" -out "$work/leaf.csr" \
-    && printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
-         'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:nominatim.gnome.org' \
-         'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' > "$work/leaf.ext" \
-    && openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
-         -days 3650 -extfile "$work/leaf.ext" -out "$stub/cert.pem" \
-    && openssl verify -CAfile "$work/ca.pem" "$stub/cert.pem" \
-    && chmod 0600 "$stub/key.pem" && chmod 0644 "$stub/cert.pem" \
-    && install -D -m 0644 "$work/ca.pem" /etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt \
-    && update-ca-trust extract \
-    && trust list --filter=ca-anchors | grep -qx '    label: Tuna VM geocode stub CA' \
-    && rm -rf "$work"
+# V-AUTOTZ's reverse-geocode stub certificate and its one-host CA.
+RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-geocode-stub-build,target=/run/tuna-vm-geocode-stub-build \
+    bash /run/tuna-vm-geocode-stub-build
 
 LABEL org.opencontainers.image.title="marlin-tuna-vm-lane" \
       org.opencontainers.image.description="CI-only Marlin Tuna Desktop test layer: stock GDM with tunaOS's tuna-flavor login path, real lifecycle probes, journal on serial"

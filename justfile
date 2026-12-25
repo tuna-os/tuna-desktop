@@ -59,13 +59,18 @@ default:
 # Format, lint and test the workspace like CI's `check` job.
 check: fmt-check crate-boundaries rerun-policy clippy test
 
+# `cargo fmt` does not follow the generated `mod` lines of the shell-control
+# features, so both recipes run rustfmt on those files too.
+
 # Fail if any file needs `cargo fmt`.
 fmt-check:
     cargo fmt --all -- --check
+    find crates/shell-control-schema/src/features -name '*.rs' -exec rustfmt --edition 2021 --check {} +
 
 # Apply `cargo fmt`.
 fmt:
     cargo fmt --all
+    find crates/shell-control-schema/src/features -name '*.rs' -exec rustfmt --edition 2021 {} +
 
 # Check relative links and repo paths in the Markdown changed since `base`, as CI's `check` job does.
 doc-refs base="origin/main":

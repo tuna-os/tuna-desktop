@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --pointer-a11y | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -33,22 +33,72 @@
 # released, into DIR/swipe-motion.json and frames (default DIR
 # target/gnome-reference-swipe-motion); scripts/tuna-swipe-motion-reference
 # turns them into tests/gnome-reference/swipe-motion-reference.json.
+# --desktop-motion runs desktop-motion.js: the screenshot flash, the wallpaper
+# crossfade and the hot-corner ripples sampled at fixed animation times into
+# DIR/desktop-motion.json and frames (default DIR
+# target/gnome-reference-desktop-motion);
+# scripts/tuna-desktop-motion-reference turns them into
+# tests/gnome-reference/desktop-motion-reference.json.
+# --transient-motion runs transient-motion.js: the date menu, the OSD and its
+# level, a notification banner and a modal dialog with its lightbox, shown and
+# hidden, sampled at fixed animation times into DIR/transient-motion.json and
+# frames (default DIR target/gnome-reference-transient-motion);
+# scripts/tuna-transient-motion-reference turns them into
+# tests/gnome-reference/transient-motion-reference.json.
+# --popup-motion runs popup-motion.js: a quick-settings submenu opening and
+# closing, and Alt+Tab's thumbnail strip fading in and its popup fading out,
+# sampled at fixed animation times into DIR/popup-motion.json and frames
+# (default DIR target/gnome-reference-popup-motion);
+# scripts/tuna-popup-motion-reference turns them into
+# tests/gnome-reference/popup-motion-reference.json.
+# --shield-motion runs shield-motion.js: the screen transition and the lock
+# curtain coming down and lifting, sampled at fixed animation times into
+# DIR/shield-motion.json and frames (default DIR
+# target/gnome-reference-shield-motion);
+# scripts/tuna-shield-motion-reference turns them into
+# tests/gnome-reference/shield-motion-reference.json.
+# --overview-transitions runs overview-transitions.js: the window picker to app
+# grid swap and back, and search shown and cleared, sampled at fixed animation
+# times into DIR/overview-transitions.json and frames (default DIR
+# target/gnome-reference-overview-transitions);
+# scripts/tuna-overview-transitions-reference turns them into
+# tests/gnome-reference/overview-transitions-reference.json.
 # --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
 # fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
 # (default DIR target/gnome-reference-pointer-a11y);
 # scripts/tuna-pointer-a11y-reference turns them into
-# tests/gnome-reference/pointer-a11y-reference.json.
+# tests/gnome-reference/pointer-a11y-reference.json. A complete record is kept,
+# with a warning, when GNOME Shell then exits non-zero while shutting down.
+# --ibus-candidates runs ibus-candidates.js: GNOME's own IBus candidate popup
+# under a GTK 4 entry composing "ni" with the proof engine, into
+# DIR/ibus-candidates.json and .png (default DIR
+# target/gnome-reference-ibus-candidates);
+# scripts/tuna-ibus-candidates-reference turns them into
+# tests/gnome-reference/ibus-candidates-reference.json. A complete record is
+# kept as --pointer-a11y's is.
 # --close-dialog runs close-dialog.js: the "not responding" dialog over a
 # client held with SIGSTOP, as DIR/24-close-dialog.png, .json and .state.json.
 # DIR stays target/gnome-reference, where scripts/tuna-parity-capture
 # --close-dialog-only finds GNOME's fonts, icons, schemas and wallpapers; the
 # frames of an earlier run there are removed, as by every run.
+# --keyring-prompt runs keyring-prompt.js: the keyring dialog the real
+# gnome-keyring asks for (a locked login keyring, a wrong password, a new
+# keyring), as DIR/25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new
+# .png and .json. DIR stays target/gnome-reference, for
+# scripts/tuna-parity-capture --keyring-prompt-only, as with --close-dialog.
+# --settings-scenes runs settings-scenes.js: the scenes of the P-ST-11 Marlin V-
+# gates and sort-order (background and lock colours, accent, icon theme, the
+# search-provider keys, the lock screen's power menu), with
+# settings-fixtures.py's providers installed, into DIR/settings-scenes.json and
+# frames (default DIR target/gnome-reference-settings-scenes);
+# scripts/tuna-settings-scenes-reference judges them.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
-# with everything it says recorded in DIR/spoken.log (default DIR
-# target/gnome-reference-orca); the reference for G-ORCA-SPEECH gates. It
-# prints what Orca said at each step, keeps that as DIR/spoken-report.txt,
-# and fails when a step is missing or Orca said nothing.
+# then the top bar, search, window previews, app grid tiles, quick settings,
+# Alt+Tab and a notification, with everything it says recorded in
+# DIR/spoken.log (default DIR target/gnome-reference-orca); the reference for
+# G-ORCA-SPEECH gates. It prints what Orca said at each step, keeps that as
+# DIR/spoken-report.txt, and fails when a step is missing or Orca said nothing.
 # PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -63,10 +113,18 @@ while [ $# -gt 0 ]; do
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
         --swipe-motion) SCRIPT=swipe-motion.js; DONE='GREF swipe motion done'; shift ;;
+        --desktop-motion) SCRIPT=desktop-motion.js; DONE='GREF desktop motion done'; shift ;;
+        --transient-motion) SCRIPT=transient-motion.js; DONE='GREF transient motion done'; shift ;;
+        --popup-motion) SCRIPT=popup-motion.js; DONE='GREF popup motion done'; shift ;;
+        --shield-motion) SCRIPT=shield-motion.js; DONE='GREF shield motion done'; shift ;;
+        --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
+        --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
+        --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
+        --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,52p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,102p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -77,7 +135,14 @@ if [ -z "$OUT" ]; then
         workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
         workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
         swipe-motion.js) OUT="$ROOT/target/gnome-reference-swipe-motion" ;;
+        desktop-motion.js) OUT="$ROOT/target/gnome-reference-desktop-motion" ;;
+        transient-motion.js) OUT="$ROOT/target/gnome-reference-transient-motion" ;;
+        popup-motion.js) OUT="$ROOT/target/gnome-reference-popup-motion" ;;
+        shield-motion.js) OUT="$ROOT/target/gnome-reference-shield-motion" ;;
+        overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
+        ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
+        settings-scenes.js) OUT="$ROOT/target/gnome-reference-settings-scenes" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -90,12 +155,12 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT"/*.jsonl "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
     "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
     printf 'image %s\n' "$("${podman[@]}" image inspect --format '{{.Id}}' "$IMAGE")"
-    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers orca speech-dispatcher at-spi2-core
+    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers orca speech-dispatcher at-spi2-core ibus gnome-keyring
 } >"$OUT/image.txt"
 # The unlock prompt shows the user's name; use the one Tuna Desktop's lock
 # screen will show for whoever runs the comparison (GECOS, else login).
@@ -116,6 +181,32 @@ capture() {
         -v "$ROOT/scripts/lib:/proof-lib:ro,Z" \
         -v "$OUT:/out:Z" \
         "$IMAGE" /gref/run.sh >"$OUT/$log" 2>&1
+}
+# The exit status run.sh logged for the session of log $1; empty without one.
+session_status() {
+    local line
+    line="$(grep -aoE 'gnome-shell session exit status: [0-9]+' "$1" | tail -n 1)"
+    printf '%s' "${line##* }"
+}
+# Whether attempt log $1, whose container exited with $2, still holds a
+# complete pointer-a11y or ibus-candidates capture: its done marker, printed
+# once the record is saved, and a readable record without an error. GNOME Shell
+# then failed only while shutting down. The mode's distiller judges the record.
+keep_record() {
+    local log="$OUT/$1" status
+    case "$SCRIPT" in pointer-a11y.js | ibus-candidates.js) ;; *) return 1 ;; esac
+    grep -aqF "$DONE" "$log" || return 1
+    python3 -I - "$OUT/${SCRIPT%.js}.json" 2>/dev/null <<'PY' || return 1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    record = json.load(source)
+sys.exit(not isinstance(record, dict) or "error" in record)
+PY
+    status="$(session_status "$log")"
+    printf '::warning title=GNOME 51 reference capture::%s: GNOME Shell failed after the complete record was saved (session exit %s); keeping the record\n' \
+        "$SCRIPT" "${status:-$2}" >&2
 }
 show_log_tail() {
     printf '::group::gnome-shell.log tail\n' >&2
@@ -167,7 +258,7 @@ show_logs() {
 # error lines of each gnome-shell log without GNOME's D-Bus noise, and the
 # stage and error the capture script records when it fails.
 show_failure_summary() {
-    local f json="${SCRIPT%.js}.json" record stage="" error=""
+    local f json="${SCRIPT%.js}.json" record stage="" error="" log=gnome-shell.log status=""
     for f in gnome-shell.1.log gnome-shell.log; do
         [ -f "$OUT/$f" ] || continue
         echo "----- errors in $f -----" >&2
@@ -198,11 +289,14 @@ PY
     for f in gnome-shell.log gnome-shell.1.log; do
         [ -z "$error" ] && [ -f "$OUT/$f" ] || continue
         error="$(grep -aE 'GREF|JS ERROR' "$OUT/$f" | tail -n 1 | tr '[:cntrl:]' ' ' | sed 's/ *$//')"
+        [ -z "$error" ] || log="$f"
     done
+    # The exit status of the attempt quoted, or of the last one.
+    [ ! -f "$OUT/$log" ] || status="$(session_status "$OUT/$log")"
     error="${error:-no GREF line}"
     # A workflow command reads % as an escape.
-    printf '::error title=GNOME 51 reference capture::%s stage=%s: %s\n' \
-        "$SCRIPT" "${stage:-unknown}" "${error//%/%25}" >&2
+    printf '::error title=GNOME 51 reference capture::%s stage=%s: %s%s\n' \
+        "$SCRIPT" "${stage:-unknown}" "${error//%/%25}" "${status:+ (session exit $status)}" >&2
 }
 # The steps tests/gnome-reference/orca.js marks in spoken.log, in order
 # (scripts/lib/tuna-orca-speech-tests.py keeps the two lists equal).
@@ -210,7 +304,15 @@ ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     app-grid app-grid-close
     calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
     calendar-day calendar-arrow calendar-close
-    group-switcher group-switcher-overview)
+    group-switcher group-switcher-overview
+    panel panel-next panel-leave
+    search search-type search-next search-default search-clear search-close
+    previews previews-first previews-next previews-back previews-up previews-close
+    grid grid-first grid-next grid-up grid-close
+    qs qs-next qs-next-2 qs-close
+    switcher switcher-next switcher-release
+    notify notify-focus notify-close
+    run-dialog run-dialog-close lock lock-prompt lock-type lock-leave)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {
     local text
@@ -242,7 +344,8 @@ publish_orca_report() {
     cat "$OUT/image.txt"
     printf '%s\n' "$shown"
     echo "===== END GNOME 51 Orca recording ====="
-    # orca.js's own step lines say whether the overview was open.
+    # orca.js's own step lines say whether the overview was open and which
+    # window had the focus.
     grep -a '^GREF orca step ' "$OUT/gnome-shell.log" || true
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         {
@@ -254,18 +357,24 @@ publish_orca_report() {
         } >>"$GITHUB_STEP_SUMMARY"
     fi
     if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        # GitHub shows at most ten notices a step.
         notice versions <"$OUT/image.txt"
-        report_part "" app-grid <<<"$shown" | notice dash
-        report_part app-grid calendar <<<"$shown" | notice "app grid"
+        report_part "" calendar <<<"$shown" | notice "dash and app grid"
         report_part calendar group-switcher <<<"$shown" | notice calendar
-        report_part group-switcher "" <<<"$shown" | notice "group switcher"
+        report_part group-switcher panel <<<"$shown" | notice "group switcher"
+        report_part panel previews <<<"$shown" | notice "top bar and search"
+        report_part previews grid <<<"$shown" | notice "window previews"
+        report_part grid qs <<<"$shown" | notice "app grid tiles"
+        report_part qs notify <<<"$shown" | notice "quick settings and switcher"
+        report_part notify run-dialog <<<"$shown" | notice notification
+        report_part run-dialog "" <<<"$shown" | notice "run dialog and lock screen"
     fi
     return "$status"
 }
 # A headless gnome-shell occasionally stalls at startup; one retry.
-if capture gnome-shell.1.log; then
+if capture gnome-shell.1.log || keep_record gnome-shell.1.log "$?"; then
     cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
-elif ! capture gnome-shell.log; then
+elif ! { capture gnome-shell.log || keep_record gnome-shell.log "$?"; }; then
     show_log_tail
     show_logs
     show_failure_summary

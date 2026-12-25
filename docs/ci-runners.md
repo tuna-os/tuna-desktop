@@ -86,7 +86,7 @@ run by itself, so labelling never cancels a run in progress.
 | Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
-| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
@@ -261,7 +261,8 @@ it can affect:
 - `select-lanes` and `check` always run in `ci` (GitHub-hosted
   `ubuntu-24.04`); a **draft** pull request runs nothing else (marking it ready for review starts the proof
   lanes).
-- Every proof lane starts beside `check` instead of after it: hosted
+- Every proof lane except the VM jobs starts beside `check` instead of
+  after it: hosted
   minutes are free for this public repository, and with 180 hosted runners
   the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
   `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
@@ -276,6 +277,17 @@ it can affect:
   `scroll-proof-shots`) and runs even when an earlier proof failed.
   `grid-cancel-comparison` runs the grid-cancel comparison after `check`
   and uploads the artifact of that name.
+- Jobs install Ubuntu packages with `scripts/ci-apt-get`. When a mirror is
+  slow, it stops the download and continues from the other Ubuntu archive. On
+  2026-12-23 a slow mirror held 37 steps for 5 to 44 minutes. Jobs that check
+  out the PR's head commit fall back to `apt-get` when an older branch has no
+  such script.
+- `marlin-vm` and the native Core consumer (`core-apps-image` and its legs)
+  start only after `check`, `check-scripts` and `check-lint` pass, so a commit
+  that fails them spends no VM runner
+  ([#2055](https://github.com/tuna-os/tuna-desktop/issues/2055)). The packages
+  they install still build beside `check`. On other events they wait for those
+  jobs but run whatever the result.
 - `scripts/ci-select-lanes` picks the lanes: docs, other non-runtime files and
   the tooling of other workflows (its `NO_LANE` list) pick none, a lane's own
   proof script picks that lane, an edit confined to some jobs of `ci.yml`
@@ -327,7 +339,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   package list or the bootstrap change and weekly; Renovate moves the pin.
   [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
   packages missing from the image (none, normally: no apt, no apt lock),
-  hands the checkout to `runner`, and installs rustup and a pinned
+  hands the checkout to `runner`, and installs rustup, the Rust
+  release `rust-toolchain.toml` pins and a pinned
   `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
@@ -362,18 +375,21 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 ## The required ci-gate
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
-check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
-`check`, and both must succeed. It runs on `&runner-light`.
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
+`check` and `ratchet`, and all must succeed (a pull request that does not
+select Ratchet skips it). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
-`pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
-measurement of the native Core consumer alone: it reports as
-`core-apps-gate` and has no `ci-gate`, so it never passes for a full run
+`pr-gate` is skipped. The exceptions are the two narrow measurements: a
+dispatch with `core_apps_only` (the native Core consumer alone) reports as
+`core-apps-gate`, and one with `sound_gates_only` (the installed-VM sound
+gates alone) as `sound-gates-gate`. Neither has a `ci-gate`, so neither
+passes for a full run
 ([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
 `name:` expression picks its name for the event. `FastRequiredGate` in
 `scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
-exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
+exactly one `ci-gate`, and that a `core_apps_only` or `sound_gates_only` run reports none. A new
 name also goes in `GATES` in `scripts/tuna-ci-rerun`
 (`scripts/tests/test_ci_rerun.py` checks it).
 
@@ -412,7 +428,7 @@ lane (a shared CI input) or edits its job.
 ## Queue supersession and closed pull requests
 
 `ci` is the only workflow a pull request triggers; it calls the other
-PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
+PR-time workflows as jobs (see [testing/ci-lanes.md](testing/ci-lanes.md#workflows-ci-calls-on-a-pull-request)).
 Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
 push supersedes the older run for that PR without requiring an Actions write
 token in PR jobs. Keep those groups separate between workflows; a called
@@ -530,7 +546,7 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 To see what past reruns recovered, run the workflow with its `report` input
 (or the script with `--report`) set to a range of UTC dates, such as
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
-[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
+[Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
 ## Measuring evidence uploads
 
@@ -576,6 +592,10 @@ measures the `marlin-vm` slice. Its before window already contains the split of
 `check`, which merged at 2026-12-22T01:53:22Z, so it mixes `check` runs from both
 sides of that change; measuring the `check` split needs a run with that time as
 `split`. The after window ends 2026-12-24T21:27:58Z.
+
+[#2055](https://github.com/tuna-os/tuna-desktop/issues/2055), the VM jobs'
+wait for the check jobs, is measured by dispatching the workflow with `split`
+set to that change's merge time and `post=false`.
 
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).

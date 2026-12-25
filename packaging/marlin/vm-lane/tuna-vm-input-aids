@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""CI-only recorder for the keyboard input aids (scripts/lib/vm_input_aids.py).
+
+Runs unchanged in the installed Tuna Desktop session and in the paired stock
+GNOME 51 session, so both are observed the same way: by what a real GTK
+client is sent. Root actions, each printing one JSON object (a failure prints
+{"gates_error": ...}):
+
+  aids-start NONCE           launch the recording client as the session user
+  aids-state NONCE           its record, and Tuna's own input_aids summary
+                             (null in a session without that state file)
+  aids-settings get          the aids' org.gnome.desktop.a11y.keyboard keys
+  aids-settings set KEY VAL  set one of them
+  aids-stop NONCE            end the client and confirm it is gone
+
+The client (--record NONCE, as the session user) is a fullscreen GTK 4
+window. It records the keys the lane types (letters a and b, the keypad; any
+other key only as "other"), button presses and pointer motion. The probe
+never synthesizes input: the lane sends it through QEMU.
+"""
+import json
+import os
+import pathlib
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import time
+
+SELF = "/usr/libexec/tuna-vm-input-aids"
+OWNER_NAME = "tuna-test"
+SCHEMA = "org.gnome.desktop.a11y.keyboard"
+BOOLEAN, NUMBER = re.compile(r"true|false"), re.compile(r"[0-9]{1,5}")
+SETTINGS = {
+    "enable": BOOLEAN,
+    "stickykeys-enable": BOOLEAN,
+    "slowkeys-enable": BOOLEAN,
+    "slowkeys-delay": NUMBER,
+    "bouncekeys-enable": BOOLEAN,
+    "bouncekeys-delay": NUMBER,
+    "togglekeys-enable": BOOLEAN,
+    "mousekeys-enable": BOOLEAN,
+    "mousekeys-max-speed": NUMBER,
+    "mousekeys-accel-time": NUMBER,
+    "mousekeys-init-delay": NUMBER,
+}
+NONCE = re.compile(r"[0-9a-f]{16,32}")
+MAX_EVENTS = 5000
+
+
+def nonce(value):
+    if not NONCE.fullmatch(value):
+        raise ValueError("invalid nonce")
+    return value
+
+
+def state_path(runtime, key):
+    return pathlib.Path(runtime) / f"tuna-vm-input-aids-{key}.json"
+
+
+def key_label(name):
+    """What the record calls a pressed key; None leaves it out."""
+    if name in ("a", "A", "b", "B") or name.startswith("KP_"):
+        return name
+    return None if name in ("Shift_L", "Shift_R", "Caps_Lock") else "other"
+
+
+# ---- session-user client ----------------------------------------------------
+
+def record(key):
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, Gtk
+    signal.alarm(600)  # Independent lifetime cap; the probe stops it first.
+    path = state_path(os.environ["XDG_RUNTIME_DIR"], key)
+    state = {"pid": os.getpid(), "mapped": False, "active": False, "fullscreen": False, "events": []}
+    held = set()
+
+    def publish(*_):
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def add(event):
+        if len(state["events"]) < MAX_EVENTS:
+            state["events"].append(event)
+            publish()
+
+    def pressed(_controller, keyval, keycode, modifiers):
+        label = key_label(Gdk.keyval_name(keyval) or "")
+        # GTK repeats a held key itself; only the first press is the seat's.
+        if label is not None and keycode not in held:
+            add({"press": label, "shift": bool(modifiers & Gdk.ModifierType.SHIFT_MASK),
+                 "caps": bool(modifiers & Gdk.ModifierType.LOCK_MASK)})
+        held.add(keycode)
+        return True
+
+    def released(_controller, _keyval, keycode, _modifiers):
+        held.discard(keycode)
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title="Tuna VM input aids")
+        window.set_child(Gtk.DrawingArea(hexpand=True, vexpand=True))
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", pressed)
+        keys.connect("key-released", released)
+        window.add_controller(keys)
+        click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", lambda gesture, *_: add({"button": gesture.get_current_button()}))
+        window.add_controller(click)
+        motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        motion.connect("motion", lambda _controller, x, y: add({"motion": [round(x, 2), round(y, 2)]}))
+        window.add_controller(motion)
+
+        def changed(*_):
+            state.update(mapped=window.get_mapped(), active=window.is_active(), fullscreen=window.is_fullscreen())
+            publish()
+        window.connect("map", changed)
+        window.connect("notify::is-active", changed)
+        window.connect("notify::fullscreened", changed)
+        window.fullscreen()
+        window.present()
+
+    app = Gtk.Application(application_id=f"org.tuna.VmInputAids.n{key}", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    app.connect("activate", activate)
+    app.run([])
+
+
+# ---- root probe -------------------------------------------------------------
+
+def owner():
+    return pwd.getpwnam(OWNER_NAME)
+
+
+def runtime_dir():
+    return pathlib.Path(f"/run/user/{owner().pw_uid}")
+
+
+def user_command(*command, environment=()):
+    runtime = runtime_dir()
+    return ["runuser", "-u", OWNER_NAME, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", f"HOME={owner().pw_dir}", *environment, *command]
+
+
+def call_user(*command):
+    return subprocess.run(user_command(*command), capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+
+
+def wayland_display():
+    """The running session's socket as its user manager exports it: neither
+    GNOME Shell's nor Tuna's own environ names it reliably."""
+    rows = [line.split("=", 1)[1] for line in call_user("systemctl", "--user", "show-environment").splitlines()
+            if line.startswith("WAYLAND_DISPLAY=")]
+    if len(rows) != 1 or not re.fullmatch(r"wayland-[0-9]{1,3}", rows[0]):
+        raise RuntimeError("the user manager exports no single Wayland display")
+    return rows[0]
+
+
+def wait_for(predicate, timeout, message):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise RuntimeError(message)
+
+
+def fixture(key):
+    path = state_path(runtime_dir(), key)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if info.st_uid != owner().pw_uid or not path.is_file() or info.st_mode & 0o077:
+        raise RuntimeError("the record is not the session user's private file")
+    value = json.loads(path.read_text())
+    value["alive"] = alive(value["pid"], key)
+    return value
+
+
+def alive(pid, key):
+    proc = pathlib.Path(f"/proc/{int(pid)}")
+    try:
+        return proc.stat().st_uid == owner().pw_uid and key.encode() in (proc / "cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def compositor():
+    """Tuna's own summary of the aids; GNOME Shell publishes none."""
+    try:
+        return json.loads((runtime_dir() / "tuna-vm-state.json").read_text()).get("input_aids")
+    except FileNotFoundError:
+        return None
+
+
+def observe(key):
+    return {"fixture": fixture(key), "compositor": compositor()}
+
+
+def start(key):
+    if fixture(key) is not None:
+        raise RuntimeError("the recording client already exists")
+    # Off the accessibility bus: the lane reads the client's own record.
+    environment = (f"WAYLAND_DISPLAY={wayland_display()}", "GDK_BACKEND=wayland", "GTK_A11Y=none")
+    subprocess.Popen(user_command(sys.executable, SELF, "--record", key, environment=environment),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+    def ready():
+        value = fixture(key)
+        return value if value and value["mapped"] and value["active"] and value["fullscreen"] else None
+    try:
+        wait_for(ready, 25, "not ready")
+    except RuntimeError as error:
+        raise RuntimeError(f"the recording client never took focus fullscreen: {fixture(key)}") from error
+    return observe(key)
+
+
+def settings(action, *args):
+    if action == "get" and not args:
+        # gsettings may print a type prefix ("uint32 4"); keep the value alone.
+        return {name: call_user("gsettings", "get", SCHEMA, name).split()[-1] for name in SETTINGS}
+    if action != "set" or len(args) != 2 or args[0] not in SETTINGS or not SETTINGS[args[0]].fullmatch(args[1]):
+        raise ValueError("invalid input aid setting")
+    call_user("gsettings", "set", SCHEMA, *args)
+    return {args[0]: call_user("gsettings", "get", SCHEMA, args[0]).split()[-1]}
+
+
+def stop(key):
+    value = fixture(key)
+    if value is not None:
+        if value["alive"]:
+            os.kill(value["pid"], signal.SIGTERM)
+        wait_for(lambda: not alive(value["pid"], key), 10, "the recording client did not exit")
+        state_path(runtime_dir(), key).unlink(missing_ok=True)
+    return {"confirmed": True}
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--record":
+        record(nonce(sys.argv[2]))
+        return
+    if os.geteuid() != 0 or owner().pw_uid == 0:
+        raise RuntimeError("probe must be root and session owner must not be root")
+    action, args = sys.argv[1], sys.argv[2:]
+    if action == "aids-settings":
+        result = settings(*args)
+    elif action in ("aids-start", "aids-state", "aids-stop") and len(args) == 1:
+        result = {"aids-start": start, "aids-state": observe, "aids-stop": stop}[action](nonce(args[0]))
+    else:
+        raise ValueError("unknown input aids action")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # one bounded line for the lane's record, no traceback
+        print(json.dumps({"gates_error": f"{type(error).__name__}: {error}"[:600]}))

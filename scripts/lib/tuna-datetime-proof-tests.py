@@ -27,6 +27,8 @@ spec = importlib.util.spec_from_file_location(
     "datetime_proof", ROOT / "scripts/lib/tuna-datetime-proof.py")
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import vm_datetime_persist as persist  # noqa: E402
 
 SHOW = (FIXTURES / "datetime-timedatectl-show.txt").read_text()
 STATUS = (FIXTURES / "datetime-timedatectl-status.txt").read_text()
@@ -796,6 +798,164 @@ class CollectModes(unittest.TestCase):
     def test_bounded_command_rejects_runaway_output(self):
         with self.assertRaisesRegex(ValueError, "command-output-limit"):
             M.run([sys.executable, "-c", f"print('x' * {M.OUTPUT_LIMIT + 10})"])
+
+
+class Observe(unittest.TestCase):
+    """The read-only `observe` mode V-DATETIME-PERSIST reads in the guest."""
+
+    def observe(self, transport):
+        with patch.object(M, "read_localtime_link", return_value="../usr/share/zoneinfo/Etc/UTC"), \
+             patch.object(M, "read_boot_id", return_value="boot-1"):
+            return M.observe(transport, "tuna-test")
+
+    def test_reports_the_zone_policy_link_boot_and_panel_without_a_write(self):
+        transport = FakeTimedate1()
+        self.assertEqual(self.observe(transport), {
+            "boot_id": "boot-1", "timezone": "Etc/UTC", "local_rtc": "no",
+            "localtime_link": "../usr/share/zoneinfo/Etc/UTC", "epoch": FIXTURE_EPOCH,
+            "labels": ["Oct 11  7:40 AM"], "panel_error": None})
+        self.assertEqual(transport.busctl_calls(), [])
+
+    def test_a_panel_not_up_yet_keeps_the_rest_of_the_observation(self):
+        transport = FakeTimedate1()
+        with patch.object(M, "dump_panel_as", side_effect=ValueError("panel-dump-failed: no app")):
+            observed = self.observe(transport)
+        self.assertEqual((observed["timezone"], observed["epoch"]), ("Etc/UTC", FIXTURE_EPOCH))
+        self.assertEqual((observed["labels"], observed["panel_error"]), ([], "panel-dump-failed: no app"))
+
+    def test_the_command_prints_the_observation(self):
+        out = io.StringIO()
+        with patch.object(M, "observe", lambda _run, user: {"user": user}), redirect_stdout(out):
+            self.assertEqual(M.main(["observe", "--desktop-user", "tuna-test"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"user": "tuna-test"})
+
+
+class PersistGuest:
+    """A guest agent over FakeTimedate1 and the real `observe`; `fault`
+    breaks one link of the zone's way over the restart."""
+
+    def __init__(self, fault=None, zone="Etc/UTC"):
+        self.fault, self.boot, self.dumps = fault, 1, 0
+        self.clock = FakeTimedate1(zone=zone)
+        self.link = zone
+
+    def reboot(self):
+        if self.fault != "same-boot":
+            self.boot += 1
+        if self.fault == "zone-lost":
+            self.clock.zone = self.link = "Etc/UTC"
+        if self.fault == "link-lost":
+            self.link = "Etc/UTC"
+        if self.fault == "local-rtc":
+            self.clock.local_rtc = "yes"
+        if self.fault == "panel-old-zone":
+            self.clock.follows, self.clock.panel_zone = False, "Etc/UTC"
+
+    def dump(self, _run, _user):
+        if self.boot == 2:
+            self.dumps += 1
+            if self.fault == "panel-absent" or (self.fault == "panel-late" and self.dumps < 3):
+                raise ValueError("panel-app-not-on-accessibility-bus: tuna-shell-gtk")
+        return self.clock.panel()
+
+    def run(self, action, *arguments, timeout=30):
+        if action == "datetime-persist-set":
+            if self.fault == "set-fails" and self.boot == 1 and arguments[0] != self.clock.original:
+                return {"fixture_error": "busctl exited 1: Access denied"}
+            if self.fault == "restore-fails" and self.boot == 2:
+                raise TimeoutError("guest agent")
+            if self.fault != "restore-ignored" or self.boot == 1:
+                self.clock.zone = self.link = arguments[0]
+            return {}
+        assert action == "datetime-persist-observe", action
+        if self.fault == "never-observed" and self.boot == 2:
+            raise TimeoutError("guest agent")
+        if self.fault == "stored-unobserved" and self.boot == 1 and self.clock.zone != self.clock.original:
+            raise TimeoutError("guest agent")
+        with patch.object(M, "read_localtime_link", return_value=f"../usr/share/zoneinfo/{self.link}"), \
+             patch.object(M, "read_boot_id", return_value=f"boot-{self.boot}"), \
+             patch.object(M, "dump_panel_as", self.dump):
+            return M.observe(self.clock, "tuna-test")
+
+
+@unittest.skipUnless(has_zoneinfo(), "zoneinfo database unavailable")
+@patch.multiple(persist, POLL=0.002, PANEL_TIMEOUT=0.1)
+class DatetimePersist(unittest.TestCase):
+    """V-DATETIME-PERSIST: a timedate1 zone kept over V-RESTART's reboot."""
+
+    def drive(self, fault=None, restarted=True, zone="Etc/UTC"):
+        guest, records = PersistGuest(fault, zone), []
+        with tempfile.TemporaryDirectory() as evidence:
+            step = persist.DatetimePersist(evidence, lambda *args: records.append(args))
+            step.before(guest)
+            if restarted:
+                guest.reboot()
+                step.after(guest)
+            step.finish()
+            report = json.loads(Path(evidence, "datetime-persist.json").read_text())
+        self.assertEqual([row[0] for row in records], ["V-DATETIME-PERSIST"], "one verdict")
+        return guest, records[0][1], records[0][2], report
+
+    def test_a_zone_kept_over_the_restart_passes_and_is_restored(self):
+        for fault in (None, "panel-late"):
+            with self.subTest(fault=fault):
+                guest, ok, detail, report = self.drive(fault)
+                self.assertTrue(ok, detail)
+                self.assertIn("boot-1 -> boot-2", detail)
+                self.assertEqual(report["restarted"]["timezone"], "Pacific/Auckland")
+                self.assertEqual((guest.clock.zone, guest.link), ("Etc/UTC", "Etc/UTC"))
+
+    def test_an_original_auckland_is_moved_elsewhere(self):
+        guest, ok, detail, report = self.drive(zone="Pacific/Auckland")
+        self.assertTrue(ok, detail)
+        self.assertEqual(report["target"], "America/New_York")
+        self.assertEqual(guest.clock.zone, "Pacific/Auckland")
+
+    def test_each_fault_fails_without_raising(self):
+        for fault, message in (("same-boot", "boot ID did not change"),
+                               ("zone-lost", "timedate1 reports Etc/UTC, not Pacific/Auckland"),
+                               ("link-lost", "/etc/localtime is ../usr/share/zoneinfo/Etc/UTC"),
+                               ("local-rtc", "LocalRTC is yes"),
+                               ("panel-old-zone", "panel clock does not show Pacific/Auckland"),
+                               ("panel-absent", "panel-app-not-on-accessibility-bus"),
+                               ("set-fails", "Access denied"),
+                               ("stored-unobserved", "never set before the restart"),
+                               ("restore-fails", "original zone was not restored"),
+                               ("restore-ignored", "original zone was not restored"),
+                               ("never-observed", "session after the restart was never observed")):
+            with self.subTest(fault=fault):
+                _, ok, detail, _ = self.drive(fault)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+
+    def test_a_restart_that_never_came_fails(self):
+        _, ok, detail, _ = self.drive(restarted=False)
+        self.assertFalse(ok)
+        self.assertIn("session after the restart was never observed", detail)
+
+    def test_a_failed_step_still_restores_the_zone(self):
+        for fault in ("set-fails", "stored-unobserved", "zone-lost", "panel-absent"):
+            with self.subTest(fault=fault):
+                guest, _, _, _ = self.drive(fault)
+                self.assertEqual((guest.clock.zone, guest.link), ("Etc/UTC", "Etc/UTC"))
+
+    def test_a_missing_field_never_passes(self):
+        _, _, _, whole = self.drive()
+        self.assertEqual(persist.problems(whole), [])
+        for step, field in [("stored", name) for name in ("boot_id", "timezone", "localtime_link")] + [
+                ("restarted", name) for name in ("boot_id", "timezone", "localtime_link", "local_rtc",
+                                                 "epoch", "labels")] + [
+                ("restored", name) for name in ("timezone", "localtime_link")]:
+            with self.subTest(step=step, field=field):
+                report = json.loads(json.dumps(whole))
+                del report[step][field]
+                self.assertTrue(persist.problems(report))
+        for step in ("original", "stored", "restarted", "restored"):
+            self.assertTrue(persist.problems({**whole, step: None}), step)
+
+    def test_an_absent_localtime_is_utc_only(self):
+        self.assertTrue(persist.in_zone({"timezone": "UTC", "localtime_link": ""}, "UTC"))
+        self.assertFalse(persist.in_zone({"timezone": "Pacific/Auckland", "localtime_link": ""}, "Pacific/Auckland"))
 
 
 class CheckCli(unittest.TestCase):
