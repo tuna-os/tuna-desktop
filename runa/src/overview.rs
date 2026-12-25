@@ -10,6 +10,7 @@ use rune::*;
 
 use crate::app_menu::Side;
 use crate::dash::{self, Names};
+use crate::direction;
 use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
@@ -236,7 +237,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         -entry_height() - shell::panel_height(),
         false,
     );
-    let page = col().w_full().h_full().items_center();
+    let page = direction::read(col().w_full().h_full().items_center());
     if !typed {
         return page.child(entry);
     }
@@ -534,7 +535,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.insert(at, dash::named(button, label, None));
     }
     let [x, y, width, height] = l.bar;
-    let bar = shell::dash(look).children(all);
+    let bar = direction::read(shell::dash(look).children(all));
     let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {

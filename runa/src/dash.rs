@@ -8,6 +8,7 @@ use adw::shell::{self, DashLook};
 use rune::*;
 
 use crate::app_menu::Side;
+use crate::direction;
 use crate::dock::{Do, Scroll};
 use crate::drag::{self, Target};
 use crate::grid;
@@ -135,11 +136,11 @@ impl Layout {
         }
     }
 
-    /// How far along the dash a point of the screen is.
+    /// How far along the dash, the way the user reads, a point of the screen is.
     pub fn along(&self, [x, y]: [f32; 2]) -> f32 {
         match self.look.vertical() {
             true => y - self.at[1] - self.bar[1],
-            false => x - self.at[0] - self.bar[0],
+            false => direction::place(x - self.at[0] - self.bar[0], 0.0, self.bar[2]),
         }
     }
 
@@ -156,7 +157,10 @@ impl Layout {
     /// The icon of an app on the screen.
     fn icon(&self, at: usize) -> [f32; 4] {
         let size = self.look.icon;
-        let along = self.middle(at) - size / 2.0;
+        let mut along = self.middle(at) - size / 2.0;
+        if !self.look.vertical() {
+            along = direction::place(along, size, self.bar[2]);
+        }
         // The padding of the dash and of the item.
         let (x, y) = self.look.turned(along, 12.0 + 6.0);
         [
@@ -355,6 +359,10 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
             let l = layout(&d.session, false);
             let middle = at.map_or_else(|| l.apps_middle(), |at| l.middle(at));
             let [x, y, width, height] = l.bar;
+            let middle = match l.look.vertical() {
+                true => middle,
+                false => direction::place(middle, 0.0, width),
+            };
             let [x, y] = [x + l.at[0], y + l.at[1]];
             let shown = on && d.drag.held.is_none() && d.session.launcher.menu.is_none();
             let named = Named {
@@ -379,7 +387,7 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
         d.keys.go(Place::Search, At::First);
         return true;
     }
-    let Some(way) = keynav::way(key) else {
+    let Some(way) = keynav::way(key).map(keynav::reading) else {
         return false;
     };
     let keys = d.items();

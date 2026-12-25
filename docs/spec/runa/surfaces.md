@@ -186,8 +186,6 @@ an app's menu doesn't zoom, and submenus of the tray open without motion.
 `runa/aids` checks these in a session, with automatic brightness, the battery's gauge and an engine
 of IBus's own daemon.
 
-Also missing across all surfaces: a mirrored layout for languages written from the right.
-
 ## Languages
 
 Runa takes the language, first weekday and date formats of the user's locale (`runa/src/dates.rs`),
@@ -295,9 +293,15 @@ part of the submenu.
 
 The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
 of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
-window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. A
-surface asks for it with `direction::read`. Not mirrored yet: the app grid, whose pages and drags
-count from the left, the dash, search, the window switcher, and what asks for passwords.
+window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. So
+are the app grid with its pages, its folders and where an app is dropped, the dash, search, the
+window switcher, and the menus of extensions, of the clipboard and of apps with a status icon.
+
+A surface asks for it with `direction::read`. Rune mirrors where things are laid out, but not what
+moves them from there, nor rectangles on the screen: those go through `direction::along` and
+`direction::place`. Left and Right go where they point (`keynav::reading`). A dock at the left or
+right of the screen stays there, and so do its dots. `runa/mirrored` works all of it with the pointer
+in a session with a Hebrew locale. Not mirrored: what asks for passwords, and the lock screen.
 
 ## What the shell tells
 

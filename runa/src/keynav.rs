@@ -5,6 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use rune::edit::{Key, KeyEvent};
 
+use crate::direction::right_to_left;
+
 /// A surface of the overview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -84,6 +86,15 @@ pub fn way(key: &KeyEvent) -> Option<Way> {
         Key::Tab => Way::Next,
         _ => return None,
     })
+}
+
+/// The same along items that are laid out the way the user reads, where Right goes on.
+pub fn reading(way: Way) -> Way {
+    match way {
+        Way::Left if right_to_left() => Way::Right,
+        Way::Right if right_to_left() => Way::Left,
+        way => way,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

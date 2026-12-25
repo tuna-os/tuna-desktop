@@ -730,3 +730,6 @@ fn a_folder_starts_at_its_icon() {
     );
     assert!((card.rect[1] - y - app_grid::top(screen)).abs() < 1.0);
 }
+
+#[path = "mirrored.rs"]
+mod mirrored;

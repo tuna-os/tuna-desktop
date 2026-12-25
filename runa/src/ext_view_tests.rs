@@ -306,3 +306,23 @@ fn a_tone_is_said_too() {
     let read = Surface::new(make, panel::view, (1280.0, 32.0), s).read();
     assert!(read.contains("warning"), "{read}");
 }
+
+#[test]
+fn a_menu_is_mirrored_for_languages_read_from_the_right() {
+    let places = || {
+        let (n, menu) = opened(all_rows());
+        let at = |row: &str| {
+            let key = format!("extension-{n}-{row}");
+            menu.runtime.presented(&key).expect("a row").0
+        };
+        ["off", "on", "land"].map(at)
+    };
+    let plain = places();
+    let _mirrored = crate::direction::Mirrored::new();
+    let mirrored = places();
+    let width = 2.0 * plain[2][0] + plain[2][2];
+    for (a, b) in plain.iter().zip(&mirrored) {
+        assert!((a[0] - (width - b[0] - b[2])).abs() < 1.0, "{a:?} {b:?}");
+    }
+    assert!(plain[0][0] < plain[1][0]);
+}
