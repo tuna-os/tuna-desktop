@@ -1479,6 +1479,14 @@ reads the shell's AT-SPI tree. The parts are:
   between the two settled screens, and whether the shell itself has animations
   on (`org.gnome.Shell.Introspect AnimationsEnabled`).
 
+The sequence leaves the top bar with Escape, which Tuna Desktop obeys. On an
+emptied desktop GNOME Shell 51.0 keeps its key focus there (`panel.js` only
+focuses the default window), and closing the overview restores it (`main.js`
+`popModal`). So the sequence then opens the input aids' client
+(`tuna-vm-input-aids`), whose window takes the focus (mutter
+`meta_window_focus`), and closes it. `measured.focus.left_by` records which way
+each focus round left the bar.
+
 An incomplete member, including one whose settings were not confirmed restored,
 is recorded and does not fail its boot. `native-reference-context` runs
 `vm_a11y_prefs.py compare`, which writes `a11y-prefs-pair.json`:
@@ -1500,7 +1508,12 @@ is recorded and does not fail its boot. `native-reference-context` runs
 
 The step is report-only: its `P-A11Y-05 accessibility preferences pair`
 annotation carries the verdict and each difference, and the job does not fail on
-it. No main run has recorded a result yet.
+it. No main run has recorded a comparison yet. Run 51774460971 reported FAIL
+because the GNOME member was incomplete: `the top bar kept the keyboard after
+the overview` stopped the focus and motion parts and the restore. The sequence
+then used the overview to leave the bar. Its Tuna leg also stopped earlier, in
+the switcher step (`overview did not dismiss before prepare`), so there was no
+Tuna member.
 
 The fixed route
 `GuestAgent.run("gnome-reference", OP, JSON)` executes only
