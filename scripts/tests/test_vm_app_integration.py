@@ -1551,9 +1551,12 @@ class AppsEdgesGuest(MultitaskingGuest):
                 self.windows[ident]['rect'] = [round(self.pointer[0] - dx), round(self.pointer[1] - dy), *rect[2:]]
 
     def keys(self, *names, hold_ms=80):
-        if 'alt' in self.held:
-            self.switcher = names == ('tab',)
-            return
+        # As the image binds them: Super+Tab is switch-applications, Alt+Tab is
+        # switch-windows, which lists the current workspace's windows only.
+        for modifier, switcher in (('meta_l', 'apps'), ('alt', 'windows')):
+            if modifier in self.held:
+                self.switcher = switcher if names == ('tab',) else False
+                return
         if names == ('ret',) and self.focused == self.SETTINGS:
             name, _ = self.PAGE[self.at_row]
             if name == 'Window Resize':
@@ -1576,8 +1579,8 @@ class AppsEdgesGuest(MultitaskingGuest):
                 self.edge_tiling = args[2] != 'false'
             return {args[1]: args[2]}
         if action == 'wm-shell-tree':
-            assert self.switcher and 'alt' in self.held, 'the switcher is read while it is up'
-            current = self.stored['current-workspace-only'] == 'true'
+            assert self.switcher and self.held & {'alt', 'meta_l'}, 'the switcher is read while it is up'
+            current = self.switcher == 'windows' or self.stored['current-workspace-only'] == 'true'
             names = {self.SETTINGS: 'Settings', self.next_other: 'Tuna VM gates modal-parent'}
             return {'nodes': [{'role': 'list item', 'name': names[i]} for i in self.windows
                               if not current or self.windows[i]['workspace'] == self.active]}
