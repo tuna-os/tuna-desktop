@@ -923,6 +923,32 @@ fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
 }
 
 #[test]
+fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("a.txt", "current")]);
+    server.set_shares("a.txt", &[(1, 3, "Staff"), (3, 1, "s3cret")]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let before = server.requests().len();
+
+    type Ids = Vec<(String, String, String, String, String, String, i64)>;
+    let shares: Ids = session
+        .call("ListShareIds", &(session.path("a.txt"),))
+        .unwrap();
+    let wire = |[id, kind, access, name]: [&str; 4], created| {
+        let label = format!("Label {id}");
+        let [id, kind, access, name] = [id, kind, access, name].map(str::to_owned);
+        (id, kind, access, name, label, "Alice".to_owned(), created)
+    };
+    let expected = [
+        wire(["1", "group", "edit", "Staff"], 1_700_000_001),
+        wire(["2", "public-link", "view", ""], 1_700_000_002),
+    ];
+    assert_eq!(shares, expected);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+}
+
+#[test]
 fn a_refused_listing_of_shares_is_named_over_the_bus() {
     let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
     session.remote.set_shares(

@@ -164,6 +164,19 @@ fn wire_share(share: Share) -> (String, String, String) {
     (kind.to_owned(), access.to_owned(), name)
 }
 
+/// (id, kind, access, recipient's name, label, creator's name, creation time).
+type IdentifiedShare = (String, String, String, String, String, String, i64);
+
+/// Only for shares from [`Drive::identified_shares`], which have a time.
+fn wire_identified_share(mut share: Share) -> IdentifiedShare {
+    let id = std::mem::take(&mut share.id);
+    let label = std::mem::take(&mut share.label);
+    let creator = std::mem::take(&mut share.creator);
+    let created = share.created.unwrap_or_default();
+    let (kind, access, name) = wire_share(share);
+    (id, kind, access, name, label, creator, created)
+}
+
 /// The state over all drives, and how many files are syncing or waiting.
 type Status = (Overall, u32);
 
@@ -749,6 +762,21 @@ impl CloudDrive {
             .on_drive(path, emitter, |drive, path, _| drive.shares(path))
             .await?;
         Ok(shares.into_iter().map(wire_share).collect())
+    }
+
+    /// `ListShares` with what tells the shares of a file apart. Gives no link
+    /// and changes nothing.
+    async fn list_share_ids(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<IdentifiedShare>, Error> {
+        let shares = self
+            .on_drive(path, emitter, |drive, path, _| {
+                drive.identified_shares(path)
+            })
+            .await?;
+        Ok(shares.into_iter().map(wire_identified_share).collect())
     }
 
     /// Makes an earlier version, by its id from `ListVersions`, the file's

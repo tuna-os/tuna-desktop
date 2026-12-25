@@ -149,12 +149,21 @@ impl MockRemote {
     /// The shares the remote gives for a file. Without a call the file has no
     /// sharing.
     pub fn set_shares(&self, path: &str, shares: &[(ShareKind, Access, Option<&str>)]) {
-        let share = |&(kind, access, name): &(ShareKind, Access, Option<&str>)| Share {
-            kind,
-            access,
-            name: name.map(str::to_owned),
-        };
-        let shares = shares.iter().map(share).collect();
+        let share =
+            |(id, &(kind, access, name)): (i32, &(ShareKind, Access, Option<&str>))| Share {
+                kind,
+                access,
+                name: name.map(str::to_owned),
+                id: id.to_string(),
+                label: String::new(),
+                creator: "Alice".to_owned(),
+                created: Some(1),
+            };
+        self.set_raw_shares(path, (1..).zip(shares).map(share).collect());
+    }
+
+    /// As [`set_shares`](Self::set_shares), with every field chosen.
+    pub fn set_raw_shares(&self, path: &str, shares: Vec<Share>) {
         self.lock().shares.insert(path.to_owned(), shares);
     }
 

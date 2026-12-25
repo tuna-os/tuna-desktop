@@ -441,7 +441,16 @@ fn share(element: Node) -> Result<Share, EngineError> {
     let name = text("share_with_displayname")
         .filter(|name| !name.is_empty() && kind != ShareKind::PublicLink)
         .map(str::to_owned);
-    Ok(Share { kind, access, name })
+    let owned = |name| text(name).unwrap_or_default().to_owned();
+    Ok(Share {
+        kind,
+        access,
+        name,
+        id: owned("id"),
+        label: owned("label"),
+        creator: owned("displayname_owner"),
+        created: text("stime").and_then(|time| time.trim().parse().ok()),
+    })
 }
 
 /// The decoded path of an `href`.

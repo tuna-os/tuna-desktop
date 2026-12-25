@@ -60,6 +60,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
+| `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -752,14 +753,14 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Only the compositor's `org.tuna.Shell.Identity` and the shell's rules
+text below. Only the compositor's `org.tuna.Shell.Identity`, the shell's rules
 for when a dialog may show and count as a yes
-(`crates/shell-host/src/share_prompt.rs`) are implemented; nothing calls either
-yet. Code that creates, changes or removes a
+(`crates/shell-host/src/share_prompt.rs`) and the read-only `ListShareIds` are
+implemented; nothing calls any of them yet. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
-*Requests.* The service would get these members. None of them answers a
+*Requests.* The service would get these members (only `ListShareIds` exists). None of them answers a
 confirmation, and no other member or signal does.
 
 | Member | Signature | Meaning |

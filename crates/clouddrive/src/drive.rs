@@ -26,7 +26,7 @@ use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, T
 const ATTEMPTS: usize = 4;
 /// The longest id of a version, in bytes.
 const MAX_VERSION_ID: usize = 1024;
-/// The longest name of a share's recipient, in bytes.
+/// The longest name or label of a share, in bytes.
 const MAX_SHARE_NAME: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +295,10 @@ pub(crate) fn safe_web_url(url: &str) -> Option<String> {
     safe.then(|| url.into())
 }
 
+fn usable_share_text(text: &str) -> bool {
+    text.len() <= MAX_SHARE_NAME && !text.contains(char::is_control)
+}
+
 /// Whether an id of a version is usable.
 fn is_safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_VERSION_ID && !id.contains(char::is_control)
@@ -550,11 +554,29 @@ impl Drive {
             if share.kind == ShareKind::PublicLink {
                 share.name = None;
             }
-            let name = share.name.as_deref().unwrap_or_default();
-            if name.len() > MAX_SHARE_NAME || name.contains(char::is_control) {
+            if !usable_share_text(share.name.as_deref().unwrap_or_default()) {
                 // The error does not repeat the name.
                 return Err(EngineError::Other("a share has an unusable name".into()).into());
             }
+        }
+        Ok(shares)
+    }
+
+    /// [`shares`](Self::shares), for a caller that names one of them: each has
+    /// its own id of 1 to 20 digits, a creation time and usable texts.
+    pub fn identified_shares(&self, path: &str) -> Result<Vec<Share>, DriveError> {
+        let shares = self.shares(path)?;
+        let mut seen = BTreeSet::new();
+        let mut identified = |share: &Share| {
+            (1..=20).contains(&share.id.len())
+                && share.id.bytes().all(|byte| byte.is_ascii_digit())
+                && seen.insert(share.id.clone())
+                && share.created.is_some()
+                && usable_share_text(&share.label)
+                && usable_share_text(&share.creator)
+        };
+        if !shares.iter().all(&mut identified) {
+            return Err(EngineError::Other("a share cannot be identified".into()).into());
         }
         Ok(shares)
     }

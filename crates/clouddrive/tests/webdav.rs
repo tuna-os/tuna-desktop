@@ -1331,6 +1331,10 @@ fn a_share(kind: ShareKind, access: Access, name: Option<&str>) -> Share {
         kind,
         access,
         name: name.map(str::to_owned),
+        id: String::new(),
+        label: String::new(),
+        creator: "Alice".to_owned(),
+        created: None,
     }
 }
 
@@ -1346,7 +1350,7 @@ fn webdav_shares_are_listed_without_their_links_and_tokens() {
         (10, 5, ""),
     ]);
     let shares = server.engine().shares("docs/a b&c.txt").unwrap().unwrap();
-    let expected = [
+    let mut expected = [
         a_share(ShareKind::Person, Access::View, Some("Bob")),
         a_share(ShareKind::Person, Access::Edit, Some("carol@other.example")),
         a_share(ShareKind::Group, Access::View, Some("Staff")),
@@ -1355,6 +1359,11 @@ fn webdav_shares_are_listed_without_their_links_and_tokens() {
         a_share(ShareKind::Other, Access::Edit, Some("dan@mail.example")),
         a_share(ShareKind::Other, Access::Edit, None),
     ];
+    for (id, share) in (1..).zip(&mut expected) {
+        share.id = id.to_string();
+        share.label = format!("Label {id}");
+        share.created = Some(1_700_000_000 + id);
+    }
     assert_eq!(shares, expected);
     assert!(!format!("{shares:?}").contains("s3cret"));
 }

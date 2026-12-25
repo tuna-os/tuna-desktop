@@ -243,16 +243,19 @@ impl DavServer {
 
     /// Turns the sharing app on and gives a file or folder these shares: the
     /// share type, permissions and recipient's display name of each. Each also
-    /// has a token, an address and a recipient id, which are secrets.
+    /// has a token, an address and a recipient id, which are secrets. Their ids
+    /// count from 1, and Alice made them all.
     pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
         let mut state = self.lock();
         let item = match state.files.contains_key(path) {
             true => "file",
             false => "folder",
         };
-        let elements = shares.iter().map(|(kind, permissions, name)| {
+        let elements = (1..).zip(shares).map(|(id, (kind, permissions, name))| {
             format!(
-                "<element><id>7</id><share_type>{kind}</share_type>\
+                "<element><id>{id}</id><label>Label {id}</label>\
+                 <displayname_owner>Alice</displayname_owner>\
+                 <stime>170000000{id}</stime><share_type>{kind}</share_type>\
                  <permissions>{permissions}</permissions><item_type>{item}</item_type>\
                  <share_with>s3cret-id</share_with>\
                  <share_with_displayname>{name}</share_with_displayname>\

@@ -87,6 +87,14 @@ pub struct Share {
     /// The recipient's name for people to read. Private and untrusted: the
     /// drive checks it.
     pub name: Option<String>,
+    /// What names this share among the others, all as the server gave it and
+    /// as untrusted as the name. The id is not a link token.
+    pub id: String,
+    pub label: String,
+    /// The display name of who made the share.
+    pub creator: String,
+    /// When it was made, in Unix seconds.
+    pub created: Option<i64>,
 }
 
 #[derive(Debug)]
