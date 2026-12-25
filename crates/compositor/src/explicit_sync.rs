@@ -194,13 +194,28 @@ pub(crate) fn hold_until_acquired(state: &mut State, surface: &WlSurface) {
         return;
     }
     let left = SHELL_WAIT.saturating_sub(state.protocols.shell_waited);
-    if !left.is_zero() && state.is_shell_surface(surface) {
+    let shell = state.is_shell_surface(surface);
+    if !left.is_zero() && shell {
         let (done, waited) = wait_briefly(left, || acquire.is_signaled());
         state.protocols.shell_waited += waited;
+        crate::grid_trace::event(
+            state,
+            "acquire",
+            format_args!(
+                "surface={} us={} done={done}",
+                surface.id(),
+                waited.as_micros()
+            ),
+        );
         if done {
             return;
         }
     }
+    crate::grid_trace::event(
+        state,
+        "held",
+        format_args!("surface={} shell={shell}", surface.id()),
+    );
     match acquire.generate_blocker() {
         Ok((blocker, source)) => {
             add_blocker(surface, blocker);
