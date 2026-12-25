@@ -300,7 +300,7 @@ class SimulatedWorld:
     def keys(self, *names):
         if names == ("meta_l", "l"):
             if self.dconf_locked:
-                self.log("tuna-shell-gtk: lock refused by administrator policy")
+                self.log("tuna-compositor: lock shortcut refused by administrator policy")
             else:
                 self.locked = self.faded = True
                 self.rows_open = False

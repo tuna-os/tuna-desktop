@@ -1,4 +1,5 @@
 use std::fmt;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant as Deadline};
 use tuna_assist::{EndReason, Endpoints, Host, Invitation, Paired, PairingError, State, RUN_LIMIT};
 
+use crate::discovery::Subnet;
 use crate::mdns;
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
@@ -78,6 +80,8 @@ pub struct PairingHost<S> {
     shared: Shared<S>,
     events: mpsc::UnboundedReceiver<HostEvent>,
     announcer: Option<Announcer>,
+    /// Stops [`announce_with`](Self::announce_with)'s announcement when dropped.
+    announced: Option<Box<dyn Send>>,
 }
 
 impl<S: IdentitySigner + 'static> PairingHost<S> {
@@ -88,12 +92,30 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         signer: S,
         bind: Option<SocketAddr>,
     ) -> Result<Self, HostError> {
+        let endpoint = wire::endpoint(bind, vec![PAIRING_ALPN.to_vec()]);
+        Self::with(invitation, signer, endpoint).await
+    }
+
+    /// Opens an endpoint for `invitation` that listens on the addresses of
+    /// `subnets` and nowhere else.
+    pub(crate) async fn bind_on(
+        invitation: Invitation,
+        signer: S,
+        subnets: &[Subnet],
+    ) -> Result<Self, HostError> {
+        let endpoint = wire::endpoint_on(subnets, vec![PAIRING_ALPN.to_vec()]);
+        Self::with(invitation, signer, endpoint).await
+    }
+
+    async fn with(
+        invitation: Invitation,
+        signer: S,
+        endpoint: impl Future<Output = Result<Endpoint, RunError>>,
+    ) -> Result<Self, HostError> {
         if invitation.host() != signer.identity() {
             return Err(HostError::WrongIdentity);
         }
-        let endpoint = wire::endpoint(bind, vec![PAIRING_ALPN.to_vec()])
-            .await
-            .map_err(HostError::Endpoint)?;
+        let endpoint = endpoint.await.map_err(HostError::Endpoint)?;
         let (send, events) = mpsc::unbounded_channel();
         Ok(Self {
             shared: Shared {
@@ -104,6 +126,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
             },
             events,
             announcer: None,
+            announced: None,
         })
     }
 
@@ -114,6 +137,17 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         self.announcer = Some(Box::new(|endpoint, invitation| {
             Ok(Box::new(mdns::announce(endpoint, invitation)?))
         }));
+    }
+
+    /// Announces at once, with `announce`, so that a failure is known before
+    /// the code is given out. [`run`](Self::run) still stops it.
+    pub(crate) fn announce_with(
+        &mut self,
+        announce: impl FnOnce(&Endpoint, [u8; 16]) -> Result<Box<dyn Send>, RunError>,
+    ) -> Result<(), RunError> {
+        let id = self.shared.invitation().id();
+        self.announced = Some(announce(&self.shared.endpoint, id)?);
+        Ok(())
     }
 
     /// The key to announce with the invitation identifier.
@@ -137,10 +171,11 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
             shared,
             mut events,
             announcer,
+            announced,
         } = self;
         let shared = Arc::new(shared);
         // Dropped, and so stopped, as soon as the invitation stops waiting.
-        let mut announcement = None;
+        let mut announcement = announced;
         let waiting = shared.invitation().state(Instant::now()) == State::Waiting;
         if let Some(announce) = announcer.filter(|_| waiting) {
             let id = shared.invitation().id();
