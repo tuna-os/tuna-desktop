@@ -105,6 +105,8 @@ pub struct LayoutTourWindow {
     practice: RefCell<Vec<gtk::Window>>,
     /// Called when a Mosaic tour starts or ends.
     mosaic_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Called once, when no tour runs any more.
+    ended: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl LayoutTourWindow {
@@ -116,6 +118,7 @@ impl LayoutTourWindow {
             card: RefCell::default(),
             practice: RefCell::default(),
             mosaic_changed: RefCell::default(),
+            ended: RefCell::default(),
         });
         if let Some(settings) = settings {
             let weak = Rc::downgrade(&ui);
@@ -219,6 +222,17 @@ impl LayoutTourWindow {
         self.with_guide(|guide| guide.start(layout));
     }
 
+    /// [`Self::start`], then call `ended` once no tour runs; at once when
+    /// none started.
+    pub fn start_then(self: &Rc<Self>, layout: Layout, ended: Box<dyn FnOnce()>) {
+        self.start(layout);
+        if self.guide.as_ref().and_then(Guide::tour_layout).is_some() {
+            self.ended.replace(Some(ended));
+        } else {
+            ended();
+        }
+    }
+
     /// Whether the Mosaic tour runs: it needs scroll mode's new-window key.
     pub fn mosaic_tour(&self) -> bool {
         self.guide.as_ref().and_then(Guide::tour_layout) == Some(Layout::Mosaic)
@@ -263,6 +277,12 @@ impl LayoutTourWindow {
             if let Some(changed) = self.mosaic_changed.borrow().clone() {
                 // Later: the caller may hold the shell it borrows.
                 gtk::glib::idle_add_local_once(move || changed());
+            }
+        }
+        if layout.is_none() {
+            if let Some(ended) = self.ended.take() {
+                // Later, after the way back to the user's workspace is asked.
+                gtk::glib::idle_add_local_once(ended);
             }
         }
         // The offer and a tour have a card each: the one there goes when the

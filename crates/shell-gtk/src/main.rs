@@ -4836,7 +4836,8 @@ fn build(app: &adw::Application) {
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
     let scrolling_tour = layout_tour.available().then(|| {
         let layout_tour = layout_tour.clone();
-        Rc::new(move || layout_tour.start(layout_mode::Layout::Scrolling)) as Rc<dyn Fn()>
+        Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Scrolling, ended))
+            as welcome::ScrollingTour
     });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();

@@ -10,8 +10,10 @@
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
 //! Tuna offers what is present (#3057): a tour (GNOME's, else the Scrolling
 //! layout's), online accounts, and AI agent setup. Opening one sets the
-//! dialog aside, under windows, so the others stay reachable until Skip or
-//! Escape. It handles no credentials and chooses no agent.
+//! dialog aside as an ordinary window, so what opens is usable over it and
+//! the others stay reachable until it is closed (Skip, Escape). The
+//! Scrolling tour takes the dialog off screen and it returns afterwards. It
+//! handles no credentials and chooses no agent.
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -181,6 +183,11 @@ impl Offer {
     }
 }
 
+/// The layer surface the dialog is, or `None` for an ordinary window.
+fn placement(modal: bool) -> Option<(Layer, KeyboardMode)> {
+    modal.then_some((Layer::Overlay, KeyboardMode::Exclusive))
+}
+
 /// Whether the kernel command line says this is a live medium.
 pub fn live_medium(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|arg| {
@@ -243,29 +250,28 @@ fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
     })
 }
 
+/// Starts the Scrolling tour, and calls its argument once the tour is over.
+pub type ScrollingTour = Rc<dyn Fn(Box<dyn FnOnce()>)>;
+
 /// What the dialog's buttons need from the shell.
 struct Actions {
     /// `Main.overview.hide()`, before an offer opens.
     hide_overview: Rc<dyn Fn()>,
-    /// Starts the Scrolling tour, where it can run.
-    scrolling_tour: Option<Rc<dyn Fn()>>,
+    /// The Scrolling tour, where it can run.
+    scrolling_tour: Option<ScrollingTour>,
 }
 
 impl Actions {
+    /// Open what an offer runs or launches ([`Offer::ScrollingTour`] is the
+    /// dialog's to start).
     fn open(&self, offer: Offer) {
-        (self.hide_overview)();
         let result = if let Some(command) = offer.command() {
             let argv: Vec<OsString> = command.iter().map(OsString::from).collect();
             crate::default_agent::spawn(&argv)
-        } else if offer == Offer::Tour {
+        } else {
             tour_entry().map_or(Ok(()), |tour| {
                 tuna_shell_host::apps::launch(&tour).map(drop)
             })
-        } else {
-            if let Some(start) = &self.scrolling_tour {
-                start();
-            }
-            Ok(())
         };
         if let Err(error) = result {
             eprintln!("tuna-shell-gtk: welcome: {}: {error}", offer.label());
@@ -281,7 +287,7 @@ pub fn handle_startup(
     settings: Option<&gio::Settings>,
     shell_version: &str,
     hide_overview: Rc<dyn Fn()>,
-    scrolling_tour: Option<Rc<dyn Fn()>>,
+    scrolling_tour: Option<ScrollingTour>,
 ) {
     let Some(settings) = settings else { return };
     // GNOME shows a privileged-user warning instead of the welcome.
@@ -341,9 +347,9 @@ struct WelcomeDialog {
 }
 
 impl WelcomeDialog {
-    /// Show the dialog: `modal` over everything, else set aside on the
-    /// desktop under windows. A layer surface is placed once, so setting
-    /// the dialog aside is a new window.
+    /// Show the dialog: `modal` over everything, else set aside as an
+    /// ordinary window. A layer surface cannot become one, so setting the
+    /// dialog aside is a new window.
     fn into_window(self, modal: bool) {
         Rc::new(self).present(modal);
     }
@@ -356,18 +362,19 @@ impl WelcomeDialog {
             window.set_widget_name(WINDOW_NAME);
         }
         window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(if modal { Layer::Overlay } else { Layer::Bottom });
-        window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(if modal {
-            KeyboardMode::Exclusive
+        if let Some((layer, keyboard)) = placement(modal) {
+            window.init_layer_shell();
+            window.set_layer(layer);
+            window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                window.set_anchor(edge, true);
+            }
+            window.set_exclusive_zone(-1);
+            window.set_keyboard_mode(keyboard);
         } else {
-            KeyboardMode::OnDemand
-        });
+            // No vignette: it covers its own window only.
+            window.add_css_class("tuna-welcome-aside");
+        }
         let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
         card.add_css_class("modal-dialog");
         card.set_halign(gtk::Align::Center);
@@ -375,8 +382,9 @@ impl WelcomeDialog {
         card.set_size_request(400, -1);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.add_css_class("modal-dialog-content-box");
-        // `.welcome-dialog-image` leads the content.
-        if let Some(icon) = logo_icon() {
+        // `.welcome-dialog-image` leads the content; left out of the window,
+        // which has to fit beside what was opened.
+        if let Some(icon) = logo_icon().filter(|_| modal) {
             let image = gtk::Image::from_icon_name(&icon);
             image.add_css_class("welcome-dialog-image");
             image.set_pixel_size(IMAGE_SIZE);
@@ -407,6 +415,17 @@ impl WelcomeDialog {
             let offered = button(offer.label());
             let (dialog, window) = (self.clone(), window.clone());
             offered.connect_clicked(move |_| {
+                (dialog.actions.hide_overview)();
+                if offer == Offer::ScrollingTour {
+                    // The tour practises on an empty workspace: the dialog
+                    // leaves it free and comes back after.
+                    window.destroy();
+                    if let Some(start) = &dialog.actions.scrolling_tour {
+                        let dialog = dialog.clone();
+                        start(Box::new(move || dialog.present(false)));
+                    }
+                    return;
+                }
                 // Aside first, so that what opens comes up over it.
                 if modal {
                     dialog.clone().present(false);
@@ -547,6 +566,17 @@ mod tests {
                 "{present:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_welcome_dialog_set_aside_is_an_ordinary_window() {
+        // tuna-compositor draws every layer surface, `Bottom` included,
+        // above windows and gives it the pointer first.
+        assert_eq!(placement(false), None);
+        assert_eq!(
+            placement(true),
+            Some((Layer::Overlay, KeyboardMode::Exclusive))
+        );
     }
 
     #[test]

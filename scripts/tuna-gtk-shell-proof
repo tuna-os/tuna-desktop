@@ -2494,6 +2494,14 @@ DESKTOP
 case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
 echo "\$*" >>"$ARTIFACTS/$stub-launched"
 STUB
+        # Settings opens a real window, for the click that has to reach it.
+        if [ "$stub" = gnome-control-center ]; then
+            cat >>"$tour_share/bin/$stub" <<STUB
+echo \$\$ >"$ARTIFACTS/settings-window.pid"
+TUNA_TEST_APP_ID=tuna-welcome-settings TUNA_TEST_CLICK_LOG="$ARTIFACTS/settings-clicks" \\
+    exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Settings Stub"
+STUB
+        fi
         chmod +x "$tour_share/bin/$stub"
     done
     PATH="$tour_share/bin:$PATH"
