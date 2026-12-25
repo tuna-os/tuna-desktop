@@ -2,8 +2,7 @@
 
 Drafts for [Rune](https://github.com/anomalyco/rune)'s issues
 ([#2565](https://github.com/tuna-os/tuna-desktop/issues/2565)). **Neither is posted yet.** Both
-were written against Rune `6e57ad774e94`: check them against its newest revision before posting,
-then put the links here and in the issue.
+hold for Rune `fe9b5cfd5` (2026-12-23). Put the links here and in the issue once they are posted.
 
 ## Popup menus from a layer-shell surface (not posted)
 
@@ -33,14 +32,23 @@ can't tell it from a good icon without reading every pixel.
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><text x="1" y="12">X</text></svg>
 ```
 
-The cause, as far as we read the source: text in SVGs needs the `svg-text` feature, which neither
-the default features nor `svg` turn on. Turning it on isn't enough by itself, since SVG fonts are
-isolated from the system's: the app also has to supply font bytes with
-`ImageCache::set_default_svg_fonts`. We haven't tried this.
+Text in SVGs needs the `svg-text` feature, which neither the default features nor `svg` turn on, and
+fonts. We drew the SVG above and XTerm's icon 64 pixels wide at `fe9b5cfd5`, both with `svg_rgba` or
+`themed_icon_rgba`, and counted the pixels that aren't transparent:
+
+| | The SVG above | `mini.xterm` |
+|---|---|---|
+| Default features | 0 | 0 |
+| With `svg-text` | 0 | 0 |
+| With `svg-text` and a font from `ImageCache::set_default_svg_fonts` | 417 | 1656 |
+
+Every call returned `Ok`. An app that brings its own fonts in `AppSpec::fonts` seems to get them for
+SVGs too. One that uses the installed fonts, as ours does, still gets an empty icon with
+`svg-text` on.
 
 Could one of these be done?
 
 - Return an error, or say so in the result, when content was left out.
 - Let an app opt into the system's fonts for icons, which are files the user installed.
 - Say in the documentation of `svg_rgba` and `themed_icon_rgba` that text needs `svg-text` and
-  fonts.
+  fonts, and that without them it is left out.

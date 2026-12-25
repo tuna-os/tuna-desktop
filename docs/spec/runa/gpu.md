@@ -5,26 +5,50 @@ with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)
 
 ## Result
 
-2026-12-24, on a Radeon 8060S (integrated, RADV, Mesa 25.2.8), 1920×1080, release builds, at
-`7fb732e57`, [one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51589516451). Seconds of
-CPU / GPU for the shell, and for the compositor under it, over ten openings and closings of the
-overview:
+2026-12-25, on a Radeon 8060S (integrated, RADV), 1920×1080, release builds, at `2ec6e0240`,
+[one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51791245116). Seconds of CPU / GPU for the shell, and for the compositor under it,
+over ten openings and closings of the overview:
 
 | Shell | Scale | Ready | Memory | Shell, overview | Compositor, overview |
 |---|---|---|---|---|---|
-| GTK | 1 | 1.63 s | 186 MiB | 0.26 / 0.034 | 0.92 / 0.061 |
-| Runa | 1 | 3.52 s | 126 MiB | 0.31 / 0.031 | 0.95 / 0.057 |
-| GTK | 2 | 3.17 s | 185 MiB | 0.27 / 0.039 | 0.91 / 0.058 |
-| Runa | 2 | 0.96 s | 129 MiB | 0.33 / 0.031 | 1.02 / 0.051 |
+| GTK | 1 | 0.86 s | 187 MiB | 0.24 / 0.030 | 0.92 / 0.050 |
+| Runa | 1 | 0.86 s | 146 MiB | 0.36 / 0.036 | 0.99 / 0.049 |
+| GTK | 2 | 0.86 s | 188 MiB | 0.24 / 0.031 | 0.86 / 0.051 |
+| Runa | 2 | 0.86 s | 145 MiB | 0.37 / 0.038 | 1.10 / 0.049 |
 
-Idle, neither shell uses any GPU to speak of, and Runa 0.02 s of CPU in ten seconds. Runa takes less
-memory. For the overview it used about a fifth more CPU time than GTK and a little less GPU time, and
-the compositor under it 3 to 12 % more. Memory is the process's own share (PSS); what the driver
-keeps on the GPU may not be in it.
+Idle, neither shell uses CPU or GPU to speak of. Runa takes about a fifth less memory. For the
+overview it uses about half as much CPU time again as GTK, a little more GPU time, and the compositor
+under it 8 to 28 % more CPU time. Memory is the process's own share (PSS); what the driver keeps on
+the GPU may not be in it. The machine also does other work, so single numbers move, and the time to
+start moves most.
 
-The machine also does other work, so single numbers move, and the time to start moves most: Runa's
-second start here took 0.96 s, GTK's 3.17 s. The first is probably slow because Mesa compiles Rune's
-shaders then, see below; in the run before, both of Runa's starts were slow.
+### Frame times
+
+The time from one frame of the shell to the next while the overview opens and closes. The display
+has 60 Hz, so 16.7 ms is a frame in every refresh. Late is over 25 ms, when one was missed.
+
+| Shell | Scale | Median | 95th percentile | Late |
+|---|---|---|---|---|
+| GTK | 1 | 16.5 ms | 18.3 ms | 0.6 % |
+| Runa | 1 | 16.7 ms | 26.6 ms | 6.7 % |
+| GTK | 2 | 16.4 ms | 18.1 ms | 0.6 % |
+| Runa | 2 | 16.7 ms | 24.2 ms | 4.4 % |
+
+Two changes in the compositor got it there:
+
+| Late frames | GTK, scale 1 | Runa, scale 1 | GTK, scale 2 | Runa, scale 2 |
+|---|---|---|---|---|
+| [Before](https://github.com/tuna-os/tuna-desktop/actions/runs/51769449454) | about 5 % | 48 % | about 5 % | 38 % |
+| [The GPU's work on a frame is waited for](https://github.com/tuna-os/tuna-desktop/actions/runs/51782613336) | 5.5 % | 16.9 % | 4.5 % | 27.6 % |
+| [The shell answers before the next frame](https://github.com/tuna-os/tuna-desktop/actions/runs/51791245116) | 0.6 % | 6.7 % | 0.6 % | 4.4 % |
+
+- **A frame was held until the GPU was done with it** (explicit sync), and the compositor drew its own
+  next one without it. It now waits for the shell's, which takes 0.2 to 0.8 ms, and 4 ms at most.
+- **The compositor often began its next frame before the shell had answered.** Runa needs about a
+  millisecond for that. Its surfaces now get a quarter of a refresh
+  (`crates/compositor/src/shell_turn.rs`), which helps GTK too.
+
+What is still late is probably mostly frames that took Runa 3 ms or more, as when a surface opens.
 
 ### Before and after
 
@@ -75,7 +99,9 @@ and 2 it notes, for each shell, the time to start, memory, the CPU time (and the
 the driver tells) while idle and for ten openings of the overview, which driver drew, and
 screenshots. `DIR/report.md` has the table.
 
-It doesn't cover frame times on a display, more than one monitor, blur, or NVIDIA and Intel.
+The frame times are those of a session in a window, whose compositor waits for the X server. On a
+monitor of its own it waits for the page flip instead, which wasn't measured. More than one monitor,
+blur, NVIDIA and Intel aren't covered either.
 
 ## In CI
 

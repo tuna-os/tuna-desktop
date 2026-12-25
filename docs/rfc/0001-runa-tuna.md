@@ -60,16 +60,13 @@ Works better than ADR 0018 expected:
 - **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
   name (`runa/accessible`), and Orca reads it (`runa/speech`).
 - **Lock screen.** Rune has a client for it. A crash leaves the session locked (`runa/locks`).
-- **On an AMD GPU** (Radeon 8060S, the latest run) it needs about 30% less memory than the GTK shell.
-  For the overview it uses about a fifth more CPU time and a little less GPU time, and the compositor
-  under it 3 to 12% more CPU time. Start-up times are too noisy to rank the shells: 3.5 s against
-  GTK's 1.6 s at scale 1, and 1.0 s against 3.2 s at scale 2 ([numbers](../spec/runa/gpu.md)).
-
-Still in the way:
-
+- **On an AMD GPU** (Radeon 8060S, the latest run) it is ready as fast as the GTK shell, 0.86 s, with
+  about a fifth less memory: 146 MiB against 187. Its animations run at the display's 60 Hz with 4 to
+  7% late frames, against under 1% for GTK. For the overview it uses about half as much CPU time
+  again and a little more GPU time ([numbers](../spec/runa/gpu.md)).
 - **Vulkan is required.** Rune draws Linux layer surfaces only through wgpu's Vulkan backend, and its
   CPU fallback for them is Windows-only ([ADR 0018](../adr/0018-rune-ui-framework-evaluation.md), at
-  the Rune commit it read). A fix therefore has to come from Rune, not from this repository. The
+  the Rune commit it read). Without it a login gets the GTK shell instead (`runa/fallback`). A fix therefore has to come from Rune, not from this repository. The
   pictures compared here were drawn by Mesa's software Vulkan.
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
 - **The lock screen and the password dialogs need a security review** before Runa can be anyone's usual session. Ohio offers it before that, as an extra one marked experimental, because the owner asked for it.
