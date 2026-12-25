@@ -282,6 +282,14 @@ class RunaSession(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout), (3, "FAIL: it\n"), run)
                 self.assertEqual(len(list(Path(tmp, "session-report").iterdir())), 1)
 
+    def test_what_the_checks_read_the_tree_with_is_installed(self):
+        installed = next(step["run"].split() for step in self.steps
+                         if "ci-apt-get install" in step.get("run", ""))
+        root = Path(__file__).resolve().parents[2]
+        for script in re.findall(r"runa/[a-z]+", " ".join(s.get("run", "") for s in self.steps)):
+            if "tuna-a11y-dump.py" in (root / script).read_text():
+                self.assertIn("python3-pyatspi", installed, f"{script} imports pyatspi")
+
     def test_the_output_is_uploaded(self):
         upload = self.steps[-1]
         self.assertEqual(upload["with"]["name"], "runa-session-report")
