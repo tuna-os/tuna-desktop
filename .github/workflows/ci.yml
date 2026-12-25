@@ -3072,6 +3072,22 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -o -m1 'NOTIFY-LINK-A11Y pass .*' "$out/output.txt" >"$out/assertions.txt"
+      # The share confirmation dialog (ADR 0020, #3175) on real GTK widgets:
+      # what confirms it, what cancels it and what it refuses to show.
+      - name: Prove the share confirmation dialog's rules
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/share-prompt-dialog
+          mkdir -p "$out"
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 TUNA_REQUIRE_SHARE_PROMPT=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests::share_prompter_dialog_on_real_widgets -- --exact --test-threads=1 --nocapture >"$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/output.txt"
+          grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, dated by the event and not by when it was handled, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -6188,6 +6204,7 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
+            --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

@@ -76,6 +76,8 @@ pub const MOUNT_OPERATION_NAMESPACE: &str = "tuna-mount-operation";
 /// GTK keyring prompt surface (gnome-shell's KeyringDialog: the system
 /// prompter's passwords and confirmations for gnome-keyring and gcr clients).
 pub const KEYRING_PROMPT_NAMESPACE: &str = "tuna-keyring-prompt";
+/// GTK share confirmation surface (ADR 0020, `org.tuna.Shell.SharePrompter1`).
+pub const SHARE_PROMPT_NAMESPACE: &str = "tuna-share-prompt";
 /// GTK end-session dialog surface.
 pub const END_SESSION_NAMESPACE: &str = "tuna-shell-end-session";
 /// GTK welcome dialog surface (gnome-shell's WelcomeDialog). A login opens
