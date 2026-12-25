@@ -15,21 +15,8 @@ dir=$(mktemp -d)
 mkdir "$dir/bin" "$dir/schemas" "$dir/ts" "$dir/ts/inbox"
 ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
-# This repository's own manifests would come before the ones in here, which start stand-ins.
-mkdir -p "$dir/tree/scripts/lib" "$dir/tree/share/tuna/extensions"
-cp "$root/scripts/tuna-agent" "$dir/tree/scripts/"
-cp -r "$root/scripts/lib/tuna_agent" "$dir/tree/scripts/lib/"
-for file in "$root"/scripts/lib/*; do
-    [ -e "$dir/tree/scripts/lib/${file##*/}" ] || ln -s "$file" "$dir/tree/scripts/lib/"
-done
-for file in "$root"/share/*; do
-    [ "${file##*/}" = tuna ] || ln -s "$file" "$dir/tree/share/"
-done
-for file in "$root"/share/tuna/*; do
-    [ "${file##*/}" = extensions ] || ln -s "$file" "$dir/tree/share/tuna/"
-done
-ln -s "$root/share/tuna/extensions/icons" "$dir/tree/share/tuna/extensions/icons"
-manifests=$dir/tree/share/tuna/extensions
+# shellcheck source=runa/data/extension-tree.sh
+. "$root/runa/data/extension-tree.sh"
 cp "$root"/share/tuna/extensions/schemas/*.gschema.xml "$dir/schemas/"
 glib-compile-schemas "$dir/schemas"
 

@@ -16,6 +16,15 @@ mkdir -p "$bins/path" "$bins/share/applications"
 ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
 ln -s "$beside/tuna-settings" "$bins/path/tuna-settings"
 cp "$entry" "$bins/share/applications/org.tunaos.Settings.desktop"
+mkdir -p "$bins/share/tuna/extensions"
+cat >"$bins/share/tuna/extensions/org.tuna.proof.Notes.toml" <<END
+id = "org.tuna.proof.Notes"
+name = "Proof Notes"
+exec = "/bin/false"
+api = 1
+search-prefix = "nt "
+capabilities = ["add-search-provider"]
+END
 cat >"$bins/tuna-shell-gtk" <<END
 #!/bin/sh
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.
@@ -67,6 +76,24 @@ agent click "Dark Style" >/dev/null
 check "and can change back" scheme default
 check "which Settings shows" shows 'radio button "Default"' '[checked]'
 agent key Escape >/dev/null
+
+on() { [[ $(agent run env GSETTINGS_BACKEND=dconf gsettings get org.tuna.shell.extensions enabled-extensions) == *Notes* ]]; }
+off() { ! on; }
+question='button "Turn On"'
+ask extensions
+check "it lists the extensions" shows 'toggle button "Proof Notes"'
+agent click "toggle button:Proof Notes" >/dev/null
+check "one that sees what is typed isn't turned on without a question" shows "$question"
+check "which says what it sees" shows "Sees what you type in search after"
+check "and until then it is off" off
+agent click button:Cancel >/dev/null
+check "Cancel leaves it off" off
+gone() { ! shows "$question"; }
+check "and closes the question" gone
+agent click "toggle button:Proof Notes" >/dev/null
+check "it asks again" shows "$question"
+agent click "button:Turn On" >/dev/null
+check "Turn On turns it on" on
 
 agent open gnome-calculator >/dev/null
 check "another window has the focus" shows 'focused: org.gnome.Calculator'

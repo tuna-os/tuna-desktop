@@ -7,6 +7,10 @@ The compositor runs on the card itself, as after a login. A virtual keyboard and
 overview and the quick settings, and each screenshot is read back from the card. It fails if
 Runa's screen is far from the GTK shell's, or if Runa redraws while nothing happens.
 
+Then the compositor is told twice that the card was reset, which makes it draw with a new renderer
+from what the shell gives it: on the desktop, and while the screen is locked. Everything has to be
+there again. No call to the driver fails in that, and Runa's own device stays.
+
 Mesa draws with the CPU, so this says nothing about speed. Its Vulkan driver hands windows over in
 ordinary memory, so it says nothing either about frames that stay on a GPU: only runa/gpu on a real
 one does.
@@ -97,14 +101,16 @@ class Seat:
         self.process.wait(10)
 
 
-def visit(name, compositor, shell, card, out):
-    """Screenshots of `shell`, and how often the screen was redrawn while nothing happened."""
+@contextlib.contextmanager
+def session_on(card, name, compositor, shell, out, **more):
+    """A session of `shell` with a keyboard and a mouse: those, its state, a way to take a picture and
+    its log."""
     with tempfile.TemporaryDirectory() as home, (out / f"{name}.log").open("w") as log:
         home = Path(home)
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env |= {f"XDG_{kind}_HOME": str(home / kind) for kind in ("CONFIG", "STATE", "DATA", "CACHE")}
         env |= {"XDG_RUNTIME_DIR": str(home), "LIBSEAT_BACKEND": "seatd", "TUNA_DRM_DEVICE": str(card),
-                "TUNA_COMPOSITOR_STATE": str(home / "state.json"), "GSETTINGS_BACKEND": "memory"}
+                "TUNA_COMPOSITOR_STATE": str(home / "state.json"), "GSETTINGS_BACKEND": "memory"} | more
         session = subprocess.Popen(
             ["dbus-run-session", "--", compositor, "--backend", "drm", "--socket", "runa-card",
              "--shell-bin", shell], env=env, stdout=log, stderr=log, start_new_session=True)
@@ -129,19 +135,7 @@ def visit(name, compositor, shell, card, out):
             seat = Seat()
             wait("virtual mouse", lambda: "Tuna dual mouse" in json.dumps(state().get("input_devices", [])))
             time.sleep(3)
-            before = state()["rendered_frames"]
-            time.sleep(5)
-            redraws = state()["rendered_frames"] - before
-            shots = {"desktop": shot("desktop")}
-            seat("tap KEY_LEFTMETA")
-            shots["overview"] = shot("overview")
-            seat("tap KEY_LEFTMETA")
-            time.sleep(1)
-            # To the corner, and from there onto the System menu, slowly: libinput speeds up jumps.
-            seat("move 4000 0", "move 0 -4000", *["move -1 0"] * 25, *["move 0 1"] * 8,
-                 "button BTN_LEFT 1", "button BTN_LEFT 0")
-            shots["quick-settings"] = shot("quick-settings")
-            return shots, redraws
+            yield seat, state, shot, out / f"{name}.log"
         except Exception:
             print(*(out / f"{name}.log").read_text().splitlines()[-40:], sep="\n", file=sys.stderr)
             raise
@@ -149,6 +143,59 @@ def visit(name, compositor, shell, card, out):
             if seat:
                 seat.stop()
             end_group(session)
+
+
+def open_system_menu(seat):
+    # To the corner, and from there onto it, slowly: libinput speeds up jumps.
+    seat("move 4000 0", "move 0 -4000", *["move -1 0"] * 25, *["move 0 1"] * 8,
+         "button BTN_LEFT 1", "button BTN_LEFT 0")
+
+
+def visit(name, compositor, shell, card, out):
+    """Screenshots of `shell`, and how often the screen was redrawn while nothing happened."""
+    with session_on(card, name, compositor, shell, out) as (seat, state, shot, _):
+        before = state()["rendered_frames"]
+        time.sleep(5)
+        redraws = state()["rendered_frames"] - before
+        shots = {"desktop": shot("desktop")}
+        seat("tap KEY_LEFTMETA")
+        shots["overview"] = shot("overview")
+        seat("tap KEY_LEFTMETA")
+        time.sleep(1)
+        open_system_menu(seat)
+        shots["quick-settings"] = shot("quick-settings")
+        return shots, redraws
+
+
+def reset(name, compositor, shell, card, out, locked):
+    """Screenshots from before and after a reset of the card, and of a menu that opens after it."""
+    said = "tuna-compositor: drm: gpu reset: recovered"
+    with session_on(card, name, compositor, shell, out,
+                    TUNA_PROOF_INJECT_GPU_RESET="25") as (seat, state, shot, log):
+        def lit():
+            # A locked screen goes dark after a while.
+            seat("move 3 0", "move -3 0")
+
+        if locked:
+            seat("tap KEY_LEFTMETA+KEY_L")
+            wait("lock", lambda: state().get("locked"))
+            time.sleep(2)
+            lit()
+        before = shot("before")
+        if said in log.read_text():
+            raise RuntimeError("the reset came before the picture")
+        wait("recovery", lambda: said in log.read_text(), 60)
+        frames = state()["rendered_frames"]
+        lit()
+        wait("frame after the reset", lambda: state()["rendered_frames"] > frames)
+        shots = [before, shot("after")]
+        if locked:
+            if not state()["locked"]:
+                raise RuntimeError("the reset ended the lock")
+        else:
+            open_system_menu(seat)
+            shots.append(shot("menu"))
+        return shots
 
 
 def unlike(a, b):
@@ -176,6 +223,8 @@ def main():
         sudo("chmod", "a+rw", card)
         gtk, _ = visit("gtk", compositor, (args.gtk / "tuna-shell-gtk").resolve(strict=True), card, out)
         runa, redraws = visit("runa", compositor, args.runa.resolve(strict=True), card, out)
+        reset_shots = reset("reset", compositor, args.runa.resolve(strict=True), card, out, False)
+        locked_shots = reset("reset-locked", compositor, args.runa.resolve(strict=True), card, out, True)
     finally:
         sudo("kill", seatd.pid)
     failed = False
@@ -191,6 +240,12 @@ def main():
         check(off <= MOST_OFF, f"{what}: {off:.1f}% unlike the GTK shell")
     for what in ("overview", "quick-settings"):
         check(unlike(runa["desktop"], runa[what]) > MOST_OFF, f"{what} opened")
+    for name, before, after in (("the desktop", *reset_shots[:2]),
+                                ("its menu", runa["quick-settings"], reset_shots[2]),
+                                ("the lock screen", *locked_shots)):
+        off = unlike(before, after)
+        check(off <= MOST_OFF, f"after a reset of the card, {name} is {off:.1f}% unlike before")
+    check(unlike(runa["desktop"], locked_shots[1]) > MOST_OFF, "that isn't the desktop")
     return failed
 
 

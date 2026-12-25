@@ -14,16 +14,17 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
-| Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
+| Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
+| [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held; the tour | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving), Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | Boot Options, for Restart with Alt held |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | The pointer in a picture |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
-| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen; word suggestions, which the GTK shell doesn't have either |
+| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
 
@@ -31,10 +32,26 @@ While IBus runs, characters that the current layout has no key for (accented let
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
 compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
-The bar, menus and dialogs follow when a monitor is unplugged. How things move is
+The bar, menus, dialogs and the on-screen display follow when a monitor is unplugged, and go back when it
+is plugged in again (`runa/monitors`). How things move is
 [below](#motion).
 
 The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK shell's does.
+
+## Scrolling layout
+
+What it shows, and when, are the GTK shell's own files: `strip_view.rs`, `strip_minimap_layout.rs`,
+`workspace_names.rs` and `layout_tour.rs`. `runa/scrolling` checks it in a session.
+
+- A named workspace has its name in the top bar, with its colour, its picture as the wallpaper and
+  its folder for the programs that start on it. The lock screen keeps the desktop's picture.
+- The position bar is there for two columns or more. The wheel over the top bar goes from column to
+  column. The strip isn't mirrored in languages that are read from right to left.
+- The compositor says when the map shows, which takes no input.
+- The tour is offered once, to a user who turns the layout on, and can be taken again from Window
+  Layout in quick settings. Only the scrolling layout has one: neither shell has steps for Mosaic.
+- The coding agent's key does nothing until an agent is chosen
+  ([default-agent.md](../../default-agent.md)), as in the GTK shell.
 
 ## Tray icons
 
@@ -144,15 +161,16 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - The compositor draws how a menu of the top bar closes (`menu_close.rs`), whoever closes it.
 - Quick settings get a surface that is high enough before a part of them opens, and lose the rest
   after it closed; only what they draw changes in between.
-
-Not as in the GTK shell: an app that leaves the dash is gone at once and the others don't slide, the
-dots between two workspaces that aren't next to each other don't swell in passing, a new window from
-an app's menu doesn't zoom, and submenus of the tray open without motion.
+- An app that comes into the dash gets its room as it grows, and one that leaves closes the gap; the
+  dash stays in the middle of the screen (`runa/src/dash_places.rs`).
+- The dots of the workspaces in between swell as a longer switch passes them, a new window from an
+  app's menu zooms out of its icon, and the tray and submenus in its menus unfold.
 
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
-  is the active one. `runa/accessible` works them by role and name, and `runa/speech` checks what Orca
+  is the active one. `runa/accessible` works them by role and name,
+  `runa/tree` compares them with GNOME Shell 51's own tree (`tests/a11y/gnome51`), and `runa/speech` checks what Orca
   says of them, with the words `scripts/tuna-orca-speech-proof` expects of the GTK shell. CI runs
   `runa/speech` in the `speech` job of `runa-gpu.yml`, with the Orca of `ci.yml`'s `orca-speech`.
 - Super+Alt+S asks the compositor for Orca. A banner, the window chosen with Alt+Tab and the
@@ -164,8 +182,11 @@ an app's menu doesn't zoom, and submenus of the tray open without motion.
   settings editor says its new place. The GTK shell says neither.
 - High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
   doesn't have. The compositor still draws the overview's background in the usual colour.
-- Text follows `text-scaling-factor` and the family and size of `font-name`, and what holds it
-  grows. The weight and slant of `font-name` aren't followed, which the GTK shell does.
+- Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
+  ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
+  where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
+- Icons come from `icon-theme` and the themes it inherits, then from Adwaita (`icon_theme.rs`), and
+  change with the setting. `runa/looks` checks that and the font in a session.
 - Without `enable-animations` nothing moves. With `reduced-motion` things that come and go only fade,
   within 180 ms at most, which is Rune's limit. Both are `adw::shell::Look`, follow the settings at
   once, and are heeded in one place, `shell/motion.rs` of rune-adwaita.
@@ -179,8 +200,6 @@ an app's menu doesn't zoom, and submenus of the tray open without motion.
 
 `runa/aids` checks these in a session, with automatic brightness, the battery's gauge and an engine
 of IBus's own daemon.
-
-Also missing across all surfaces: a mirrored layout for languages written from the right.
 
 ## Languages
 
@@ -197,6 +216,18 @@ shell translates.
   and the editor of quick settings.
 - The lock screen and the questions for passwords are in English until their
   [security review](prompts.md).
+
+## Dictation
+
+[Dictation](../../dictation.md) is an input method, so the keyboard menu has its state and Start
+dictation, as it has what any input method offers (`runa/src/engine_menu.rs`). An open menu takes the
+keyboard from the text field, and an input method then ends what it does. So Runa tells it of an
+action that was picked only once the field has the keyboard again, or after half a second where there
+is none (`Engine::pick` in `runa/src/ibus_properties.rs`). In the GTK shell the end of the menu ends
+the recording. In both shells, opening the menu while it listens cancels, so only F9 ends a recording
+that is to be written down.
+
+`runa/dictation` types into an app with it, with stand-ins for the recorder and the speech server.
 
 ## Quick settings
 
@@ -313,13 +344,36 @@ part of the submenu.
 `runa/methods` checks, with a stand-in engine, that pinyin composes in the overview's search and in a
 field of a GTK app, and that no password goes to it.
 
+## Word suggestions
+
+As with GNOME 51, the row over the keys of the on-screen keyboard has the candidates of the input
+method in use. With a plain layout that is ibus-typing-booster where it is installed: it is IBus's
+engine for as long as the keyboard shows, and the layout's is back afterwards
+(`runa/src/suggestions.rs`). The row keeps its place while there are no words, so that the keys stay
+where they are.
+
+That engine learns from what it gets, so unlike GNOME, which leaves this to the engine, Runa takes it
+away where a secret may be typed: in fields for passwords, PINs, numbers and dates, in those that hide
+their text or call it sensitive, in terminals, while the shell asks for a password, and on the lock
+screen. What is typed on the on-screen keyboard waits until IBus has taken it away. Runa itself keeps
+no words. The keys of a real keyboard don't wait, so the first of them can come before that; the
+engine knows what the field is for by then and leaves passwords out itself. Neither can tell a field
+that its app doesn't call secret: GTK 4.14 says nothing of a plain entry that hides its text.
+`runa/suggestions` types passwords and PINs beside an engine that takes everything.
+
 ## Right to left
 
 The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
 of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
-window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. A
-surface asks for it with `direction::read`. Not mirrored yet: the app grid, whose pages and drags
-count from the left, the dash, search, the window switcher, and what asks for passwords.
+window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. So
+are the app grid with its pages, its folders and where an app is dropped, the dash, search, the
+window switcher, and the menus of extensions, of the clipboard and of apps with a status icon.
+
+A surface asks for it with `direction::read`. Rune mirrors where things are laid out, but not what
+moves them from there, nor rectangles on the screen: those go through `direction::along` and
+`direction::place`. Left and Right go where they point (`keynav::reading`). A dock at the left or
+right of the screen stays there, and so do its dots. `runa/mirrored` works all of it with the pointer
+in a session with a Hebrew locale. Not mirrored: what asks for passwords, and the lock screen.
 
 ## What the shell tells
 
@@ -376,7 +430,8 @@ and `org.tuna.Shell.Extensions`. `host.rs` knows no toolkit. It tells a `View` w
 | A toggle, with a menu | Quick settings, where the user can move and hide it |
 | Results in search | Ahead of other programs', and only for text that starts with its word |
 | Notifications | As those of apps |
-| A mark on the power button | `ext_view::marked` |
+| A mark on the power button, or on the battery where there is one | `ext_view::Mark`: a colour, and a dot or a number; a screen reader says whose it is |
+| To hear whether a restart is due, and how long the computer has been on | With `read-system-status` only; `crates/extension` looks, never the extension |
 | To stand for a program in the tray | That program's icon hides while the extension runs |
 
 A press goes out with the number of what was drawn. If that is gone or can't be pressed by then,
@@ -387,7 +442,18 @@ settings, choosing a row leaves the menu open, as in the GTK shell.
 stand-ins for what they are about, and ones that hang, flood, crash, lie about who they are or send
 what they may not.
 
-Different from the GTK shell, in menus of the top bar: separators have GNOME's height, headings and
+`runa/marks` tries what the system says and its marks: Power Status for an update that waits, each
+colour in pixels, a mark that goes with a crash, and Agent Quota with a stand-in for `ccleft serve`.
+
+Extensions are managed in the window that the GTK shell has too, `tuna-extensions`
+(`org.tuna.Extensions`), which Runa opens and answers over `org.tuna.Shell.Extensions`. It opens from
+the app grid, from search, which also finds each extension by name, from Details in the notification
+about one that was turned off, and from Extensions in Tuna Settings. Tuna Settings can switch them on
+and take permissions back by itself; like the window, it asks before it turns on one that sees what
+is typed in search.
+
+Different from the GTK shell: a number on the power button makes it wider and a dot is at
+its edge, where the GTK shell stretches both to the button's height beside the icon. And in menus of the top bar: separators have GNOME's height, headings and
 second lines are dimmed, and what is chosen has a check mark, all as in quick settings.
 
 An icon can ask for attention with a colour (`tone`), and a screen reader says it. The colours are

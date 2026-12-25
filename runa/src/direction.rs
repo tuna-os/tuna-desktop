@@ -43,10 +43,44 @@ pub fn read(e: El) -> El {
     }
 }
 
+/// How far something moves on the screen that goes `by` the way the user reads. Rune mirrors where
+/// things are laid out, but not what moves them from there.
+pub fn along(by: f32) -> f32 {
+    if right_to_left() { -by } else { by }
+}
+
+/// Where on the screen something `size` wide is that starts `at` in a `room`, both counted from
+/// where reading starts. The same way back, too.
+pub fn place(at: f32, size: f32, room: f32) -> f32 {
+    match right_to_left() {
+        true => room - at - size,
+        false => at,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The direction for this thread's test.
     pub static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Lays out this thread's test from right to left until it goes.
+#[cfg(test)]
+pub struct Mirrored;
+
+#[cfg(test)]
+impl Mirrored {
+    pub fn new() -> Self {
+        FORCED.set(Some(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Mirrored {
+    fn drop(&mut self) {
+        FORCED.set(None);
+    }
 }
 
 #[cfg(test)]

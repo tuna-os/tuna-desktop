@@ -9,6 +9,7 @@ use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 
 use crate::app_menu::{self, Anchor};
+use crate::direction;
 use crate::drag::{self, Dragging, Links, TURN, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::{Do, Item, Side, View};
@@ -57,7 +58,7 @@ pub fn inner(columns: usize) -> f32 {
     (columns.max(1) as f32) * (CELL + GAP) - GAP
 }
 
-/// Where an item is in a grid `width` wide.
+/// Where an item is in a grid `width` wide, from where reading starts.
 pub fn cell_at(at: usize, columns: usize, width: f32) -> (f32, f32) {
     let columns = columns.max(1);
     let left = ((width - inner(columns)) / 2.0).floor();
@@ -308,6 +309,7 @@ pub fn key(g: &mut Grid, key: &KeyEvent, tx: &mut Tx) -> bool {
                 g.focus(g.page, 0, tx);
                 return true;
             };
+            let way = keynav::reading(way);
             match keynav::step((g.page, at), &counts, g.view().columns, way) {
                 Step::To(page, at) => g.focus(page, at, tx),
                 Step::Before => g.keys.go(Place::Search, At::First),
@@ -384,7 +386,7 @@ pub fn strip(
     });
     let all = el()
         .size(width, height)
-        .offset(-at * width, 0.0)
+        .offset(direction::along(-at * width), 0.0)
         .offset_motion(ease)
         .children(pages);
     el().size(width, height).clip_soft(0.0).child(all)
@@ -437,7 +439,7 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             }
             cell(g, item, held)
                 .absolute(left, top)
-                .offset(x - left, y - top)
+                .offset(direction::along(x - left), y - top)
                 .offset_motion(motion)
         });
         let mut page = el().children(cells);
@@ -494,7 +496,7 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
         .opacity_motion(motion)
         .offset(0.0, (1.0 - part) * height)
         .offset_motion(motion);
-    el().size(width, height).child(shell::grid_fading(all))
+    direction::read(el().size(width, height).child(shell::grid_fading(all)))
 }
 
 /// One item with all that can be done with it.
@@ -519,7 +521,10 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
             menu(
                 tile,
                 id,
-                |g: &Grid| ([0.0, top(g.session.screen)], app_menu::Side::Beside),
+                |g: &Grid| {
+                    let origin = [0.0, top(g.session.screen)];
+                    (origin, app_menu::Side::Beside, zoom::What::Tile(ICON))
+                },
                 |g| &g.cmds,
             )
             .on_press(launching(id, open, false))
@@ -556,16 +561,17 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
 pub fn menu<S: 'static>(
     tile: El,
     id: &str,
-    place: fn(&S) -> ([f32; 2], app_menu::Side),
+    place: fn(&S) -> ([f32; 2], app_menu::Side, zoom::What),
     cmds: fn(&S) -> &Cmds,
 ) -> El {
     let open = {
         let id = id.to_owned();
         move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
-            let ([left, top], side) = place(s);
+            let ([left, top], side, what) = place(s);
             let icon = [p.window_x - p.x + left, p.window_y - p.y + top, p.w, p.h];
             let at = Anchor {
                 icon,
+                what,
                 side,
                 keyboard: tx.focus_visible(),
             };

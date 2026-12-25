@@ -21,7 +21,7 @@ use crate::ibus_daemon::{
 use crate::ibus_lookup::{
     NAME_FLAGS, PANEL_NAME, PANEL_PATH, Page, XML, ibus_installed, lookup_table,
 };
-use crate::ibus_properties::Engine;
+use crate::ibus_properties::{Engine, Picked};
 use crate::input_source_policy::{Engines, XKB_ENGINE};
 
 const IBUS: &str = "org.freedesktop.IBus";
@@ -29,6 +29,8 @@ const IBUS_PATH: &str = "/org/freedesktop/IBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 /// How often to look for the bus where nothing says when it comes.
 const RETRY: Duration = Duration::from_secs(2);
+/// How long a text field has to get the keyboard back once the menu is closed.
+const FIELD_COMES_BACK: Duration = Duration::from_millis(500);
 
 /// What an input method shows next to the text.
 #[derive(Clone, Debug, PartialEq)]
@@ -417,6 +419,9 @@ impl Ibus {
             (self.changed)();
         }
         told?;
+        if let Some(row) = self.engine.due() {
+            self.activate(row);
+        }
         // The emoji extension's keys, of which GNOME's panel takes none.
         Ok((method == "ProcessKeyEvent").then(|| (false,).to_variant()))
     }
@@ -461,10 +466,24 @@ impl Ibus {
         if !known {
             return;
         }
-        for (key, state) in self.engine.pick(token) {
-            self.emit("PropertyActivate", Some((key, state).to_variant()));
+        match self.engine.pick(token) {
+            Picked::Tell(rows) => rows.into_iter().for_each(|row| self.activate(row)),
+            Picked::Wait(turn) => {
+                let own = self.own.clone();
+                glib::timeout_add_local_once(FIELD_COMES_BACK, move || {
+                    if let Some(ibus) = own.upgrade()
+                        && let Some(row) = ibus.engine.overdue(turn)
+                    {
+                        ibus.activate(row);
+                    }
+                });
+            }
         }
         (self.changed)();
+    }
+
+    fn activate(&self, row: (String, u32)) {
+        self.emit("PropertyActivate", Some(row.to_variant()));
     }
 
     /// The panel's name is ours on this bus.
@@ -573,6 +592,7 @@ impl Ibus {
         bus.owner.replace(None);
         bus.engine.replace(None);
         self.engine.forget();
+        self.activations.borrow_mut().give_up();
         self.hide();
         // An answer to an older question is none any more.
         self.question.set(self.question.get().wrapping_add(1));
@@ -663,7 +683,7 @@ impl Ibus {
         let (own, name) = (self.own.clone(), engine.to_owned());
         let args = (engine,).to_variant();
         let time = ACTIVATION_TIMEOUT;
-        self.call(IBUS, "SetGlobalEngine", &args, "()", time, move |reply| {
+        let sent = self.call(IBUS, "SetGlobalEngine", &args, "()", time, move |reply| {
             let Some(ibus) = own.upgrade() else { return };
             let last = ibus.activations.borrow().sent == id;
             if let Err(e) = &reply
@@ -677,10 +697,20 @@ impl Ibus {
                 Settled::FallBack => ibus.set_engine(XKB_ENGINE),
                 Settled::Again(wanted) => ibus.set_engine(&wanted),
             }
+            (ibus.changed)();
         });
+        if !sent {
+            self.activations.borrow_mut().give_up();
+        }
     }
 
-    /// Calls the daemon, and passes on its answer while it is still the same one.
+    /// Whether the engine asked for last is in use, or there is no daemon to use it.
+    pub fn settled(&self) -> bool {
+        self.activations.borrow().settled()
+    }
+
+    /// Calls the daemon, and passes on its answer while it is still the same one. False when there
+    /// is none to call.
     fn call(
         &self,
         interface: &str,
@@ -689,12 +719,12 @@ impl Ibus {
         reply: &str,
         timeout: i32,
         done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
-    ) {
+    ) -> bool {
         let bus = self.bus.borrow().clone();
         let live = bus.filter(|b| b.peer.as_ref().is_some_and(Peer::live));
-        let Some(bus) = live else { return };
+        let Some(bus) = live else { return false };
         let Some(owner) = bus.owner.borrow().clone() else {
-            return;
+            return false;
         };
         let (own, on, asked) = (self.own.clone(), Rc::downgrade(&bus), owner.clone());
         bus.conn.call(
@@ -716,6 +746,7 @@ impl Ibus {
                 }
             },
         );
+        true
     }
 }
 

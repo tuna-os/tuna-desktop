@@ -10,6 +10,8 @@ use rune::*;
 
 use crate::app_menu::Side;
 use crate::dash::{self, Names};
+use crate::dash_places::Places;
+use crate::direction;
 use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
@@ -236,7 +238,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         -entry_height() - shell::panel_height(),
         false,
     );
-    let page = col().w_full().h_full().items_center();
+    let page = direction::read(col().w_full().h_full().items_center());
     if !typed {
         return page.child(entry);
     }
@@ -264,7 +266,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         grid::menu(
             tile,
             &app.id,
-            |s: &Search| (Search::origin(&s.session), Side::Beside),
+            |s: &Search| {
+                let origin = Search::origin(&s.session);
+                (origin, Side::Beside, zoom::What::Tile(96.0))
+            },
             |s: &Search| &s.cmds,
         )
         .on_press(move |s: &mut Search, tx: &mut Tx| s.open(&id, tx))
@@ -425,6 +430,9 @@ pub struct Dash {
     pub scrolled: f32,
     /// False before it comes in when the session starts.
     pub here: bool,
+    pub places: Places,
+    /// Its surface.
+    pub own: Option<OverlayHandle<Dash>>,
 }
 
 impl Dash {
@@ -440,6 +448,8 @@ impl Dash {
             fades: false,
             scrolled: 0.0,
             here: true,
+            places: Places::default(),
+            own: None,
         }
     }
 }
@@ -468,7 +478,22 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     let items = s.dash();
     let count = items.len();
     let mut all = Vec::new();
+    let going = |at: usize| {
+        d.places.going(at).map(|app| {
+            let picture = shell::app_icon(s.icon(s.app(app)), look.icon);
+            let item = shell::dash_item(
+                look,
+                &format!("dash-{app}"),
+                "",
+                picture,
+                (Mark::Dot, 0),
+                false,
+            );
+            shell::dash_place(item.a11y_hidden(), look, false).key(format!("place-of-{app}"))
+        })
+    };
     for (i, item) in items.into_iter().enumerate() {
+        all.extend(going(i));
         if room == Some(i) {
             all.push(shell::dash_room(look));
         }
@@ -504,8 +529,10 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }
         let icon = dash::item(icon, &item.app, name, i, d);
-        all.push(shell::dash_item_coming(icon));
+        let there = d.places.there(&item.app);
+        all.push(shell::dash_place(icon, look, there).key(format!("place-of-{}", item.app)));
     }
+    all.extend(going(count));
     if room.is_some_and(|slot| slot >= count) {
         all.push(shell::dash_room(look));
     }
@@ -534,7 +561,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.insert(at, dash::named(button, label, None));
     }
     let [x, y, width, height] = l.bar;
-    let bar = shell::dash(look).children(all);
+    let bar = direction::read(shell::dash(look).children(all));
     let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {
@@ -543,7 +570,14 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             false => bar.w(width).scroll_x().scroll_x_wheel(true),
         };
     } else {
-        bar = bar.size(width, height);
+        // While apps come and go it is as long as what is in it, in the middle of its surface.
+        let own = d.places.moving() && dock.is_none_or(|d| !d.prefs.extended);
+        let line = if look.vertical() { col() } else { row() };
+        let line = line.size(width, height).items_center().justify_center();
+        let placed = if own { bar } else { bar.size(width, height) };
+        bar = line
+            .frame_motion(Anim::INSTANT)
+            .child(placed.frame_motion(Anim::INSTANT));
     }
     // GNOME's rises from below the screen.
     let away = if dock.is_some() {
@@ -551,7 +585,16 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     } else {
         l.at[3] + dash::MARGIN
     };
-    let bar = el().size(width, height).child(bar);
+    // In the middle of the surface it has: that gets shorter a little after what is in it.
+    let line = match look.vertical() {
+        true => col().h_full().pl(x),
+        false => row().w_full().pt(y),
+    };
+    let bar = line.justify_center().child(
+        el().size(width, height)
+            .frame_motion(Anim::INSTANT)
+            .child(bar),
+    );
     let bar = shell::starting(bar, d.here, away, dock.is_none());
     let Some(dock) = dock else {
         return bar;
@@ -561,7 +604,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         .h_full()
         .key("dock")
         .on_hover_change(|d: &mut Dash, on, _| d.cmds.send(Cmd::Dock(dock::Do::Over(on))))
-        .child(bar.absolute(x, y));
+        .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {
         page = page.on_wheel(|d: &mut Dash, w, tx| d.wheel(None, w, tx));
     }

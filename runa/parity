@@ -332,6 +332,7 @@ class Capture:
         self.clipboard()
         self.store_pages()
         self.aids()
+        self.scrolling()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -529,6 +530,17 @@ time.sleep(60)
         self.run("gsettings", "set", *external, "true")
         self.run("gsettings", "reset", "org.tuna.shell.extensions", "enabled-extensions")
         time.sleep(1)
+        # The same one marks the power button.
+        program.write_text(program.read_text().replace(" show ", " mark-warning-none "))
+        manifest = folder / "org.tuna.extensions.Peer.toml"
+        manifest.write_text(manifest.read_text().replace('["add-indicator"', '["decorate-shell", "add-indicator"'))
+        self.run("gsettings", "set", "org.tuna.shell.extensions", "enabled-extensions", "['org.tuna.extensions.Peer']")
+        time.sleep(3)
+        self.click(SYSTEM)
+        self.shot("99-extension-mark")
+        self.key("Escape")
+        self.run("gsettings", "reset", "org.tuna.shell.extensions", "enabled-extensions")
+        time.sleep(1)
 
     def tools(self):
         """A program in the tray, the screenshot tool, and what was plugged in."""
@@ -601,6 +613,42 @@ time.sleep(60)
         power.kill()
         power.wait()
         self.run("gsettings", "reset", "org.tuna.shell.panel", "battery-gauge")
+        time.sleep(1)
+
+    def scrolling(self):
+        """The scrolling layout in the top bar, its map, and its tour."""
+        wm, strip = "org.tuna.shell.wm", "org.tuna.shell.strip"
+        names = ("org.gnome.desktop.wm.preferences", "workspace-names")
+        self.run("gsettings", "set", *names, "['Mail', 'Code']")
+        self.run("gsettings", "set", strip, "workspace-colors", "{'Mail': '#e62d42'}")
+        self.run("gsettings", "set", wm, "layout-mode", "scrolling")
+        layer = lambda s, name: any(l["namespace"] == name for l in s["layers"])
+        self.until("the tour's offer", lambda s: layer(s, "tuna-layout-tour"))
+        self.park()
+        self.shot("100-tour-offer", 2)
+        # Take the tour.
+        self.click((230, 469))
+        self.shot("101-tour-step", 1.5)
+        self.run("gsettings", "set", wm, "scrolling-tour-offer", "skip")
+        self.run("gsettings", "set", wm, "layout-mode", "windowed")
+        self.until("no tour", lambda s: not layer(s, "tuna-layout-tour"))
+        self.run("gsettings", "set", wm, "layout-mode", "scrolling")
+        self.shot("102-strip", 2)
+        self.run("xdotool", "keydown", "Super_L", "key", "Left")
+        self.shot("103-strip-map", 1.5)
+        self.run("xdotool", "keyup", "Super_L")
+        time.sleep(0.5)
+        # The second one goes nowhere, but the popup stays for longer.
+        self.key("super+Page_Down")
+        time.sleep(0.4)
+        self.key("super+Page_Down")
+        self.shot("104-workspaces-in-a-column", 0.3)
+        time.sleep(1)
+        self.key("super+Page_Up")
+        time.sleep(1.5)
+        for key in ((wm, "layout-mode"), (wm, "scrolling-tour-offer"), (strip, "workspace-colors"), names):
+            self.run("gsettings", "reset", *key)
+        self.until("no strip", lambda s: not layer(s, "tuna-strip-minimap"))
         time.sleep(1)
 
     def hold(self, modifiers, key, *shots):

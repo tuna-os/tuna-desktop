@@ -72,6 +72,8 @@ pub struct Osd {
     /// A bar, which is full at `limit`. Over 1 is louder than sound should be.
     pub level: Option<f32>,
     pub limit: f32,
+    /// The connector of the monitor it is for, if it is for one.
+    pub monitor: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -386,6 +388,10 @@ pub struct Session {
     pub stuck: Vec<Stuck>,
     pub run: Option<RunCommand>,
     pub window_menu: Option<WindowMenu>,
+    /// The scrolling layout.
+    pub strip: crate::strip::Strip,
+    /// Its tour.
+    pub layout_tour: Option<crate::layout_guide::Card>,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
     /// The dash outside of the overview, when the user has turned that on.
@@ -422,6 +428,8 @@ pub struct Session {
     pub glass: adw::shell::Glass,
     /// The fonts to look for, best first.
     pub fonts: String,
+    /// Another number once symbolic icons are to be drawn again, for there is another theme.
+    pub icons: u64,
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,
@@ -772,6 +780,9 @@ pub enum Cmd {
     Alive,
     ToggleOverview,
     CloseOverview,
+    /// Goes to the column on the right of the strip, or with -1 to the one on the left.
+    Column(i32),
+    LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
     /// Shows the app grid (opening the overview) or goes back to the windows.
     AppGrid(bool),

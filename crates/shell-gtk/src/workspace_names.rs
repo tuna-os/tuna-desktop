@@ -12,7 +12,8 @@
 //! `workspace-backgrounds` gives the active workspace a desktop picture of
 //! its own, which `background_settings` publishes instead of GNOME's. Its
 //! `workspace-directories` gives it a directory, where the shell starts
-//! programs (`tuna_shell_host::apps::set_launch_directory`).
+//! programs (`tuna_shell_host::apps::set_launch_directory`). The label and
+//! the swatch are in [`workspace_label`](crate::workspace_label).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -20,28 +21,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gtk::prelude::*;
-use gtk4 as gtk;
 
 use crate::background_settings::local_picture_uri;
 use crate::layout_mode;
 
 const SCHEMA: &str = "org.gnome.desktop.wm.preferences";
 const KEY: &str = "workspace-names";
-/// The panel label's CSS class, which also tells extension placement that
-/// the label is no panel item of its own.
-pub const LABEL_CLASS: &str = "workspace-name";
-const MAX_WIDTH_CHARS: i32 = 20;
 /// In `org.tuna.shell.strip`: workspace name to `#rrggbb`.
 const COLORS_KEY: &str = "workspace-colors";
 /// In `org.tuna.shell.strip`: workspace name to a picture's `file://` URI.
 const BACKGROUNDS_KEY: &str = "workspace-backgrounds";
 /// In `org.tuna.shell.strip`: workspace name to a directory's absolute path.
 const DIRECTORIES_KEY: &str = "workspace-directories";
-/// The swatch's CSS class, which tells extension placement the same.
-pub const SWATCH_CLASS: &str = "workspace-swatch";
-const SWATCH_SIZE: i32 = 10;
-
 /// Red, green and blue, each 0 to 1.
 pub type Rgb = [f64; 3];
 
@@ -256,71 +247,6 @@ impl WorkspaceNames {
     pub fn connect_names_changed(&self, changed: impl Fn() + 'static) {
         if let Some(names) = &self.names {
             names.connect_changed(Some(KEY), move |_, _| changed());
-        }
-    }
-}
-
-/// The hidden panel label.
-pub fn label() -> gtk::Label {
-    let label = gtk::Label::new(None);
-    label.add_css_class(LABEL_CLASS);
-    label.set_single_line_mode(true);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_max_width_chars(MAX_WIDTH_CHARS);
-    label.set_visible(false);
-    label
-}
-
-/// Show `text` (plain, never markup) on `label`, or hide it.
-pub fn show(label: &gtk::Label, text: Option<&str>) {
-    let name = text.unwrap_or_default();
-    label.set_text(name);
-    label.update_property(&[gtk::accessible::Property::Label(name)]);
-    label.set_visible(text.is_some());
-}
-
-/// The colour mark before the name. It is decorative: the label carries the
-/// name.
-pub struct Swatch {
-    area: gtk::DrawingArea,
-    color: Rc<Cell<Option<Rgb>>>,
-}
-
-impl Swatch {
-    /// The hidden swatch.
-    pub fn new() -> Self {
-        let color = Rc::new(Cell::new(None::<Rgb>));
-        let area = gtk::DrawingArea::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .content_width(SWATCH_SIZE)
-            .content_height(SWATCH_SIZE)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .build();
-        area.add_css_class(SWATCH_CLASS);
-        {
-            let color = color.clone();
-            area.set_draw_func(move |_, cr, w, h| {
-                if let Some([r, g, b]) = color.get() {
-                    let (w, h) = (f64::from(w), f64::from(h));
-                    cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
-                    cr.set_source_rgb(r, g, b);
-                    let _ = cr.fill();
-                }
-            });
-        }
-        Self { area, color }
-    }
-
-    pub fn widget(&self) -> &gtk::DrawingArea {
-        &self.area
-    }
-
-    /// Show `color`, or hide the swatch.
-    pub fn set(&self, color: Option<Rgb>) {
-        if self.color.replace(color) != color {
-            self.area.queue_draw();
-            self.area.set_visible(color.is_some());
         }
     }
 }

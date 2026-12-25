@@ -16,6 +16,7 @@ use tuna_osk::rules::{
 use crate::input::{Request, Typed};
 use crate::services::Ask;
 use crate::session::{Cmd, Cmds, Session};
+use crate::suggestions;
 use crate::surfaces::Content;
 use crate::words::{tr, tr_or};
 
@@ -47,7 +48,7 @@ pub fn height(screen: (f32, f32)) -> f32 {
 
 pub struct Osk {
     session: Arc<Session>,
-    cmds: Cmds,
+    pub cmds: Cmds,
     pub host: PopupHost,
     keys: Option<Keyboard>,
     /// What the keys were last drawn for.
@@ -242,6 +243,7 @@ impl Osk {
 
     fn open(&mut self, label: &'static str, at: Rect4, size: (f32, f32), what: More) {
         self.close();
+        let at = [at[0], at[1] + self.words(), at[2], at[3]];
         let size = (size.0, size.1 + ARROW.1);
         let arrow = points_at(at, size.0, self.session.screen.0);
         let spec = PopupSpec::new(over(at, size))
@@ -259,6 +261,12 @@ impl Osk {
             PopupOutcome::Native(handle) => self.popup = Some(handle.id()),
             PopupOutcome::FallbackInWindow(why) => eprintln!("runa-tuna: no popup: {why:?}"),
         }
+    }
+
+    /// How much of the surface the words over the keys take.
+    fn words(&self) -> f32 {
+        let words = &self.session.input.keyboard.words;
+        words.as_ref().map_or(0.0, |_| suggestions::height())
     }
 
     // Emoji.
@@ -453,10 +461,14 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
     let Some(keys) = k.keys.as_ref().filter(|_| k.shown) else {
         return el();
     };
+    let over = k.words();
+    let room = (size.0, size.1 - over);
     let content = match keys.emoji_active() {
-        true => emoji(k, size),
-        false => letters(k, keys, size),
+        true => emoji(k, room),
+        false => letters(k, keys, room),
     };
+    let words = board.words.as_ref();
+    let words = words.map(|words| suggestions::view(words, size.0));
     let card = el()
         .key("keyboard")
         .role("group")
@@ -465,7 +477,8 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
         .fill(Color::srgb(0x2e2e33))
         .hit()
         .child(el().w_full().h(1.0).fill(shell::tint(0.02)))
-        .child(content);
+        .children(words)
+        .child(el().absolute(0.0, over).child(content));
     let card = shell::behind(card, shell::glass().keyboard);
     match board.pulled.filter(|_| !board.visible) {
         Some(distance) => {

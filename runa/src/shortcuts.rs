@@ -61,6 +61,8 @@ pub enum Does {
         backward: bool,
         mods: u32,
     },
+    /// The coding agent the user chose.
+    Agent,
     /// GNOME takes the key and does nothing with it.
     Nothing,
 }
@@ -71,13 +73,12 @@ pub struct Change {
     pub precise: bool,
 }
 
-/// `None` for what this shell can't do, whose keys go to the focused app.
-fn does(action: Action) -> Option<Does> {
+fn does(action: Action) -> Does {
     use WindowAction as W;
     let source = |backward| Does::InputSource { backward, mods: 0 };
     let volume = |up, precise, quiet| Does::Volume(Some(Change { up, precise }), quiet);
     use BrightnessStep as Step;
-    Some(match action {
+    match action {
         Action::ToggleOverview => Does::Send(Cmd::ToggleOverview),
         Action::LockScreen => Does::Send(Cmd::Lock),
         Action::RunDialog => Does::Run,
@@ -133,9 +134,12 @@ fn does(action: Action) -> Option<Does> {
         Action::PowerOffMonitors => Does::PowerOffMonitors,
         Action::NextInputSource => source(false),
         Action::PreviousInputSource => source(true),
-        Action::Swallow => Does::Nothing,
-        _ => return None,
-    })
+        Action::OpenAgent => Does::Agent,
+        // `resolve_layout_actions` leaves no InColumn action.
+        Action::Swallow | Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_) => {
+            Does::Nothing
+        }
+    }
 }
 
 /// The keys to ask the compositor for, and what each does. Those of GNOME's settings daemon are
@@ -155,7 +159,7 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
     keybindings::resolve_layout_actions(&mut all, scrolling);
     all.into_iter()
         .filter_map(|b| {
-            let mut does = does(b.action)?;
+            let mut does = does(b.action);
             if let Does::InputSource { mods, .. }
             | Does::Parts { mods, .. }
             | Does::SwitchMonitor { mods } = &mut does
@@ -248,7 +252,7 @@ mod tests {
     fn key(accelerator: &str) -> Option<Does> {
         let all = keybindings::bindings(None, None, None, None, false, &[]);
         let found = all.iter().find(|b| b.accelerator == accelerator);
-        does(found.expect("GNOME has this key").action)
+        Some(does(found.expect("GNOME has this key").action))
     }
 
     #[test]
@@ -279,16 +283,29 @@ mod tests {
     #[test]
     fn the_magnifier_has_its_keys() {
         let switch = Does::Accessibility("screen-magnifier-enabled");
-        assert_eq!(does(Action::ToggleMagnifier), Some(switch));
+        assert_eq!(does(Action::ToggleMagnifier), switch);
         for zoom_in in [true, false] {
             let zoom = does(Action::MagnifierZoom { zoom_in });
-            assert_eq!(zoom, Some(Does::Zoom(zoom_in)));
+            assert_eq!(zoom, Does::Zoom(zoom_in));
         }
     }
 
+    /// Nobody has a key for it before they choose one.
     #[test]
-    fn keys_for_what_is_missing_stay_with_the_app() {
-        assert_eq!(does(Action::OpenAgent), None);
+    fn a_key_opens_the_coding_agent() {
+        let agent = |own: &[Binding]| {
+            let (keys, does) = keys(true, own);
+            let at = does.iter().position(|d| *d == Does::Agent);
+            at.map(|i| keys[i].0.clone())
+        };
+        assert_eq!(agent(&[]), None);
+        let own = Binding {
+            accelerator: "<Super>c".into(),
+            action: Action::OpenAgent,
+            modes: 1,
+            flags: 0,
+        };
+        assert_eq!(agent(&[own]).as_deref(), Some("<Super>c"));
     }
 
     /// The daemon's own keys show their level once: by the daemon.

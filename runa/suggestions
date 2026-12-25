@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Words suggested over the keys of the on-screen keyboard, in a headless session with IBus's own
+# daemon: they come where words are typed, and the engine gets nothing of what is secret.
+#
+# Usage: runa/suggestions GTK_BIN_DIR RUNA_BINARY
+#
+# The engine stands in for ibus-typing-booster (data/ibus-suggestions.py): it takes keys in every
+# field and writes them down. Needs ibus with its bindings for Python, and tuna-ibus-bridge in
+# GTK_BIN_DIR. Takes about a minute. That an app may call a field secret in other ways is tested in
+# src/suggestions.rs, as GTK 4.14 says it only with these two purposes.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bridge=$(realpath "$1")/tuna-ibus-bridge
+[ -x "$bridge" ] || { echo "runa/suggestions needs $bridge" >&2; exit 2; }
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi; gi.require_version("IBus", "1.0")' 2>/dev/null && break
+done
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/components"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+name=runa-suggestions-$$
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -r "$work"' EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() {
+    echo "FAIL: $1" >&2
+    agent snapshot >&2 || true
+    agent logs >&2 || true
+    cat "$work"/heard "$work"/typed >&2 || true
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+uses() { agent run ibus engine | grep -qx -- "$1"; }
+typed() { grep -qxF -- "$1" "$work/typed"; }
+press() { local key; for key; do agent click "button:$key" >/dev/null; done; }
+field() { agent click "$1" >/dev/null; }
+# heard_nothing WHERE: the engine got no key since then, and is not in use.
+heard_nothing() {
+    check "the engine isn't in use $1" uses xkb:us::eng
+    hides 'group "Suggestions"' || fail "no words are suggested $1"
+    [ "$(cat "$work/heard")" = "$before" ] || fail "the engine hears nothing $1"
+    echo "ok: the engine hears nothing $1"
+}
+
+# IBus starts the engine itself, as an installed one, beside those of layouts and its settings.
+ln -s /usr/share/ibus/component/{simple,dconf}.xml "$work/components"
+: >"$work/heard"
+cat >"$work/components/typing-booster.xml" <<END
+<component><name>org.tuna.RunaSuggestions</name><description>Suggestions</description>
+<exec>/usr/bin/env RUNA_SUGGESTIONS_LOG=$work/heard $(command -v "$python") $root/runa/data/ibus-suggestions.py</exec>
+<version>1</version><author>Tuna Desktop</author><license>MIT</license><homepage></homepage>
+<textdomain></textdomain><engines><engine><name>typing-booster</name><language>t</language>
+<license>MIT</license><author>Tuna Desktop</author><icon></icon><layout>default</layout>
+<longname>Suggestions</longname><description>Suggestions</description><rank>0</rank></engine></engines>
+</component>
+END
+cat >"$work/app.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Fields")
+def start(app):
+    column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    fields = {"Text": Gtk.Entry(), "Password": Gtk.PasswordEntry(),
+              "PIN": Gtk.Entry(input_purpose=Gtk.InputPurpose.PIN)}
+    def changed(*_):
+        with open(sys.argv[1], "w") as out:
+            out.writelines(f"{name}={field.get_text()}\n" for name, field in fields.items())
+    for name, field in fields.items():
+        field.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        field.connect("changed", changed)
+        column.append(field)
+    Gtk.ApplicationWindow(application=app, title="Fields", child=column, default_width=500).present()
+app.connect("activate", start)
+app.run([])
+EOF
+: >"$work/typed"
+
+IBUS_COMPONENT_PATH=$work/components TUNA_IBUS_BRIDGE_BIN=$bridge \
+    agent start --bin-dir "$work/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+agent open "$python" "$work/app.py" "$work/typed" >/dev/null
+field "text box:Text"
+check "the keyboard comes for a field" shows 'button "Hide Keyboard"'
+check "the engine that suggests words is in use" uses typing-booster
+press h e
+check "words are suggested" shows 'button "help"'
+press help
+check "the one pressed is typed" typed "Text=help "
+check "the engine was told of it" grep -qx "picked help" "$work/heard"
+before=$(cat "$work/heard")
+
+for secret in Password PIN; do
+    field "$secret"
+    press a b c
+    check "what is typed gets to the field" typed "$secret=abc"
+    agent type xyz >/dev/null
+    check "also with other keys" typed "$secret=abcxyz"
+    heard_nothing "in the field $secret"
+    # From a field with words straight into the next one.
+    field "text box:Text"
+    check "words are suggested again elsewhere" uses typing-booster
+done
+
+agent run "$python" "$root/scripts/lib/tuna-keyring-prompter-probe.py" "$work/keyring" password \
+    >/dev/null 2>&1 &
+check "a keyring asks" shows "Unlock Login keyring"
+agent type hehe >/dev/null
+heard_nothing "in the shell's own question"
+agent key Escape >/dev/null
+check "the question is gone" hides "Unlock Login keyring"
+
+agent key super+l >/dev/null
+check "the session locks" shows 'Click or press a key'
+agent type hehe >/dev/null
+sleep 0.5
+heard_nothing "on the lock screen"
+echo "words are suggested only where words are typed"

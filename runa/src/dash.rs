@@ -8,6 +8,7 @@ use adw::shell::{self, DashLook};
 use rune::*;
 
 use crate::app_menu::Side;
+use crate::direction;
 use crate::dock::{Do, Scroll};
 use crate::drag::{self, Target};
 use crate::grid;
@@ -48,6 +49,11 @@ pub struct Layout {
 
 /// `room` makes room for one more app, which is dragged over it.
 pub fn layout(s: &Session, room: bool) -> Layout {
+    layout_with(s, usize::from(room))
+}
+
+/// The same with `more` things in it than there are.
+fn layout_with(s: &Session, more: usize) -> Layout {
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let apps = items.len();
@@ -56,7 +62,6 @@ pub fn layout(s: &Session, room: bool) -> Layout {
     let (width, height) = s.screen;
     let show_apps = s.dock.as_ref().is_none_or(|d| d.prefs.show_apps);
     let count = apps + places + usize::from(show_apps);
-    let more = usize::from(room);
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
         let look = DashLook::default();
         let (length, thick) = look.size(count + more, line.is_some());
@@ -135,11 +140,11 @@ impl Layout {
         }
     }
 
-    /// How far along the dash a point of the screen is.
+    /// How far along the dash, the way the user reads, a point of the screen is.
     pub fn along(&self, [x, y]: [f32; 2]) -> f32 {
         match self.look.vertical() {
             true => y - self.at[1] - self.bar[1],
-            false => x - self.at[0] - self.bar[0],
+            false => direction::place(x - self.at[0] - self.bar[0], 0.0, self.bar[2]),
         }
     }
 
@@ -156,7 +161,10 @@ impl Layout {
     /// The icon of an app on the screen.
     fn icon(&self, at: usize) -> [f32; 4] {
         let size = self.look.icon;
-        let along = self.middle(at) - size / 2.0;
+        let mut along = self.middle(at) - size / 2.0;
+        if !self.look.vertical() {
+            along = direction::place(along, size, self.bar[2]);
+        }
         // The padding of the dash and of the item.
         let (x, y) = self.look.turned(along, 12.0 + 6.0);
         [
@@ -217,8 +225,21 @@ fn menu_side(s: &Session) -> Side {
 }
 
 impl Dash {
-    pub fn set(&mut self, session: Arc<Session>) {
+    /// True when an app comes, which moves in once it was drawn: see [`Places::follow`].
+    ///
+    /// [`Places::follow`]: crate::dash_places::Places::follow
+    pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
         self.session = session;
+        let l = layout(&self.session, false);
+        // One that scrolls has no room to move in.
+        let long = if l.look.vertical() {
+            l.bar[3]
+        } else {
+            l.bar[2]
+        };
+        let seen = self.shown && l.length <= long;
+        let apps = self.session.dash().into_iter().map(|i| i.app).collect();
+        self.places.follow(apps, seen, tx)
     }
 
     /// Makes room for an app that is dragged over it.
@@ -230,7 +251,8 @@ impl Dash {
     }
 
     pub fn layout(&self) -> Layout {
-        layout(&self.session, self.room().is_some())
+        let room = usize::from(self.room().is_some());
+        layout_with(&self.session, room + self.places.more())
     }
 
     /// How big the surface has to be now.
@@ -337,7 +359,8 @@ pub fn item(tile: El, id: &str, name: &str, at: usize, d: &Dash) -> El {
     }
     let place = |d: &Dash| {
         let [x, y, ..] = layout(&d.session, false).at;
-        ([x, y], menu_side(&d.session))
+        let what = zoom::What::Icon(d.layout().look.icon);
+        ([x, y], menu_side(&d.session), what)
     };
     let menu = grid::menu(tile, id, place, |d| &d.cmds)
         .click_slop(drag::FAR)
@@ -355,6 +378,10 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
             let l = layout(&d.session, false);
             let middle = at.map_or_else(|| l.apps_middle(), |at| l.middle(at));
             let [x, y, width, height] = l.bar;
+            let middle = match l.look.vertical() {
+                true => middle,
+                false => direction::place(middle, 0.0, width),
+            };
             let [x, y] = [x + l.at[0], y + l.at[1]];
             let shown = on && d.drag.held.is_none() && d.session.launcher.menu.is_none();
             let named = Named {
@@ -371,6 +398,17 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
         })
 }
 
+/// Gives back the room of the apps that have gone.
+pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
+    let done = d.places.done(tx);
+    if done && let Some(own) = &d.own {
+        own.resize(d.size());
+        // What is in it stays where it is on the screen, so it doesn't slide in the new surface.
+        tx.instant();
+    }
+    done
+}
+
 pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
     if d.keys.typed(key) {
         return true;
@@ -379,7 +417,7 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
         d.keys.go(Place::Search, At::First);
         return true;
     }
-    let Some(way) = keynav::way(key) else {
+    let Some(way) = keynav::way(key).map(keynav::reading) else {
         return false;
     };
     let keys = d.items();

@@ -38,12 +38,13 @@ pub fn in_bar(b: &Battery) -> El {
     }
 }
 
-/// The battery in quick settings.
-pub fn pill(b: &Battery, label: &str) -> El {
-    match b.gauge {
-        true => shell::quick_pill_with("battery", label, picture(b.look), &b.title),
-        false => shell::quick_pill("battery", label, &b.icon, &b.title),
-    }
+/// The battery in quick settings, with `color` for its icon and text.
+pub fn pill(b: &Battery, label: &str, color: Color) -> El {
+    let picture = match b.gauge {
+        true => picture(b.look),
+        false => adw::icon::symbolic(&b.icon, 16.0, color),
+    };
+    shell::quick_pill_with("battery", label, picture, &b.title, color)
 }
 
 fn picture(mut look: Look) -> El {

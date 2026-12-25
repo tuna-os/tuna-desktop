@@ -270,7 +270,7 @@ class RunaSession(unittest.TestCase):
     def test_each_check_keeps_its_output_and_fails_as_before(self):
         checks = [step["run"] for step in self.steps
                   if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
-        self.assertEqual(len(checks), 18)
+        self.assertEqual(len(checks), 26)
         for run in checks:
             with tempfile.TemporaryDirectory() as tmp:
                 # The check itself is stood in for by one that fails.

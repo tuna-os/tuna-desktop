@@ -112,11 +112,14 @@ pub fn read(session: &mut Session) {
         let font = interface.map_or_else(String::new, |s| s.string("font-name").into());
         let font = Font::read(&font);
         session.fonts = font.families();
+        session.icons = adw::icon::generation();
         session.look = Look {
             high_contrast: on("High Contrast"),
             text_scale: font.scale(interface.map_or(1.0, |s| s.double(SCALE)) as f32),
             still: !motion.allows_fades(),
             fades_only: motion.allows_fades() && !motion.allows_motion(),
+            weight: font.weight,
+            italic: font.italic,
         };
         session.access = SWITCHES
             .iter()

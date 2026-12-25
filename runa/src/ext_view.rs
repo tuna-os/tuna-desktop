@@ -458,7 +458,9 @@ fn header(row: &MenuItem) -> El {
 
 /// The icon, the text and what is at the end of every row.
 fn words(row: &MenuItem) -> Vec<El> {
-    let shade = if row.sensitive { 1.0 } else { 0.5 };
+    let shade: f32 = if row.sensitive { 1.0 } else { 0.5 };
+    // A row that can't be chosen may be there for what it says, such as how much of a quota is left.
+    let second = shade.min(0.55);
     let icon = |name: &str| adw::icon::symbolic(name, ICON, shell::tint(shade));
     let text = |words: &str, style, shade| {
         shell::line(words, style)
@@ -468,7 +470,7 @@ fn words(row: &MenuItem) -> Vec<El> {
     let mut both = col().grow(1.0).min_w(0.0).justify_center();
     both = both.child(text(&row.label, shell::body(), shade));
     if !row.subtitle.is_empty() {
-        both = both.child(text(&row.subtitle, shell::small(400.0), shade * 0.55));
+        both = both.child(text(&row.subtitle, shell::small(400.0), second));
     }
     let mut all = Vec::new();
     if !row.icon.is_empty() {
@@ -479,7 +481,7 @@ fn words(row: &MenuItem) -> Vec<El> {
         all.push(icon(&row.detail_icon));
     }
     if !row.detail.is_empty() {
-        all.push(text(&row.detail, shell::body(), shade * 0.55));
+        all.push(text(&row.detail, shell::body(), second));
     }
     all
 }
@@ -757,31 +759,76 @@ fn arc(percent: u8, color: Color) -> El {
 
 // Decorations.
 
-/// Marks a control of the shell for the extension that has it. It always says whose mark it is.
-pub fn marked(control: El, claim: Option<&Claim>, accent: Option<Color>) -> El {
-    let Some(claim) = claim else { return control };
-    // libadwaita's colours for warnings and errors on a dark ground.
-    let (fill, text) = match claim.tone {
-        Tone::Accent => (accent.unwrap_or(Color::srgb(0x3584e4)), Color::WHITE),
-        Tone::Warning => (Color::srgb(0xcd9309), Color::srgb(0x000000).alpha(0.8)),
-        Tone::Error => (Color::srgb(0xc01c28), Color::WHITE),
-    };
-    let badge = claim.badge.map(|badge| match badge {
-        Badge::Dot => el().size(8.0, 8.0).radius(4.0).fill(text),
-        Badge::Count(_) => rune::row()
-            .h(16.0)
-            .px(4.0)
-            .items_center()
-            .radius(8.0)
-            .fill(text.alpha(0.25))
-            .child(shell::line(badge.text(), shell::small(700.0)).color(text)),
-    });
-    let badge = badge.map(|b| b.pin(None, Some(0.0), Some(0.0), None).a11y_hidden());
-    control
-        .fill(fill)
-        .hover_fill(fill)
-        .description(claim.description())
-        .children(badge)
+/// The mark that an extension puts on a control of the shell.
+pub struct Mark<'a> {
+    claim: &'a Claim,
+    fill: Color,
+    /// What is on that ground, the control's icon and text too.
+    pub text: Color,
+}
+
+impl<'a> Mark<'a> {
+    pub fn of(claim: &'a Claim, accent: Option<Color>) -> Self {
+        // libadwaita's colours for warnings and errors on a dark ground.
+        let (fill, text) = match claim.tone {
+            Tone::Accent => (accent.unwrap_or(Color::srgb(0x3584e4)), Color::WHITE),
+            Tone::Warning => (Color::srgb(0xcd9309), Color::srgb(0x000000).alpha(0.8)),
+            Tone::Error => (Color::srgb(0xc01c28), Color::WHITE),
+        };
+        Self { claim, fill, text }
+    }
+
+    fn badge(&self) -> Option<El> {
+        Some(match self.claim.badge? {
+            Badge::Dot => el().size(8.0, 8.0).radius(4.0).fill(self.text),
+            badge => {
+                let (text, style) = (badge.text(), shell::small(700.0));
+                rune::row()
+                    .size(count_width(&text), 16.0_f32.max(style.line_height))
+                    .items_center()
+                    .justify_center()
+                    .radius(999.0)
+                    .fill(self.text.alpha(0.25))
+                    .child(shell::line(text, style).color(self.text))
+            }
+        })
+    }
+
+    /// Always says whose it is.
+    fn on(&self, control: El) -> El {
+        control
+            .fill(self.fill)
+            .hover_fill(self.fill)
+            .description(self.claim.description())
+    }
+
+    /// On the battery, whose badge comes after its text.
+    pub fn on_pill(&self, pill: El) -> El {
+        let badge = self.badge().map(El::a11y_hidden);
+        self.on(pill).children(badge)
+    }
+
+    /// On a round button. A number has no room beside the icon, so it makes the button wider; a dot
+    /// is at its edge.
+    pub fn on_round(&self, button: El) -> El {
+        const BESIDE: f32 = 5.0;
+        let Some(badge) = self.badge().map(El::a11y_hidden) else {
+            return self.on(button);
+        };
+        let button = self.on(button);
+        match self.claim.badge {
+            Some(count @ Badge::Count(_)) => button
+                .w(shell::ROUND_BUTTON + BESIDE + count_width(&count.text()))
+                .gap(BESIDE)
+                .child(badge),
+            _ => button.child(badge.pin(None, Some(0.0), Some(0.0), None)),
+        }
+    }
+}
+
+/// How wide the badge with this number is.
+fn count_width(text: &str) -> f32 {
+    8.0 + 8.0 * text.len() as f32 * shell::look().text_scale.max(1.0)
 }
 
 #[cfg(test)]

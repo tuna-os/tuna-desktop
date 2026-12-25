@@ -15,6 +15,7 @@ use crate::caffeine::{self, DbusInhibitor};
 use crate::cloud_state::{self, CloudState, Service};
 use crate::indicators::{Place, Status};
 use crate::kbd_backlight::{self, KeyboardState};
+use crate::layout_guide::Answer;
 use crate::layout_mode::{self, Layout};
 use crate::notify::NotifyUi;
 use crate::printers::{self, CupsClient, CupsError, Snapshot};
@@ -618,9 +619,14 @@ fn layout(current: Layout, after: Layout) -> Quick {
         cmd: Some(extra(Extra::Layout(l))),
         ..QuickRow::default()
     };
+    let tour = QuickRow {
+        label: layout_mode::TOUR_TITLE.into(),
+        apart: true,
+        cmd: Some(Cmd::LayoutTour(Answer::Take)),
+        ..QuickRow::default()
+    };
     let more = QuickRow {
         label: layout_mode::SETTINGS_TITLE.into(),
-        apart: true,
         cmd: Some(extra(Extra::LayoutSettings)),
         ..QuickRow::default()
     };
@@ -634,7 +640,11 @@ fn layout(current: Layout, after: Layout) -> Quick {
         menu: Some(QuickMenu {
             icon: current.icon().into(),
             title: layout_mode::TITLE.into(),
-            rows: Layout::ALL.map(row).into_iter().chain([more]).collect(),
+            rows: Layout::ALL
+                .map(row)
+                .into_iter()
+                .chain([tour, more])
+                .collect(),
             ..QuickMenu::default()
         }),
     }
@@ -828,6 +838,7 @@ mod tests {
         let rows = q.menu.unwrap().rows;
         assert_eq!(rows.iter().filter(|r| r.checked).count(), 1);
         assert_eq!(rows.last().unwrap().label, layout_mode::SETTINGS_TITLE);
+        assert_eq!(rows[3].cmd, Some(Cmd::LayoutTour(Answer::Take)));
     }
 
     #[test]

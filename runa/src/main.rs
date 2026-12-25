@@ -31,6 +31,7 @@ mod shared {
     pub mod cloud_state;
     pub mod compass_windows;
     pub mod consent;
+    pub mod default_agent;
     pub mod end_session;
     pub mod events;
     /// The host of extensions, whose checks are in here and in `crates/extension`.
@@ -55,6 +56,7 @@ mod shared {
     pub mod keyring_exchange;
     pub mod launcher_entries;
     pub mod layout_mode;
+    pub mod layout_tour;
     pub mod location;
     pub mod logic;
     pub mod magnifier_sync;
@@ -86,7 +88,9 @@ mod shared {
     pub mod sound_feedback;
     pub mod store;
     pub mod strip_focus_mode;
+    pub mod strip_minimap_layout;
     pub mod strip_position;
+    pub mod strip_view;
     pub mod switcheroo;
     pub mod thunderbolt;
     pub mod tray_identity;
@@ -98,6 +102,7 @@ mod shared {
     pub mod welcome_rules;
     pub mod wellbeing;
     pub mod window_attention;
+    pub mod workspace_names;
     pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
@@ -109,16 +114,17 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, end_session, events, extensions, folders, gradia, hotplug_sniffer, i18n, ibus_lookup,
-    idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings, keyring_exchange,
-    launcher_entries, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
-    network_secrets, pad_diagram, pad_osd_dbus, printers, privacy, privacy_enforcer,
-    privacy_portal, providers, quick_layout, remote_access_rules, removable_media, rfkill,
-    run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, thunderbolt,
-    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_rules, wellbeing,
-    window_attention, wwan,
+    consent, default_agent, end_session, events, extensions, folders, gradia, hotplug_sniffer,
+    i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings,
+    keyring_exchange, launcher_entries, layout_mode, layout_tour, location, logic, magnifier_sync,
+    monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, printers, privacy,
+    privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
+    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
+    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
+    updates, user_switch, weather, welcome_rules, wellbeing, window_attention, workspace_names,
+    wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -140,6 +146,7 @@ mod compass;
 mod core;
 mod dash;
 mod dash_name;
+mod dash_places;
 mod dates;
 mod device_dialog;
 mod dialogs;
@@ -173,6 +180,7 @@ mod guard;
 mod ibus;
 #[allow(dead_code, clippy::collapsible_if)]
 mod ibus_daemon;
+mod icon_theme;
 /// What counts as a picture for `hotplug_sniffer`: gdk-pixbuf says it in the GTK shell.
 mod image_types {
     pub fn image_types() -> std::collections::HashSet<String> {
@@ -199,6 +207,7 @@ mod keynav;
 mod keysyms;
 mod labels;
 mod launcher;
+mod layout_guide;
 mod light;
 mod live_apps;
 mod lock;
@@ -356,6 +365,8 @@ mod session;
 mod sharing;
 mod sheet;
 mod shortcuts;
+mod strip;
+mod suggestions;
 mod surfaces;
 mod switch_user;
 mod switcher;
@@ -375,12 +386,9 @@ mod wall_clock {
 }
 mod words;
 mod zoom;
-/// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
-mod workspace_names {
-    pub fn name_at(names: &[String], position: usize) -> Option<&str> {
-        let name = names.get(position)?;
-        (!name.trim().is_empty()).then_some(name.as_str())
-    }
+/// The one function `workspace_names` needs from the GTK shell's `background_settings.rs`.
+mod background_settings {
+    pub use crate::background::local_picture_uri;
 }
 
 /// The one function `sound_feedback` needs from the GTK shell's `media_keys.rs`.

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use adw::shell::{self, FOLDER_CARD};
 use rune::*;
 
-use crate::app_menu::{Menu, Row, Side};
+use crate::app_menu::{Command, Menu, Row, Side};
+use crate::direction;
 use crate::drag::{self, Dragging, Links, Target};
 use crate::grid;
 use crate::keynav::{self, Step};
@@ -122,6 +123,20 @@ impl Sheet {
         self.cmds.send(cmd);
     }
 
+    /// A row of the menu was picked.
+    fn choose(&self, command: &Command) {
+        if let Some(menu) = self
+            .session
+            .launcher
+            .menu
+            .as_ref()
+            .filter(|_| command.starts())
+        {
+            zoom::from_menu(&self.session, &menu.app, menu.at.what, menu.at.icon);
+        }
+        self.send(Do::Choose(command.clone()));
+    }
+
     /// Where the open folder's icon is in the grid behind it: how far from the card, and how big
     /// compared to it.
     fn icon(&self, folder: &str) -> ([f32; 2], f32) {
@@ -136,6 +151,7 @@ impl Sheet {
             return ([0.0; 2], 1.0);
         };
         let (x, y) = grid::cell_at(at, view.columns, screen.0);
+        let x = direction::place(x, grid::CELL, screen.0);
         let from = [x - left, y + grid::top(screen) - top];
         (from, grid::CELL / width)
     }
@@ -217,7 +233,10 @@ pub fn key(s: &mut Sheet, key: &KeyEvent, tx: &mut Tx) -> bool {
     let at = apps.iter().position(|a| *a == focused);
     let counts: Vec<usize> = apps.chunks(PAGE).map(<[_]>::len).collect();
     let to = match at {
-        Some(at) => keynav::step((at / PAGE, at % PAGE), &counts, SIDE, way),
+        Some(at) => {
+            let way = keynav::reading(way);
+            keynav::step((at / PAGE, at % PAGE), &counts, SIDE, way)
+        }
         // From the button beside the name.
         None => Step::To(s.page, 0),
     };
@@ -351,7 +370,7 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
     } else {
         card
     };
-    let card = el().key("card").absolute(left, top).child(card);
+    let card = direction::read(el().key("card").absolute(left, top)).child(card);
     el().absolute(0.0, 0.0)
         .size(width, height)
         .children(s.shown.then(|| shell::folder_shade(shade.key("shade"))))
@@ -366,7 +385,8 @@ fn app(s: &Sheet, id: &str) -> El {
     }
     let (open, new) = (Cmd::OpenApp(id.to_owned()), Cmd::LaunchApp(id.to_owned()));
     let app = id.to_owned();
-    grid::menu(tile, id, |_: &Sheet| ([0.0; 2], Side::Beside), |s| &s.cmds)
+    let place = |_: &Sheet| ([0.0; 2], Side::Beside, zoom::What::Tile(ICON));
+    grid::menu(tile, id, place, |s| &s.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
         .on_press(move |s: &mut Sheet, tx: &mut Tx| {
@@ -402,16 +422,18 @@ fn menu_width(rows: &[Row]) -> f32 {
     (longest * 8.0 + 2.0 * (MENU_AROUND + 12.0)).clamp(MENU_WIDTH, MENU_MAX)
 }
 
-/// Where the menu goes: over the icon or to its right, or to the left when there is no room.
+/// Where the menu goes: over the icon or after it, or before it when there is no room.
 fn menu_at(menu: &Menu, screen: (f32, f32)) -> (f32, f32) {
     let (width, height) = (menu_width(&menu.rows), menu_height(&menu.rows));
     let [x, y, w, h] = menu.at.icon;
     let at_left = x - width - MENU_AWAY;
     let (middle, center) = (x + (w - width) / 2.0, y + (h - height) / 2.0);
+    let at_right = x + w + MENU_AWAY;
+    let room = (at_left >= 0.0, at_right + width <= screen.0);
     let (left, up) = match menu.at.side {
         Side::Above => (middle, y - height - MENU_AWAY),
         Side::Below => (middle, y + h + MENU_AWAY),
-        Side::Beside if x + w + MENU_AWAY + width <= screen.0 => (x + w + MENU_AWAY, center),
+        Side::Beside if room.1 && !(room.0 && direction::right_to_left()) => (at_right, center),
         Side::Beside | Side::Left => (at_left, center),
     };
     let fit = |at: f32, size: f32, from: f32, to: f32| at.min(to - size).max(from).floor();
@@ -428,11 +450,11 @@ fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
         Row::Item(label, command) => {
             let command = command.clone();
             shell::app_menu_row(&format!("menu-{i}"), label)
-                .on_press(move |s: &mut Sheet| s.send(Do::Choose(command.clone())))
+                .on_press(move |s: &mut Sheet| s.choose(&command))
         }
     });
     let (x, y) = menu_at(menu, screen);
-    let card = shell::app_menu("App Menu")
+    let card = direction::read(shell::app_menu("App Menu"))
         .absolute(x, y)
         .w(menu_width(&menu.rows))
         .children(rows);
@@ -443,7 +465,7 @@ fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_menu::{Anchor, Command};
+    use crate::app_menu::Anchor;
 
     #[test]
     fn the_menu_stays_on_the_screen() {
@@ -452,6 +474,7 @@ mod tests {
             rows: vec![Row::Item("Quit".into(), Command::Quit)],
             at: Anchor {
                 icon,
+                what: zoom::What::Icon(64.0),
                 side,
                 keyboard: false,
             },

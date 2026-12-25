@@ -6,6 +6,8 @@ use std::time::Duration;
 use adw::shell;
 use rune::{Anim, Curve, GesturePhase, WheelEvent};
 
+use crate::direction;
+
 /// How far fingers go up or down on a touchpad for a page, and how long a page stays when a wheel
 /// turns.
 const SMOOTH_STEP: f32 = 30.0;
@@ -120,7 +122,8 @@ impl Turning {
         now: f64,
     ) -> Turn {
         let last = pages.saturating_sub(1);
-        let sideways = w.precise && w.dx.abs() > w.dy.abs();
+        let dx = direction::along(w.dx);
+        let sideways = w.precise && dx.abs() > w.dy.abs();
         let width = width.max(1.0);
         if w.phase == GesturePhase::Ended {
             self.scrolled = 0.0;
@@ -137,13 +140,13 @@ impl Turning {
                 moves: vec![(now, 0.0)],
                 device: if w.touch { TOUCH } else { TOUCHPAD },
             });
-            // The content goes to the left for a later page.
-            fingers.moves.push((now, -w.dx));
+            // The content goes back to where reading starts for a later page.
+            fingers.moves.push((now, -dx));
             let (lower, upper) = bounds(fingers.initial, last as f32);
-            fingers.at = (fingers.at - w.dx / width).clamp(lower, upper);
+            fingers.at = (fingers.at - dx / width).clamp(lower, upper);
             return Turn::Moved;
         }
-        let by = if w.dy.abs() > w.dx.abs() { w.dy } else { w.dx };
+        let by = if w.dy.abs() > dx.abs() { w.dy } else { dx };
         if w.precise {
             self.scrolled += by;
             if self.scrolled.abs() < SMOOTH_STEP {

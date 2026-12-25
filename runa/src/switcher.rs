@@ -13,6 +13,7 @@ use tuna_shell_host::control::ControlClient;
 use tuna_shell_host::model::SwitcherWorkspacePolicy;
 
 use crate::core::has;
+use crate::direction;
 use crate::logic::switcher_icon_size;
 use crate::popups::Popup;
 use crate::session::Session;
@@ -112,7 +113,7 @@ pub struct Card {
     pub item: (f32, f32),
     /// The size of the picture in it.
     pub picture: (f32, f32),
-    /// How far the row has gone to the left, when it is wider than the screen.
+    /// How far the row has gone back to where reading starts, when it is wider than the screen.
     pub scroll: f32,
 }
 
@@ -120,7 +121,8 @@ impl Card {
     /// Where the left end of an item is on the screen.
     fn left(&self, item: usize) -> f32 {
         let step = self.item.0 + shell::SWITCHER_GAP;
-        self.at[0] + PADDING - self.scroll + item as f32 * step
+        let along = PADDING - self.scroll + item as f32 * step;
+        self.at[0] + direction::place(along, self.item.0, self.at[2])
     }
 
     /// The part of the row that is seen.
@@ -417,7 +419,7 @@ pub fn words(s: &Session) -> Option<(u64, bool, String)> {
 /// A card with room for its shadow, that comes and goes in this way.
 fn card(p: &Popup, look: fn() -> El, at: &Card, moving: fn(El) -> El, content: El) -> El {
     let [_, _, width, height] = at.at;
-    let page = el().w_full().h_full().padding(MARGIN);
+    let page = direction::read(el().w_full().h_full().padding(MARGIN));
     if !p.shown {
         return page;
     }
@@ -454,7 +456,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     } else {
         at.item.1 + 12.0
     };
-    let row = shell::switcher_row((at.view(), height), at.scroll, items);
+    let row = shell::switcher_row((at.view(), height), direction::along(at.scroll), items);
     if !switcher.all {
         return card(p, shell::switcher, at, shell::fading_out, row);
     }
@@ -483,8 +485,8 @@ pub fn icons(p: &Popup, _: &mut Cx<Popup>) -> El {
         let item = el().size(at.item.0, at.item.1);
         item.child(icon.absolute(corner, corner))
     });
-    let row = shell::switcher_row((at.view(), at.item.1), at.scroll, items);
-    let page = el().w_full().h_full().a11y_hidden();
+    let row = shell::switcher_row((at.view(), at.item.1), direction::along(at.scroll), items);
+    let page = direction::read(el().w_full().h_full().a11y_hidden());
     let row = row
         .key("icons")
         .absolute(MARGIN + PADDING, MARGIN + PADDING);
@@ -508,7 +510,7 @@ pub fn windows(p: &Popup, cx: &mut Cx<Popup>) -> El {
         let key = format!("window-{id}");
         shell::switcher_window(&key, title, at.picture, Some(title), on)
     });
-    let row = shell::switcher_row((at.view(), at.item.1), at.scroll, items);
+    let row = shell::switcher_row((at.view(), at.item.1), direction::along(at.scroll), items);
     card(p, shell::switcher, at, shell::fading, row)
 }
 

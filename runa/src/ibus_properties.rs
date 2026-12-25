@@ -4,11 +4,31 @@
 use std::cell::{Cell, RefCell};
 
 use tuna_ibus::engines::parse_engine;
-use tuna_ibus::ibus_properties::{self as wire, Properties, Token};
+use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 
 use crate::engine_menu::EngineRows;
 
 const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
+
+/// An action that was picked while the menu had the keyboard.
+struct Waiting {
+    engine: Option<String>,
+    /// What had the keyboard then, which wasn't the field that is written in.
+    context: Option<String>,
+    label: String,
+    sends: (String, u32),
+    /// Tells it from the one before.
+    turn: u64,
+}
+
+/// What to do about a row that was picked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// Tell the engine.
+    Tell(Vec<(String, u32)>),
+    /// Tell it what [`Engine::due`] says then, or at last [`Engine::overdue`] with this.
+    Wait(u64),
+}
 
 #[derive(Default)]
 pub struct Engine {
@@ -18,6 +38,16 @@ pub struct Engine {
     pub locked: Cell<bool>,
     /// The last question about the daemon's state. What it tells by itself is newer.
     question: Cell<u64>,
+    waiting: RefCell<Option<Waiting>>,
+    turn: Cell<u64>,
+}
+
+fn find<'a>(items: &'a [Property], key: &str) -> Option<&'a Property> {
+    let within = |p: &'a Property| find(&p.children, key);
+    items
+        .iter()
+        .find(|p| p.key == key)
+        .or_else(|| items.iter().find_map(within))
 }
 
 impl Engine {
@@ -30,6 +60,7 @@ impl Engine {
     }
 
     pub fn forget(&self) {
+        self.waiting.take();
         self.known.borrow_mut().reset();
         self.ask();
     }
@@ -81,6 +112,7 @@ impl Engine {
     pub fn changed(&self, name: String) {
         self.ask();
         let name = Some(name).filter(|n| !n.is_empty() && n.len() <= wire::MAX_TEXT);
+        self.waiting.borrow_mut().take_if(|w| w.engine != name);
         self.known.borrow_mut().engine(name);
     }
 
@@ -110,12 +142,55 @@ impl Engine {
         }
     }
 
-    /// What to tell the engine about a row that was picked.
-    pub fn pick(&self, token: &Token) -> Vec<(String, u32)> {
+    /// A row was picked. An action, such as to start dictating, is about the text field, and an input
+    /// method ends what it does when that loses the keyboard. The menu has it until it is closed, so
+    /// the action waits for the field.
+    pub fn pick(&self, token: &Token) -> Picked {
         if !self.owned.get() || self.locked.get() {
-            return Vec::new();
+            return Picked::Tell(Vec::new());
         }
-        self.known.borrow_mut().activate(token)
+        let mut known = self.known.borrow_mut();
+        let sends = known.activate(token);
+        let action = find(&known.items, &token.key).filter(|p| p.kind == Kind::Action);
+        let (Some(action), Some(sent)) = (action, sends.first()) else {
+            return Picked::Tell(sends);
+        };
+        self.turn.set(self.turn.get() + 1);
+        self.waiting.replace(Some(Waiting {
+            engine: known.engine.clone(),
+            context: known.context.clone(),
+            label: action.label.clone(),
+            sends: sent.clone(),
+            turn: self.turn.get(),
+        }));
+        Picked::Wait(self.turn.get())
+    }
+
+    /// The action that waited, once the input method has said what it offers for another field.
+    pub fn due(&self) -> Option<(String, u32)> {
+        let known = self.known.borrow();
+        let there = !known.items.is_empty() && known.context.is_some();
+        let waiting = self
+            .waiting
+            .borrow_mut()
+            .take_if(|w| there && w.context != known.context)?;
+        self.still(&known, waiting)
+    }
+
+    /// The action, if it still waits: no field got the keyboard.
+    pub fn overdue(&self, turn: u64) -> Option<(String, u32)> {
+        let waiting = self.waiting.borrow_mut().take_if(|w| w.turn == turn)?;
+        self.still(&self.known.borrow(), waiting)
+    }
+
+    /// Nothing, when the row would do something else by now, or nothing.
+    fn still(&self, known: &Properties, waiting: Waiting) -> Option<(String, u32)> {
+        let can = self.owned.get() && !self.locked.get() && known.engine == waiting.engine;
+        let same = match find(&known.items, &waiting.sends.0) {
+            Some(p) => p.visible && p.sensitive && p.label == waiting.label,
+            None => known.items.is_empty(),
+        };
+        (can && same).then_some(waiting.sends)
     }
 }
 
@@ -123,7 +198,7 @@ impl Engine {
 mod tests {
     use super::*;
     use glib::prelude::*;
-    use tuna_ibus::ibus_properties::{Kind, Property, list_variant};
+    use tuna_ibus::ibus_properties::list_variant;
 
     fn item(key: &str) -> Property {
         Property {
@@ -164,13 +239,69 @@ mod tests {
         let engine = engine();
         assert!(!engine.rows().is_empty());
         let mode = token(&engine, "mode");
-        assert_eq!(engine.pick(&mode), [("mode".to_owned(), 1)]);
+        assert_eq!(engine.pick(&mode), Picked::Tell(vec![("mode".into(), 1)]));
         // Rows from before another engine or field do nothing.
         engine
             .told("FocusIn", &("/context/2",).to_variant())
             .unwrap();
-        assert_eq!(engine.pick(&mode), []);
+        assert_eq!(engine.pick(&mode), Picked::Tell(vec![]));
         assert!(engine.rows().is_empty());
+    }
+
+    fn offers(engine: &Engine, field: &str, label: &str) {
+        let start = Property {
+            kind: Kind::Action,
+            label: label.into(),
+            ..item("start")
+        };
+        let all = glib::Variant::tuple_from_iter([list_variant(&[start])]);
+        engine.told("FocusIn", &(field,).to_variant()).unwrap();
+        engine.told("RegisterProperties", &all).unwrap();
+    }
+
+    /// While the menu is open, the daemon has a field of its own.
+    fn picked() -> (Engine, u64) {
+        let engine = engine();
+        offers(&engine, "/menu", "Start");
+        let Picked::Wait(turn) = engine.pick(&token(&engine, "start")) else {
+            panic!("an action waits");
+        };
+        assert_eq!(engine.due(), None);
+        (engine, turn)
+    }
+
+    #[test]
+    fn an_action_waits_for_the_field() {
+        let start = Some(("start".to_owned(), 0));
+        let (engine, turn) = picked();
+        engine
+            .told("FocusIn", &("/context/1",).to_variant())
+            .unwrap();
+        assert_eq!(engine.due(), None, "it hasn't been told of the field yet");
+        offers(&engine, "/context/1", "Start");
+        assert_eq!(engine.due(), start);
+        assert_eq!((engine.due(), engine.overdue(turn)), (None, None));
+        // There is no field.
+        let (engine, turn) = picked();
+        assert_eq!(engine.overdue(turn + 1), None);
+        assert_eq!(engine.overdue(turn), start);
+        assert_eq!(engine.overdue(turn), None);
+    }
+
+    #[test]
+    fn an_action_that_means_something_else_by_then_is_dropped() {
+        let (engine, turn) = picked();
+        offers(&engine, "/context/1", "Stop");
+        assert_eq!((engine.due(), engine.overdue(turn)), (None, None));
+        let (engine, turn) = picked();
+        engine.changed("anthy".into());
+        assert_eq!(engine.overdue(turn), None);
+        let (engine, turn) = picked();
+        engine.locked.set(true);
+        assert_eq!(engine.overdue(turn), None);
+        let (engine, turn) = picked();
+        engine.forget();
+        assert_eq!(engine.overdue(turn), None);
     }
 
     #[test]
@@ -180,7 +311,7 @@ mod tests {
             engine.owned.set(owned);
             engine.locked.set(locked);
             assert!(engine.rows().is_empty());
-            assert_eq!(engine.pick(&token(&engine, "mode")), []);
+            assert_eq!(engine.pick(&token(&engine, "mode")), Picked::Tell(vec![]));
         }
         let engine = engine();
         engine.locked.set(true);

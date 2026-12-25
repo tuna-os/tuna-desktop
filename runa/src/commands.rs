@@ -1,7 +1,8 @@
 //! What Run a Command does with a line, and its history.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::words::tr;
 use gio::prelude::*;
@@ -95,8 +96,8 @@ pub async fn complete_path(word: &str) -> Option<String> {
 /// same names for the panels that the shell opens.
 pub fn settings_panel(panel: &str) {
     let args = [panel.into()];
-    let started = start("tuna-settings".as_ref(), &args)
-        .or_else(|_| start("gnome-control-center".as_ref(), &args));
+    let open = |program: &str| start(apps::application_command(program), &args);
+    let started = open("tuna-settings").or_else(|_| open("gnome-control-center"));
     if let Err(e) = started {
         eprintln!("runa-tuna: Settings did not start: {e}");
     }
@@ -105,14 +106,18 @@ pub fn settings_panel(panel: &str) {
 fn spawn(line: &str) -> Result<(), String> {
     let argv = glib::shell_parse_argv(line).map_err(|e| e.message().to_owned())?;
     let (program, args) = argv.split_first().ok_or("Text was empty")?;
-    start(program, args).map_err(|e| match e.kind() {
+    let mut command = apps::application_command(program);
+    // The folder of the workspace, if it has one.
+    apps::apply_launch_directory(&mut command);
+    start(command, args).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => tr("Command not found"),
         _ => e.to_string(),
     })
 }
 
-fn start(program: &OsStr, args: &[OsString]) -> std::io::Result<()> {
-    let child = apps::application_command(program).args(args).spawn()?;
+fn start(mut command: Command, args: &[OsString]) -> std::io::Result<()> {
+    let child = command.args(args).spawn()?;
+    let program = command.get_program();
     // Its own scope, so that it outlives this shell.
     app_scope::place(&program.to_string_lossy(), child.id());
     if let Ok(pid) = i32::try_from(child.id()) {

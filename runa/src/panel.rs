@@ -35,7 +35,7 @@ use crate::session::{
 use crate::tiles::Tile;
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{ext_view, extras, input_aid_rules, kbd_backlight, tiles, tray_view};
+use crate::{ext_view, extras, input_aid_rules, kbd_backlight, strip, tiles, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -81,6 +81,8 @@ pub struct Panel {
     /// which press it was.
     tray_wait: (u32, Option<u64>),
     pub ext: ext_view::Bar,
+    /// How far the wheel was turned for the next step along the strip.
+    pub scrolled: f32,
     /// Where the button of the overview is.
     activities_at: Option<(u32, u32)>,
     /// The keyboard was asked for with a key, and is given back with Escape.
@@ -111,6 +113,7 @@ impl Panel {
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             ext: ext_view::Bar::default(),
+            scrolled: 0.0,
             activities_at: None,
             held: false,
         }
@@ -120,7 +123,7 @@ impl Panel {
     pub fn swipe(&mut self, s: &Session, tx: &mut Tx) {
         let mut all = s.workspaces.iter();
         let active = all.position(|id| *id == s.active_workspace);
-        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace)) {
+        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace, tx)) {
             tx.animated();
         }
     }
@@ -210,7 +213,7 @@ impl Panel {
             self.unfold_tray(id, next.clone());
             self.host
                 .update_popup_state(popup, |m: &mut MenuState| m.unfolded = next);
-            return self.fit();
+            return self.resize(tx);
         }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
@@ -239,7 +242,12 @@ impl Panel {
     fn resize(&mut self, tx: &mut Tx) {
         let Some((menu, _)) = self.open else { return };
         let (width, height) = self.room(menu).1;
-        let moves = menu == Menu::System && !shell::look().still;
+        let takes = match menu {
+            Menu::System => shell::SUBMENU,
+            Menu::Tray(_) => shell::FOLD,
+            _ => 0.0,
+        };
+        let moves = takes > 0.0 && !shell::look().still;
         let same_width = width == self.size.0;
         if height == self.size.1 && same_width {
             self.shrinking.stop();
@@ -247,7 +255,7 @@ impl Panel {
             self.shrinking.stop();
             self.fit();
         } else if !self.shrinking.under_way() {
-            self.shrinking.start(shell::time(shell::SUBMENU), tx);
+            self.shrinking.start(shell::time(takes), tx);
         }
     }
 
@@ -557,6 +565,10 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     if panel.shrinking.done(tx) {
         panel.fit();
     }
+    if panel.dots.pass(tx) {
+        tx.animated();
+        changed = true;
+    }
     for note in notes {
         if let PopupNotification::Placed { id, .. } = note {
             let shown = |m: &mut MenuState| m.shown = true;
@@ -586,6 +598,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
+        .on_wheel(|_: &mut Panel, _, _| true)
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
@@ -700,9 +713,14 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             Some((_, id)) => p.host.forward_key(id, key),
             None => key.key == Key::Escape && p.leave(tx),
         })
+        .on_wheel(Panel::wheel)
         .directional_focus();
     let mut parts = BTreeMap::from([
-        ("activities", vec![activities]),
+        // What an extension counts as one, as in the GTK shell.
+        (
+            "activities",
+            [activities].into_iter().chain(strip::in_bar(s)).collect(),
+        ),
         ("clock", vec![clock]),
         ("recording", record.into_iter().collect()),
         ("hover-click", click.into_iter().collect()),
@@ -1179,10 +1197,16 @@ fn beside(line: El, m: &MenuState, key: &'static str, label: &str, menu: bool) -
 fn first_row(m: &MenuState) -> El {
     let s = &*m.session;
     let mut first = row().w_full().h(shell::ROUND_BUTTON).gap(shell::QUICK_GAP);
-    let (mark, accent) = (s.extensions.power.as_ref(), hex(s.accent));
+    let claim = s.extensions.power.as_ref();
+    let mark = claim.map(|claim| ext_view::Mark::of(claim, hex(s.accent)));
+    let color = |m: Option<&ext_view::Mark>| m.map_or(shell::tint(1.0), |m| m.text);
     if let Some(b) = &s.battery {
         let label = format!("Battery {}", b.title);
-        first = first.child(ext_view::marked(gauge::pill(b, &label), mark, accent));
+        let pill = gauge::pill(b, &label, color(mark.as_ref()));
+        first = first.child(match &mark {
+            Some(mark) => mark.on_pill(pill),
+            None => pill,
+        });
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button(
@@ -1212,14 +1236,18 @@ fn first_row(m: &MenuState) -> El {
         first = first.child(lock);
     }
     if has_power_menu(s) {
-        let power = shell::round_button(
+        let mark = mark.filter(|_| s.battery.is_none());
+        let power = shell::round_button_in(
             POWER_MENU,
             &tr("Power Off Menu"),
             "system-shutdown-symbolic",
+            color(mark.as_ref()),
         )
         .expanded(m.unfolded.as_deref() == Some(POWER_MENU));
-        let mark = mark.filter(|_| s.battery.is_none());
-        let power = ext_view::marked(power, mark, accent);
+        let power = match &mark {
+            Some(mark) => mark.on_round(power),
+            None => power,
+        };
         first = first.child(m.unfolds(power, POWER_MENU));
     }
     first

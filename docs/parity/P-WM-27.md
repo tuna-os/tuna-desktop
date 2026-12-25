@@ -57,3 +57,4 @@ The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them o
 G-SCROLL-TOUR in the gtk-shell lane starts it, takes its first two steps, and leaves it with Skip and with Super+Shift+T.
 The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, presses Skip and sees no second offer.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item is the keyboard route to the tour.
+Runa Tuna has the same steps and offer, checked in a session by `runa/scrolling`.

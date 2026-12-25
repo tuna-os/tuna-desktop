@@ -229,6 +229,7 @@ mod touch_grab;
 pub mod touchpad_swipe;
 mod transient_family;
 pub mod transitions;
+mod typed_ahead;
 pub mod unlock;
 pub mod unresponsive;
 pub mod user_upgrade;

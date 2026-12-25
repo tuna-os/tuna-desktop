@@ -1,0 +1,409 @@
+//! Tuna's scrolling layout as the shell shows it: the workspace's name and where the view is on the
+//! strip of columns, both in the top bar, and a map of the strip while Super is held to move along
+//! it. What they say is the GTK shell's own ([`workspace_names`], [`strip_view`] and
+//! [`strip_minimap_layout`](crate::strip_minimap_layout)).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::shell;
+use rune::{Color, Cx, El, GesturePhase, Tx, WheelEvent, el};
+use tuna_shell_control::gsettings::settings;
+use tuna_shell_control::{StripMinimap, StripView};
+use tuna_shell_host::control::ControlClient;
+
+use crate::layout_mode;
+use crate::panel::Panel;
+use crate::popups::Popup;
+use crate::session::{Cmd, Session};
+use crate::strip_minimap_layout::{self as map_layout, COLUMN_INSET, ICON_GAP};
+use crate::strip_view;
+use crate::workspace_names::{self, Rgb, WorkspaceNames};
+
+/// How far fingers go on a touchpad for a step of a wheel.
+const STEP: f32 = 30.0;
+/// Between the top bar and the map.
+const MAP_MARGIN: f32 = 12.0;
+/// What the map leaves free of the monitor's width, beside itself.
+const MAP_SIDES: f32 = 2.0 * (shell::MAP_EDGE + 24.0);
+
+/// Empty in the other layouts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Strip {
+    /// Of the active workspace, when the user gave it a name.
+    pub name: Option<String>,
+    pub color: Option<Rgb>,
+    /// `None` too when there is nowhere to go.
+    pub view: Option<StripView>,
+    /// The workspaces are one above the other.
+    pub stacked: bool,
+    /// While Super is held.
+    pub map: Option<StripMinimap>,
+}
+
+/// Follows the compositor and the settings.
+pub struct Follow {
+    pub names: Rc<WorkspaceNames>,
+    layout: Option<gio::Settings>,
+    named: Rc<RefCell<(Option<String>, Option<Rgb>)>>,
+    view: Cell<Option<StripView>>,
+    map: RefCell<Option<StripMinimap>>,
+    /// The connection the map came over: nothing would take away one of an earlier one.
+    connection: Cell<u64>,
+}
+
+impl Follow {
+    /// `changed` runs whenever the name may differ, also while it is read.
+    pub fn start(changed: impl Fn() + 'static) -> Rc<Self> {
+        let named = Rc::new(RefCell::default());
+        let layout = layout_mode::settings();
+        let names = WorkspaceNames::new(
+            workspace_names::settings(),
+            layout.clone(),
+            settings("org.tuna.shell.strip"),
+            {
+                let named = named.clone();
+                move |name: Option<&str>, color| {
+                    named.replace((name.map(str::to_owned), color));
+                    changed();
+                }
+            },
+        );
+        names.connect_directory(|directory| {
+            tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
+        });
+        Rc::new(Self {
+            names,
+            named,
+            layout,
+            view: Cell::default(),
+            map: RefCell::default(),
+            connection: Cell::default(),
+        })
+    }
+
+    pub fn view(&self, view: Option<StripView>) {
+        self.view.set(strip_view::shown(view));
+    }
+
+    pub fn map(&self, map: Option<StripMinimap>) {
+        self.map.replace(map);
+    }
+
+    pub fn read(&self, control: Option<&ControlClient>, s: &mut Session) {
+        let connection = control.map_or(0, |c| c.connection_generation());
+        if self.connection.replace(connection) != connection {
+            self.map.replace(None);
+        }
+        let active = s.workspaces.iter().position(|w| *w == s.active_workspace);
+        self.names.set_active(active);
+        let (name, color) = self.named.borrow().clone();
+        s.strip = Strip {
+            name,
+            color,
+            view: self.view.get(),
+            stacked: self.layout.as_ref().is_some_and(layout_mode::scrolling),
+            map: self.map.borrow().clone(),
+        };
+    }
+}
+
+/// What comes after Activities.
+pub fn in_bar(s: &Session) -> impl Iterator<Item = El> {
+    let swatch = s.strip.color.map(|[r, g, b]| {
+        let part = |amount: f64| (amount * 255.0).round() as u32;
+        shell::panel_swatch(Color::srgb(part(r) << 16 | part(g) << 8 | part(b)))
+    });
+    let view = s.strip.view.map(|view| {
+        let (start, width) = strip_view::thumb(view, shell::PANEL_STRIP.into());
+        let words = strip_view::text(view);
+        shell::panel_strip(&words, start as f32, width as f32).help(words)
+    });
+    let name = s.strip.name.as_deref().map(shell::panel_name);
+    [swatch, name, view].into_iter().flatten()
+}
+
+impl Panel {
+    /// The wheel over the top bar goes from column to column.
+    pub fn wheel(&mut self, w: WheelEvent, tx: &mut Tx) -> bool {
+        let view = self.session.strip.view;
+        if view.is_none() || (w.dx.abs() > w.dy.abs()) {
+            return false;
+        }
+        tx.live_only();
+        self.scrolled += w.dy;
+        if w.precise && w.phase != GesturePhase::Ended && self.scrolled.abs() < STEP {
+            return true;
+        }
+        let by = std::mem::take(&mut self.scrolled);
+        // The content goes up when the wheel goes down.
+        let step = strip_view::wheel_step(f64::from(-by), view);
+        if let Some(step) = step.filter(|_| w.phase != GesturePhase::Ended) {
+            self.cmds.send(Cmd::Column(step));
+        }
+        true
+    }
+}
+
+/// How far the map is from the top of the screen.
+pub fn map_top() -> f32 {
+    shell::panel_height() + MAP_MARGIN
+}
+
+fn laid_out(s: &Session, map: &StripMinimap) -> map_layout::Layout {
+    map_layout::layout(map, (s.screen.0 - MAP_SIDES) as i32)
+}
+
+pub fn map_size(s: &Session, map: &StripMinimap) -> (f32, f32) {
+    let l = laid_out(s, map);
+    let edges = 2.0 * shell::MAP_EDGE;
+    (l.width as f32 + edges, l.height as f32 + edges)
+}
+
+pub fn map_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let s = &*p.session;
+    let Some(map) = &s.strip.map else {
+        return el();
+    };
+    let l = laid_out(s, map);
+    let accent = u32::from_str_radix(s.accent.trim_start_matches('#'), 16).unwrap_or(0x3584e4);
+    let columns = map.columns.iter().zip(&l.columns).enumerate();
+    let columns = columns.map(|(i, (column, tile))| {
+        let windows = column.windows.iter().filter(|_| tile.icon > 0);
+        let icons = windows.map(|window| {
+            let app = s.window(*window).and_then(|w| w.app.as_deref());
+            shell::app_icon(s.icon(app.and_then(|id| s.app(id))), tile.icon as f32)
+        });
+        let at = [
+            tile.x,
+            COLUMN_INSET,
+            tile.width,
+            l.height - 2 * COLUMN_INSET,
+        ];
+        let selected = map.view.focused == Some(i as u32);
+        shell::map_column(
+            at.map(|v| v as f32),
+            ICON_GAP as f32,
+            selected.then(|| Color::srgb(accent)),
+            icons,
+        )
+        .a11y_hidden()
+    });
+    shell::strip_map(
+        &map_layout::name(map.view),
+        (l.width as f32, l.height as f32),
+        columns,
+        (l.view.0 as f32, l.view.1 as f32),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+    use tuna_shell_control::StripMinimapColumn;
+
+    use super::*;
+    use crate::direction;
+    use crate::panel;
+    use crate::popups;
+    use crate::tests::{Surface, session};
+
+    const VIEW: StripView = StripView {
+        columns: 4,
+        focused: Some(1),
+        start: 250,
+        end: 750,
+    };
+
+    fn scrolling() -> Session {
+        Session {
+            overview: false,
+            strip: Strip {
+                name: Some("Mail".into()),
+                color: Some([1.0, 0.0, 0.0]),
+                view: Some(VIEW),
+                stacked: true,
+                map: None,
+            },
+            ..session()
+        }
+    }
+
+    fn bar(session: Session) -> Surface<Panel> {
+        let make = |session, cmds| {
+            let mut panel = Panel::new(cmds);
+            panel.session = session;
+            panel
+        };
+        Surface::new(make, panel::view, (1280.0, 32.0), session)
+    }
+
+    fn at(ui: &Surface<Panel>, key: &str) -> [f32; 4] {
+        let all = ui.runtime.elements();
+        let found = all.into_iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("there is no {key}")).rect
+    }
+
+    #[test]
+    fn the_bar_names_the_workspace_and_says_where_the_view_is() {
+        let ui = bar(scrolling());
+        let (name, strip) = (at(&ui, "workspace-name"), at(&ui, "strip"));
+        let activities = at(&ui, "activities");
+        assert!(activities[0] + activities[2] < name[0], "{name:?}");
+        assert!(name[0] + name[2] < strip[0], "{strip:?}");
+        assert_eq!(strip[2], shell::PANEL_STRIP);
+        let words = "Column 2 of 4, showing 25–75% of the strip";
+        assert!(
+            ui.read().contains(words),
+            "it doesn't say where the view is"
+        );
+        // The other layouts have neither.
+        let ui = bar(Session {
+            strip: Strip::default(),
+            ..scrolling()
+        });
+        assert!(ui.runtime.find("workspace-name").is_none());
+        assert!(ui.runtime.find("strip").is_none());
+    }
+
+    #[test]
+    fn a_long_name_leaves_room_for_the_strip() {
+        let mut s = scrolling();
+        s.strip.name = Some("Mail and calendar and a lot more".into());
+        let ui = bar(s);
+        assert_eq!(at(&ui, "workspace-name")[2].round(), 180.0);
+        assert_eq!(at(&ui, "strip")[2], shell::PANEL_STRIP);
+    }
+
+    /// The strip doesn't turn around with the language, but the bar's side does.
+    #[test]
+    fn the_strip_goes_from_left_to_right_in_every_language() {
+        let part = |rtl| {
+            direction::FORCED.set(Some(rtl));
+            let mut s = scrolling();
+            s.strip.view = Some(StripView {
+                start: 0,
+                end: 250,
+                ..VIEW
+            });
+            let ui = bar(s);
+            let track = at(&ui, "strip");
+            let all = ui.runtime.elements();
+            let inside = |r: [f32; 4]| {
+                r[2] == 16.0 && r[0] >= track[0] && r[0] + r[2] <= track[0] + track[2]
+            };
+            let part = all.into_iter().find(|e| inside(e.rect));
+            direction::FORCED.set(None);
+            (track[0], part.expect("the part in view").rect[0])
+        };
+        let (left, part_left) = part(false);
+        assert_eq!(part_left, left);
+        let (right, part_right) = part(true);
+        assert!(right > 640.0, "{right}");
+        assert_eq!(part_right, right);
+    }
+
+    fn turned(dy: f32, precise: bool) -> WheelEvent {
+        let mut w = WheelEvent::default();
+        (w.dy, w.precise) = (dy, precise);
+        w
+    }
+
+    #[test]
+    fn the_wheel_goes_from_column_to_column() {
+        let mut ui = bar(scrolling());
+        let mut turn = |w| {
+            let mut took = false;
+            ui.runtime.update(|p, tx| took = p.wheel(w, tx));
+            (took, ui.commands())
+        };
+        assert_eq!(turn(turned(-40.0, false)), (true, vec![Cmd::Column(1)]));
+        assert_eq!(turn(turned(40.0, false)), (true, vec![Cmd::Column(-1)]));
+        // Fingers go a while for a step.
+        assert_eq!(turn(turned(-20.0, true)), (true, vec![]));
+        assert_eq!(turn(turned(-20.0, true)), (true, vec![Cmd::Column(1)]));
+        assert_eq!(turn(turned(-20.0, true)), (true, vec![]));
+        // Without a strip the wheel isn't the bar's.
+        let mut ui = bar(session());
+        let mut took = true;
+        ui.runtime
+            .update(|p, tx| took = p.wheel(turned(-40.0, false), tx));
+        assert!(!took);
+        assert_eq!(ui.commands(), []);
+    }
+
+    fn map() -> StripMinimap {
+        let column = |start, end, windows: &[u64]| StripMinimapColumn {
+            start,
+            end,
+            windows: windows.to_vec(),
+        };
+        let map = StripMinimap {
+            view: StripView {
+                columns: 2,
+                focused: Some(1),
+                start: 500,
+                end: 1000,
+            },
+            columns: vec![column(10, 490, &[1, 2]), column(510, 990, &[1])],
+        };
+        assert!(map.is_valid());
+        map
+    }
+
+    #[test]
+    fn the_map_says_what_the_strip_has() {
+        let mut s = scrolling();
+        s.strip.map = Some(map());
+        let size = map_size(&s, &map());
+        // Half of the strip is in view.
+        assert_eq!(size, (480.0 + 26.0, 96.0 + 26.0));
+        let popup = |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+        };
+        let ui = Surface::new(popup, map_view, size, s);
+        let words = "Strip minimap: Column 2 of 2, showing 50–100% of the strip";
+        assert!(ui.read().contains(words));
+        let pill = ui.runtime.elements();
+        let pill = pill
+            .iter()
+            .find(|e| e.key.as_deref() == Some("strip-map"))
+            .unwrap();
+        assert_eq!(pill.rect, [0.0, 0.0, size.0, size.1]);
+        let nothing: Runtime<Popup> = Runtime::new(
+            popup(Default::default(), ui_cmds()),
+            map_view,
+            size,
+            Env::new(true, 1.0),
+        );
+        assert!(nothing.find("strip-map").is_none());
+    }
+
+    /// They stand in a column, as in the overview then.
+    #[test]
+    fn the_workspace_popup_is_upright() {
+        let mut s = scrolling();
+        s.workspace_popup = Some((1, 12));
+        let size = popups::workspace_size(true);
+        let popup = |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+        };
+        let ui = Surface::new(popup, popups::workspace_view, size, s);
+        let all = ui.runtime.elements();
+        let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+        let [x, y, w, h] = of("workspace-switcher").unwrap().rect;
+        assert_eq!((x + w / 2.0, w), (size.0 / 2.0, 58.0));
+        assert_eq!((y + h, h), (size.1, 12.0 * 44.0 - 12.0 + 38.0));
+        let (first, second) = (of("slot-0").unwrap().rect, of("slot-1").unwrap().rect);
+        assert_eq!((second[0], second[1]), (first[0], first[1] + 44.0));
+    }
+
+    fn ui_cmds() -> crate::session::Cmds {
+        crate::session::Cmds(async_channel::unbounded().0, async_channel::unbounded().0)
+    }
+}
