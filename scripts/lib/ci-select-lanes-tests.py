@@ -1076,6 +1076,23 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_installing_tuna_assisted_runs_the_lanes_that_check_the_packages(self):
+        # #1825, ADR 0023 step 3c-ii: the .deb's gate is G-ASSIST-INSTALL in
+        # journey; arch-package and fedora-package run the same check.
+        for path in ("crates/assisted/src/main.rs",
+                     "crates/assist/src/invitation.rs",
+                     "share/systemd/user/tuna-assisted.service",
+                     "share/dbus-1/services/org.tunaos.Assist1.service",
+                     "scripts/check-assist-install"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('journey', lanes)
+                    self.assertIn('arch-package', lanes)
+                    self.assertNotIn('gtk-shell', lanes)
+        self.assertIn('fedora-package', pr("scripts/check-assist-install"))
+        self.assertEqual(pr("scripts/lib/check-assist-install-tests.py"), ['journey'])
+
     def test_identityd_runs_the_lane_that_proves_its_binding(self):
         # #1547: G-IDENTITY-* run the built daemon in desktop-proofs.
         for path in ("crates/identityd/src/device.rs",
@@ -1708,8 +1725,17 @@ class WorkflowSync(unittest.TestCase):
         opener = 'cloud drive opener: installed'
         self.assertIn(f'echo "{opener}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
         both = f'{drive}\n{opener}\n{line}'
+        # #1825: G-ASSIST-INSTALL needs both lines of check-assist-install.
+        check = (ROOT / 'scripts/check-assist-install').read_text()
+        installed = 'attended-help service: installed, not enabled'
+        activated = 'attended-help service: D-Bus activation OK (org.tunaos.Assist1 owned, no UDP socket)'
+        self.assertIn(f"INSTALLED = '{installed}'", check)
+        self.assertIn('D-Bus activation OK ({BUS_NAME} owned, no UDP socket)', check)
+        every = f'{both}\n{installed}\n{activated}'
         for output, status, passes, gates in (
-                (both, 0, True, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
+                (every, 0, True, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB', 'G-ASSIST-INSTALL']),
+                (both, 0, False, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
+                (f'{both}\n{installed}', 0, False, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
                 (both, 1, False, []),
                 ('no such line', 0, False, []),
                 # #1977: without its own line there is no cloud drive gate.
@@ -1739,6 +1765,7 @@ class WorkflowSync(unittest.TestCase):
                       ' '.join(step.get('run', '') for step in ledger))
         self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
         self.assertIn('proof:G-CLOUDDRIVE-DEB', (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
+        self.assertIn('proof:G-ASSIST-INSTALL', (ROOT / 'docs/parity/P-EX-ASSIST.md').read_text())
 
     def test_the_packaged_cloud_drive_files_plugin_reaches_the_ledger(self):
         # #1979: G-CLOUDDRIVE-FILES-DEB is written only after the plugin's

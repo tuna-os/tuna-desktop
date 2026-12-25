@@ -3,8 +3,8 @@
 Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
 mDNS discovery and both sides of the `tuna-assisted` service
-(`crates/assisted`, steps 3a and 3b of slice 1b): no app, consent dialog or
-media, and nothing is installed. The decisions are in
+(`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
+service (step 3c-ii), for LAN use only: no app, consent dialog or media. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -118,7 +118,7 @@ compromise of a helper's session does not reach the key store. It will ask
 the identity service for a signature through a narrow D-Bus method
 rather than reading the key. `org.tunaos.Identity1.SignAssistPairing` is that
 method: it signs only a pairing transcript, only for the installed
-`tuna-assisted`, so it refuses every caller until that service is installed
+`tuna-assisted`, which the packages install
 ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)).
 
 ```text
@@ -237,7 +237,7 @@ requires.
      is one pull request with its own tests and gate, and the code of steps 2
      and 3 each needs a security review before it merges:
      1. The handshake as a transport-free state machine in `crates/assist`
-        (built), not installed.
+        (built).
      2. The narrow signing method in `tuna-identityd` (built).
      3. The `tuna-assisted` service with LAN discovery, in four parts, each
         with its own security review:
@@ -256,12 +256,14 @@ requires.
         - **3c-i** (built): the capture proof on an isolated network, with
           nothing installed: two instances pair, a wrong code does not, and no
           relay is contacted. Its gate is `G-ASSIST-NET-*`.
-        - **3c-ii**: installation. The check it required first, NAT
-          traversal against a malicious peer, is in the same proof
-          (`G-ASSIST-NET-HOSTILE-*`): over IPv4, neither built side probes
-          off its subnet, and both probe addresses on it that the peer
-          names. IPv6 and replies to a spoofed or routed source are not
-          proved. The security review has yet to accept what was measured
+        - **3c-ii** (built): installation, checked by `G-ASSIST-INSTALL`. The
+          check it required first, NAT traversal against a malicious peer, is
+          in the proof above (`G-ASSIST-NET-HOSTILE-*`): over IPv4, neither
+          built side probes off its subnet, and both probe addresses on it
+          that the peer names. That behaviour, and replies not held to the
+          subnet, are accepted for LAN use only. This is an agent's ruling on
+          the maintainer's behalf on #1825, not an independent audit by a
+          person. IPv6 is not proved, and internet use needs a new decision
           ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
