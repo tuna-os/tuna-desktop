@@ -59,10 +59,12 @@ class DialogTabFocus(unittest.TestCase):
 
     STOPS = [[0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 1, 2, 0]]
 
-    def rig(self, dialog=True, lag=0):
+    def rig(self, dialog=True, lag=0, before=0):
+        # `before` adds stops ahead of the row, like Preferences' style cells.
+        stops = [[0, 0, 1, 9, index] for index in range(before)] + self.STOPS
         desktop = Desktop([])
         state = {'at': 0, 'shown': 0, 'pending': 0, 'keys': []}
-        names = ['Close', 'Font', 'Display Line Numbers']
+        names = ['Cell'] * before + ['Close', 'Font', 'Display Line Numbers']
 
         def tree(actor):
             # A lagging read still shows focus where it was before the Tab.
@@ -73,8 +75,8 @@ class DialogTabFocus(unittest.TestCase):
             nodes = [dict(node('Text Editor', 'frame', [0]), focused=False)]
             if dialog:
                 nodes.append(dict(node('Preferences', 'dialog', [0, 0, 1]), focused=False))
-                for index, (path, name) in enumerate(zip(self.STOPS, names)):
-                    nodes.append(dict(node(name, 'switch' if index == 2 else 'button', path),
+                for index, (path, name) in enumerate(zip(stops, names)):
+                    nodes.append(dict(node(name, 'switch' if name == 'Display Line Numbers' else 'button', path),
                                       focused=index == state['shown']))
             else:
                 nodes.append(dict(node('Document', 'text', [0, 1]), focused=True))
@@ -82,7 +84,7 @@ class DialogTabFocus(unittest.TestCase):
 
         def keys(*chord):
             state['keys'].append(chord)
-            state['at'] = (state['at'] + 1) % len(self.STOPS)
+            state['at'] = (state['at'] + 1) % len(stops)
             state['pending'] = lag
 
         def await_state(label, read, predicate, timeout=10):
@@ -108,6 +110,20 @@ class DialogTabFocus(unittest.TestCase):
         desktop, state = self.rig(lag=2)
         self.focus(desktop)
         self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_each_stop_has_its_own_wait(self):
+        """Run 51756905775: ten stops at about 2.5 s each spent the single
+        30 s wait one Tab short of Display Line Numbers. One wait here allows
+        12 reads, fewer than the whole walk needs."""
+        desktop, state = self.rig(before=20)
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',)] * 22)
+
+    def test_a_walk_that_never_reaches_the_row_ends(self):
+        desktop, state = self.rig(before=200)
+        with self.assertRaisesRegex(RuntimeError, 'line-numbers: focus not reached'):
+            self.focus(desktop)
+        self.assertLessEqual(len(state['keys']), 40)
 
     def test_no_tab_reaches_the_window_without_the_dialog(self):
         desktop, state = self.rig(dialog=False)

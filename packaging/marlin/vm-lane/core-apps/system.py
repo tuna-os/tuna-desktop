@@ -199,7 +199,7 @@ def _journal(context, prepare=False):
     if prepare:
         _require(not context.control_exists("system-journal"), "journal producers already have original authority")
         context.user(["systemd-cat", "--identifier=" + tag, "--priority=info"], input=token + " producer-payload\n")
-        context.user(["systemd-cat", "--identifier=" + tag + "-negative", "--priority=warning"], input="UNSELECTED_" + token + "\n")
+        context.user(["systemd-cat", "--identifier=" + tag + "-negative", "--priority=warning", "tee"], input="UNSELECTED_" + token + "\n")
         context.command(["journalctl", "--sync"])
     command = ["journalctl", "--no-pager", "--output=json", "_UID=" + str(context.uid), "SYSLOG_IDENTIFIER=" + tag]
     read = context.user(command)
@@ -211,6 +211,10 @@ def _journal(context, prepare=False):
     negative_entries = [json.loads(line) for line in negative_read.stdout.splitlines() if line.startswith("{")]
     _require(len(negative_entries) == 1 and negative_entries[0].get("MESSAGE") == "UNSELECTED_" + token
              and negative_entries[0].get("__CURSOR"), "real unique independent negative producer payload unavailable")
+    # Logs folds adjacent entries from one _COMM into a single row, showing only
+    # the newest (run 51756905775: two cat producers hid the selected payload).
+    _require(entries[0]["_COMM"] != negative_entries[0].get("_COMM"),
+             "selected and unselected journal producers share a sender; Logs would group them")
     missing = context.user(["journalctl", "--no-pager", "--output=json", "_UID=" + str(context.uid), "SYSLOG_IDENTIFIER=" + absent])
     _require(not any(line.startswith("{") for line in missing.stdout.splitlines()), "negative journal tag unexpectedly exists")
     receipt = {"tag": tag, "token": token, "absent": absent, "entries": entries,
