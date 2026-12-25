@@ -1328,7 +1328,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.logged_in = self.locked_down = True
         self.prompt = self.typed = self.monitored = False
         self.exit_code = None
-        self.poisoned = False
+        self.poisoned = self.unreachable = False
         self.privacy = {"disable-camera": "false", "disable-microphone": "false",
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
@@ -1357,7 +1357,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.reboot()
 
     def close(self):
-        pass
+        self.poisoned = True  # as GuestAgent.close() does
 
     def focusable(self):
         controls = super().focusable()
@@ -1417,8 +1417,10 @@ class FakePowerGuest(FakeEndSessionGuest):
         return self.exit_code
 
     def run(self, action, *arguments, **_):
+        assert not self.poisoned, "a closed or poisoned guest agent connection was used again"
         if self.clock < self.down_until or self.exit_code is not None:
             self.clock += 0.3
+            self.poisoned = True
             raise TimeoutError("the guest is down")
         if action == "greeter":
             self.clock += 0.3
@@ -1447,7 +1449,6 @@ class FakePowerGuest(FakeEndSessionGuest):
                 return {}
             return {"boot_id": f"boot-{self.boot}", "settings": dict(self.privacy), "backend": "tuna-shell-gtk",
                     "lockdown": {key: self.privacy[key] == "true" for key in ("disable-camera", "disable-microphone")}}
-        assert not self.poisoned, "a poisoned guest agent connection was used again"
         if action.startswith("datetime-persist-"):
             assert self.logged_in, "the panel clock belongs to a session"
             if self.fault == "datetime-probe-hangs":
@@ -1535,7 +1536,8 @@ class BackgroundPersistStub:
         self.calls.append(("after", agent.boot, agent.zone))
 
     def recover(self, agent):
-        self.calls.append(("recover", agent.boot, agent.zone))
+        if not agent.poisoned:  # as BackgroundPersist.recover returns early
+            self.calls.append(("recover", agent.boot, agent.zone))
 
     def finish(self):
         if not self.recorded:
@@ -1605,7 +1607,8 @@ class ConfirmedPowerGates(unittest.TestCase):
                     self.steps.append(("after", guest.boot, dict(guest.focus_keys)))
 
                 def recover(self, agent):
-                    self.steps.append(("recover", guest.boot, dict(guest.focus_keys)))
+                    if not guest.poisoned:
+                        self.steps.append(("recover", guest.boot, dict(guest.focus_keys)))
 
                 def finish(self):
                     self.record(gate, True, "stand-in")
@@ -1613,6 +1616,8 @@ class ConfirmedPowerGates(unittest.TestCase):
             return StandIn
 
         def connect(_path):
+            if guest.unreachable:
+                raise ConnectionRefusedError("no guest agent")
             guest.poisoned = False
             return guest
         with tempfile.TemporaryDirectory() as out:
@@ -1665,14 +1670,38 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertNotEqual(zone, "Etc/UTC")
 
     def test_a_restart_that_never_happens_still_puts_the_background_back(self):
-        """#360: no next session runs `after`, so the one left restores."""
+        """#360: no next session runs `after`, so the one left restores, on a
+        new connection since the reboot's was closed."""
         for fault in ("logind-refused", "stays-up"):
             with self.subTest(fault):
                 guest, _, _ = self.drive(fault)
                 self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
                                  [("before", 2), ("recover", 2)])
+                self.assertEqual([(step, boot) for step, boot, _ in guest.shortcut_steps["V-NOTIFY-PERSIST"]],
+                                 [("before", 2), ("recover", 2)])
+
+    def test_a_background_restore_that_loses_its_connection_costs_the_notify_one_nothing(self):
+        def hang(stub, agent):
+            agent.poisoned = True
+        with patch.object(BackgroundPersistStub, "recover", hang):
+            guest, _, _ = self.drive("stays-up")
+        self.assertEqual([step for step, _, _ in guest.shortcut_steps["V-NOTIFY-PERSIST"]], ["before", "recover"])
+
+    def test_an_unreachable_guest_after_a_restart_that_never_happens_still_records_every_gate(self):
+        await_new_greeter = lane.await_new_greeter
+
+        def lose_the_guest(qmp, *arguments, **options):
+            if not qmp.background.calls:
+                return await_new_greeter(qmp, *arguments, **options)
+            qmp.unreachable = True
+            raise RuntimeError("no new boot")
+        with patch.object(lane, "await_new_greeter", lose_the_guest):
+            guest, recorded, _ = self.drive()
+        self.assertEqual([step for step, _, _ in guest.background.calls], ["before"])
+        self.assertFalse(recorded["V-RESTART"][0])
 
     def test_a_failed_login_after_the_restart_still_tries_to_put_the_background_back(self):
+        """Best effort: the real probe needs a session shell for gsettings."""
         log_in_again = lane.log_in_again
 
         def refuse_the_next(*arguments):

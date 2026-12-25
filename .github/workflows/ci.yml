@@ -4315,6 +4315,15 @@ jobs:
           df -h /
       - name: Install native factory host tools
         run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends python3-yaml zstd libarchive-tools
+      - name: Pull Docker Hub images through Google's mirror first
+        # Docker Hub limits anonymous pulls per address, and hosted runners share
+        # theirs. The image is pinned by digest, so the source cannot change it.
+        run: |
+          [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl reload docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
       - name: Build once and stage-verify with the existing pinned package factory
         shell: bash
         run: |

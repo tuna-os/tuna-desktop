@@ -34,8 +34,9 @@
 //! Window clones (overview previews, Alt+Tab thumbnails) blur too, as
 //! Mutter's surface actor paints its blur inside every clone's paint:
 //! region and radius scaled with the clone ([`quad_rects`]), sampling
-//! what the frame holds beneath the clone. Only regions clients committed;
-//! Blur my Shell's whole-window blur is not drawn on clones.
+//! what the frame holds beneath the clone. Blur my Shell's whole-window
+//! blur is drawn on overview previews only with its `blur-on-overview`
+//! ([`clone_targets`]), and never on Alt+Tab thumbnails.
 //!
 //! Nothing here runs unless a surface has a committed blur region.
 
@@ -43,6 +44,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+use crate::background_effect::Blurred;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
@@ -471,6 +473,37 @@ pub(crate) fn back_most<'a>(ids: impl IntoIterator<Item = &'a Id>, tree: &[Id]) 
         .filter(|(_, id)| tree.contains(id))
         .map(|(index, _)| index)
         .last()
+}
+
+/// The blurs of window clones: for each clone of a blurred surface, its
+/// index in `clones`, the index the blur is drawn under, and the surface.
+/// `clones` are element ids front to back, each with the placement of the
+/// clone it belongs to (a window can have several). Regions clients
+/// committed always count. With `whole`, so do the windows blurred behind
+/// as a whole (Blur my Shell's `blur-on-overview`), beneath the lowest
+/// subsurface of the same clone ([`back_most`]).
+pub(crate) fn clone_targets<'a, K: PartialEq>(
+    blurred: &'a [Blurred],
+    clones: &[(&Id, K)],
+    whole: bool,
+) -> Vec<(usize, usize, &'a Blurred)> {
+    clones
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (id, placement))| {
+            let surface = blurred.iter().find(|b| {
+                b.id == **id
+                    && (!b.styled || (whole && !b.tree.is_empty()))
+                    && b.size.w > 0
+                    && b.size.h > 0
+            })?;
+            let under = clones
+                .iter()
+                .rposition(|(id, of)| of == placement && surface.tree.contains(id))
+                .unwrap_or(index);
+            Some((index, under, surface))
+        })
+        .collect()
 }
 
 /// The extents of `rects` grown by the sample padding.
@@ -1674,6 +1707,69 @@ pub(crate) fn draw_behind(
 
 #[cfg(test)]
 mod tests {
+
+    /// A surface as the renderer reads it: `tree` non-empty for a window
+    /// blurred behind as a whole.
+    fn blurred(id: &Id, styled: bool, tree: &[&Id]) -> crate::background_effect::Blurred {
+        crate::background_effect::Blurred {
+            id: id.clone(),
+            marker: Id::new(),
+            commit: 0,
+            still: false,
+            style: None,
+            rects: vec![Rectangle::from_size((10, 10).into())],
+            size: (10, 10).into(),
+            styled,
+            tree: tree.iter().map(|&id| id.clone()).collect(),
+        }
+    }
+
+    fn targets(
+        blurred: &[crate::background_effect::Blurred],
+        clones: &[(&Id, u8)],
+        whole: bool,
+    ) -> Vec<(usize, usize)> {
+        clone_targets(blurred, clones, whole)
+            .iter()
+            .map(|&(index, under, _)| (index, under))
+            .collect()
+    }
+
+    #[test]
+    fn whole_window_blur_reaches_clones_only_when_asked() {
+        let (window, client, other) = (Id::new(), Id::new(), Id::new());
+        let surfaces = [
+            blurred(&window, true, &[&window]),
+            blurred(&client, false, &[]),
+        ];
+        let clones = [(&window, 0), (&client, 1), (&other, 2)];
+        // Off (the default): the client's own region alone.
+        assert_eq!(targets(&surfaces, &clones, false), [(1, 1)]);
+        // On: the listed window too, once; an unlisted one stays sharp,
+        // and the client's region is not blurred a second time.
+        assert_eq!(targets(&surfaces, &clones, true), [(0, 0), (1, 1)]);
+        // Off again, live.
+        assert_eq!(targets(&surfaces, &clones, false), [(1, 1)]);
+        // The shell's own surfaces are styled but no whole window.
+        let shell = [blurred(&window, true, &[])];
+        assert_eq!(targets(&shell, &clones, true), []);
+    }
+
+    #[test]
+    fn whole_window_clone_blur_goes_beneath_its_own_clones_subsurfaces() {
+        let (above, top, below) = (Id::new(), Id::new(), Id::new());
+        let surfaces = [blurred(&top, true, &[&above, &top, &below])];
+        // Two clones of one window, as a preview and a thumbnail are.
+        let clones = [
+            (&above, 0),
+            (&top, 0),
+            (&below, 0),
+            (&above, 1),
+            (&top, 1),
+            (&below, 1),
+        ];
+        assert_eq!(targets(&surfaces, &clones, true), [(1, 2), (4, 5)]);
+    }
     const B: f32 = 0.6;
     const S: f32 = 0.3;
 

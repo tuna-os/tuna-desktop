@@ -12,6 +12,7 @@
 - proof:G-PANEL-TRANSITION
 - proof:G-OV-APPGRID
 - proof:G-SEARCH-FADE
+- proof:G-GRID-SLIDE
 - proof:G-DASH-MOTION
 - proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
@@ -27,6 +28,9 @@
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
+- cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
+- cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
+- cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
@@ -87,11 +91,12 @@ G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with
 The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
-Open differences from that capture, all in the GTK shell (`crates/shell-gtk`):
-
-| What | GNOME 51.2 | Tuna |
-| --- | --- | --- |
-| App display on Show Apps | slides from y=800 to y=232 over 250 ms ease-out-sine (624, 466, 340, 260 px at 50-200 ms), and back on hide; the sampled actor's opacity stays 255 | does not slide; its content fades over 400 ms ease-out-quad, 100 ms late in, `fade_grid` |
+Show Apps slides the app grid's content up from below the screen and back down (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`), 250 ms ease-out-sine on `crate::anim_clock`, beside the content's own fade, which keeps its 400 ms timing.
+The travel is from the grid's place to the bottom of the monitor (568 px at 1280x800, GNOME's y=232 to y=800);
+a reversal starts from the drawn offset, the slow-down factor scales it, and Reduced Motion and animations off draw the grid in place.
+The content is clipped at the bottom of the grid's surface, above the dash, where GNOME draws it to the edge of the monitor.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px;
+G-GRID-SLIDE traces the slide up on the frozen proof clock, the slide down on real time, and Reduced Motion and animations off.
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
 Tuna blends them straight between their two rests.

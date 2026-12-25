@@ -141,7 +141,7 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OVERVIEW, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
 #   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
@@ -249,6 +249,8 @@
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-FADE      search fades in and out over 250 ms, the app grid
 #                      under it the other way (frozen proof clock)
+#   G-GRID-SLIDE       Show Apps slides the app grid up from below the screen
+#                      over 250 ms and back down (frozen proof clock)
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
