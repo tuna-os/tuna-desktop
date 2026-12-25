@@ -536,6 +536,7 @@ jobs:
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      - run: python3 scripts/tests/test_toplevel_drag_firefox_proof.py
       - run: python3 scripts/tests/test_portal_area.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
@@ -3825,6 +3826,8 @@ jobs:
       # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
       # on the same packaged compositor (#364). It runs whether or not the
       # background-effect capture passed, for eight minutes at most.
+      # G-TOPLEVEL-DRAG-FIREFOX does the same journey with Fedora's Firefox,
+      # which uses a plain wl_data_device drag, in a run of its own.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}

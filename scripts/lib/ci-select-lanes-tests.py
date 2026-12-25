@@ -544,6 +544,7 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
                      "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
+                     "scripts/tuna-toplevel-drag-firefox-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
