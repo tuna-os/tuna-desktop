@@ -197,12 +197,12 @@ sys.exit(not eval(sys.argv[2]))' "$state" "$1"
 }
 # row_text: how wide the words "Screen Reader" are drawn in the open accessibility menu.
 row_text() {
-    local at
+    local at x y
     agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1
     at=$("$python" "$root/runa/data/where.py" "$bins/tree.json" "$state" "Screen Reader") || return 1
     agent screenshot "$bins/shot.png" >/dev/null
-    # shellcheck disable=SC2086
-    "$python" - "$bins/shot.png" $at <<'EOF2'
+    read -r x y <<<"$at"
+    "$python" - "$bins/shot.png" "$x" "$y" <<'EOF2'
 import sys
 from PIL import Image, ImageChops
 shot = Image.open(sys.argv[1]).convert("RGB")
@@ -218,8 +218,8 @@ EOF2
 # wider EXPRESSION: the words are now `wide`, which was `usual` at first.
 wider() {
     local wide
-    # shellcheck disable=SC2034 # in the expression
     wide=$(row_text) || return 1
+    : "$wide"
     (($1))
 }
 open_access() {
@@ -230,8 +230,8 @@ open_access() {
 
 check "the bar is 32 points high" bar_height 'height == 32'
 open_access
-# shellcheck disable=SC2034 # in the expressions of `wider`
 usual=$(row_text) || fail "the words of the menu are found"
+: "$usual"
 agent key Escape >/dev/null
 interface text-scaling-factor 1.25
 check "large text makes the top bar higher" bar_height 'height > 32'
