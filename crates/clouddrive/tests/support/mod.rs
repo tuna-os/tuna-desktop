@@ -62,6 +62,8 @@ struct Remote {
     contents: BTreeMap<(String, String), Vec<u8>>,
     /// Those of `files` that have no bytes to transfer.
     web_only: BTreeSet<String>,
+    /// Those of `files` whose listing has neither size nor time.
+    unlisted: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
@@ -112,6 +114,11 @@ impl MockRemote {
         let mut remote = self.lock();
         assert!(remote.files.contains_key(path), "{path}");
         remote.web_only.insert(path.to_owned());
+    }
+
+    /// Lists a file without its size and time.
+    pub fn omit_metadata(&self, path: &str) {
+        self.lock().unlisted.insert(path.to_owned());
     }
 
     pub fn remove(&self, path: &str) {
@@ -260,7 +267,7 @@ impl Engine for MockRemote {
             folder => format!("{folder}/"),
         };
         let mut items = BTreeMap::new();
-        for (path, (_, number)) in &remote.files {
+        for (path, (content, number)) in &remote.files {
             let Some(rest) = path.strip_prefix(&prefix) else {
                 continue;
             };
@@ -269,13 +276,21 @@ impl Engine for MockRemote {
                 None if remote.web_only.contains(path) => (rest, ItemKind::WebOnly),
                 None => (rest, ItemKind::File(revision(*number))),
             };
-            items.insert(name.to_owned(), kind);
+            let listed = matches!(kind, ItemKind::File(_)) && !remote.unlisted.contains(path);
+            let size = listed.then_some(content.len() as u64);
+            let modified = listed.then_some(1_700_000_000 + *number as i64);
+            items.insert(name.to_owned(), (kind, size, modified));
         }
         let raw = remote.raw_names.iter().filter(|_| folder.is_empty());
         Ok(items
             .into_iter()
-            .chain(raw.map(|name| (name.clone(), ItemKind::File(revision(0)))))
-            .map(|(name, kind)| RemoteItem { name, kind })
+            .chain(raw.map(|name| (name.clone(), (ItemKind::File(revision(0)), None, None))))
+            .map(|(name, (kind, size, modified))| RemoteItem {
+                name,
+                kind,
+                size,
+                modified,
+            })
             .collect())
     }
 
