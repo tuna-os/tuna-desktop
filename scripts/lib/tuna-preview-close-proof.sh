@@ -49,6 +49,7 @@ pc_hover_fade() {
         '[.previews[] | select(.id == $id)][0].rect // empty | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
     [ -n "$pc_centre" ] || fail G-OVERVIEW-HOVER-FADE "no preview to hover"
     pc_mark="$(wc -c <"$LOG")"
+    pc_hover_mark="$pc_mark"
     # In one motion: a glide from the bottom edge crosses the preview below,
     # whose fade in would be read as this one's, and whose fade out then
     # looks like this preview's overlay going too early.
@@ -75,8 +76,12 @@ pc_hover_fade() {
     pc_outs="$(tail -c +"$((pc_mark + 1))" "$LOG" | grep -c "grid-anim preview-overlay out" || true)"
     # A read this late, on a loaded runner, could itself be past the timeout.
     pc_ms=$((($(date +%s%N) - pc_left) / 1000000))
-    { [ "$pc_hovered" = "$1" ] && [ "$pc_outs" = 0 ]; } ||
-        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout (read $pc_ms ms after the pointer left: the window is $1, hovered preview $pc_hovered, fade-outs traced $pc_outs)"
+    { [ "$pc_hovered" = "$1" ] && [ "$pc_outs" = 0 ]; } || {
+        # Whose overlays faded: a fade-out need not be this window's.
+        pc_trace="$(tail -c +"$((pc_hover_mark + 1))" "$LOG" |
+            sed -n 's/.*grid-anim preview-overlay //p' | paste -s -d '|' - | sed 's/|/ | /g')"
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout (read $pc_ms ms after the pointer left: the window is $1, hovered preview $pc_hovered, fade-outs traced $pc_outs; overlay trace since the hover began: ${pc_trace:-none})"
+    }
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
         fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"
