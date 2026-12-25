@@ -42,7 +42,8 @@ pc_log_wait() {
 
 # Hover window ID's preview and leave it: GNOME 51 fades the caption and
 # close button in and out over 200 ms (windowPreview.js showOverlay,
-# hideOverlay).
+# hideOverlay), and only hides them after the pointer has been away for
+# 750 ms (WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT).
 pc_hover_fade() {
     pc_centre="$(jq -r --argjson id "$1" \
         '[.previews[] | select(.id == $id)][0].rect // empty | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
@@ -53,11 +54,19 @@ pc_hover_fade() {
         pc_log_wait "$pc_mark" "grid-anim preview-overlay in done"; } ||
         fail G-OVERVIEW-HOVER-FADE "hovering a preview did not fade its overlay in over 200 ms"
     pc_mark="$(wc -c <"$LOG")"
-    pc_glide "$((WIDTH / 2))" "$((HEIGHT - 20))"
+    # In one motion: a glide could cross another preview, which ends the
+    # delay at once.
+    PC_X=$((WIDTH / 2))
+    PC_Y=$((HEIGHT - 20))
+    xdotool mousemove --window "$WID" "$PC_X" "$PC_Y"
+    sleep 0.2
+    { [ "$(jq '.preview_hovered' "$CSTATE")" = "$1" ] &&
+        ! tail -c +"$((pc_mark + 1))" "$LOG" | grep -q "grid-anim preview-overlay out"; } ||
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout"
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
         fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"
-    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in on hover and out on leave over 200 ms"
+    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in on hover and, 750 ms after the pointer leaves, out over 200 ms"
 }
 
 # Hover window ID's preview, then move onto its close button and click it.

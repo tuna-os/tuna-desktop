@@ -19,13 +19,14 @@ import vm_notify_app as app
 import vm_notify_settings as gate
 
 FAST = {"POLL": 0, "SETTLE": 0, "WRITE_TIMEOUT": 0.05, "SWITCH_TIMEOUT": 0.05, "LOCK_TIMEOUT": 0.05,
-        "LOCK_SHOW_TIMEOUT": 0.05, "TAB_LIMIT": 5, "REGISTER_TIMEOUT": 0.5}
+        "LOCK_SHOW_TIMEOUT": 0.05, "TAB_LIMIT": 5, "DND_WATCH": 0.01, "REGISTER_TIMEOUT": 0.5}
 APP_FAST = {"POLL": 0, "SETTLE": 0, "SHOW_TIMEOUT": 0.05, "GONE_TIMEOUT": 0.05, "WATCH": 0.01,
             "MENU_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.05}
 WINDOW = [100, 50, 900, 600]
+PROBE = app_tests.load_guest()
 # The probe's error for a tree read before the application is on the bus.
 UNREGISTERED = "RuntimeError: RuntimeError: the application's accessibility root is not unique"
-KEYS = ("enable", "show-banners", "show-in-lock-screen")
+KEYS = ("enable", "enable-sound-alerts", "show-banners", "force-expanded", "show-in-lock-screen")
 
 
 class Session:
@@ -37,7 +38,9 @@ class Session:
         self.fault = fault
         self.locked, self.mode, self.menu = False, 0, False
         self.settings, self.page, self.scrolled, self.focus = False, False, False, None
-        self.policy = {role: dict.fromkeys(KEYS, "true") for role in ("plain", "forced")}
+        self.policy = {role: {**dict.fromkeys(KEYS, "true"), "force-expanded": "false"}
+                       for role in ("plain", "control")}
+        self.banners = "true"  # the global show-banners
         self.inputs, self.queue, self.listed, self.locked_sources = [], [], [], {}
         self.dumps, self.stopped, self.key = 0, 0, None
         self.tree_reads = 0
@@ -50,6 +53,11 @@ class Session:
         ignored = {"disable-ignored": "enable", "banners-ignored": "show-banners",
                    "lock-ignored": "show-in-lock-screen"}.get(self.fault)
         return key == ignored or self.policy[role][key] == "true"
+
+    def expanded(self, role):
+        if self.fault == "control-expanded" and role == "control":
+            return True
+        return self.fault != "content-ignored" and self.policy[role]["force-expanded"] == "true"
 
     # QMP
     def cmd(self, command, **_):
@@ -65,6 +73,8 @@ class Session:
             self.locked = self.fault != "no-lock"
         elif keys == ("tab",) and self.fault != "tab-stuck":
             self.scrolled, self.focus = True, gate.SWITCHES["show-in-lock-screen"]
+        elif keys == ("alt", "left") and self.fault != "back-dead":
+            self.page, self.scrolled, self.focus = False, False, None
         elif keys in (("ctrl",), ("shift",)):
             self.mode = 0
 
@@ -80,10 +90,15 @@ class Session:
             if not self.page and node["name"] == self.name("plain") and self.fault != "row-dead":
                 self.page = True
                 return
+            if node["role"] == "switch" and not self.page:
+                if self.fault != "dnd-dead":
+                    self.banners = "false" if self.banners == "true" else "true"
+                return
             if node["role"] == "switch":
                 key = next(k for k, subtitle in gate.SWITCHES.items() if subtitle == node["description"])
-                if self.fault != "switch-dead":
-                    role = "forced" if self.fault == "wrong-app" else "plain"
+                dead = {"sound-dead": "enable-sound-alerts", "content-dead": "force-expanded"}.get(self.fault)
+                if self.fault != "switch-dead" and key != dead:
+                    role = "control" if self.fault == "wrong-app" else "plain"
                     self.policy[role][key] = "false" if self.policy[role][key] == "true" else "true"
                 return
 
@@ -93,13 +108,16 @@ class Session:
                     "checked": False, "extents": [20, top, 300, 30], **extra}
         if not self.page:
             return [node("list item", "", 3, 100), node("label", self.name("plain"), 4, 100),
-                    node("list item", "", 3, 140), node("label", self.name("forced"), 4, 140)]
+                    node("list item", "", 3, 140), node("label", self.name("control"), 4, 140),
+                    node("list item", "", 3, 200), node("label", gate.DND_LABEL, 4, 200),
+                    node("switch", "", 4, 200, checked=self.banners == "false")]
         nodes = []
         for index, (key, subtitle) in enumerate(gate.SWITCHES.items()):
             top = 100 + 100 * index
             if key == "show-in-lock-screen" and not self.scrolled:
                 top = 700
-            title = "Notifications" if key == "enable" else "Show Banners"
+            title = {"enable": "Notifications", "enable-sound-alerts": "Sound",
+                     "force-expanded": "Show Content"}.get(key, "Show Banners")
             nodes += [node("list item", title, 3, top, focused=self.focus == subtitle),
                       node("label", title, 4, top), node("label", subtitle, 4, top),
                       node("switch", title, 4, top, description=subtitle, checked=self.policy["plain"][key] == "true")]
@@ -118,9 +136,14 @@ class Session:
                 return {"gates_error": "RuntimeError: no schema"}
             return {"names": {role: self.name(role) for role in self.policy}}
         if operation == "send":
+            _, title, body, _ = rest
+            if not (PROBE.TEXT.fullmatch(title) and PROBE.NOTIFY_APP_BODY.fullmatch(body)):
+                return {"gates_error": "ValueError: invalid lock notification"}
             self.send(*rest)
             return {"id": 1}
         if operation == "settings":
+            if self.settings:  # as the probe's start_settings
+                return {"gates_error": "RuntimeError: Settings is already running"}
             self.settings = True
             return {"pid": 7}
         if operation == "tree":
@@ -136,7 +159,8 @@ class Session:
             return {"nodes": self.settings_nodes(),
                     "scene": {"focused": 3, "windows": [{"id": 3, "app_id": "org.gnome.Settings", "rect": WINDOW}]}}
         if operation == "observe":
-            return {"settings": {role: dict(keys) for role, keys in self.policy.items()}}
+            return {"settings": {role: dict(keys) for role, keys in self.policy.items()},
+                    "global": {"show-banners": self.banners}}
         if operation == "clear":
             self.listed, self.queue = [], []
             return {"closed": 0}
@@ -158,9 +182,13 @@ class Session:
             return
         if not self.on(role, "enable"):
             return
-        self.listed.append((role, title, body))
-        if self.on(role, "show-banners"):
-            self.queue.append((title, body))
+        held = self.banners == "false" and self.fault != "dnd-ignored"
+        if not (held and self.fault == "dnd-drops"):
+            self.listed.append((role, title, body))
+        silenced = self.fault == "sound-silences-banner" and self.policy[role]["enable-sound-alerts"] == "false"
+        stuck = self.fault == "dnd-stuck" and title.startswith(gate.WORDS["dnd-off"])
+        if self.on(role, "show-banners") and not (held or silenced or stuck):
+            self.queue.append((title, body, self.expanded(role)))
 
     def tree(self, whole):
         def node(name, toplevel, showing=True):
@@ -180,7 +208,11 @@ class Session:
             for title, body in newest.values():
                 nodes += [node(title, "Top Bar"), node(body, "Top Bar")]
         elif self.queue:
-            nodes += [node(text, "Notifications") for text in self.queue[0]]
+            title, body, expanded = self.queue[0]
+            nodes += [node(title, "Notifications"), node(body, "Notifications")]
+            if expanded:
+                nodes[-1]["extents"] = [10, 10, 100, 120]
+                nodes.append(node("Reply", "Notifications"))
             self.dumps += 1
             if self.dumps >= 2:
                 self.queue.pop(0)
@@ -251,6 +283,24 @@ class Drive(unittest.TestCase):
     def test_a_listed_card_that_stays_fails(self):
         self.fails("card-stays", "removed: the date menu lists the first")
 
+    def test_a_sound_switch_that_stores_nothing_or_drops_the_banner_fails(self):
+        self.fails("sound-dead", "never stored enable-sound-alerts=false")
+        self.fails("sound-silences-banner", "no banner for the sound notification")
+
+    def test_a_show_content_switch_that_stores_nothing_or_changes_no_banner_fails(self):
+        self.fails("content-dead", "never stored force-expanded=true")
+        self.fails("content-ignored", "did not open expanded")
+        self.fails("control-expanded", "control app's banner opened expanded")
+
+    def test_a_do_not_disturb_switch_that_stores_nothing_or_holds_nothing_back_fails(self):
+        self.fails("dnd-dead", "never stored show-banners=false")
+        self.fails("dnd-ignored", "dnd: the app showed a banner")
+        self.fails("dnd-drops", "dnd: the date menu does not list")
+        self.fails("dnd-stuck", "no banner for the dnd-off notification")
+
+    def test_a_page_that_never_goes_back_fails(self):
+        self.fails("back-dead", "did not go back")
+
     def test_a_shell_that_ignores_show_banners_fails(self):
         self.fails("banners-ignored", "quiet: the app showed a banner")
 
@@ -280,6 +330,13 @@ class Problems(unittest.TestCase):
 
     def test_missing_evidence_fails(self):
         _, report, _ = drive(Session())
+        self.assertEqual({"sound", "content", "content-control", "dnd", "dnd-off"} - set(report["trees"]), set())
+        for step, key, wrong in (("sound-off", "enable-sound-alerts", "true"),
+                                 ("content-on", "force-expanded", "false"), ("dnd-on", "show-banners", "true")):
+            broken = copy.deepcopy(report)
+            stored = broken["written"][step]
+            stored["global" if step == "dnd-on" else "plain"][key] = wrong
+            self.assertIn(f"{step}: ", "; ".join(gate.problems(broken)))
         for field in ("trees", "watched", "written"):
             for name in report[field]:
                 broken = copy.deepcopy(report)
@@ -310,10 +367,14 @@ class Guest(app_tests.Guest):
         return self.guest.notify_panel(operation, app_tests.KEY, *arguments)
 
     def test_the_two_apps_are_read_and_everything_goes_back(self):
-        self.assertEqual(set(self.panel("start")["names"]), {"plain", "forced"})
+        self.assertEqual(set(self.panel("start")["names"]), {"plain", "control"})
         entry = self.guest.APPS_DIR / f"tuna-vm-gates-{app_tests.KEY}-panel-plain.desktop"
         self.assertIn("NoDisplay=true", entry.read_text())
-        self.assertEqual(set(self.panel("observe")["settings"]["plain"]), set(KEYS))
+        observed = self.panel("observe")
+        self.assertEqual(set(observed["settings"]["plain"]), set(KEYS))
+        self.assertEqual(set(observed["global"]), {"show-banners"})
+        # As Do Not Disturb leaves it: `stop` puts the user's value back.
+        self.guest.call_user("gsettings", "set", "org.gnome.desktop.notifications", "show-banners", "false")
         opened = []
         self.guest.start_settings = lambda key, panel: opened.append(panel) or {"pid": 7}
         self.guest.settings_pid = lambda: 7

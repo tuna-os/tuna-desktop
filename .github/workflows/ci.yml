@@ -536,6 +536,7 @@ jobs:
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      - run: python3 scripts/tests/test_toplevel_drag_firefox_proof.py
       - run: python3 scripts/tests/test_portal_area.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
@@ -718,6 +719,7 @@ jobs:
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
       - run: python3 scripts/lib/night-light-pixels-tests.py
+      - run: python3 scripts/lib/menu-close-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -2025,8 +2027,9 @@ jobs:
             a_version_is_restored_over_the_bus \
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
-            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 30 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
+            an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 31 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2052,6 +2055,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -3822,6 +3826,8 @@ jobs:
       # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
       # on the same packaged compositor (#364). It runs whether or not the
       # background-effect capture passed, for eight minutes at most.
+      # G-TOPLEVEL-DRAG-FIREFOX does the same journey with Fedora's Firefox,
+      # which uses a plain wl_data_device drag, in a run of its own.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
