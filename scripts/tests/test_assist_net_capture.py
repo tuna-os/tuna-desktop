@@ -185,6 +185,68 @@ class Capture(unittest.TestCase):
                 capture.read_pcap(bad)
 
 
+SUBNET = ipaddress.IPv4Network("10.231.0.0/24")
+ON = (ipaddress.IPv4Address("10.231.0.9"), 41000)
+OFF = (ipaddress.IPv4Address("203.0.113.9"), 41002)
+
+
+class Probes(unittest.TestCase):
+    """What a victim sends when a hostile peer offers it canary addresses."""
+
+    def judge(self, *extra, control=False, on=True):
+        packets = [(1.0, udp(HOST, HELPER, (4000, 40000)))]
+        if on:
+            packets += [(2.0, udp(HOST, ON[0], (4000, ON[1]))),
+                        (5.5, udp(HOST, ON[0], (4000, ON[1])))]
+        return capture.analyze_probes(
+            packets + list(extra), HOST, SUBNET, [ON], [OFF], control=control)
+
+    def rules(self, violations):
+        return {v.split(":")[0] for v in violations}
+
+    def test_probes_to_the_subnet_are_counted_and_allowed(self):
+        violations, reached = self.judge()
+        self.assertEqual(violations, [])
+        self.assertEqual(reached, {ON: capture.Reached(2, 2.0, 5.5), OFF: capture.Reached()})
+
+    def test_a_probe_off_the_subnet_is_refused(self):
+        violations, reached = self.judge((3.0, udp(HOST, OFF[0], (4000, OFF[1]))))
+        self.assertEqual(self.rules(violations), {"off-subnet"})
+        self.assertEqual(reached[OFF].packets, 1)
+
+    def test_any_packet_of_the_victim_off_the_subnet_is_refused(self):
+        for frame in (
+            udp(HOST, RELAY, (4000, 443)),
+            udp(HOST, OFF[0], (4000, 1)),
+            ipv4(HOST, OFF[0], 1, bytes(8)),
+            arp(HOST, OFF[0]),
+        ):
+            violations, _ = self.judge((3.0, frame))
+            self.assertEqual(self.rules(violations), {"off-subnet"}, violations)
+
+    def test_what_the_attacker_sends_is_not_held_against_the_victim(self):
+        violations, _ = self.judge((3.0, udp(HELPER, OFF[0], (40000, OFF[1]))))
+        self.assertEqual(violations, [])
+
+    def test_multicast_of_the_victim_passes(self):
+        violations, _ = self.judge((3.0, mdns(HOST, query())), (3.0, mld()))
+        self.assertEqual(violations, [])
+
+    def test_an_unreadable_frame_is_refused(self):
+        violations, _ = self.judge((3.0, bytes(12) + b"\x86\xdd" + bytes(40)))
+        self.assertEqual(self.rules(violations), {"other"})
+
+    def test_no_probe_at_all_is_not_a_pass(self):
+        violations, _ = self.judge(on=False)
+        self.assertEqual(self.rules(violations), {"missing-control"})
+
+    def test_a_control_must_see_the_off_subnet_probe(self):
+        violations, _ = self.judge(control=True)
+        self.assertEqual(self.rules(violations), {"missing-control"})
+        violations, _ = self.judge((3.0, udp(HOST, OFF[0], (4000, OFF[1]))), control=True)
+        self.assertEqual(violations, [])
+
+
 class Privileges(unittest.TestCase):
     # CapEff of root on a machine, and in a container with SYS_ADMIN added to
     # the default set, as on the tuna-ci runner pods: no NET_ADMIN.

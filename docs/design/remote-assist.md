@@ -256,8 +256,13 @@ requires.
         - **3c-i** (built): the capture proof on an isolated network, with
           nothing installed: two instances pair, a wrong code does not, and no
           relay is contacted. Its gate is `G-ASSIST-NET-*`.
-        - **3c-ii**: installation. The check of NAT traversal against a
-          malicious peer is still open and is required first.
+        - **3c-ii**: installation. The check it required first, NAT
+          traversal against a malicious peer, is in the same proof
+          (`G-ASSIST-NET-HOSTILE-*`): over IPv4, neither built side probes
+          off its subnet, and both probe addresses on it that the peer
+          names. IPv6 and replies to a spoofed or routed source are not
+          proved. The security review has yet to accept what was measured
+          ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the
