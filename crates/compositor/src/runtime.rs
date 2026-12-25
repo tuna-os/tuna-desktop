@@ -5717,7 +5717,9 @@ impl Runtime {
                 primary: e.primary,
             })
             .collect();
-        let slots = crate::screenshot::selector_slots(&outputs, &windows);
+        let slots = crate::screenshot::selector_slots_with_primary(&outputs, &windows, |id| {
+            self.manager.on_strip(id)
+        });
         let mut shots = Vec::new();
         for (output, id, rect) in slots {
             let title = self
@@ -5876,7 +5878,10 @@ impl Runtime {
         let scale = match &self.backend {
             Backend::Winit(_) => self.scale,
             #[cfg(feature = "drm")]
-            Backend::Drm(_) => self.state.scale_for(geometry).fractional_scale(),
+            Backend::Drm(_) => self
+                .state
+                .scale_for(self.manager.scale_rect(id, geometry))
+                .fractional_scale(),
         };
         let px = |v: i32| ((f64::from(v) * scale).round() as i32).max(1);
         Some(((px(geometry.size.w), px(geometry.size.h)), scale))
@@ -15292,7 +15297,7 @@ fn send_surface_scales(state: &State, manager: &WindowManager) {
             |_, _, _| true,
         );
     };
-    for (window, geometry) in manager.visible_windows() {
+    for (window, geometry) in manager.scale_targets() {
         if let Some(surface) = window.wl_surface() {
             send(&surface, state.scale_for(geometry));
         }

@@ -1287,6 +1287,10 @@ def run(args):
         }, indent=2))
     if not assertions or not all(value[0] for value in assertions.values()):
         failures = [f"{name}: {value[1]}" for name, value in assertions.items() if not value[0]]
+        # Each failing H-* as a GitHub annotation, readable without the log.
+        for failure in failures:
+            print("::error::" + failure.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"),
+                  flush=True)
         detail = "; ".join(failures) if failures else "no assertions were recorded"
         raise SystemExit(f"tuna-hotplug-stress: hotplug gate failed: {detail}; evidence: "
                          f"{out / 'assertions.txt'}, {out / 'report.json'}, {out / 'compositor.log'}")

@@ -316,8 +316,10 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
    - Implemented. A column being moved under the pointer is not clipped,
      so that it does not vanish before slice 6 can drop it there. Input is
      refused on other outputs only. Popups of a strip window are clipped
-     too, and are constrained to the primary. The size-change snapshot and
-     a closing window's ghost are not clipped yet.
+     too, and are constrained to the primary, submenus included. The other
+     output's dock, the window selector, surface scales and the preferred
+     output also take such a window as the primary's. The size-change
+     snapshot and a closing window's ghost are not clipped yet.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening

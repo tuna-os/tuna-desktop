@@ -20,6 +20,13 @@
 - proof:H-SCROLL-ORIGIN
 - cargo:strip_columns_stay_off_the_neighbouring_output
 - proof:H-SCROLL-CLIP
+- cargo:strip_popups_are_constrained_to_the_strips_output
+- cargo:strip_submenus_are_constrained_to_the_strips_output
+- cargo:strip_tab_indicators_stay_off_the_neighbouring_output
+- cargo:strip_columns_do_not_reach_the_neighbouring_outputs_consumers
+- cargo:a_column_past_the_strips_output_prefers_it
+- cargo:strip_columns_do_not_cover_windows_on_the_neighbouring_output
+- cargo:a_column_past_the_primary_stays_in_the_primarys_selector
 - cargo:a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400
 - cargo:a_swipes_release_uses_the_distance_of_its_axis
 - cargo:a_vertical_switch_stacks_the_next_workspace_below

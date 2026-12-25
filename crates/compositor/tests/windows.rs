@@ -8800,6 +8800,157 @@ fn strip_popups_are_constrained_to_the_strips_output() {
     assert_eq!(popup.rect.loc.x + popup.rect.size.w, 1280, "{popup:?}");
 }
 
+/// A submenu of a strip window's menu is constrained to the strip's
+/// output too, or the clip would cut it off (ADR 0019 slice 2).
+#[test]
+fn strip_submenus_are_constrained_to_the_strips_output() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::{
+        Anchor as PopupAnchor, ConstraintAdjustment, Gravity,
+    };
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let column = f.manager.geometry(f.id_b).unwrap();
+
+    let mut parent = f.client_b.xdg_surface.clone().unwrap();
+    let qh = f.queue_b.handle();
+    // A menu flush against the primary's right edge, then its submenu
+    // opening to the right of it.
+    for x in [1280 - column.loc.x - 100, 100] {
+        let base = f.client_b.xdg_base.as_ref().unwrap();
+        let positioner = base.create_positioner(&qh, ());
+        positioner.set_size(100, 50);
+        positioner.set_anchor_rect(x, 10, 1, 1);
+        positioner.set_anchor(PopupAnchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX);
+        let compositor = f.client_b.compositor.as_ref().unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+        let _popup = xdg.get_popup(Some(&parent), &positioner, &qh, ());
+        surface.commit();
+        sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+        sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+        parent = xdg;
+    }
+
+    let placed = f.manager.placed_popups(&f.comp.state);
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    for popup in &placed {
+        assert!(popup.rect.loc.x + popup.rect.size.w <= 1280, "{popup:?}");
+    }
+}
+
+/// A column overflowing onto the neighbouring output is not on it for that
+/// output's dock, direct scanout or surface scale (ADR 0019 slice 2).
+#[test]
+fn strip_columns_do_not_reach_the_neighbouring_outputs_consumers() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let third = f.manager.geometry(f.id_c).unwrap();
+    assert!(third.loc.x >= 1280, "{third:?}");
+
+    let primary = Rectangle::new((0, 0).into(), (1280, 800).into());
+    let secondary = Rectangle::new((1280, 0).into(), (1024, 768).into());
+    let dock = Rectangle::new((1280, 668).into(), (1024, 100).into());
+    let overlap = f.manager.dock_overlap(dock, secondary);
+    assert!(!overlap.any && !overlap.fullscreen, "{overlap:?}");
+
+    for (window, rect) in f.manager.scale_targets() {
+        assert!(primary.overlaps(rect), "{window:?} scaled by {rect:?}");
+    }
+
+    let outputs = [
+        ("tuna-0".to_owned(), primary),
+        ("secondary".to_owned(), secondary),
+    ];
+    let surface = f.manager.surface_of(f.id_c).unwrap();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_c, true));
+    f.manager.reconcile(&mut f.comp.state);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    // Scrolled away, a fullscreen column keeps the primary's rectangle.
+    assert!(!f.manager.is_fullscreen_on(&surface, "secondary", &outputs));
+    assert!(f.manager.is_fullscreen_on(&surface, "tuna-0", &outputs));
+}
+
+/// A column with no preferred output yet, lying past the primary's edge
+/// when the outputs change, comes to prefer the primary, not the output its
+/// rectangle reaches (ADR 0019 slice 2).
+#[test]
+fn a_column_past_the_strips_output_prefers_it() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    f.manager.reconcile(&mut f.comp.state);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f.manager.model().focused().unwrap();
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    assert!(f.manager.geometry(id).unwrap().loc.x >= 1280);
+    assert_eq!(f.manager.preferred_output(id), None);
+
+    let before = f.comp.state.output_slices();
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    assert_eq!(f.manager.preferred_output(id), Some("tuna-0"));
+}
+
+/// A column overflowing onto the neighbouring output does not cover a
+/// floating window there, so raise-or-lower lowers it (ADR 0019 slice 2).
+#[test]
+fn strip_columns_do_not_cover_windows_on_the_neighbouring_output() {
+    use tuna_shell_control::WindowAction;
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    // Two columns, the first at full width: the second starts past the edge.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    for id in [f.id_b, f.id_c] {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, WindowAction::Raise));
+    }
+    let column = f.manager.geometry(f.id_c).unwrap();
+    let floating = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.move_window(
+        f.id_b,
+        column.loc.x + 10 - floating.loc.x,
+        column.loc.y + 10 - floating.loc.y
+    ));
+    assert!(column.loc.x + 10 >= 1280, "{column:?}");
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::RaiseOrLower));
+    assert_eq!(f.manager.stacking_order().first(), Some(&f.id_b));
+}
+
 /// The tab indicator of a column scrolled past the strip's output is not
 /// drawn on the neighbouring one (ADR 0019 slice 2).
 #[test]

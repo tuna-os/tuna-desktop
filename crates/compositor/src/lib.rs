@@ -1334,6 +1334,15 @@ impl State {
         let Some(parent) = popup.get_parent_surface() else {
             return;
         };
+        // A submenu of a strip window is clipped with it, so it is
+        // constrained from the toplevel its menus hang off.
+        let (root, offset) = self.popup_root(parent.clone());
+        let strip = self.strip_popup_parents.contains(&root);
+        let (parent, offset) = if strip {
+            (root, offset)
+        } else {
+            (parent, Point::default())
+        };
         let base: Point<i32, Logical> = if let Some(window_loc) = self.window_origins.get(&parent) {
             // Positioners are relative to the parent's window geometry,
             // which is exactly the window rect the manager tracks.
@@ -1347,7 +1356,7 @@ impl State {
             .outputs
             .iter()
             .map(|e| Rectangle::<i32, Logical>::new(e.loc.into(), e.size))
-            .find(|r| !self.strip_popup_parents.contains(&parent) && r.contains(base))
+            .find(|r| !strip && r.contains(base))
             .or_else(|| {
                 self.outputs
                     .iter()
@@ -1357,10 +1366,30 @@ impl State {
         let Some(output) = output else {
             return;
         };
-        let target = Rectangle::new(output.loc - base, output.size);
+        let target = Rectangle::new(output.loc - base - offset, output.size);
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
+    }
+
+    /// The surface the popups above `surface` hang off, and where
+    /// `surface` is from its window geometry.
+    fn popup_root(
+        &self,
+        mut surface: wl_surface::WlSurface,
+    ) -> (
+        wl_surface::WlSurface,
+        smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) {
+        let mut offset = smithay::utils::Point::default();
+        while let Some(smithay::desktop::PopupKind::Xdg(popup)) = self.popups.find_popup(&surface) {
+            let Some(parent) = popup.get_parent_surface() else {
+                break;
+            };
+            offset += popup.with_pending_state(|state| state.geometry.loc);
+            surface = parent;
+        }
+        (surface, offset)
     }
 
     /// Dismiss every grabbed popup (outside click): `popup_done` to each,

@@ -1753,7 +1753,7 @@ impl WindowManager {
 
     /// Whether `id` is a strip column or a dialog of one. Such a window is
     /// on the strip's output wherever its rectangle is (ADR 0019).
-    fn on_strip(&self, id: u64) -> bool {
+    pub(crate) fn on_strip(&self, id: u64) -> bool {
         let column = |id| {
             matches!(
                 self.window_layout(id),
@@ -1778,6 +1778,39 @@ impl WindowManager {
         );
         (!moved && !self.strip_output_rect.is_empty() && self.on_strip(id))
             .then_some(self.strip_output_rect)
+    }
+
+    /// What of `rect` window `id` shows in: a strip column or its dialog
+    /// only the part on the strip's output, `None` when none of it is.
+    fn shown_in(&self, id: u64, rect: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+        match self.strip_clip(id) {
+            Some(clip) => rect.intersection(clip),
+            None => Some(rect),
+        }
+    }
+
+    /// The visible windows, each with the rectangle whose output gives it
+    /// its surface scale: the strip's output for a column or its dialog,
+    /// wherever it is scrolled.
+    pub fn scale_targets(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        self.visible_entries()
+            .into_iter()
+            .map(|(id, window, geometry)| (window, self.scale_rect(id, geometry)))
+            .collect()
+    }
+
+    /// The rectangle whose output gives window `id`, at `geometry`, its
+    /// scale.
+    pub(crate) fn scale_rect(
+        &self,
+        id: u64,
+        geometry: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        if self.on_strip(id) && !self.strip_output_rect.is_empty() {
+            self.strip_output_rect
+        } else {
+            geometry
+        }
     }
 
     /// Whether window `id` takes input at `pos`, as far as its
@@ -3971,6 +4004,9 @@ impl WindowManager {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
+            let Some(frame) = self.shown_in(id, frame) else {
+                continue;
+            };
             let layout = self.windows.get(&id).map(|window| window.layout);
             let fullscreen = self.is_fullscreen(id);
             if fullscreen && frame.overlaps(output) {
@@ -10499,6 +10535,7 @@ impl WindowManager {
         let Some(geometry) = self.geometry(id) else {
             return false;
         };
+        let shown = self.shown_in(id, geometry);
         let hidden = self.hidden_by_minimize();
         let active = self.model.active_workspace();
         let position = self.stacking.iter().position(|w| *w == id);
@@ -10512,7 +10549,9 @@ impl WindowManager {
                             .is_some_and(|entry| entry.workspace == active))
                     && self
                         .geometry(*above)
-                        .is_some_and(|rect| rect.overlaps(geometry))
+                        .and_then(|rect| self.shown_in(*above, rect))
+                        .zip(shown)
+                        .is_some_and(|(rect, shown)| rect.overlaps(shown))
             })
         });
         if obscured {
@@ -14775,12 +14814,21 @@ impl WindowManager {
     /// another monitor (`preferred_logical_monitor`).
     fn note_preferred_output(&mut self, state: &State, id: u64) {
         let outputs = state.output_slices();
+        let strip = self.strip_home_output(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        if let Some((name, _)) = Self::output_of(window.geometry, &outputs) {
-            window.preferred_output = Some(name.clone());
+        let name = strip
+            .or_else(|| Self::output_of(window.geometry, &outputs).map(|(name, _)| name.clone()));
+        if name.is_some() {
+            window.preferred_output = name;
         }
+    }
+
+    /// The strip's output for a column or its dialog, which is on it
+    /// wherever its rectangle is.
+    fn strip_home_output(&self, id: u64) -> Option<String> {
+        (self.on_strip(id) && !self.strip_primary.is_empty()).then(|| self.strip_primary.clone())
     }
 
     /// The output a window last placed or moved by the user preferred
@@ -14867,12 +14915,14 @@ impl WindowManager {
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
+            let strip = self.strip_home_output(id);
             let Some(window) = self.windows.get_mut(&id) else {
                 continue;
             };
             if window.preferred_output.is_none() {
-                window.preferred_output =
-                    Self::output_of(window.geometry, before).map(|(name, _)| name.clone());
+                window.preferred_output = strip.or_else(|| {
+                    Self::output_of(window.geometry, before).map(|(name, _)| name.clone())
+                });
             }
             let preferred = window.preferred_output.clone();
             let mut shifted = false;
