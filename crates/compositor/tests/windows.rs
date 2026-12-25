@@ -7313,6 +7313,40 @@ fn another_workspaces_strip_is_laid_out_at_its_own_view() {
     assert_eq!(overview, vec![(1, -616), (1, 16), (1, 648)]);
 }
 
+/// ADR 0019: each strip owns its drawn view and animation. Switching
+/// workspace must not slide one strip's view in from another's offset, and
+/// a strip left mid-animation still settles.
+#[test]
+fn each_workspace_strip_keeps_its_own_drawn_view() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let first = f.manager.strip_offset();
+    assert_ne!(first, 0.0);
+
+    // Workspace 1 is the empty one after the windows.
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.strip_view(), 0.0, "workspace 0's view slid in");
+
+    // Back again, then leave while the view is still on its way.
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert_eq!(f.manager.strip_view(), first);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.step_strip_view(1.0 / 60.0);
+    f.manager.step_strip_view(1.0 / 60.0);
+    assert_ne!(f.manager.strip_view(), f.manager.strip_offset());
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_view(), 0.0);
+    assert!(
+        f.manager.strip_animating(),
+        "a hidden strip is still moving"
+    );
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert!(!f.manager.strip_animating());
+}
+
 #[test]
 fn scroll_view_offset_is_restored_per_workspace() {
     let mut f = three_windows();
