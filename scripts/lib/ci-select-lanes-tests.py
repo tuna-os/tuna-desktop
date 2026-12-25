@@ -632,6 +632,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # The GTK proof part runs the menu close pixel check (G-TRANSIENT-CLOSE-CLOCK).
+        self.assertEqual(pr("scripts/lib/tuna-menu-close-pixels.py"), ["journey", "gtk-shell"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])

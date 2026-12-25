@@ -1027,6 +1027,68 @@ class PublicOrcaNavigation(unittest.TestCase):
                     ("orca-notification-focus", "tuna orca notify"), ("meta_l", "n"),
                     "orca-notify-close"])
 
+    def test_public_speech_tokens_keep_only_the_fixed_run_dialog_title(self):
+        entries = [{"kind": "speech", "text": "Run a Command text. private-command"},
+                   {"kind": "speech", "text": "run a commander"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["run a command"])
+
+    def test_focus_receipt_names_the_run_dialog_entry_by_its_fixed_title(self):
+        module = self.focus_module()
+        self.assertEqual(module.public_node("Run a Command", "text", True, True, False),
+                         {"label": "Run a Command", "role": "text", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Run a Command private", "text", True, True, False))
+
+    def run_dialog_gate(self, receipts, speech_fails=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                   and n.name in ("public_focus", "open_run_dialog", "close_run_dialog")]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "close_run_dialog()")
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        first = parent.body.index(gate)
+        events, clock = [], iter(range(1000))
+        def public_capture(label, expected, action):
+            events.append((label, expected))
+            action()
+            if speech_fails:
+                raise RuntimeError("no speech")
+        def run(action, *arguments):
+            controls = next(receipts)
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=lambda *chord: events.append(chord),
+                                        type_text=lambda text: self.fail("the dialog takes no command")),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[first:first + 3], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    ENTRY = {"label": "Run a Command", "role": "text", "focused": True}
+
+    def test_run_dialog_gate_opens_by_key_and_closes_before_restoring_input(self):
+        events, execute = self.run_dialog_gate(iter([[], [self.ENTRY], [self.ENTRY], []]))
+        execute()
+        self.assertEqual(events, [("orca-run-dialog", "run a command"), ("alt", "f2"), ("esc",),
+                                  "restore", ("V-ORCA-SHELL-DIALOG", True)])
+
+    def test_run_dialog_gate_escapes_after_a_failed_capture(self):
+        events, execute = self.run_dialog_gate(iter([[self.ENTRY], []]), speech_fails=True)
+        with self.assertRaisesRegex(RuntimeError, "no speech"):
+            execute()
+        self.assertEqual(events[-1], ("esc",))
+
+    def test_run_dialog_gate_fails_when_escape_leaves_the_dialog_open(self):
+        events, execute = self.run_dialog_gate(iter([[self.ENTRY]] * 100))
+        with self.assertRaisesRegex(RuntimeError, "did not close"):
+            execute()
+        self.assertNotIn(("V-ORCA-SHELL-DIALOG", True), events)
+
     def test_public_capture_rejects_triggers_outside_original_pcm_window(self):
         start, end, before, after = OrcaPublicWindow().receipts()
         start["receipt"].update(started_monotonic=10.0, ready_monotonic=10.5)
