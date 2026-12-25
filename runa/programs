@@ -101,13 +101,14 @@ no_pad() {
 }
 check "a tablet that isn't there has no buttons to show" no_pad
 
-agent run gsettings set org.gnome.shell favorite-apps "['org.gnome.TextEditor.desktop']"
+agent run gsettings set org.gnome.shell favorite-apps "['org.gnome.Calculator.desktop']"
 agent run "$python" "$root/scripts/lib/tuna-launcher-entry.py" \
-    application://org.gnome.TextEditor.desktop 7 0.5 >/dev/null 2>&1 &
+    application://org.gnome.Calculator.desktop 7 0.5 >/dev/null 2>&1 &
 children+=($!)
 agent key super >/dev/null
 check "an app can count on its icon" shows ', 7 unread notifications"'
-pkill -P "${children[-1]}" -f tuna-launcher-entry.py || true
+# Some versions of bash replace themselves with the program.
+pkill -P "${children[-1]}" -f tuna-launcher-entry.py || kill "${children[-1]}" || true
 check "until it is gone" hides ', 7 unread notifications"'
 agent key Escape >/dev/null
 
