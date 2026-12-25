@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour (Take Tour then starts the Scrolling tour), stays as an ordinary window after an offer is opened (returning after the Scrolling tour), drops the agent offer once an agent is chosen, and stays off a live medium; an agent offer whose app Flatpak's preinstall has not installed yet is made once when it appears (#3101). The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
+**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, stays as an ordinary window after an offer is opened (returning after the tour), drops the agent offer once an agent is chosen, and stays off a live medium; an agent offer whose app Flatpak's preinstall has not installed yet is made once when it appears (#3101). The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
 
 **Tests:**
 

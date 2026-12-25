@@ -1613,32 +1613,48 @@ read -r ax ay aw ah <<EOF
 $(bounds F-tip-0 Accessibility)
 EOF
 [ -n "$ah" ] || fail G-GREETER-TOOLTIP-CLOSE "no bounds for the Accessibility button"
+# The tooltip's surface as the compositor maps it: a popup of the greeter's
+# layer below the button's middle and across its centre (menus stand above).
+tip_count="[.layers[] | select(.namespace == \"tuna-greeter\") | .popups[].rect | select(.[1] > $((ay + ah / 2)) and .[0] <= $((ax + aw / 2)) and .[0] + .[2] > $((ax + aw / 2)))] | length"
+# Screenshot $1 until at least $2 and fewer than $3 pixels of the strip below
+# the button differ from F-tip-before: a mapped or unmapped surface is on
+# screen only once the compositor has drawn its next frame.
+tip_shot() {
+    tip_end=$(($(date +%s) + 10))
+    while :; do
+        shot "$1"
+        tip_px="$(pixels_differ F-tip-before "$1" $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
+        [ "$tip_px" -ge "$2" ] && [ "$tip_px" -lt "$3" ] && return 0
+        [ "$(date +%s)" -lt "$tip_end" ] || return 1
+        sleep 0.2
+    done
+}
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+cstate "($tip_count) == 0" 10 || fail G-GREETER-TOOLTIP-CLOSE "a tooltip was up before the hover"
 sleep 0.8
 shot F-tip-before
 anim_clock 0
-cstate '.animation_clock_manual and (.menu_close.closing | length) == 0' 10 ||
-    fail G-GREETER-TOOLTIP-CLOSE "the clock did not freeze: $(jq -c .menu_close "$CSTATE")"
+cstate '.animation_clock_manual and (.menu_close.closing | length) == 0 and .menu_close.retained == 0' 10 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the clock did not freeze with every menu closed: $(jq -c .menu_close "$CSTATE")"
 history="$(jq -c .menu_close.history "$CSTATE")"
 xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
 sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
-sleep 1.5
-shot F-tip-shown
-tip_px="$(pixels_differ F-tip-before F-tip-shown $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
-[ "$tip_px" -ge 100 ] || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
+# GTK waits 500 ms of hover, then a loaded host takes its time to map it.
+cstate "($tip_count) == 1" 20 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE")"
+tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
+shown_px="$tip_px"
 cstate '.menu_close.retained == 0' 5 ||
     fail G-GREETER-TOOLTIP-CLOSE "the tooltip was retained as a menu: $(jq -c .menu_close "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
-sleep 1
-shot F-tip-gone
-tip_left="$(pixels_differ F-tip-before F-tip-gone $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
-[ "$tip_left" -lt 100 ] || fail G-GREETER-TOOLTIP-CLOSE "the tooltip did not go ($tip_left pixels differ)"
+cstate "($tip_count) == 0" 10 || fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface did not go"
+tip_shot F-tip-gone 0 100 || fail G-GREETER-TOOLTIP-CLOSE "the tooltip did not go ($tip_px pixels differ)"
 cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $history" 5 ||
     fail G-GREETER-TOOLTIP-CLOSE "a close was drawn for the tooltip: $(jq -c .menu_close "$CSTATE")"
 rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '.animation_clock_manual | not' 10 || fail G-GREETER-TOOLTIP-CLOSE "real time did not resume"
-pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, below it ($tip_px pixels), was retained as no menu and went without a close"
+pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, below it ($shown_px pixels), was retained as no menu and went without a close"
 
 CURRENT_GATE=G-GREETER-POWER
 dump F-power-0 --press "System"

@@ -1046,6 +1046,159 @@ class PublicOrcaNavigation(unittest.TestCase):
                              {"label": label, "role": "push button", "focused": True, "active": False})
         self.assertIsNone(module.public_node("Log Out Private Name", "push button", True, True, False))
 
+    def test_public_speech_tokens_keep_only_the_fixed_keyring_prompt_words(self):
+        entries = [{"kind": "speech", "text": "Unlock Private Keyring Password password text."},
+                   {"kind": "speech", "text": "Cancel button"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["cancel", "password"])
+
+    def test_focus_receipt_names_the_keyring_password_entry(self):
+        module = self.focus_module()
+        self.assertEqual(module.public_node("Password", "password text", True, True, False),
+                         {"label": "Password", "role": "password text", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Private Password", "password text", True, True, False))
+        self.assertIsNone(module.public_node("Cancel", "password text", True, True, False))
+
+    def keyring_gate(self, fault=None):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("public_focus", "running_session", "keyring_guest", "keyring_locked", "open_keyring_prompt",
+                 "focus_keyring_cancel", "close_keyring_prompt", "restore_login_keyring")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try)
+                      and any(ast.unparse(s).startswith("keyring_session = ") for s in n.body))
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("keyring_session = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-KEYRING'"))
+        events, clock = [], iter(range(1000))
+        state = {"locked": False, "screen": False, "focus": None, "completed": None, "inventories": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("tab",) and state["focus"]:
+                state["focus"] = "Cancel"
+            elif chord == ("esc",) and state["focus"] and fault != "stuck":
+                state["focus"] = None
+                if fault != "never-dismissed":
+                    state["completed"] = {"dismissed": True}
+                if fault == "cancel-unlocks":
+                    state["locked"] = False
+            elif chord == ("meta_l", "l"):
+                state["screen"] = True
+        def run(action, *arguments):
+            if action.startswith("keyring-"):
+                events.append(action)
+            if action == "inventory":
+                state["inventories"] += 1
+                ticks = 2 if fault == "restarted" and state["inventories"] > 1 else 1
+                return {"state": {"locked": state["screen"]}, "session": {"Id": "3"}, "processes": [
+                    {"executable": "tuna-shell-gtk", "pid": 9, "start_ticks": ticks}]}
+            if action == "orca-read":
+                return "reader"
+            if action == "keyring-state":
+                return {"locked": state["locked"], "prompt": state["focus"] is not None}
+            if action == "keyring-lock":
+                state["locked"] = True
+                return {"locked": ["login"], "prompt": False}
+            if action == "keyring-prompt-request":
+                if fault == "request-fails":
+                    return {"fixture_error": "no unit"}
+                state["focus"] = "Password"
+                return {"requested": True}
+            if action == "keyring-prompt-result":
+                return {"completed": state["completed"]}
+            if action == "keyring-prompt-close":
+                state["focus"] = None
+                return {"running": False}
+            if action == "keyring-unlock-fixture":
+                state["locked"] = False
+                return {}
+            controls = [] if state["focus"] is None else [
+                {"label": label, "role": role, "focused": label == state["focus"]}
+                for label, role in (("Password", "password text"), ("Cancel", "push button"))]
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        def public_capture(label, expected, action, *also):
+            events.append((label, expected, *also))
+            action()
+            if label == fault:
+                raise RuntimeError("no speech")
+        def pam_unlock():
+            events.append("pam")
+            state["screen"] = False
+            if fault != "pam-leaves-locked":
+                state["locked"] = False
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=keys), "pam_unlock": pam_unlock,
+                 "await_state": lambda predicate, timeout=15: None, "shell_control": lane.shell_control,
+                 "await_keyboard": lambda stage, predicate: events.append(stage),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, state, lambda: exec(code, scope)
+
+    def test_keyring_gate_reads_cancels_and_restores_the_login_keyring(self):
+        events, state, execute = self.keyring_gate()
+        execute()
+        order = [event for event in events if event not in ("keyring-state", "keyring-prompt-result")]
+        self.assertEqual(order, [
+            "keyring-lock", ("orca-keyring-prompt", "password"), "keyring-prompt-request",
+            ("orca-keyring-cancel", "cancel"), ("tab",), ("esc",), "keyring-prompt-close",
+            ("meta_l", "l"), "pam", "keyring-restored", "restore", ("V-ORCA-SHELL-KEYRING", True)])
+        self.assertFalse(state["locked"])
+
+    def test_keyring_gate_closes_the_prompt_and_restores_after_any_failure(self):
+        for fault, message in (("request-fails", "no unit"), ("orca-keyring-prompt", "no speech"),
+                               ("orca-keyring-cancel", "no speech"), ("stuck", "did not close"),
+                               ("cancel-unlocks", "unlocked"), ("restarted", "disturbed"),
+                               ("never-dismissed", "not told")):
+            events, state, execute = self.keyring_gate(fault)
+            with self.subTest(fault=fault):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertNotIn(("V-ORCA-SHELL-KEYRING", True), events)
+                self.assertIn("keyring-prompt-close", events)
+                self.assertIn(("esc",), events)
+                self.assertFalse(state["locked"])
+
+    def test_keyring_gate_fails_when_the_lock_screen_leaves_the_keyring_locked(self):
+        events, state, execute = self.keyring_gate("pam-leaves-locked")
+        with self.assertRaisesRegex(RuntimeError, "did not unlock"):
+            execute()
+        self.assertIn("keyring-unlock-fixture", events)
+        self.assertNotIn(("V-ORCA-SHELL-KEYRING", True), events)
+
+    def test_keyring_prompt_actions_request_without_blocking_and_clean_up(self):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        names = ("keyring_prompt_request", "keyring_prompt_result", "keyring_prompt_close")
+        helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        calls, keyring = [], {"locked": True, "prompt": False}
+        with tempfile.TemporaryDirectory() as folder:
+            result = Path(folder, "result.json")
+            scope = {"json": json, "sys": sys, "keyring_state": lambda: keyring,
+                     "call": lambda *args, **how: calls.append((args, how)) or "",
+                     "KEYRING_PROMPT_RESULT": result, "KEYRING_PROMPT_UNIT": "prompt.service",
+                     "KEYRING_PROMPT_CLIENT": "client"}
+            exec(compile(ast.Module(body=helpers, type_ignores=[]), str(file), "exec"), scope)
+            result.write_text("stale")
+            self.assertEqual(scope["keyring_prompt_request"](), {"requested": True})
+            self.assertFalse(result.exists())
+            self.assertEqual(calls[-1][0][:4], ("systemd-run", "--user", "--collect", "--unit=prompt.service"))
+            self.assertEqual(calls[-1][1], {"user": True})
+            self.assertEqual(scope["keyring_prompt_result"](), {"completed": None})
+            result.write_text('{"dismissed": true}')
+            self.assertEqual(scope["keyring_prompt_result"](), {"completed": {"dismissed": True}})
+            self.assertEqual(scope["keyring_prompt_close"](), {"running": False})
+            self.assertEqual(calls[-1][0], ("systemctl", "--user", "stop", "prompt.service"))
+            self.assertFalse(result.exists())
+            keyring["locked"] = False
+            with self.assertRaisesRegex(RuntimeError, "locked"):
+                scope["keyring_prompt_request"]()
+
     def test_end_session_layer_action_reports_only_that_layer(self):
         file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
         tree = ast.parse(file.read_text())
