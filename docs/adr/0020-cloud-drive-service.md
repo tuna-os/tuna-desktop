@@ -761,7 +761,10 @@ their dialog (`crates/shell-gtk/src/share_prompter.rs`) are implemented.
 `ShowLink` and `Warn` pass the caller check and then fail as not supported:
 there is no link offer and no warning on screen. Nothing in the service calls
 the prompter or the identity interface yet. Limits of the dialog as it is:
-the accept path is tested only with stand-ins, not in a nested shell; there is
+the accept path is tested only with stand-ins, not in a nested shell; a press
+is dated by its event's time, which the compositor's DRM backend takes from
+`CLOCK_MONOTONIC`, so input stamped otherwise, as by the on-screen keyboard or
+a nested compositor, confirms nothing; there is
 no test yet for the second [condition](#conditions) (accessibility through
 `xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest screen is
 refused rather than scrolled; and being covered by a surface that does not take

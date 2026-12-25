@@ -89,6 +89,13 @@ impl SharePromptGate {
         Ok(())
     }
 
+    /// The dialog [`confirm`](Self::confirm) just gave could not be shown:
+    /// nothing opened, so no pause starts.
+    pub fn not_shown(&mut self) {
+        self.dialog = None;
+        self.asked_link = None;
+    }
+
     /// Closes the open dialog, however it ended, and starts the pause.
     /// Returns the reply to `Confirm`.
     pub fn close(&mut self, pressed_confirm: bool, now: Instant) -> bool {
@@ -269,6 +276,17 @@ mod tests {
                 "{way}"
             );
             assert_eq!(gate.open(SERVICE, at(closed, 10)), Ok(()), "{way}");
+        }
+    }
+
+    #[test]
+    fn share_prompt_starts_no_pause_for_a_dialog_never_shown() {
+        let start = Instant::now();
+        let mut gate = unlocked(start);
+        for _ in 0..=DIALOGS_BEFORE_LONG_PAUSE {
+            assert_eq!(gate.open(SERVICE, start), Ok(()));
+            gate.not_shown();
+            assert!(!gate.close(true, start), "no dialog to confirm");
         }
     }
 
