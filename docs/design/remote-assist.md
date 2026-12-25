@@ -4,7 +4,9 @@ Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
 mDNS discovery and both sides of the `tuna-assisted` service
 (`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
-service (step 3c-ii), for LAN use only: no app, consent dialog or media. The decisions are in
+service (step 3c-ii), for LAN use only: no app, consent dialog or media. Since step 2 of
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
+a pairing leads to, with no capture. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -281,7 +283,10 @@ requires.
    [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) details this slice and
    splits it into delivery steps. It is accepted by an agent's ruling on the maintainer's behalf,
    not an independent audit by a person. Its step 1, the session channel as a library in
-   `crates/assisted`, is built (`G-ASSIST-SESSION`); nothing is visible to a user.
+   `crates/assisted`, is built (`G-ASSIST-SESSION`). So is its step 2: `org.tunaos.Assist1` holds
+   the session, takes the host's `Allow`, `Refuse` or `End`, and ends it off the local subnets
+   (`G-ASSIST-SERVICE-SESSION`, `G-ASSIST-NET-SESSION`). The path check does not see a migrated
+   path. This slice is partial: nothing is visible to a user and nothing is shared.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
