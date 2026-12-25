@@ -270,7 +270,7 @@ impl Runtime {
             return;
         };
         let key = held.key;
-        let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+        let time = self.state.input_time_ms();
         self.manager.keyboard_key(&mut self.state, key, true, time);
     }
 
@@ -279,7 +279,7 @@ impl Runtime {
     /// lacks types nothing, as in mutter; repeated presses and stray
     /// releases are ignored like its button count.
     fn osk_keyval(&mut self, keysym: u32, pressed: bool) {
-        let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+        let time = self.state.input_time_ms();
         if !pressed {
             let Some(index) = self.osk.held.iter().position(|h| h.keysym == keysym) else {
                 return;

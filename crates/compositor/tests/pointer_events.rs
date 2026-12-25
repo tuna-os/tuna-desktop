@@ -116,6 +116,8 @@ struct Client {
     directions: Vec<(u32, u32)>,
     /// Motion, button and frame events, in order.
     wire: Vec<Wire>,
+    /// The timestamp of every wl_pointer.motion, in order.
+    motion_times: Vec<u32>,
 }
 
 enum CursorRestore {
@@ -317,10 +319,11 @@ impl Dispatch<WlPointer, ()> for Client {
                 state.wire.push(Wire::Frame);
             }
             PointerEvent::Motion {
+                time,
                 surface_x,
                 surface_y,
-                ..
             } => {
+                state.motion_times.push(time);
                 state.wire.push(Wire::Motion(surface_x, surface_y));
                 state.restore_cursor(pointer);
             }
@@ -543,6 +546,31 @@ fn cursor_shape_device(f: &Fixture) -> WpCursorShapeDeviceV1 {
         &f.queue.handle(),
         (),
     )
+}
+
+/// Motions the compositor sends by itself share the input events' clock
+/// (CLOCK_MONOTONIC, as the backends stamp them), so a client never sees
+/// time go backwards on its seat (#3241).
+#[test]
+fn a_redelivered_pointer_keeps_the_input_clock() {
+    fn now(f: &Fixture) -> u32 {
+        std::time::Duration::from(f.comp.state.presentation_now()).as_millis() as u32
+    }
+    let mut f = fixture();
+    let at = inside(&f);
+    let time = now(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, time);
+    sync(&mut f);
+    // Unlock hands the pointer back on the next reconcile.
+    f.manager.unlock_input(&mut f.comp.state);
+    sync(&mut f);
+    let time = now(&f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, at + Point::from((1.0, 0.0)), time);
+    sync(&mut f);
+    let times = &f.client.motion_times;
+    assert!(times.len() >= 2, "the pointer was re-delivered: {times:?}");
+    assert!(times.is_sorted(), "time went backwards: {times:?}");
 }
 
 #[test]
