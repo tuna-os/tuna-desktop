@@ -2348,6 +2348,90 @@ fn lerp_exact(
     )
 }
 
+/// GNOME 51's row of workspace cards part-way open. It interpolates the
+/// workspace box (the card and its [`PICKER_PAD_Y`] margins) from the
+/// work area to its rest, at a whole pixel height
+/// (`overviewControls.js` `vfunc_allocate`).
+struct CardRow {
+    output: Rectangle<i32, Logical>,
+    /// The resting active card's centre.
+    centre: f64,
+    /// From one resting card's centre to the next's.
+    pitch: f64,
+    top: f64,
+    height: f64,
+    /// The margin above and below the card.
+    margin: f64,
+    /// The work area's width over its height.
+    aspect: (f64, f64),
+}
+
+impl CardRow {
+    /// `None` unless `layout` is a window picker row at rest on a
+    /// workspace: the app grid morph and a workspace scroll blend the
+    /// cards between their two rests instead.
+    fn new(
+        layout: &OverviewLayout,
+        p: f64,
+        output: Rectangle<i32, Logical>,
+        work_area: Rectangle<i32, Logical>,
+    ) -> Option<Self> {
+        if layout.axis != WorkspaceAxis::Row || layout.look.grid > 0.0 {
+            return None;
+        }
+        let active = layout.cards.iter().find(|c| c.active)?.rect;
+        let centre = f64::from(active.loc.x) + f64::from(active.size.w) / 2.0;
+        let rest_h = active.size.h + 2 * PICKER_PAD_Y;
+        let aspect = (f64::from(work_area.size.w), f64::from(work_area.size.h));
+        let pitch =
+            (f64::from(rest_h) * aspect.0 / aspect.1).floor() + f64::from(WORKSPACE_SPACING);
+        // Whole pixels: within 2 px of a slot is on it.
+        let at_rest = (centre - f64::from(output.loc.x) - f64::from(output.size.w) / 2.0).abs()
+            <= 1.0
+            && layout.cards.iter().all(|c| {
+                let dx = f64::from(c.rect.loc.x) + f64::from(c.rect.size.w) / 2.0 - centre;
+                (dx - (dx / pitch).round() * pitch).abs() <= 2.0
+            });
+        if !at_rest {
+            return None;
+        }
+        let lerp = |a: i32, b: i32| f64::from(a) + f64::from(b - a) * p;
+        Some(Self {
+            output,
+            centre,
+            pitch,
+            top: lerp(work_area.loc.y, active.loc.y - PICKER_PAD_Y),
+            height: lerp(work_area.size.h, rest_h).round(),
+            margin: f64::from(PICKER_PAD_Y) * p,
+            aspect,
+        })
+    }
+
+    /// The card resting at `rest`, as drawn now.
+    fn card(&self, rest: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let dx = f64::from(rest.loc.x) + f64::from(rest.size.w) / 2.0 - self.centre;
+        let slot = (dx / self.pitch).round();
+        // The workspace's preferred width is rounded up, but the row is
+        // placed with the unrounded one (workspacesView.js
+        // `_getFirstFitSingleWorkspaceBox`), then floored.
+        let unrounded = self.height * self.aspect.0 / self.aspect.1;
+        let width = unrounded.ceil();
+        let x = ((f64::from(self.output.size.w) - unrounded) / 2.0
+            + slot * (unrounded + f64::from(WORKSPACE_SPACING)))
+        .floor()
+            + f64::from(self.output.loc.x);
+        // shell-workspace-background.c: the margin keeps the aspect.
+        let height = self.height - 2.0 * self.margin;
+        let card_width = width * height / self.height;
+        let card = Rectangle::new(
+            (x + (width - card_width) / 2.0, self.top + self.margin).into(),
+            (card_width, height).into(),
+        );
+        let k = if slot == 0.0 { 1.0 } else { INACTIVE_SCALE };
+        scale_exact_about_center(card, k).to_i32_round()
+    }
+}
+
 /// The overview part-way open (GNOME's transition): at drawn progress
 /// `p` (0 the desktop, 1 the overview) the active workspace card grows
 /// out of the work area (`output` below `work_top`) and each window on
@@ -2408,7 +2492,11 @@ pub fn transition(
             .find(|c| c.active)
             .map_or(work_area, |c| c.rect),
     );
+    let row = CardRow::new(layout, p, output, work_area);
     let neighbor = |card: &WorkspaceCard| {
+        if let Some(row) = &row {
+            return row.card(card.rect);
+        }
         let at = along(card.rect);
         let between = layout
             .cards
@@ -2440,7 +2528,8 @@ pub fn transition(
             .filter(|c| c.active || p > 0.0)
             .map(|c| WorkspaceCard {
                 rect: if c.active {
-                    lerp_rect(work_area, c.rect, p)
+                    row.as_ref()
+                        .map_or_else(|| lerp_rect(work_area, c.rect, p), |r| r.card(c.rect))
                 } else {
                     neighbor(c)
                 },
@@ -4002,13 +4091,10 @@ mod tests {
                     card.rect.size.h,
                 ];
                 for (ours, gnome) in drawn.into_iter().zip(sample["rect"].as_array().unwrap()) {
-                    // Settled, whole-pixel rounding only (under 0.5 px).
-                    // Between the ends GNOME also rounds its interpolated
-                    // workspace box to whole pixels and takes the width
-                    // from it: 1.13 px at worst (docs/parity/P-AN-07.md).
-                    let within = if t == 0.0 || t == 250.0 { 0.5 } else { 1.15 };
+                    // Whole-pixel rounding only, at rest and between the
+                    // ends: 0.5 px at worst (docs/parity/P-AN-07.md).
                     assert!(
-                        (f64::from(ours) - number(gnome)).abs() <= within,
+                        (f64::from(ours) - number(gnome)).abs() <= 0.5,
                         "{name} {t} ms: {drawn:?}, GNOME {}",
                         sample["rect"]
                     );
