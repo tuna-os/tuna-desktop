@@ -60,7 +60,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
-| `ListShareIds` | `s → a(ssssssx)` | The file's shares with their ids (Share, below) |
+| `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -764,7 +764,7 @@ creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
-*Requests.* The service would get these members. None of them answers a
+*Requests.* The service would get these members (only `ListShareIds` exists). None of them answers a
 confirmation, and no other member or signal does.
 
 | Member | Signature | Meaning |
@@ -1204,7 +1204,7 @@ presses the button, and a compositor on the headless backend not taking the name
 - It tells recipients' names to any program that may call the service.
 - `ListShareIds` takes the same path and gives, for each share, (id, kind,
   access, name, label, creator's display name, creation time). It sends the same
-  `GET`. An id that is not 1 to 20 ASCII digits, a missing creator or creation
+  `GET`. An id that is not 1 to 20 ASCII digits or that two shares have, a missing creator or creation
   time, or a name or label over 1024 bytes or with a control character or line
   or paragraph separator fails the whole call. Showing invisible characters as
   `�` is left to the dialog.

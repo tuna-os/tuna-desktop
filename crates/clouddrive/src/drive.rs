@@ -568,6 +568,7 @@ impl Drive {
         let mut shares = self
             .contact(self.engine.listed_shares(path.as_str()))?
             .ok_or(DriveError::NoSharing)?;
+        let mut seen = BTreeSet::new();
         for listed in &mut shares {
             clear_link_name(&mut listed.share);
             let id = &listed.id;
@@ -583,7 +584,9 @@ impl Drive {
                     && !text
                         .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
             });
-            if !usable_id || !usable_texts || listed.creator.is_empty() {
+            // Two shares with one id cannot be told apart.
+            let repeated = !seen.insert(id.as_str());
+            if !usable_id || repeated || !usable_texts || listed.creator.is_empty() {
                 // The error repeats none of them.
                 return Err(EngineError::Other("a share has an unusable id or name".into()).into());
             }
