@@ -1557,12 +1557,16 @@ fn a_close_dialog_follows_its_windows_animations() {
 
     // A workspace switch takes both along, to the pixel.
     let motion = tuna_shell_control::MotionPolicy::default();
+    let row = crate::workspace_slide::SlidePath {
+        output: (1280, 800),
+        axis: crate::workspace_slide::Axis::Horizontal,
+    };
     let observe = |t: &mut Stash, at: Duration| {
         let active = t.s.manager.model().active_workspace();
         let workspaces = t.s.manager.model().workspaces().to_vec();
         t.s.manager
             .workspace_slide_mut()
-            .observe(active, &workspaces, 1280, motion, false, at);
+            .observe(active, &workspaces, row, motion, false, at);
     };
     observe(&mut t, Duration::from_secs(10));
     assert!(t.s.manager.switch_relative(&mut t.s.comp.state, 1));
@@ -1572,7 +1576,7 @@ fn a_close_dialog_follows_its_windows_animations() {
         .manager
         .workspace_slide_mut()
         .step(Duration::from_millis(10_050)));
-    let dx = t.s.manager.slide_dx(id);
+    let dx = t.s.manager.slide_offset(id).x;
     assert!(dx < 0);
     let slid = Rectangle::new((frame.loc.x + dx, frame.loc.y).into(), frame.size);
     assert_eq!(follows(&mut t, "sliding"), slid);

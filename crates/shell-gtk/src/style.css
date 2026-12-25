@@ -1285,9 +1285,9 @@ window.tuna-switcher {
 window.tuna-end-session,
 window.tuna-audio-device-selection {
   /* Measured off GNOME: brightness 0.5 at the center falling linearly
-     to about 0.15 in the corners (lightbox.js vignette). */
+     to 0.15 in the corners (lightbox.js vignette). */
   background-color: transparent;
-  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.854) 100%);
+  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.85) 100%);
 }
 
 .tuna-end-session .modal-dialog,

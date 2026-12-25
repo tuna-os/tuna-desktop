@@ -35,6 +35,7 @@ use tuna_compositor::windows::{
     PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
+use tuna_compositor::workspace_slide::{Axis, SlidePath};
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::{
     features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
@@ -88,6 +89,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 const PUMP_ROUNDS: usize = 200;
 /// Button code for BTN_LEFT, sent in the pointer-button test.
 const BTN_LEFT: u32 = 0x110;
+
+/// GNOME's sideways workspace slide on a 1280x800 primary output.
+const ROW: SlidePath = SlidePath {
+    output: (1280, 800),
+    axis: Axis::Horizontal,
+};
+/// Scroll mode's vertical one on the same output.
+const STACK: SlidePath = SlidePath {
+    output: (1280, 800),
+    axis: Axis::Vertical,
+};
 
 /// One protocol client: bound globals plus the mapped surface and every
 /// observation the tests assert on.
@@ -2070,7 +2082,7 @@ fn tick_compaction(manager: &mut WindowManager) {
     manager.reconcile_dynamic_workspaces(
         false,
         std::time::Duration::ZERO,
-        1280,
+        (1280, 800),
         tuna_shell_control::motion::MotionPolicy::default(),
     );
 }
@@ -6329,7 +6341,7 @@ fn super_shift_page_keys_reorder_workspaces_in_scroll_mode() {
     assert_eq!(f.manager.strip_offset(), 128.0);
     let slide = |f: &mut ThreeFixture, at: u64| {
         f.manager.observe_workspace_slide(
-            1280,
+            (1280, 800),
             tuna_shell_control::motion::MotionPolicy::default(),
             false,
             std::time::Duration::from_millis(at),
@@ -11297,13 +11309,13 @@ fn tabbed_column_draws_only_its_active_tab_during_a_workspace_slide() {
     let workspaces = f.manager.model().workspaces().to_vec();
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t0);
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t0);
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f
         .manager
         .workspace_slide_mut()
@@ -15142,17 +15154,17 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let workspaces = f.manager.model().workspaces().to_vec();
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t0);
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t0);
+        .observe(active, &workspaces, ROW, on, false, t0);
     assert!(f.manager.workspace_slide_mut().step(half));
     let expected_primary = -(0.875 * f64::from(1280 + 100)).round() as i32;
-    assert_eq!(f.manager.slide_dx(f.id_a), expected_primary);
-    assert_eq!(f.manager.slide_dx(f.id_b), 0);
+    assert_eq!(f.manager.slide_offset(f.id_a).x, expected_primary);
+    assert_eq!(f.manager.slide_offset(f.id_b).x, 0);
     assert_eq!(f.manager.slide_output_rect(f.id_a), None);
     assert_eq!(f.manager.slide_output_rect(f.id_b), None);
     assert!(!f
@@ -15167,7 +15179,7 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let t1 = std::time::Duration::from_secs(20);
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t1);
+        .observe(active, &workspaces, ROW, on, false, t1);
     assert!(!f
         .manager
         .workspace_slide_mut()
@@ -15188,12 +15200,15 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let half2 = t2 + std::time::Duration::from_millis(125);
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, on, false, t2);
+        .observe(active, &workspaces, ROW, on, false, t2);
     assert!(f.manager.workspace_slide_mut().step(half2));
     let expected_secondary = -(0.875 * f64::from(800 + 100)).round() as i32;
-    assert_eq!(f.manager.slide_dx(f.id_a), expected_primary);
-    assert_eq!(f.manager.slide_dx(f.id_b), expected_secondary);
-    assert_ne!(f.manager.slide_dx(f.id_a), f.manager.slide_dx(f.id_b));
+    assert_eq!(f.manager.slide_offset(f.id_a).x, expected_primary);
+    assert_eq!(f.manager.slide_offset(f.id_b).x, expected_secondary);
+    assert_ne!(
+        f.manager.slide_offset(f.id_a).x,
+        f.manager.slide_offset(f.id_b).x
+    );
     assert_eq!(
         f.manager.slide_output_rect(f.id_a),
         Some(smithay::utils::Rectangle::new(
@@ -15218,16 +15233,100 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     let half3 = t3 + std::time::Duration::from_millis(125);
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, fade, false, t3);
+        .observe(active, &workspaces, ROW, fade, false, t3);
     assert!(f.manager.switch_relative(&mut f.comp.state, -1));
     let active = f.manager.model().active_workspace();
     let workspaces = f.manager.model().workspaces().to_vec();
     f.manager
         .workspace_slide_mut()
-        .observe(active, &workspaces, 1280, fade, false, t3);
+        .observe(active, &workspaces, ROW, fade, false, t3);
     assert!(f.manager.workspace_slide_mut().step(half3));
-    assert_eq!(f.manager.slide_dx(f.id_a), 0);
-    assert_eq!(f.manager.slide_dx(f.id_b), 0);
+    assert_eq!(f.manager.slide_offset(f.id_a).x, 0);
+    assert_eq!(f.manager.slide_offset(f.id_b).x, 0);
+}
+
+/// Scroll mode stacks workspaces vertically, as niri does (ADR 0016): a
+/// key switch moves its windows up or down only, each by its own output's
+/// height plus a tenth. The floating layouts keep GNOME's sideways slide,
+/// and so does a sideways swipe in scroll mode.
+#[test]
+fn scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways() {
+    let ms = std::time::Duration::from_millis;
+    let on = tuna_shell_control::MotionPolicy::default();
+    let mut f = two_windows();
+    f.comp.state.add_output("primary", None, 1280, 800);
+    f.comp.state.add_output("secondary", None, 800, 600);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    let beta = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.move_window(f.id_b, 1380 - beta.loc.x, 0));
+    f.manager.reconcile(&mut f.comp.state);
+
+    let along = |distance: f64| -(0.875 * distance).round() as i32;
+    let mut now = ms(10_000);
+    // Start a key switch by `delta` and draw it at half time.
+    let switch = |f: &mut Fixture, now, delta| {
+        f.manager
+            .observe_workspace_slide((1280, 800), on, false, now);
+        assert!(f.manager.switch_relative(&mut f.comp.state, delta));
+        f.manager
+            .observe_workspace_slide((1280, 800), on, false, now);
+        assert!(f.manager.workspace_slide_mut().step(now + ms(125)));
+    };
+    let drawn = |f: &Fixture, id| {
+        let entries = f.manager.render_entries();
+        let entry = entries.iter().find(|entry| entry.0 == id).unwrap();
+        entry.2.loc - f.manager.render_geometry(id).unwrap().loc
+    };
+
+    // Floating: sideways, each window by its own output's width.
+    switch(&mut f, now, 1);
+    let (a, b) = (f.id_a, f.id_b);
+    assert_eq!(f.manager.slide_offset(a), (along(1380.0), 0).into());
+    assert_eq!(f.manager.slide_offset(b), (along(900.0), 0).into());
+    assert!(!f.manager.workspace_slide_mut().step(now + ms(250)));
+    now += ms(1000);
+    switch(&mut f, now, -1);
+    assert_eq!(f.manager.slide_offset(a).y, 0);
+    assert!(!f.manager.workspace_slide_mut().step(now + ms(250)));
+
+    // Scroll mode: up, by the height.
+    now += ms(1000);
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    switch(&mut f, now, 1);
+    let offset = f.manager.slide_offset(a);
+    assert_eq!(offset, (0, along(880.0)).into());
+    assert_eq!(drawn(&f, a), offset);
+    // Leaving scroll mode mid-flight does not turn the slide.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    f.manager
+        .observe_workspace_slide((1280, 800), on, false, now + ms(125));
+    assert_eq!(f.manager.slide_offset(a), offset);
+    assert!(!f.manager.workspace_slide_mut().step(now + ms(250)));
+    assert_eq!(f.manager.slide_offset(a), (0, 0).into());
+
+    // A vertical motion moves a window on the secondary by its height.
+    now += ms(1000);
+    f.manager
+        .observe_workspace_slide((1280, 800), on, true, now);
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    let home = f.manager.model().window(b).unwrap().workspace;
+    let slide = f.manager.workspace_slide_mut();
+    slide.observe(home, &workspaces, STACK, on, true, now);
+    slide.observe(active, &workspaces, STACK, on, false, now);
+    assert!(slide.step(now + ms(125)));
+    assert_eq!(f.manager.slide_offset(a), (0, along(880.0)).into());
+    assert_eq!(f.manager.slide_offset(b), (0, along(660.0)).into());
+    assert_eq!(drawn(&f, b), (0, along(660.0)).into());
 }
 
 /// Under a right-to-left text direction GNOME lays the workspaces out
@@ -15248,10 +15347,10 @@ fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
     for (rtl, expected) in [(false, -quarter), (true, quarter), (false, -quarter)] {
         f.manager.set_window_placement(false, rtl);
         let slide = f.manager.workspace_slide_mut();
-        slide.begin_swipe(active, &[active, active + 1], 1280, on, 0, t0);
+        slide.begin_swipe(active, &[active, active + 1], ROW, on, 0, t0);
         slide.update_swipe(-100.0, 10);
         assert!(slide.step(t0));
-        assert_eq!(f.manager.slide_dx(f.id_a), expected, "rtl {rtl}");
+        assert_eq!(f.manager.slide_offset(f.id_a).x, expected, "rtl {rtl}");
         let home = f.manager.geometry(f.id_a).unwrap();
         let drawn = f
             .manager
@@ -15264,7 +15363,7 @@ fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
         // Settle the strip before the next swipe.
         f.manager
             .workspace_slide_mut()
-            .observe(active, &[active, active + 1], 1280, on, true, t0);
+            .observe(active, &[active, active + 1], ROW, on, true, t0);
     }
 }
 
@@ -15722,7 +15821,7 @@ mod unresponsive_windows {
             let active = f.manager.model().active_workspace();
             let workspaces = f.manager.model().workspaces().to_vec();
             let slide = f.manager.workspace_slide_mut();
-            slide.observe(active, &workspaces, 1280, motion, false, at);
+            slide.observe(active, &workspaces, ROW, motion, false, at);
         };
         observe(&mut f, ms(1000));
         assert!(f.manager.switch_relative(&mut f.comp.state, 1));
@@ -15732,7 +15831,7 @@ mod unresponsive_windows {
         assert!(f.manager.switch_relative(&mut f.comp.state, -1));
         observe(&mut f, ms(3000));
         assert!(f.manager.workspace_slide_mut().step(ms(3125)));
-        let dx = f.manager.slide_dx(hung);
+        let dx = f.manager.slide_offset(hung).x;
         assert!((-400..-20).contains(&dx), "{dx}");
         f.manager.reconcile(&mut f.comp.state);
 
@@ -20035,7 +20134,7 @@ fn mosaic_stash_slides_with_its_workspace() {
         f.manager.workspace_slide_mut().observe(
             active,
             &workspaces,
-            1280,
+            ROW,
             tuna_shell_control::MotionPolicy::default(),
             false,
             now,
@@ -20051,7 +20150,7 @@ fn mosaic_stash_slides_with_its_workspace() {
         for at in [50, 125, 200] {
             assert!(f.manager.workspace_slide_mut().step(now + ms(at)));
             f.manager.reconcile(&mut f.comp.state);
-            let dx = f.manager.slide_dx(stashed);
+            let dx = f.manager.slide_offset(stashed).x;
             assert!((-1380..0).contains(&dx), "{dx}");
             let entries = f.manager.render_entries();
             assert!(entries.iter().any(|(id, _, _)| *id == stashed));
@@ -21923,7 +22022,7 @@ fn mosaic_tick(f: &mut Fixture) {
     f.manager.reconcile_dynamic_workspaces(
         false,
         std::time::Duration::ZERO,
-        1280,
+        (1280, 800),
         tuna_shell_control::motion::MotionPolicy::default(),
     );
 }
@@ -22915,10 +23014,10 @@ fn timed_switch(
 ) -> (String, f64) {
     let ms = std::time::Duration::from_millis;
     f.manager
-        .observe_workspace_slide(1280, policy, false, start);
+        .observe_workspace_slide((1280, 800), policy, false, start);
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
     f.manager
-        .observe_workspace_slide(1280, policy, false, start);
+        .observe_workspace_slide((1280, 800), policy, false, start);
     let slide = f.manager.workspace_slide_mut();
     slide.step(start);
     slide.step(start + ms(20_000));
@@ -22930,7 +23029,7 @@ fn timed_switch(
     assert!(f.manager.switch_relative(&mut f.comp.state, -1));
     // Settle the way back at once, as the overview does.
     f.manager
-        .observe_workspace_slide(1280, policy, true, start + ms(20_000));
+        .observe_workspace_slide((1280, 800), policy, true, start + ms(20_000));
     (
         last["motion"].as_str().unwrap().to_owned(),
         last["duration_ms"].as_f64().unwrap(),
@@ -24132,7 +24231,7 @@ fn the_view_slides_to_a_new_workspace_below_and_above() {
         bind_new_workspace_keys(&mut f);
         let slide = |f: &mut ThreeFixture, at: u64| {
             f.manager.observe_workspace_slide(
-                1280,
+                (1280, 800),
                 tuna_shell_control::motion::MotionPolicy::default(),
                 false,
                 std::time::Duration::from_millis(at),
