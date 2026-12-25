@@ -16,6 +16,7 @@ use crate::keynav::{self, At, Place, Way};
 use crate::launcher::Item;
 use crate::overview::Dash;
 use crate::session::{Cmd, Cmds, Session};
+use crate::spot::Spot;
 use crate::zoom;
 
 /// How long the pointer rests on an item before its name shows (`DASH_ITEM_HOVER_TIMEOUT`).
@@ -33,7 +34,7 @@ const DOCK_MARGIN: f32 = 8.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub look: DashLook,
-    /// Its surface on the screen: x, y, width and height.
+    /// Its surface on its monitor: x, y, width and height.
     pub at: [f32; 4],
     /// The dash in its surface.
     pub bar: [f32; 4],
@@ -49,17 +50,17 @@ pub struct Layout {
 
 /// `room` makes room for one more app, which is dragged over it.
 pub fn layout(s: &Session, room: bool) -> Layout {
-    layout_with(s, usize::from(room))
+    layout_on(s, &s.dash_spot(), usize::from(room))
 }
 
-/// The same with `more` things in it than there are.
-fn layout_with(s: &Session, more: usize) -> Layout {
+/// The same on one monitor, with `more` things in it than there are.
+pub fn layout_on(s: &Session, on: &Spot, more: usize) -> Layout {
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let apps = items.len();
     let places = s.dock.as_ref().map_or(0, |d| d.places.len());
     let line = Some(pinned).filter(|n| *n > 0 && *n < apps + places);
-    let (width, height) = s.screen;
+    let (width, height) = on.size;
     let show_apps = s.dock.as_ref().is_none_or(|d| d.prefs.show_apps);
     let count = apps + places + usize::from(show_apps);
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
@@ -77,7 +78,7 @@ fn layout_with(s: &Session, more: usize) -> Layout {
             apps,
         };
     };
-    let bar = shell::panel_height();
+    let bar = on.top();
     let vertical = matches!(prefs.edge, ScreenEdge::Left | ScreenEdge::Right);
     let edge = if vertical { height - bar } else { width };
     let look = prefs.look(count, line.is_some(), edge);
@@ -140,7 +141,7 @@ impl Layout {
         }
     }
 
-    /// How far along the dash, the way the user reads, a point of the screen is.
+    /// How far along the dash, the way the user reads, a point of the monitor is.
     pub fn along(&self, [x, y]: [f32; 2]) -> f32 {
         match self.look.vertical() {
             true => y - self.at[1] - self.bar[1],
@@ -148,7 +149,7 @@ impl Layout {
         }
     }
 
-    /// Whether a point of the screen is on the dash or between it and the edge.
+    /// Whether a point of the monitor is on the dash or between it and the edge.
     pub fn has(&self, [x, y]: [f32; 2]) -> bool {
         let [left, top, width, height] = self.at;
         let below = match self.look.edge {
@@ -178,11 +179,16 @@ impl Layout {
 
 /// Where the compositor lets a window go that is minimized: to its icon.
 pub fn icons(s: &Session) -> Vec<(u64, [f32; 4])> {
-    let l = layout(s, false);
-    let items = s.dash().into_iter().enumerate();
-    let mut icons: Vec<_> = items
-        .flat_map(|(i, item)| item.windows.into_iter().map(move |w| (w, l.icon(i))))
-        .collect();
+    let (l, on) = (layout(s, false), s.dash_spot());
+    let at = |i| {
+        let [x, y, width, height] = l.icon(i);
+        let [x, y] = on.out([x, y]);
+        [x, y, width, height]
+    };
+    let mut icons = Vec::new();
+    for (i, item) in s.dash().into_iter().enumerate() {
+        icons.extend(item.windows.into_iter().map(|w| (w, at(i))));
+    }
     icons.sort_by_key(|(window, _)| *window);
     icons
 }
@@ -191,7 +197,8 @@ pub fn icons(s: &Session) -> Vec<(u64, [f32; 4])> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
     pub name: String,
-    /// The middle of the item at the inner side of the dash, on the screen.
+    pub on: Spot,
+    /// The middle of the item at the inner side of the dash, on that monitor.
     pub at: [f32; 2],
     pub edge: ScreenEdge,
 }
@@ -215,8 +222,8 @@ impl Names {
 }
 
 /// On which side of the dash menus are.
-fn menu_side(s: &Session) -> Side {
-    match layout(s, false).look.edge {
+fn menu_side(edge: ScreenEdge) -> Side {
+    match edge {
         ScreenEdge::Bottom => Side::Above,
         ScreenEdge::Top => Side::Below,
         ScreenEdge::Left => Side::Beside,
@@ -230,7 +237,7 @@ impl Dash {
     /// [`Places::follow`]: crate::dash_places::Places::follow
     pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
         self.session = session;
-        let l = layout(&self.session, false);
+        let l = self.still();
         // One that scrolls has no room to move in.
         let long = if l.look.vertical() {
             l.bar[3]
@@ -252,7 +259,20 @@ impl Dash {
 
     pub fn layout(&self) -> Layout {
         let room = usize::from(self.room().is_some());
-        layout_with(&self.session, room + self.places.more())
+        layout_on(&self.session, &self.on(), room + self.places.more())
+    }
+
+    /// Without what moves in it.
+    fn still(&self) -> Layout {
+        layout_on(&self.session, &self.on(), 0)
+    }
+
+    /// The monitor it is on.
+    pub fn on(&self) -> Spot {
+        let docks = self.session.dock.iter().flat_map(|d| &d.docks);
+        let mut docks = docks.filter(|d| self.further.is_some() && d.on.output == self.further);
+        let own = docks.next().map(|d| d.on.clone());
+        own.unwrap_or_else(|| self.session.dash_spot())
     }
 
     /// How big the surface has to be now.
@@ -314,7 +334,7 @@ impl Dash {
         let l = self.layout();
         zoom::launch::<Dash>(
             &format!("dash-{app}"),
-            [l.at[0], l.at[1]],
+            (self.on(), [l.at[0], l.at[1]]),
             &self.session,
             (app, middle),
             zoom::What::Icon(l.look.icon),
@@ -341,7 +361,8 @@ impl Dash {
         let [x, y, ..] = self.layout().at;
         let item = || (Item::App(app.to_owned()), None);
         let aim = |held: &drag::Held, at| drag::dash_at(&session, held, at);
-        let then = self.drag.follow(&session, d, [x, y], item, aim);
+        let origin = self.on().out([x, y]);
+        let then = self.drag.follow(&session, d, origin, item, aim);
         drag::finish(then, &self.cmds, tx);
     }
 }
@@ -358,14 +379,17 @@ pub fn item(tile: El, id: &str, name: &str, at: usize, d: &Dash) -> El {
         tile = tile.opacity(0.3);
     }
     let place = |d: &Dash| {
-        let [x, y, ..] = layout(&d.session, false).at;
-        let what = zoom::What::Icon(d.layout().look.icon);
-        ([x, y], menu_side(&d.session), what)
+        let l = d.still();
+        let what = zoom::What::Icon(l.look.icon);
+        (d.on(), [l.at[0], l.at[1]], menu_side(l.look.edge), what)
     };
-    let menu = grid::menu(tile, id, place, |d| &d.cmds)
-        .click_slop(drag::FAR)
-        .on_drag(move |d: &mut Dash, drag, tx| d.dragged(&app, drag, tx));
-    named(menu, name, Some(at))
+    let mut item = grid::menu(tile, id, place, |d| &d.cmds);
+    if d.further.is_none() {
+        item = item
+            .click_slop(drag::FAR)
+            .on_drag(move |d: &mut Dash, drag, tx| d.dragged(&app, drag, tx));
+    }
+    named(item, name, Some(at))
 }
 
 /// Shows the name of an item while the pointer rests on it: of Show Apps, or of what is at this
@@ -375,7 +399,7 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
     item.hover_delays(REST, Duration::ZERO)
         .on_hover_change(move |d: &mut Dash, on, tx| {
             tx.live_only();
-            let l = layout(&d.session, false);
+            let l = d.still();
             let middle = at.map_or_else(|| l.apps_middle(), |at| l.middle(at));
             let [x, y, width, height] = l.bar;
             let middle = match l.look.vertical() {
@@ -386,6 +410,7 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
             let shown = on && d.drag.held.is_none() && d.session.launcher.menu.is_none();
             let named = Named {
                 name: name.clone(),
+                on: d.on(),
                 at: match l.look.edge {
                     ScreenEdge::Bottom => [x + middle, y],
                     ScreenEdge::Top => [x + middle, y + height],
@@ -446,7 +471,7 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
 /// How wide the surface of a name is; the name is in its middle.
 const NAME_WIDTH: f32 = 400.0;
 
-/// Where a name goes on the screen: x, y, width and height.
+/// Where a name goes on its monitor: x, y, width and height.
 pub fn name_rect(named: &Named) -> [f32; 4] {
     const AWAY: f32 = 6.0;
     let ([x, y], height) = (named.at, shell::DASH_LABEL);
@@ -476,16 +501,21 @@ pub fn name(named: &Named) -> El {
 /// The edge of the screen that brings a hidden dock back.
 pub struct Strip {
     pub cmds: Cmds,
+    /// The connector of its monitor.
+    pub output: Option<String>,
 }
 
 pub fn strip(_: &Strip, _: &mut Cx<Strip>) -> El {
     el().w_full()
         .h_full()
         .a11y_hidden()
-        .on_hover_change(|s: &mut Strip, on, _| s.cmds.send(Cmd::Dock(Do::AtEdge(on))))
+        .on_hover_change(|s: &mut Strip, on, _| {
+            let there = Do::AtEdge(s.output.clone(), on);
+            s.cmds.send(Cmd::Dock(there));
+        })
 }
 
-/// Where it is on the screen: as long as the dock.
+/// Where it is on its monitor: as long as the dock.
 pub fn strip_rect(l: &Layout) -> [f32; 4] {
     let [x, y, width, height] = l.at;
     match l.look.edge {
@@ -508,12 +538,7 @@ mod tests {
             ..Prefs::default()
         };
         change(&mut prefs);
-        s.dock = Some(View {
-            prefs,
-            shown: true,
-            strip: false,
-            places: crate::session::Same::new(Vec::new()),
-        });
+        s.dock = Some(View::alone(prefs, Spot::primary(s.screen)));
         s
     }
 
@@ -534,6 +559,36 @@ mod tests {
         assert_eq!(at(ScreenEdge::Top).at[1], bar);
         let l = layout(&dock(ScreenEdge::Bottom, |p| p.extended = true), false);
         assert_eq!(l.at, [0.0, 800.0 - 84.0, 1280.0, 84.0]);
+    }
+
+    #[test]
+    fn a_dock_goes_by_the_monitor_it_is_on() {
+        let there = Spot {
+            output: Some("DP-2".into()),
+            at: [1280.0, 0.0],
+            size: (1600.0, 900.0),
+            bare: true,
+            ..Spot::default()
+        };
+        let on = |edge| {
+            let mut s = dock(edge, |_| {});
+            s.dock.as_mut().unwrap().docks[0].on = there.clone();
+            s
+        };
+        let s = on(ScreenEdge::Left);
+        // Only the primary monitor has a top bar.
+        let l = layout(&s, false);
+        assert_eq!(
+            l.at,
+            [0.0, ((900.0_f32 - 221.0) / 2.0).floor(), 92.0, 221.0]
+        );
+        assert_eq!(layout(&on(ScreenEdge::Top), false).at[1], 0.0);
+        // The compositor hears of icons by the primary one.
+        let (window, icon) = icons(&s)[0];
+        let i = s.dash().iter().position(|i| i.windows.contains(&window));
+        assert_eq!(icon[0], 1280.0 + l.icon(i.unwrap())[0]);
+        assert_eq!(there.here([1279.0, 5.0]), None);
+        assert_eq!(there.here(there.out([3.0, 4.0])), Some([3.0, 4.0]));
     }
 
     #[test]

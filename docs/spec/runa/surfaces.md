@@ -11,7 +11,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
-| App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
+| App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
@@ -97,8 +97,15 @@ the app leaves the bus.
 at any edge (`runa/src/dock.rs`). It is fixed with its space reserved, or hides
 from windows as the compositor reports them and comes back when the pointer pushes against its edge.
 
-- Not done: a dock on every monitor or on a chosen one (`multi-monitor`,
-  `preferred-monitor-by-connector`).
+It is on the primary monitor, on the one chosen in `preferred-monitor-by-connector` while that is
+plugged in, or with `multi-monitor` on all of them. Each then hides from its own windows, has its
+own edge and reserves its own space, and comes and goes with its monitor. The first is the overview's
+dash. The others open apps and their menus too, which those of the GTK shell don't have. As there,
+nothing can be dragged from or to them. `runa/docks` checks this under sway, with a stand-in for what the compositor tells of
+monitors, windows and pushes: Tuna's has only one monitor in a window.
+
+- Neither shell opens an app by dropping it on a workspace or on another monitor, as GNOME does: it
+  can be dropped only on the dash, on Show Apps and in the grid.
 - The click actions that show an app's windows in the GTK shell's popup open the overview.
 
 ## Blur
