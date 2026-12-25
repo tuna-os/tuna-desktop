@@ -1548,7 +1548,7 @@ def require_public_speech_window(start, end, before, after, samples):
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
     labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
-              "run a command", "log out", "cancel"}
+              "run a command", "log out", "cancel", "password"}
     import re
     found = set()
     for entry in entries:
@@ -2485,7 +2485,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         roles = {"Search": {"entry", "text"}, "Disks": {"push button"},
                                  "Take Screenshot": {"push button"}, "Volume": {"slider"},
                                  "Run a Command": {"entry", "text"}, "Cancel": {"push button"},
-                                 "Log Out": {"push button"}}
+                                 "Log Out": {"push button"}, "Password": {"password text"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
@@ -2564,6 +2564,30 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                     "focused_window": focused}
                         time.sleep(0.1)
                     raise RuntimeError("original client did not receive fresh public input after shell navigation")
+
+                privacy = []
+
+                def await_keyboard(stage, predicate):
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        actual = agent.run("orca-read")
+                        if not same_reader(actual):
+                            raise RuntimeError("lock/unlock replaced or lost the original genuine reader")
+                        if predicate(actual["keyboard"]):
+                            privacy.append({"stage": stage, "identity": original,
+                                            "keyboard": actual["keyboard"], "frames": actual["frames"]})
+                            return actual
+                        time.sleep(0.1)
+                    raise RuntimeError("native keyboard lock/reset readiness deadline exceeded")
+
+                def pam_unlock(wake=True):
+                    if wake:
+                        qmp.keys("ret")
+                    time.sleep(0.3)
+                    qmp.keys("ctrl", "a")
+                    qmp.type_text("tuna")
+                    qmp.keys("ret")
+                    await_state(lambda state: not state["state"]["locked"], timeout=15)
 
                 try:
                     def open_search():
@@ -2751,34 +2775,90 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     restore_input()
                     record("V-ORCA-SHELL-LOGOUT", True,
                            "physical Super+s/Tab/Return opens the Log Out dialog: its fixed title and Cancel, then the Log Out button after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels, same session, shell and reader")
+
+                    # The real keyring unlock prompt (#352), from the session's
+                    # own gnome-keyring. Nothing is typed into it: Escape
+                    # cancels, and the lock screen's password unlocks the
+                    # keyring again (V-LOCK-KEYRING).
+                    def keyring_guest(action):
+                        result = agent.run(action)
+                        if "fixture_error" in result:
+                            raise RuntimeError(f"{action}: {result['fixture_error']}")
+                        return result
+
+                    def keyring_locked(expected, timeout=15):
+                        deadline = time.monotonic() + timeout
+                        while time.monotonic() < deadline:
+                            if keyring_guest("keyring-state")["locked"] is expected:
+                                return True
+                            time.sleep(0.2)
+                        return False
+
+                    def open_keyring_prompt():
+                        keyring_guest("keyring-prompt-request")
+                        return public_focus("Password")
+
+                    def focus_keyring_cancel():
+                        # A choice check box may come between the entry and Cancel.
+                        for _ in range(3):
+                            qmp.keys("tab")
+                            actual = public_focus()
+                            cancel = shell_control(actual["focus"]["public_controls"], "Cancel")
+                            if cancel is not None and cancel["focused"]:
+                                return actual
+                        raise RuntimeError("physical Tab did not reach the keyring prompt's Cancel")
+
+                    def close_keyring_prompt():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if (not keyring_guest("keyring-state")["prompt"]
+                                    and shell_control(controls, "Password", "password text") is None):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the keyring prompt")
+
+                    def restore_login_keyring():
+                        # The client first: its prompt must not outlive this gate.
+                        keyring_guest("keyring-prompt-close")
+                        qmp.keys("meta_l", "l")
+                        await_state(lambda state: state["state"]["locked"])
+                        pam_unlock()
+                        if not keyring_locked(False):
+                            keyring_guest("keyring-unlock-fixture")
+                            raise RuntimeError("the lock screen password did not unlock the login keyring")
+                        await_keyboard("keyring-restored", lambda keyboard:
+                            not keyboard["locked"] and keyboard["resume_state"] == "ready")
+
+                    keyring_session = running_session()
+                    try:
+                        keyring_guest("keyring-lock")
+                        if not keyring_locked(True):
+                            raise RuntimeError("the login keyring did not lock")
+                        try:
+                            public_capture("orca-keyring-prompt", "password", open_keyring_prompt)
+                            public_capture("orca-keyring-cancel", "cancel", focus_keyring_cancel)
+                        finally:
+                            close_keyring_prompt()
+                        deadline = time.monotonic() + 8
+                        while keyring_guest("keyring-prompt-result")["completed"] != {"dismissed": True}:
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError("the keyring client was not told its prompt was dismissed")
+                            time.sleep(0.1)
+                        if keyring_guest("keyring-state")["locked"] is not True:
+                            raise RuntimeError("cancelling the prompt unlocked the login keyring")
+                        if running_session() != keyring_session or not same_reader(agent.run("orca-read")):
+                            raise RuntimeError("cancelling the keyring prompt disturbed the session or reader")
+                    finally:
+                        restore_login_keyring()
+                    restore_input()
+                    record("V-ORCA-SHELL-KEYRING", True,
+                           "a real Secret Service Unlock of the locked login keyring opens gnome-keyring's prompt: the focused Password entry, then Cancel after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels and the keyring stays locked; same session, shell and reader; the lock screen then unlocks it")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)
                     qmp.keys("esc")
-
-                privacy = []
-
-                def await_keyboard(stage, predicate):
-                    deadline = time.monotonic() + 15
-                    while time.monotonic() < deadline:
-                        actual = agent.run("orca-read")
-                        if not same_reader(actual):
-                            raise RuntimeError("lock/unlock replaced or lost the original genuine reader")
-                        if predicate(actual["keyboard"]):
-                            privacy.append({"stage": stage, "identity": original,
-                                            "keyboard": actual["keyboard"], "frames": actual["frames"]})
-                            return actual
-                        time.sleep(0.1)
-                    raise RuntimeError("native keyboard lock/reset readiness deadline exceeded")
-
-                def pam_unlock(wake=True):
-                    if wake:
-                        qmp.keys("ret")
-                    time.sleep(0.3)
-                    qmp.keys("ctrl", "a")
-                    qmp.type_text("tuna")
-                    qmp.keys("ret")
-                    await_state(lambda state: not state["state"]["locked"], timeout=15)
 
                 shortcut_before = agent.run("orca-read")
                 qmp.keys("meta_l", "l")
