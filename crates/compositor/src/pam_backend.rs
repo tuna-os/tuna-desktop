@@ -71,7 +71,7 @@ impl Credential {
         }
     }
     pub(crate) fn from_schema(secret: Secret) -> Self {
-        Self::from_string(secret.0)
+        Self::from_string(secret.into_text())
     }
     pub(crate) fn as_str(&self) -> &str {
         &self.text

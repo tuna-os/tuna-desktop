@@ -52,10 +52,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gio::prelude::*;
+use tuna_shell_agents::location::{ACC_CITY, ENABLED_KEY, LOCATION_SCHEMA};
 
 use crate::app_integration::{self, InstalledApp};
 use crate::live_apps::LiveApps;
-use crate::location::{ACC_CITY, ENABLED_KEY, LOCATION_SCHEMA};
 
 pub const WEATHER_APP_ID: &str = "org.gnome.Weather.desktop";
 

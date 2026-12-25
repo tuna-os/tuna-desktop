@@ -75,6 +75,9 @@ import sys
 import tempfile
 import time
 
+# A software-rendered DRM session draws no animations unless forced (#1542).
+os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 _loader = importlib.machinery.SourceFileLoader("tuna_hotplug_stress", str(ROOT / "scripts/tuna-hotplug-stress"))
 _spec = importlib.util.spec_from_loader("tuna_hotplug_stress", _loader)

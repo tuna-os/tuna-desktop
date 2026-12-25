@@ -53,6 +53,8 @@ const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
 let armed = null;
 
 function hold(target, names) {
+    // Every ease, also on actors that are never sampled, to explain a failure.
+    armed.eases.push({target, type: target.constructor.$gtype.name, properties: names});
     for (const name of names) {
         const transition = target.get_transition(name);
         if (!transition || armed.held.some(h => h.transition === transition))
@@ -226,15 +228,43 @@ function findPreviews(actor, found = []) {
 }
 
 // ---- Directions --------------------------------------------------------------
+// Why a press and motion started no drag, as far as the session can tell.
+function diagnose(preview, seen) {
+    const [x, y] = global.get_pointer();
+    const under = seen.press &&
+        global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...seen.press);
+    return {
+        in_drag: preview.inDrag,
+        window_drag_begin: seen.windowDragBegin,
+        pointer: [x, y],
+        under_press: under
+            ? {type: under.constructor.$gtype.name, in_preview: preview.contains(under)} : null,
+        preview: {position: preview.get_transformed_position(), size: preview.get_transformed_size()},
+        eases: armed.eases.map(({target, type, properties}) =>
+            ({type, on_preview: target === preview, properties})),
+    };
+}
+
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample(name, preview, trigger, result) {
+async function sample(name, preview, trigger, result, seen) {
     Object.assign(result, {name, in_drag: false, cancelled: false, transitions: [], samples: [], settled: null});
     const cancelled = Main.overview.connect('window-drag-cancelled', () => (result.cancelled = true));
-    armed = {held: [], ms: 0};
-    await trigger();
-    await waitFor(`${name}: a transition of the dragged preview`,
-        () => armed.held.some(h => h.target === preview));
+    const began = Main.overview.connect('window-drag-begin', () => (seen.windowDragBegin = true));
+    armed = {held: [], eases: [], ms: 0};
+    // The drag's own state, not an ease: GNOME decides what it animates.
+    try {
+        await trigger();
+        if (name === 'drag-begin')
+            await waitFor(`${name}: the preview to be dragged`, () => preview.inDrag);
+        else
+            await waitFor(`${name}: the drag to be cancelled`, () => result.cancelled);
+    } catch (error) {
+        if (name === 'drag-begin')
+            seen.diagnostics = diagnose(preview, seen);
+        throw error;
+    }
     await Scripting.sleep(150); // companions GNOME issues a moment later
+    Main.overview.disconnect(began);
     Main.overview.disconnect(cancelled);
     result.in_drag = preview.inDrag;
     armed.held = armed.held.filter(attached);
@@ -273,6 +303,7 @@ export async function run() {
         directions: [],
     };
     const save = () => GLib.file_set_contents(`${OUT}/overview-drag.json`, JSON.stringify(reference, null, 1));
+    const seen = {press: null, windowDragBegin: false};
     try {
         enter('fixture');
         await Scripting.disableHelperAutoExit();
@@ -298,6 +329,7 @@ export async function run() {
         await Scripting.sleep(1500);
         const directions = [
             ['drag-begin', async () => {
+                seen.press = start;
                 await button(true);
                 for (let step = 1; step <= 6; step++)
                     await move(start[0] + 10 * step, start[1] + 10 * step);
@@ -313,7 +345,7 @@ export async function run() {
             enter(name);
             const result = {};
             reference.directions.push(result);
-            await sample(name, preview, trigger, result);
+            await sample(name, preview, trigger, result, seen);
         }
         save();
         print('GREF overview drag done');
@@ -323,6 +355,10 @@ export async function run() {
         reference.stage = stage;
         printerr(`GREF overview drag error: ${reference.error}`);
         printerr(error?.stack ?? new Error(reference.error).stack);
+        if (seen.diagnostics) {
+            reference.diagnostics = seen.diagnostics;
+            printerr(`GREF overview drag diagnostics ${JSON.stringify(seen.diagnostics)}`);
+        }
         save();
         throw error;
     } finally {

@@ -70,6 +70,15 @@ class PrebuiltTest(unittest.TestCase):
                           [self.artifact(None)]):
             self.assert_fails(self.run_script(artifacts), "found 0")
 
+    def test_a_binarys_unit_tests_are_named_with_a_bin_prefix(self):
+        program = self.artifact(str(self.root / "gone"), target="greeter", kind="bin")
+        program["profile"] = {"test": False}
+        tests = self.artifact(self.binary(), target="greeter", kind="bin")
+        tests["profile"] = {"test": True}
+        result = self.run_script([program, tests], target="bin:greeter")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_fails(self.run_script([program], target="bin:greeter"), "found 0")
+
     def test_an_ambiguous_target_fails(self):
         artifacts = [self.artifact(self.binary()), self.artifact(self.binary(name="second"))]
         self.assert_fails(self.run_script(artifacts), "found 2")
