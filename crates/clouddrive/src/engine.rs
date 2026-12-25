@@ -94,6 +94,18 @@ pub struct Share {
     pub name: Option<String>,
 }
 
+/// A person or group of the server that a file could be shared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// [`ShareKind::Person`] or [`ShareKind::Group`].
+    pub kind: ShareKind,
+    /// The server's id for it. Private and untrusted, as is the name: the
+    /// drive checks both.
+    pub id: String,
+    /// Its name for people to read.
+    pub name: String,
+}
+
 /// A share with what tells it apart from others, for changing or removing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedShare {
@@ -128,16 +140,6 @@ pub struct ShareDetails {
     pub file: Option<String>,
     pub can_edit: bool,
     pub can_delete: bool,
-}
-
-/// A person or group that a file can be shared with. The id and name are
-/// untrusted: the drive checks them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sharee {
-    /// [`ShareKind::Person`] or [`ShareKind::Group`].
-    pub kind: ShareKind,
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug)]
@@ -234,15 +236,15 @@ pub trait Engine: Send + Sync {
         Ok(None)
     }
 
-    /// As [`listed_shares`](Self::listed_shares), with what decides whether
-    /// each may be changed. Read-only.
-    fn share_details(&self, _path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+    /// People and groups of the server that match `query`, those that match
+    /// exactly first, or `None` if the service offers no sharing. Read-only.
+    fn find_recipients(&self, _query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
         Ok(None)
     }
 
-    /// People and groups of this server that match `query`, or `None` if the
-    /// service offers no sharing. Never asks another server. Read-only.
-    fn sharees(&self, _query: &str) -> Result<Option<Vec<Sharee>>, EngineError> {
+    /// As [`listed_shares`](Self::listed_shares), with what decides whether
+    /// each may be changed. Read-only.
+    fn share_details(&self, _path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
         Ok(None)
     }
 

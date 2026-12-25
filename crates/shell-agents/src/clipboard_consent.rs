@@ -28,7 +28,7 @@ pub enum Choice {
 
 impl Choice {
     /// The verdict to save and send; `None` saves nothing.
-    fn verdict(self) -> Option<bool> {
+    pub(crate) fn verdict(self) -> Option<bool> {
         match self {
             Self::Allow => Some(true),
             Self::Deny | Self::Escape => Some(false),

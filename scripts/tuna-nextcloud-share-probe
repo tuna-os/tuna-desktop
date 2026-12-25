@@ -17,9 +17,11 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 
 VERSION = "35.0.4"
 SHARES = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
+SHAREES = "/ocs/v2.php/apps/files_sharing/api/v1/sharees"
 CONFIG = "/ocs/v2.php/apps/provisioning_api/api/v1/config/apps/core/shareapi_"
 GONE = (404, "Wrong share ID, share does not exist")
 PERSON, GROUP, LINK = 0, 1, 3
@@ -192,6 +194,43 @@ def reshared_removal(group, member, other):
               facts(read(owner, further["id"]), "share_with", "uid_owner"), (other[0], owner[0]))
 
 
+def sharees(who, query):
+    """The sharee search as FindRecipients asks it, read as XML, as the engine does:
+    {list: [(label, shareType, shareWith)]} of the four lists it reads."""
+    parameters = urllib.parse.urlencode(
+        [("search", query), ("itemType", "file"), ("shareType[]", PERSON),
+         ("shareType[]", GROUP), ("lookup", "false"), ("perPage", 20)])
+    status, body = request(who, "GET", f"{SHAREES}?{parameters}")
+    check(f"sharees {query}: HTTP status", status, 200)
+    answer = ElementTree.fromstring(body)
+    check(f"sharees {query}: OCS status", answer.findtext("meta/statuscode"), "200")
+    data = answer.find("data")
+    found = {}
+    for name in ("exact/users", "exact/groups", "users", "groups"):
+        check(f"sharees {query}: has {name}", data.find(name) is not None, True)
+        found[name] = [
+            tuple(element.findtext(part) for part in ("label", "value/shareType", "value/shareWith"))
+            for element in data.findall(f"{name}/element")]
+    check(f"sharees {query}: kinds anywhere",
+          {kind.text for kind in data.iter("shareType")} <= {str(PERSON), str(GROUP)}, True)
+    return found
+
+
+def recipient_search():
+    searcher, person = user("searcher"), user("seek")[0]
+    name, group = f"Seek Person {RUN}", f"{person}-team"
+    must(ADMIN, "PUT", f"/ocs/v2.php/cloud/users/{person}", {"key": "displayname", "value": name})
+    must(ADMIN, "POST", "/ocs/v2.php/cloud/groups", {"groupid": group})
+    row = (name, str(PERSON), person)
+    found = sharees(searcher, person)
+    check("sharees: a person matched exactly", found["exact/users"], [row])
+    check("sharees: a group matched in part", found["groups"], [(group, str(GROUP), group)])
+    found = sharees(searcher, person[:-1])
+    check("sharees: a person matched in part", found["users"], [row])
+    found = sharees(searcher, group)
+    check("sharees: a group matched exactly", found["exact/groups"], [(group, str(GROUP), group)])
+
+
 def set_policy(values):
     for key in ("default_expire_date", "enforce_expire_date", "enforce_links_password"):
         if key in values:
@@ -270,6 +309,7 @@ def main():
         sign_in_name(other)
         third_persons_group_share(group, member)
         reshared_removal(group, member, other)
+        recipient_search()
         link_policies(other)
         set_policy(set())
         rate_limit()

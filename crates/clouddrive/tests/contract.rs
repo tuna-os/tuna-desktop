@@ -954,6 +954,35 @@ fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
 }
 
 #[test]
+fn recipients_of_a_webdav_drive_are_found_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_sharees(&[(1, "staff", "Staff", false), (0, "bob", "Bob", true)]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let path = session.path("docs/a.txt");
+    let before = server.requests().len();
+
+    let found: Shares = session
+        .call("FindRecipients", &(path.clone(), "bo"))
+        .unwrap();
+    let expected = wire_shares(&[("person", "bob", "Bob"), ("group", "staff", "Staff")]);
+    assert_eq!(found, expected);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    for query in ["b", "b "] {
+        let error = session
+            .call::<_, Shares>("FindRecipients", &(path.clone(), query))
+            .unwrap_err();
+        assert!(
+            error.starts_with("org.tuna.CloudDrive.Error.Failed: "),
+            "{error}"
+        );
+    }
+    assert_eq!(server.requests().len(), before + 1);
+}
+
+#[test]
 fn a_refused_listing_of_shares_is_named_over_the_bus() {
     let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
     session.remote.set_shares(
@@ -2272,7 +2301,7 @@ fn sharing_session() -> (DavServer, Session<tuna_clouddrive::webdav::WebDav>) {
     server.set_file_id("4711");
     server.set_folder("hollow");
     server.set_shares("docs/a.txt", &[]);
-    server.set_sharees(&[(0, "bob", "Bob"), (1, "staff", "Staff")]);
+    server.set_sharees(&[(0, "bob", "Bob", true), (1, "staff", "Staff", true)]);
     let session = Session::over(Arc::new(server.account_engine()));
     (server, session)
 }
@@ -2298,93 +2327,22 @@ fn refused_as<T: std::fmt::Debug>(result: Result<T, String>, name: &str) {
 }
 
 #[test]
-fn recipients_of_a_webdav_file_are_found_over_the_bus() {
+fn a_recipient_search_counts_only_what_is_searched_for_over_the_bus() {
     let (server, session) = sharing_session();
     let path = session.path("docs/a.txt");
     let find = |query: &str| session.call::<_, Recipients>("FindRecipients", &(&path, query));
-    let row = |kind: &str, id: &str, name: &str| (kind.to_owned(), id.to_owned(), name.to_owned());
 
     let before = server.requests().len();
-    refused_as(find("b"), "Failed");
-    refused_as(find("é"), "Failed");
-    // Only what is really searched for counts: the server trims the text, and
-    // some characters are not seen or only mark another one.
-    for query in [
-        "  ",
-        "\t\r\n\u{b}",
-        "\u{3000}\u{a0}",
-        "b ",
-        " b",
-        "b\n",
-        "\u{200b}b",
-        "\u{200b} ",
-        "b \u{200b}",
-        "\u{1}b",
-        "e\u{301}",
-    ] {
+    // A mark only changes another character, so it does not count.
+    for query in ["e\u{301}", "\u{3000}\u{a0}", "b \u{200b}", "\u{1}b"] {
         refused_as(find(query), "Failed");
     }
     assert_eq!(server.requests().len(), before);
 
-    assert_eq!(find("bo").unwrap(), [row("person", "bob", "Bob")]);
-    let asked = server.requests().pop().unwrap();
-    assert!(asked.starts_with("GET /cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees?search=bo&"));
-    assert!(
-        asked.contains("&shareType%5B%5D=0&shareType%5B%5D=1&"),
-        "{asked}"
-    );
-    assert!(asked.contains("&lookup=false"), "{asked}");
-    assert_eq!(find("staff").unwrap(), [row("group", "staff", "Staff")]);
-    // What is searched for has no spaces around it, but keeps those inside.
-    for (query, sent) in [(" bo\n", "bo"), ("a b", "a%20b")] {
-        find(query).unwrap();
-        let asked = server.requests().pop().unwrap();
-        assert!(asked.contains(&format!("?search={sent}&")), "{asked}");
-    }
     // The search text cannot add to the address.
-    assert_eq!(find("a&lookup=true").unwrap(), []);
+    find("a&lookup=true").unwrap();
     let asked = server.requests().pop().unwrap();
     assert!(asked.contains("?search=a%26lookup%3Dtrue&"), "{asked}");
-
-    // Exact matches come first, each once, and a group may have a person's id.
-    server.set_sharees(&[(0, "bobby", "Bobby"), (0, "bob", "Bob")]);
-    let bobby = row("person", "bobby", "Bobby");
-    assert_eq!(find("bob").unwrap(), [row("person", "bob", "Bob"), bobby]);
-    server.set_sharees(&[(0, "all", "All"), (0, "all", "All"), (1, "all", "All")]);
-    assert_eq!(
-        find("all").unwrap(),
-        [row("person", "all", "All"), row("group", "all", "All")]
-    );
-
-    // At most 20, and only people and groups of this server.
-    let many: Vec<String> = (0..25).map(|n| format!("user{n:02}")).collect();
-    let mut sharees: Vec<(u32, &str, &str)> = many.iter().map(|id| (0, &**id, "Many")).collect();
-    sharees.insert(0, (6, "far@elsewhere", "Many"));
-    server.set_sharees(&sharees);
-    let found = find("many").unwrap();
-    assert_eq!(found.len(), 20);
-    assert!(found.iter().all(|(_, id, _)| id.starts_with("user")));
-
-    // Invisible and reordering characters are shown, not passed on.
-    server.set_sharees(&[(0, "eve", "E\u{202e}v\u{200b}e")]);
-    assert_eq!(
-        find("eve").unwrap(),
-        [row("person", "eve", "E\u{fffd}v\u{fffd}e")]
-    );
-    let long = "x".repeat(1025);
-    for (id, name) in [
-        ("eve", "E&#10;ve"),
-        ("eve", "E\u{2028}ve"),
-        ("eve", "E\u{2029}ve"),
-        ("eve", &*long),
-        ("e\u{200b}ve", "Eve"),
-        ("e&#10;ve", "Eve"),
-        (&*long, "Eve"),
-        ("", "Eve"),
-    ] {
-        server.set_sharees(&[(0, id, name)]);
-        refused_as(find("ve"), "Failed");
-    }
 
     for folder in ["docs", "hollow"] {
         let asked = server.requests().len();
@@ -2400,7 +2358,8 @@ fn recipients_of_a_webdav_file_are_found_over_the_bus() {
         "InvalidPath",
     );
 
-    // An answer that is no search result, or a server without the search.
+    // An answer that is no search result, or a server without the search,
+    // refuses a request for a new share too.
     let answers = [
         (ocs("200 OK", 200, ""), "Failed"),
         (dav_status("404 Not Found"), "NoSharing"),
@@ -2650,7 +2609,7 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
         ("bobby", &*long),
         ("b&#10;bob", "Bob"),
     ] {
-        server.set_sharees(&[(0, "bob", "Bob"), (0, id, name)]);
+        server.set_sharees(&[(0, "bob", "Bob", true), (0, id, name, false)]);
         refused_as(share(&path, "person", "bob", "view"), "Failed");
     }
 

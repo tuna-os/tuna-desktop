@@ -25,7 +25,8 @@ pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 
 /// Where Nextcloud has its sharing API.
 pub const SHARES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares";
-/// Where it has its search for who can be given a share.
+
+/// Where Nextcloud searches for people and groups to share with.
 pub const SHAREES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees";
 
 /// One request, before its body is read.
@@ -52,8 +53,6 @@ type Earlier = (String, String, usize);
 
 #[derive(Default)]
 struct State {
-    /// The share type, id and display name of each.
-    sharees: Vec<(u32, String, String)>,
     /// Content and version.
     files: BTreeMap<String, (Vec<u8>, u64)>,
     folders: BTreeSet<String>,
@@ -72,6 +71,9 @@ struct State {
     times: BTreeMap<String, String>,
     /// The shares of each path, as XML elements. `None` without the sharing app.
     shares: Option<BTreeMap<String, String>>,
+    /// What every search for recipients answers, as XML. `None` without the
+    /// sharing app.
+    sharees: Option<String>,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -297,11 +299,30 @@ impl DavServer {
         *shares = shares.replace(from, to);
     }
 
-    /// Who the sharee search can find: the share type (0 or 1), id and display
-    /// name of each.
-    pub fn set_sharees(&self, sharees: &[(u32, &str, &str)]) {
-        let own = |&(kind, id, name): &(u32, &str, &str)| (kind, id.to_owned(), name.to_owned());
-        self.lock().sharees = sharees.iter().map(own).collect();
+    /// Turns the sharee search on. Whatever is searched, it finds these: the
+    /// share type, id, display name and whether it matches exactly. As XML, in
+    /// the shape `tuna-nextcloud-share-probe` checks on a real server.
+    pub fn set_sharees(&self, sharees: &[(u32, &str, &str, bool)]) {
+        let list = |name: &str, group: bool, exact: bool| {
+            let elements: String = sharees
+                .iter()
+                .filter(|found| (found.0 == 1) == group && found.3 == exact)
+                .map(|(kind, id, label, _)| {
+                    format!(
+                        "<element><label>{label}</label><value><shareType>{kind}</shareType>\
+                         <shareWith>{id}</shareWith></value></element>"
+                    )
+                })
+                .collect();
+            format!("<{name}>{elements}</{name}>")
+        };
+        self.lock().sharees = Some(format!(
+            "<exact>{}{}</exact>{}{}",
+            list("users", false, true),
+            list("groups", true, true),
+            list("users", false, false),
+            list("groups", true, false),
+        ));
     }
 
     /// What the version with this id holds, so that it can be restored.
@@ -455,46 +476,20 @@ fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
     ocs("200 OK", 200, shares.get(path).map_or("", String::as_str))
 }
 
-/// The people and groups whose id or name has the searched text.
-fn sharees(request: &Received, query: &str, state: &State) -> Vec<u8> {
+/// The answer of the sharee search.
+fn sharees(request: &Received, state: &State) -> Vec<u8> {
     if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
         return status("403 Forbidden");
     }
-    let search = query
-        .split(['?', '&'])
-        .find_map(|part| part.strip_prefix("search="));
-    let Some(search) = search else {
-        return ocs("400 Bad Request", 400, "");
-    };
-    let search = percent_decode_str(search).decode_utf8().unwrap();
-    // As Nextcloud, which trims what it searches for, like PHP's `trim`.
-    let search = search.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']);
-    let search = search.to_lowercase();
-    let (mut exact, mut users, mut groups) =
-        ([String::new(), String::new()], "".to_owned(), "".to_owned());
-    for (kind, id, name) in &state.sharees {
-        let element = format!(
-            "<element><label>{name}</label><value><shareType>{kind}</shareType>\
-             <shareWith>{id}</shareWith></value></element>"
-        );
-        let group = usize::from(*kind == 1);
-        if id.to_lowercase() == search {
-            exact[group].push_str(&element);
-        } else if id.to_lowercase().contains(&search) || name.to_lowercase().contains(&search) {
-            [&mut users, &mut groups][group].push_str(&element);
-        }
+    match &state.sharees {
+        Some(found) => ocs("200 OK", 200, found),
+        None => ocs("404 Not Found", 998, ""),
     }
-    let [exact_users, exact_groups] = exact;
-    let data = format!(
-        "<exact><users>{exact_users}</users><groups>{exact_groups}</groups></exact>\
-         <users>{users}</users><groups>{groups}</groups>"
-    );
-    ocs("200 OK", 200, &data)
 }
 
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
-    if let Some(query) = request.target.strip_prefix(SHAREES) {
-        return sharees(request, query, state);
+    if request.target.starts_with(SHAREES) {
+        return sharees(request, state);
     }
     if let Some(query) = request.target.strip_prefix(SHARES) {
         return shares(request, query, state);

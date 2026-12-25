@@ -61,7 +61,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
 | `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
-| `FindRecipients` | `ss → a(sss)` | People and groups of the server of the file at the first argument that match the second: kind, id, display name (*Confirming a share change*, below) |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server that the file's drive is on which match the second argument (at least 2 characters, Share, below): kind (`person` or `group`), id, display name; at most 20, exact matches first (Share, below) |
 | `RequestShare` | `ssss → ()` | Ask for a new share: path, kind, recipient id, access. Always refused so far |
 | `RequestShareChange` | `sss → ()` | Ask to change a share's access: path, share id, access. Always refused so far |
 | `RequestShareRemoval` | `ss → ()` | Ask to remove a share: path, share id. Always refused so far |
@@ -706,8 +706,8 @@ Later slices of #1979:
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
-**Share (#1979).** Listing is implemented (`ListShares` and `ListShareIds`), and
-so are the recipient search and the refusal of share requests (below).
+**Share (#1979).** Only reading is implemented (`ListShares`, `ListShareIds`
+and `FindRecipients`), and the refusal of share requests (below).
 **Creating, changing and removing shares are not implemented**. The design of their confirmation passed
 two [security reviews](#security-review) with required changes; the code needs
 its own. The design is for Nextcloud's OCS Share API, at
@@ -724,7 +724,7 @@ search, which is below the same `v1/`.
 | Remove a share | `DELETE shares/<share id>` | Not implemented |
 
 - *People.* A recipient is a person or a group of the server, found by the
-  server's sharee search (`GET .../sharees`) and chosen from its
+  server's sharee search (`GET .../sharees`, `FindRecipients`) and chosen from its
   answer, so that a typed name never picks somebody by accident. The search asks
   only for `shareType` 0 and 1, with `lookup=false`, and a recipient is accepted
   only when both its kind and its id equal those of the request. Sharing with a
@@ -803,6 +803,19 @@ confirmation, and no other member or signal does.
   characters, and gives at most 20, only
   people and groups of this server (the search asks only for `shareType` 0 and
   1), and never asks a global lookup server (`lookup=false`).
+  It sends one `GET` with `itemType=file` and `perPage=20`, and returns exact
+  matches first, without duplicates. A name over 1024 bytes or with a control
+  character or line or paragraph separator fails the whole call, as does an id
+  that is empty, over 1024 bytes or holds one of these or a format or
+  default-ignorable character.
+  Whitespace and format and default-ignorable characters around the query do
+  not count and are not sent, as the server trims whitespace before it
+  searches. Such characters inside it do not count either. A query with fewer
+  than 2 characters that count, or with a
+  control character or line or paragraph separator (NUL included, which the
+  server also trims), is `Failed` and nothing is sent.
+  A file that cannot be shared is refused as by `ListShares`; as the request
+  does not name the file, one that the drive does not know is `NotFound`.
   Neither member gives a link, a token or a share's address.
 - A share id is 1 to 20 ASCII digits; anything else from a caller or the server
   is refused before it can reach an address. Two shares with one id cannot be

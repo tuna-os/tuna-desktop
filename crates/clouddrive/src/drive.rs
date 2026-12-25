@@ -25,7 +25,7 @@ use url::Url;
 use crate::catalogue::{Catalogue, Listed};
 pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
-    Engine, EngineError, ItemKind, ListedShare, Revision, Share, ShareKind, Version,
+    Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
 };
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
@@ -36,6 +36,8 @@ const ATTEMPTS: usize = 4;
 const MAX_VERSION_ID: usize = 1024;
 /// The longest name of a share's recipient, in bytes.
 const MAX_SHARE_NAME: usize = 1024;
+/// How many recipients a search gives at most.
+const MAX_RECIPIENTS: usize = 20;
 /// The most digits of a share's id.
 const MAX_SHARE_ID: usize = 20;
 
@@ -96,6 +98,28 @@ pub enum Event {
     },
 }
 
+/// A control character or a line or paragraph separator.
+fn breaks_text(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Unicode format (Cf) and default-ignorable characters, which reorder text or
+/// are invisible. The same ranges as in the shell's share prompt.
+fn is_invisible(c: char) -> bool {
+    matches!(u32::from(c),
+        0xAD | 0x34F | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2
+        | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF
+        | 0xFFA0 | 0xFFF0..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
+/// The blocks of marks that accent a character.
+fn is_combining_mark(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// A link has no recipient, and what stands there may be a secret.
 fn clear_link_name(share: &mut Share) {
     if share.kind == ShareKind::PublicLink {
@@ -132,8 +156,11 @@ pub enum DriveError {
     /// A share or recipient that cannot be named to the person, or that the
     /// account may not change (ADR 0020).
     UnsupportedShare,
-    /// The arguments of a share request or search make no sense.
+    /// The arguments of a share request make no sense.
     InvalidRequest,
+    /// A search for recipients with a control character or line or paragraph
+    /// separator, or of fewer than 2 visible characters.
+    BadQuery,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -154,6 +181,9 @@ impl fmt::Display for DriveError {
             Self::NoShare => f.write_str("the file has no such share"),
             Self::UnsupportedShare => f.write_str("this share or recipient is not supported"),
             Self::InvalidRequest => f.write_str("not a valid share request"),
+            Self::BadQuery => f.write_str(
+                "the search needs at least 2 visible characters and no control characters",
+            ),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -640,6 +670,56 @@ impl Drive {
             return Err(EngineError::Other("a share has an unusable id or name".into()).into());
         }
         Ok(shares)
+    }
+
+    /// The people and groups of the server that the file could be shared
+    /// with and that match `query`, exact matches first, at most
+    /// [`MAX_RECIPIENTS`]. Changes nothing.
+    pub fn recipients(&self, path: &str, query: &str) -> Result<Vec<Recipient>, DriveError> {
+        let path = self.shareable(path)?;
+        // The search does not name the file, so the server cannot refuse one
+        // that does not exist.
+        if !lock(&self.records).contains_key(&path) {
+            return Err(DriveError::NotFound);
+        }
+        // The server trims the query before it searches, so what surrounds it
+        // neither counts nor is sent. It also trims NUL, a control character,
+        // which is refused below. An invisible character must not keep a space
+        // next to it from being trimmed.
+        let query = query.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
+        // Combining marks only change another character.
+        let visible = query
+            .chars()
+            .filter(|&c| !is_invisible(c) && !is_combining_mark(c))
+            .count();
+        if visible < 2 || query.contains(breaks_text) {
+            return Err(DriveError::BadQuery);
+        }
+        let mut found = self.sharees(query)?;
+        found.truncate(MAX_RECIPIENTS);
+        Ok(found)
+    }
+
+    /// What the server finds for `query`, all of it checked: only people and
+    /// groups, each once.
+    fn sharees(&self, query: &str) -> Result<Vec<Recipient>, DriveError> {
+        let mut found = self
+            .contact(self.engine.find_recipients(query))?
+            .ok_or(DriveError::NoSharing)?;
+        found.retain(|found| matches!(found.kind, ShareKind::Person | ShareKind::Group));
+        let usable = |found: &Recipient| {
+            (1..=MAX_SHARE_NAME).contains(&found.id.len())
+                && !found.id.chars().any(|c| breaks_text(c) || is_invisible(c))
+                && found.name.len() <= MAX_SHARE_NAME
+                && !found.name.contains(breaks_text)
+        };
+        if !found.iter().all(usable) {
+            // The error repeats none of them.
+            return Err(EngineError::Other("a recipient has an unusable id or name".into()).into());
+        }
+        let mut seen = BTreeSet::new();
+        found.retain(|found| seen.insert((found.kind == ShareKind::Group, found.id.clone())));
+        Ok(found)
     }
 
     /// Makes an earlier version of a file, named by an id from

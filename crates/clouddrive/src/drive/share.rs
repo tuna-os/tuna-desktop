@@ -4,14 +4,12 @@
 
 use std::collections::BTreeSet;
 
-use super::{lock, parse, Drive, DriveError, ItemState, MAX_SHARE_ID, MAX_SHARE_NAME};
-use crate::engine::{Access, EngineError, ListedShare, ShareDetails, ShareKind, Sharee};
+use super::{
+    breaks_text, is_invisible, lock, parse, Drive, DriveError, ItemState, MAX_SHARE_ID,
+    MAX_SHARE_NAME,
+};
+use crate::engine::{Access, EngineError, ListedShare, Recipient, ShareDetails, ShareKind};
 use crate::tree::RelPath;
-
-/// The fewest characters of a search for recipients.
-const MIN_SEARCH: usize = 2;
-/// The most recipients a search gives.
-const MAX_RECIPIENTS: usize = 20;
 
 /// A change that a caller asks for. The access of a new or changed share is
 /// only shown to the person, so no rule here depends on it.
@@ -32,33 +30,6 @@ pub enum ShareRequest<'a> {
     },
 }
 
-/// Unicode format and default-ignorable characters, which reorder text or are
-/// not seen.
-fn is_invisible(c: char) -> bool {
-    matches!(u32::from(c),
-        0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2
-        | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
-        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
-        | 0xFFF0..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
-        | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
-}
-
-/// How many characters of `query` are searched for and seen. Spaces around it
-/// are not searched for, and combining marks only change another character.
-fn searched_length(query: &str) -> usize {
-    let seen: String = query
-        .chars()
-        .filter(|&c| !c.is_control() && !is_invisible(c) && !is_combining_mark(c))
-        .collect();
-    seen.trim().chars().count()
-}
-
-/// The blocks of marks that accent a character.
-fn is_combining_mark(c: char) -> bool {
-    matches!(u32::from(c),
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-}
-
 /// `text` as it would be shown to a person.
 fn shown(text: &str) -> String {
     text.chars()
@@ -68,8 +39,7 @@ fn shown(text: &str) -> String {
 
 /// Whether a name or an id is short enough and on one line.
 fn is_plain(text: &str) -> bool {
-    text.len() <= MAX_SHARE_NAME
-        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    text.len() <= MAX_SHARE_NAME && !text.contains(breaks_text)
 }
 
 /// Whether an id of a person or group can be shown exactly as it is.
@@ -83,25 +53,6 @@ fn unusable() -> DriveError {
 }
 
 impl Drive {
-    /// People and groups of the file's server that match `query`, at most 20,
-    /// their names as they would be shown.
-    pub fn find_recipients(&self, path: &str, query: &str) -> Result<Vec<Sharee>, DriveError> {
-        let path = self.shareable(path)?;
-        if searched_length(query) < MIN_SEARCH {
-            return Err(DriveError::InvalidRequest);
-        }
-        if self.state(path.as_str())? == ItemState::Folder {
-            return Err(DriveError::NotFound);
-        }
-        // The server trims it too, so this is what was counted.
-        let mut found = self.sharees(query.trim())?;
-        found.truncate(MAX_RECIPIENTS);
-        for sharee in &mut found {
-            sharee.name = shown(&sharee.name);
-        }
-        Ok(found)
-    }
-
     /// Applies every rule that refuses a request without asking the person.
     /// Success changes nothing and is no permission to change anything.
     pub fn check_share_request(&self, path: &str, request: ShareRequest) -> Result<(), DriveError> {
@@ -148,7 +99,7 @@ impl Drive {
                 kind, recipient, ..
             } => {
                 let found = self.sharees(recipient)?;
-                let listed = |sharee: &Sharee| sharee.kind == kind && sharee.id == recipient;
+                let listed = |sharee: &Recipient| sharee.kind == kind && sharee.id == recipient;
                 if found.iter().any(listed) {
                     Ok(())
                 } else {
@@ -225,18 +176,6 @@ impl Drive {
             }
         }
         Ok(())
-    }
-
-    /// What the server finds for `query`, all of it checked.
-    fn sharees(&self, query: &str) -> Result<Vec<Sharee>, DriveError> {
-        let found = self
-            .contact(self.engine.sharees(query))?
-            .ok_or(DriveError::NoSharing)?;
-        let usable = |sharee: &Sharee| is_clean_id(&sharee.id) && is_plain(&sharee.name);
-        if !found.iter().all(usable) {
-            return Err(unusable());
-        }
-        Ok(found)
     }
 
     /// The path of a file whose shares can be asked for.

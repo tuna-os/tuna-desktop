@@ -44,7 +44,7 @@ impl Runtime {
             return;
         }
         let (x, y) = self.clamp_to_outputs(x, y);
-        let time = self.lock_now_ms() as u32;
+        let time = self.state.input_time_ms();
         self.on_manager_input(ManagerInput::Motion {
             pos: (x, y).into(),
             time,
