@@ -112,7 +112,7 @@
 - cargo:gdm_is_used_when_reachable_and_required_when_it_started_the_session
 - proof:V-LOCK-FAILLOCK
 - proof:V-LOCK-FPRINT
-- proof:V-LOCK-SMARTCARD-MISSING
+- proof:V-LOCK-SMARTCARD-UNCONFIGURED
 - proof:V-LOCK-KEYRING
 - proof:V-LOCK-USER-SWITCH
 - proof:V-LOCK-SECOND-USER
@@ -133,7 +133,7 @@ After as many fingers that do not match as the installed `pam_fprintd.so` `max-t
 The published image's stack is not proven.
 Still keeping this row partial:
 
-- installed smart-card unlock (V-LOCK-SMARTCARD-MISSING);
+- installed smart-card unlock with a configured sssd and an emulated card (#3132);
 - real sssd mechanisms;
 - the published image.
 
@@ -142,7 +142,7 @@ nothing typed for the password reaches the PIN question, pulling the card cancel
 Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" instead of its default hint, also after going back to the clock, until the next prompt begins with the password (emulated card, ADR 0008).
 Its unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
 no real sssd, card, reader or PIN pad, and not the installed stack.
-On the VM image built from source the smart card cannot unlock: the installed `gdm-smartcard` is GDM's Arch PAM file, which runs `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs that module; V-LOCK-SMARTCARD-MISSING records this and proves only that the lock fails closed on it (Smartcard chosen by keyboard runs in GDM's worker and ends unavailable without a question, the session stays locked and the password unlocks), with nothing emulated.
+On the VM image built from source, which carries tunaOS's `gdm-smartcard` service (`pam_sss.so` with `require_cert_auth`, tunaOS#6149), V-LOCK-SMARTCARD-UNCONFIGURED proves that with no sssd configured the lock fails closed (Smartcard chosen by keyboard runs in GDM's worker and ends unavailable without a question, the session stays locked and the password unlocks), with nothing emulated.
 Smart-card unlock with a real `pam_sss.so` and sssd, SSSD's switchable mechanisms with a real sssd, a physical card and reader, and the published image are not proven.
 V-LOCK-KEYRING runs the login keyring on the VM image built from source with the real GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`, nothing emulated: GDM's password login leaves it unlocked, and once locked over D-Bus it stays locked with the session, a wrong lock-screen password opens neither, and the right one opens both without a prompt;
 the gate is wired for the published image from the first release whose harness contains it, and no published run has happened yet, so the keyring on the published image is not proven;
