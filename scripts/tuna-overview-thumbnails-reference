@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 workspace-thumbnails capture into tests/gnome-reference/overview-thumbnails-reference.json.
+
+Usage: tuna-overview-thumbnails-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --overview-thumbnails`
+(overview-thumbnails.json, its frames and image.txt; default
+target/gnome-reference-overview-thumbnails). For each direction (a thumbnail
+added and one collapsed) the reference keeps the transitions GNOME ran and, as
+one list per value with an entry per sample time, the number of workspaces, the
+strip and each thumbnail, by its id; a thumbnail GNOME did not have is null. A
+capture that failed, lacks a direction, sample, frame or field, has a direction
+without a slide-position and a collapse-fraction transition, one whose
+thumbnails never move, or one not finished by the last sample is rejected, so a
+partial capture cannot become the measured reference.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed OVERVIEW-THUMBNAILS-REFERENCE, and appends it to the step
+summary. In GitHub Actions it adds a notice for the identity and one for each
+direction; a direction too long for one notice continues in further ones, whose
+texts join to its JSON. A rejected capture still fails, after its raw
+measurements are printed on a line prefixed OVERVIEW-THUMBNAILS-RAW, and emits
+no notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/overview-thumbnails.js"
+TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
+PROPERTIES = ("slide-position", "collapse-fraction")
+# Direction: how many thumbnails it settles with, from the script's three.
+DIRECTIONS = {"thumbnail-add": 4, "thumbnail-collapse": 3}
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 overview thumbnails"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-overview-thumbnails-reference: {message}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def number(where, record, name):
+    if not is_number(record.get(name)):
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def text(where, record, name):
+    if not isinstance(record.get(name), str) or not record[name]:
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def distil_actor(where, actor):
+    if not isinstance(actor.get("visible"), bool):
+        fail(f"{where}: missing visible")
+    rect = actor.get("rect")
+    if not isinstance(rect, list) or len(rect) != 4 or not all(map(is_number, rect)):
+        fail(f"{where}: missing rect")
+    return {
+        "visible": actor["visible"],
+        "opacity": number(where, actor, "opacity"),
+        "paint_opacity": number(where, actor, "paint_opacity"),
+        "rect": rect,
+    }
+
+
+def distil_record(where, record, directory):
+    path = directory / text(where, record, "png")
+    if not path.is_file() or not path.stat().st_size:
+        fail(f"{where}: frame {record['png']} is missing")
+    if not record.get("strip"):
+        fail(f"{where}: missing strip")
+    if not record.get("thumbnails"):
+        fail(f"{where}: missing thumbnails")
+    one = f"{where}: thumbnail"
+    return {
+        "n_workspaces": number(where, record, "n_workspaces"),
+        "strip": distil_actor(f"{where}: strip", record["strip"]),
+        "thumbnails": [
+            {"id": number(one, t, "id")} | distil_actor(one, t)
+            | {k: number(one, t, k) for k in ("collapse_fraction", "slide_position")}
+            for t in record["thumbnails"]],
+    }
+
+
+def columns(records):
+    """One list per value instead of one record per sample, to fit a notice."""
+    def lists(actors):
+        fields = next(a for a in actors if a is not None)
+        return {f: [a and a[f] for a in actors] for f in fields if f != "id"}
+
+    by_id = [{t["id"]: t for t in r["thumbnails"]} for r in records]
+    return {
+        "n_workspaces": [r["n_workspaces"] for r in records],
+        "strip": lists([r["strip"] for r in records]),
+        "thumbnails": [{"id": i} | lists([sample.get(i) for sample in by_id])
+                       for i in sorted(set().union(*by_id))],
+    }
+
+
+def distil_direction(direction, directory):
+    name = direction["name"]
+    if not direction["transitions"]:
+        fail(f"{name}: GNOME ran no transition")
+    transitions = []
+    for t in direction["transitions"]:
+        where = f"{name}: transition"
+        transitions.append({k: text(where, t, k) for k in ("target", "property", "mode")}
+                           | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")})
+        if not t["duration_ms"] > 0:
+            fail(f"{where} of {t['property']} has no duration")
+    for prop in PROPERTIES:
+        if not any(t["property"] == prop for t in transitions):
+            fail(f"{name}: GNOME ran no {prop} transition")
+    for t in transitions:
+        if t["property"] in PROPERTIES and t["since_ms"] + t["delay_ms"] + t["duration_ms"] > TIMES[-1]:
+            fail(f"{name}: the {t['property']} transition ends after the last sample")
+
+    sampled = [s.get("t_ms") for s in direction["samples"]]
+    if sampled != TIMES:
+        fail(f"{name}: samples at {sampled}, expected {TIMES}")
+    samples = [distil_record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
+    values = columns(samples)
+    if all(len({v for v in t[k.replace("-", "_")] if v is not None}) == 1
+           for t in values["thumbnails"] for k in PROPERTIES):
+        fail(f"{name}: the thumbnails never move")
+
+    if not direction.get("settled"):
+        fail(f"{name}: missing settled")
+    settled = distil_record(f"{name} settled", direction["settled"], directory)
+    if len(settled["thumbnails"]) != DIRECTIONS[name]:
+        fail(f"{name}: settled with {len(settled['thumbnails'])} thumbnails, expected {DIRECTIONS[name]}")
+
+    def state(record):
+        return [(t["id"], *(t[k.replace("-", "_")] for k in PROPERTIES)) for t in record["thumbnails"]]
+
+    if state(samples[-1]) != state(settled):
+        fail(f"{name}: the last sample differs from settled")
+    return {"name": name, "transitions": transitions, "t_ms": TIMES, **values, "settled": settled}
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "directions"):
+        if capture.get(field) is None:
+            fail(f"capture is missing {field}")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    names = [d.get("name") for d in capture["directions"]]
+    if names != list(DIRECTIONS):
+        fail(f"directions are {names}, expected {list(DIRECTIONS)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "overview_thumbnails_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/workspaceThumbnail.js",
+        },
+        "directions": [distil_direction(d, directory) for d in capture["directions"]],
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 4)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def messages(value):
+    """The value's JSON, escaped for a workflow command, in parts under the limit."""
+    parts = [""]
+    for char in compact(value):  # its line breaks are already \\n
+        char = "%25" if char == "%" else char
+        if len(parts[-1]) + len(char) >= NOTICE_LIMIT:
+            parts.append("")
+        parts[-1] += char
+    return parts
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        identity = {k: v for k, v in reference.items() if k != "directions"}
+        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+            parts = messages(value)
+            for i, part in enumerate(parts, 1):
+                suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""
+                print(f"::notice title={title}{suffix}::{part}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"OVERVIEW-THUMBNAILS-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-overview-thumbnails")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/overview-thumbnails-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "overview-thumbnails.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"OVERVIEW-THUMBNAILS-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-overview-thumbnails-reference: GNOME {capture['gnome_shell']} overview thumbnails -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])

@@ -15,7 +15,10 @@ name: gnome-reference-capture
 # gnome51-ibus-candidates artifact. overview-transitions takes GNOME 51's window
 # picker <-> app grid swap and its search fade for P-AN-07 (#499), publishes the
 # distilled reference the same way, and uploads it with its frames as the
-# gnome51-overview-transitions artifact. overview-hover-panel takes GNOME 51's
+# gnome51-overview-transitions artifact. overview-thumbnails takes a workspace
+# thumbnail's add and collapse in GNOME 51's overview for P-AN-07 (#499),
+# publishes the distilled reference the same way, and uploads it with its frames
+# as the gnome51-overview-thumbnails artifact. overview-hover-panel takes GNOME 51's
 # window preview hover for P-AN-07 (#499), publishes the distilled reference the
 # same way, and uploads it with its frames as the gnome51-overview-hover-panel
 # artifact. keyring-prompt takes the keyring dialog
@@ -39,6 +42,7 @@ on:
           - pointer-a11y
           - ibus-candidates
           - overview-transitions
+          - overview-thumbnails
           - overview-hover-panel
           - keyring-prompt
           - settings-scenes
@@ -175,6 +179,26 @@ jobs:
         with:
           name: gnome51-overview-transitions
           path: ${{ runner.temp }}/overview-transitions/
+          retention-days: 90
+      - name: Capture the GNOME 51 workspace thumbnail add and collapse
+        if: inputs.mode == 'overview-thumbnails'
+        env:
+          OUT: ${{ runner.temp }}/overview-thumbnails
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-thumbnails --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the thumbnails capture and publish its reference
+        if: inputs.mode == 'overview-thumbnails'
+        env:
+          OUT: ${{ runner.temp }}/overview-thumbnails
+        run: scripts/tuna-overview-thumbnails-reference --publish --capture "$OUT" --out "$OUT/overview-thumbnails-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'overview-thumbnails'
+        with:
+          name: gnome51-overview-thumbnails
+          path: ${{ runner.temp }}/overview-thumbnails/
           retention-days: 90
       - name: Capture the GNOME 51 window preview hover
         if: inputs.mode == 'overview-hover-panel'
