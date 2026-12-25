@@ -145,7 +145,7 @@ impl State {
         let ime_grab = keyboard
             .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
             .unwrap_or(false);
-        let time = crate::state::system_millis() as u32;
+        let time = self.input_time_ms();
         for (code, pressed) in modifier
             .map(|m| (m, true))
             .into_iter()
