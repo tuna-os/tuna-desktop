@@ -6,7 +6,7 @@ Usage: tuna-overview-hover-panel-reference [--capture DIR] [--out FILE] [--publi
 DIR is the output of `scripts/tuna-gnome-reference --overview-hover-panel`
 (overview-hover-panel.json, its frames and image.txt; default
 target/gnome-reference-overview-hover-panel). For each direction (pointer onto
-a window preview and off it) the reference keeps the transitions GNOME ran and,
+a window preview and off it) the reference keeps how it was triggered, the transitions GNOME ran and,
 as one list per value with an entry per sample time, the preview's window,
 title and close button. The panel background is not captured;
 overview-hover-panel.js says why. A capture that failed, lacks a direction,
@@ -36,6 +36,9 @@ TIMES = [0, 50, 100, 150, 200, 250]
 PARTS = ("window", "title", "close_button")
 # Direction: whether the overlay is shown once settled.
 DIRECTIONS = {"hover-enter": True, "hover-leave": False}
+# What started a direction's transitions: the virtual pointer or, where GNOME
+# ignored it, the preview's own showOverlay or hideOverlay.
+INPUTS = ("pointer", "signal")
 # The values hovering animates.
 MOVING = (("window", "scale"), ("title", "opacity"), ("close_button", "opacity"))
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
@@ -105,6 +108,9 @@ def columns(records):
 
 def distil_direction(direction, directory):
     name = direction["name"]
+    source = text(name, direction, "input")
+    if source not in INPUTS:
+        fail(f"{name}: unknown input {source!r}")
     if not direction["transitions"]:
         fail(f"{name}: GNOME ran no transition")
     transitions = []
@@ -129,7 +135,7 @@ def distil_direction(direction, directory):
     shown = DIRECTIONS[name]
     if any(settled[part]["visible"] is not shown for part in ("title", "close_button")):
         fail(f"{name}: settled with the overlay {'hidden' if shown else 'shown'}")
-    return {"name": name, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
+    return {"name": name, "input": source, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
 
 
 def distil(capture, image, directory):
