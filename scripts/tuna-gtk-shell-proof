@@ -274,7 +274,8 @@
 #                  transparent over 250 ms ease-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced
 #                  Motion keeps fade, off is instant)
-#   G-GRID-FADE    Show Apps fades the grid in over 400 ms after 100 ms
+#   G-GRID-FADE    under Reduced Motion Show Apps fades the grid in over 400
+#                  ms after 100 ms instead of sliding it
 #   G-APP-FOLDERS  GNOME's app-folders settings group the app grid: the
 #                  folder replaces its apps and opens to show them
 #   G-NOTIFY-BANNER  a D-Bus notification shows a banner (#56)
@@ -411,7 +412,10 @@
 #   G-OV-LAUNCH Enter launches the top result and closes the overview
 #   G-BUSY-CURSOR that launch shows the wait cursor while it is pending,
 #               until its window maps (#1193, P-IN-07)
-#   G-OV-APPGRID Show Apps opens the app grid, the workspace strip above it
+#   G-OV-APPGRID Show Apps opens the app grid, the workspace strip above it;
+#               the grid slides up from below the monitor, behind the dash,
+#               and back over 250 ms ease-out-sine (instant with
+#               animations off)
 #   G-X11-APP      XWayland is on by default: an X11 app launched from
 #                  overview search gets DISPLAY and maps a window (#59)
 #   G-X11-INPUT-FOCUS the X server's input focus is the focused X11 window
@@ -1104,10 +1108,13 @@
 #                    (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
-#                    vertical switches workspaces; four fingers still
-#                    open the overview (#1648)
+#                    vertical switches workspaces, sliding vertically
+#                    300 units each (#1669); four fingers still open the
+#                    overview (#1648)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
-#                    sideways swipes, or none, live (#2028)
+#                    sideways swipes, or none, live (#2028); the other
+#                    sideways swipes, the default's four-finger one among
+#                    them, slide sideways, 400 units a workspace (#1669)
 #   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
 #                    strip-swipe-friction its coast, live (#2028)
 #   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches

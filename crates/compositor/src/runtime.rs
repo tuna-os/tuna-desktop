@@ -53,6 +53,7 @@ fn idle_timeout_ms() -> u64 {
 }
 use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
+use crate::overview_card::{BackdropElement, Tinted};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
 use crate::wallpaper::Wallpaper;
@@ -1535,6 +1536,9 @@ pub struct Runtime {
     /// A proof harness drives this session through files polled every
     /// pass (animation clock, synthetic swipes): keep display-rate ticks.
     proof_polling: bool,
+    /// Set by the Rust-only probe: the nested loop sleeps as long-idle
+    /// hardware does.
+    pace_as_hardware: bool,
     /// Reserved X11 display, advertised before XWayland starts (#219).
     /// Actual window-manager readiness is independently state.xwm.is_some().
     x11_display: Option<u32>,
@@ -2476,6 +2480,7 @@ impl Runtime {
             blank_watched: false,
             shell_retry_ms: None,
             proof_polling: false,
+            pace_as_hardware: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
@@ -4583,6 +4588,23 @@ impl Runtime {
         doc["animation_clock_ms"] =
             serde_json::json!(manual.then(|| self.animation_clock.now().as_millis() as u64));
         doc["overview_motion"] = self.overview_motion.diagnostics();
+        // The active card's clip radius in output pixels, from the
+        // function the frame is drawn with; null while the overview is
+        // not drawn or the cards fall back to their baked pictures.
+        doc["overview_motion"]["card_radius"] =
+            serde_json::json!((self.overview_motion.progress() > 0.0
+                && self.wallpaper.clips_cards())
+            .then(|| {
+                let scale = match &self.backend {
+                    Backend::Winit(_) => self.scale,
+                    #[cfg(feature = "drm")]
+                    Backend::Drm(_) => self
+                        .state
+                        .scale_for(Rectangle::from_size(self.state.primary_size()))
+                        .fractional_scale(),
+                };
+                crate::overview::card_style(self.overview_layout().look, true, scale).radius
+            }));
         // Pending app launches behind the busy cursor (#1193).
         doc["startup"] = self.state.startup.snapshot(Instant::now());
         doc["cursor"] = self
@@ -6217,7 +6239,7 @@ impl Runtime {
             );
         }
         install_bell(&mut elements, view, bell, desktop);
-        let decor = decor_for_output(&decor_global, view);
+        let decor = decor_for_output(&decor_global, view, size);
         let previews = preview_elements(
             renderer,
             &mut self.mipmaps,
@@ -6893,10 +6915,16 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
-        if held.touchscreen {
-            let present = self.has_touchscreen();
-            self.manager.set_touch_capability(&mut self.state, present);
+        if held.touchscreen && !self.has_touchscreen() {
+            self.manager
+                .retire_touch_capability(std::time::Instant::now());
         }
+    }
+
+    /// The seat's touch capability follows [`Self::has_touchscreen`].
+    pub(super) fn sync_touch_seat(&mut self) {
+        let present = self.has_touchscreen();
+        self.manager.sync_touch_capability(&mut self.state, present);
     }
 
     /// A physical touchscreen or a remote grant's virtual one. The nested
@@ -8174,7 +8202,7 @@ impl Runtime {
         #[cfg(not(feature = "drm"))]
         let native = false;
         // The nested backend has no Wayland readiness source.
-        if !native || self.proof_polling {
+        if !(native || self.pace_as_hardware) || self.proof_polling {
             return moving;
         }
         let now = Instant::now();
@@ -8201,7 +8229,13 @@ impl Runtime {
         // only where nothing else can wake it (no descriptor watch on the
         // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
         let quiet = self.loop_timers == 0 && self.blank_watched;
-        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
+        // The probe's long-idle hardware has backed all the way off.
+        let streak = if self.pace_as_hardware {
+            u32::MAX
+        } else {
+            self.idle_streak
+        };
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -8243,6 +8277,8 @@ impl Runtime {
             self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
+            // A departed remote touchscreen's capability, after its grace.
+            self.manager.touch_retire_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
             // the display power-save mode is not on nothing is (#355), and
             // a past-due look-again would wake the loop every display frame
@@ -9271,6 +9307,8 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "xwayland");
         self.stats.shell_restarts = self.shell.restarts_used();
         self.proof_swipe_input();
+        self.manager
+            .retire_due_touch_capability(&mut self.state, std::time::Instant::now());
         self.animation_clock.poll();
         crate::grid_trace::stage(&self.state, "animation_clock");
         // GNOME completes a flashing screenshot reply when its feedback ends.
@@ -10591,7 +10629,7 @@ impl Runtime {
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
-                    let decor = decor_for_output(&decor_global, view);
+                    let decor = decor_for_output(&decor_global, view, size);
                     let previews = preview_elements(
                         renderer,
                         &mut self.mipmaps,
@@ -11125,7 +11163,7 @@ impl Runtime {
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
-                    let decor = decor_for_output(&decor_global, view);
+                    let decor = decor_for_output(&decor_global, view, logical);
                     let previews = preview_elements(
                         renderer,
                         &mut self.mipmaps,
@@ -11678,7 +11716,11 @@ impl Runtime {
                                 expected: cards.map(|layout| layout.cards.len()).or_else(|| {
                                     (!overview_requested && overview.is_none()).then_some(0)
                                 }),
-                                rendered: if cards.is_some() { paper.len() } else { 0 },
+                                rendered: if cards.is_some() {
+                                    paper.iter().filter(|e| !e.is_shadow()).count()
+                                } else {
+                                    0
+                                },
                                 cached: self.wallpaper.card_counts().0,
                                 pending: self.wallpaper.card_counts().1,
                             },
@@ -12018,10 +12060,13 @@ fn overview_decor(
         .collect()
 }
 
-/// Global decor in one output's physical pixels.
+/// Global decor in one output's physical pixels: only what reaches its
+/// `size`, so decor moving on another output leaves this frame's signature
+/// alone and repaints nothing here.
 fn decor_for_output(
     decor: &[(Color32F, Vec<Rectangle<i32, Logical>>)],
     view: View,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
 ) -> Vec<(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)> {
     decor
         .iter()
@@ -12036,6 +12081,7 @@ fn decor_for_output(
                             .physical(f64::from(r.loc.x + r.size.w), f64::from(r.loc.y + r.size.h));
                         Rectangle::from_extremities(top_left, bottom_right)
                     })
+                    .filter(|r| r.overlaps(Rectangle::from_size(size)))
                     .collect(),
             )
         })
@@ -14522,8 +14568,7 @@ fn backdrop(
     curtain: Option<crate::transitions::CurtainFrame>,
     lock_blur: Option<(f32, f32)>,
     overview_blur: Option<(OverviewBlur, f32)>,
-) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
-{
+) -> Vec<BackdropElement> {
     let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
         geometry.physical[0] as i32,
         geometry.physical[1] as i32,
@@ -14540,10 +14585,15 @@ fn backdrop(
                 curtain.alpha,
             )
             .into_iter()
+            .map(BackdropElement::from)
             .collect();
     }
     if show_paper {
-        return wallpaper.element(renderer, size.w, size.h, geometry, paper_at);
+        return wallpaper
+            .element(renderer, size.w, size.h, geometry, paper_at)
+            .into_iter()
+            .map(BackdropElement::from)
+            .collect();
     }
     // Under the cards (front to back: last), Blur my Shell's overview
     // backdrop, fading in with the overview over its flat grey.
@@ -14558,14 +14608,14 @@ fn backdrop(
         )
     });
     let Some(layout) = cards else {
-        return blurred.into_iter().collect();
+        return blurred.into_iter().map(BackdropElement::from).collect();
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
     layout
         .cards
         .iter()
-        .filter_map(|card| {
+        .flat_map(|card| {
             let r = card.rect;
             let loc = view.physical(f64::from(r.loc.x), f64::from(r.loc.y));
             let end = view.physical(f64::from(r.loc.x + r.size.w), f64::from(r.loc.y + r.size.h));
@@ -14580,11 +14630,12 @@ fn backdrop(
                 )
                     .into()
             };
+            let style = crate::overview::card_style(layout.look, card.active, view.scale);
             wallpaper.card_element(
-                renderer, output, work_top, rect, settled, card.alpha, geometry,
+                renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
-        .chain(blurred)
+        .chain(blurred.map(BackdropElement::from))
         .collect()
 }
 
@@ -14706,9 +14757,7 @@ fn draw_clones(
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
-    paper: &[smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
-        GlesRenderer,
-    >],
+    paper: &[BackdropElement],
     scene: &Scene,
     target: Target<'_>,
     decor: &[(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)],
@@ -14804,7 +14853,11 @@ fn draw_scene(
         frame.clear(background, &clear).map_err(error)?;
     }
     set_tint(frame, 1.0);
-    draw_planned::<GlesRenderer, _>(frame, 1.0, paper, &paper_plan, opaque).map_err(error)?;
+    let tinted: Vec<_> = paper
+        .iter()
+        .map(|element| Tinted { element, tint })
+        .collect();
+    draw_planned::<GlesRenderer, _>(frame, 1.0, &tinted, &paper_plan, opaque).map_err(error)?;
     frame.clear_tex_program_override();
     for ((color, _), rects) in decor.iter().zip(decor_plan.iter().rev()) {
         if !rects.is_empty() {
@@ -15467,6 +15520,31 @@ impl AuthOwnerProbe<'_> {
     pub fn try_unlock(&mut self, user: &str, password: &str) -> bool {
         self.runtime.try_unlock(user, password)
     }
+
+    /// Deliver a request as the D-Bus thread would, without a bus.
+    pub fn remote_request(&mut self, request: crate::mutter::ToLoop) {
+        self.runtime.on_screencast_request(request);
+    }
+
+    /// The seat sync that follows every libinput dispatch on hardware.
+    pub fn sync_touch_seat(&mut self) {
+        self.runtime.sync_touch_seat();
+    }
+
+    /// Sleep from now on as the hardware backend does once it has been
+    /// idle for long: until an event source or a producer's deadline.
+    pub fn sleep_as_long_idle_hardware(&mut self) {
+        self.runtime.pace_as_hardware = true;
+    }
+
+    /// While a touch capability waits to be retired: how long the loop
+    /// would sleep now, and how long until it is due.
+    pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
+        let due = self.runtime.manager.touch_retire_deadline()?;
+        let sleep = self.runtime.next_wake().after;
+        Some((sleep, due.saturating_duration_since(Instant::now())))
+    }
+
     pub fn request_exit(&mut self) {
         self.runtime.exit = true;
         self.runtime.wake.signal();
@@ -15706,6 +15784,43 @@ fn input_time(input: &ManagerInput) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A slide's gap fill on one output is not part of another's frame: with
+    /// it, the still output's signature changed on every frame of the slide
+    /// and repainted whole (D-WORKSPACE-SLIDE-MULTI, #2980).
+    #[test]
+    fn another_outputs_slide_leaves_this_outputs_decor_alone() {
+        let primary = Rectangle::new((0, 0).into(), (1024, 768).into());
+        let still = View {
+            offset: (1024, 0),
+            scale: 1.0,
+        };
+        let frame = (1024, 768).into();
+        use crate::workspace_slide::Axis;
+        let decor = |pages: Vec<i32>| {
+            let slides = [(primary, Axis::Horizontal, pages)];
+            decor_for_output(&[slide_gap_decor(&slides)], still, frame)
+        };
+        assert_eq!(decor(vec![-200, 924]), decor(vec![-600, 524]));
+        assert!(decor(vec![-600, 524])[0].1.is_empty());
+        let sliding = View {
+            offset: (0, 0),
+            scale: 1.0,
+        };
+        let own = decor_for_output(
+            &[slide_gap_decor(&[(
+                primary,
+                Axis::Horizontal,
+                vec![-600, 524],
+            )])],
+            sliding,
+            frame,
+        );
+        assert_eq!(
+            own[0].1,
+            [Rectangle::new((424, 0).into(), (100, 768).into())]
+        );
+    }
 
     /// Mosaic (#1722): open popups draw above the stash's miniatures, as
     /// input picks them first, and each owner stays with its element.

@@ -19,6 +19,9 @@
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
+- cargo:overview::tests::card_shadows_do_not_scale_with_the_card
+- cargo:overview::tests::app_grid_cards_keep_their_card_scaled_corners
+- cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
@@ -31,6 +34,12 @@
 - cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
 - cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
 - cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
+- cargo:grid_slide::tests::show_apps_slides_at_full_opacity_and_only_fades_without_motion
+- cargo:grid_slide::tests::a_reversal_carries_the_drawn_offset_and_opacity_into_the_slide
+- cargo:grid_slide::tests::the_app_grid_takes_no_input_over_the_dash
+- cargo:layer::tests::the_top_bar_and_its_menus_stack_above_the_overview
+- cargo:grid_slide::tests::a_hide_never_raises_the_opacity
+- cargo:layer::tests::a_surface_with_an_open_menu_stacks_above_the_dash
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
@@ -74,7 +83,12 @@ The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragE
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
 `opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
-[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the card's corner radius and shadow to it, which that test does not compare.
+The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): the radius is 30 px x output scale x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output only, never with the card.
+That test compares the computed radius and shadow parameters at every sample, both ways (radius within 0.05 px);
+G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe.
+No pixels are compared with GNOME.
+The app grid's card keeps its corner and shadow scaled with the card, and the morph to it blends between the two rests: GNOME 51's clip radius there, and during the search fade, is not measured.
+If the clip shader does not compile, the card is drawn as before, corner and shadow baked into one scaled picture.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
 GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
 `the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card (within 2 px, two whole-pixel roundings).
@@ -83,7 +97,7 @@ Tuna draws the same, for the morph and for a held swipe.
 `search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
 Neither test compares pixels.
 The GTK shell's share of the search fade (`crates/shell-gtk/src/search_fade.rs`, `overviewControls.js` `_onSearchChanged`) fades the search results in as a search starts and out as it is cleared, and the app grid under it the other way, over 250 ms ease-out-quad on `crate::anim_clock`;
-Show Apps itself keeps its own timing.
+Show Apps itself slides the grid (below).
 They are fades, so Reduced Motion keeps them, animations off lands at once and the slow-down factor scales them; a reversal starts from the drawn opacity.
 What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
 `the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
@@ -91,12 +105,13 @@ G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with
 The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
-Show Apps slides the app grid's content up from below the screen and back down (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`), 250 ms ease-out-sine on `crate::anim_clock`, beside the content's own fade, which keeps its 400 ms timing.
-The travel is from the grid's place to the bottom of the monitor (568 px at 1280x800, GNOME's y=232 to y=800);
-a reversal starts from the drawn offset, the slow-down factor scales it, and Reduced Motion and animations off draw the grid in place.
-The content is clipped at the bottom of the grid's surface, above the dash, where GNOME draws it to the edge of the monitor.
-`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px;
-G-GRID-SLIDE traces the slide up on the frozen proof clock, the slide down on real time, and Reduced Motion and animations off.
+On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity (a part-faded grid comes back to full on the way in and fades out on the way out).
+Reduced Motion does not slide and keeps the 400 ms fade (100 ms late in); animations off is instant.
+The grid's surface reaches the monitor's bottom so the slide is not clipped, and takes input only above the dash.
+The compositor stacks the dash above it, so the grid slides behind the dash; while a surface (the grid, or the search results) has a menu open it goes above the dash, as the menu draws with it.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px; it does not compare pixels.
+G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
+A swipe holds the grid on the same travel.
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
 Tuna blends them straight between their two rests.

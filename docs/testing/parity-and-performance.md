@@ -140,7 +140,7 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
 
 `scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
 surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
@@ -221,9 +221,10 @@ delay, easing, card rectangle and paint opacity). The `check` job runs both. The
 GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within
-one byte level, and `G-SEARCH-FADE` samples the running shell. The app display's
-slide on Show Apps is not paired; [P-AN-07](../parity/P-AN-07.md) lists that open
-difference with its numbers.
+one byte level, and `G-SEARCH-FADE` samples the running shell.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the app display's
+slide on Show Apps and back within 2 px, and `G-OV-APPGRID` samples the running
+shell ([P-AN-07](../parity/P-AN-07.md)).
 
 ## Runa against the GTK shell
 
@@ -361,6 +362,14 @@ lock-pipeline and lock-off):
   4.5:1 for white text, those beside it sharp (over 128). `popup
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SWITCHER: with `switch-windows` bound to Control+Tab (GNOME
+  binds it to no key) and Control held over a maximized striped window,
+  `tuna-shell-switcher` commits a blur region and
+  `tuna-shell-switcher-icons` none. The stripes in the list's side padding
+  are smooth (mean step under 16) with 4.5:1 for white text, those beside
+  it sharp (over 128). `popup blur-switchers false` removes the region and
+  leaves the list showing, flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
   `sigma` at 30, a maximized all-white window

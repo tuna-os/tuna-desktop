@@ -2028,7 +2028,7 @@ pass G-SEARCH-PROVIDER-SETTINGS "enabled, sort-order and disable-external change
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"
 sleep 1
-grid_fade_mark="$(log_mark)"
+grid_slide_mark="$(log_mark)"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid.json" 20 --press "Show Apps" ||
     fail G-OV-APPGRID "could not press Show Apps"
 showing "$ARTIFACTS/a11y-grid.json" "Tuna Probe" ||
@@ -2040,15 +2040,71 @@ cstate '.overview_app_grid and .overview_motion.last_morph.cause == "app-grid" a
 # 1920x1200, drew the strip over the first icon row).
 cstate '.overview_app_grid and (.workspace_cards | length) > 0 and ([.layers[] | select(.namespace == "tuna-shell-appgrid")] | length) > 0 and ([.workspace_cards[] | .rect[1] + .rect[3]] | max) <= ([.layers[] | select(.namespace == "tuna-shell-appgrid") | .rect[1]] | first)' "workspace strip above the grid" ||
     fail G-OV-APPGRID "the workspace strip overlaps the app grid"
-pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it"
-# GNOME's animateSwitch: the grid fades in over 400 ms after 100 ms.
-log_wait "$grid_fade_mark" "grid-anim grid-fade-in settle" || fail G-GRID-FADE "the grid's fade-in never settled"
-log_has "$grid_fade_mark" "grid-anim grid-fade-in start ms=500 motion=full" ||
-    fail G-GRID-FADE "the grid did not fade in over 400 ms after 100 ms"
-grid_fade_ms="$(settle_ms "$grid_fade_mark" grid-fade-in)"
-[ "${grid_fade_ms:-0}" -ge 490 ] || fail G-GRID-FADE "the grid fade settled after ${grid_fade_ms:-?} ms, not 500"
-pass G-GRID-FADE "Show Apps fades the grid in over GNOME's 400 ms after a 100 ms delay"
+# The grid's surface reaches the monitor's bottom; the dash draws over it.
+cstate '([.layers[].namespace] | index("tuna-shell-appgrid")) as $grid | ([.layers[].namespace] | index("tuna-shell-dash")) as $dash | $grid != null and $dash != null and $grid < $dash' "dash above the app grid" ||
+    fail G-OV-APPGRID "the app grid is stacked over the dash"
+# GNOME's app display rises from below the monitor over 250 ms
+# ease-out-sine and goes back, at full opacity (overviewControls.js
+# `_getAppDisplayBoxForState`; overview-transitions-reference.json).
+log_wait "$grid_slide_mark" "grid-anim grid-slide-rest shown=true opacity=1.000 dy=0.0" ||
+    fail G-OV-APPGRID "the app grid never slid into place"
+log_has "$grid_slide_mark" "grid-anim grid-slide in start from=568.0 to=0.0 ms=250 motion=full" ||
+    fail G-OV-APPGRID "Show Apps did not slide the grid over 250 ms"
 scrot "$ARTIFACTS/11-app-grid.png" >/dev/null
+grid_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide.json" 20 --press "Show Apps" ||
+        { real_clock; fail G-OV-APPGRID "could not press Show Apps"; }
+}
+grid_traced() {
+    for grid_line in "$@"; do
+        log_wait "$grid_slide_mark" "grid-anim $grid_line" ||
+            { real_clock; fail G-OV-APPGRID "no trace: $grid_line"; }
+    done
+}
+# Start, progress and settle both ways at exact delays on the frozen
+# proof clock: `dy` is how far below its place the grid is drawn.
+anim_clock 0
+cstate '.animation_clock_manual' "frozen grid-slide clock" ||
+    fail G-OV-APPGRID "the clock file did not freeze animation time"
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-slide out start from=0.0 to=568.0 ms=250 motion=full clock=manual"
+anim_clock 125
+grid_traced "grid-slide frame dy=401.6"
+anim_clock 250
+grid_traced "grid-slide-rest shown=false opacity=1.000 dy=0.0"
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-slide in start from=568.0 to=0.0 ms=250 motion=full clock=manual"
+anim_clock 375
+grid_traced "grid-slide frame dy=166.4"
+anim_clock 500
+grid_traced "grid-slide-rest shown=true opacity=1.000 dy=0.0"
+real_clock || fail G-OV-APPGRID "removing the clock file did not resume real time"
+# Reduced Motion does not slide: the grid fades, out over 400 ms and in
+# over 400 ms after 100 ms (AppDisplay animateSwitch).
+motion_policy FadesOnly
+sleep 0.3
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-fade-out start ms=400 motion=fade-only" "grid-fade-out settle"
+grid_press
+grid_traced "grid-fade-in start ms=500 motion=fade-only" "grid-fade-in settle"
+grid_fade_ms="$(settle_ms "$grid_slide_mark" grid-fade-in)"
+[ "${grid_fade_ms:-0}" -ge 490 ] || fail G-GRID-FADE "the grid fade settled after ${grid_fade_ms:-?} ms, not 500"
+! log_has "$grid_slide_mark" "grid-anim grid-slide" || fail G-OV-APPGRID "Reduced Motion slid the grid"
+pass G-GRID-FADE "Reduced Motion fades the grid in over GNOME's 400 ms after a 100 ms delay instead of sliding it"
+motion_policy Off
+sleep 0.3
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-fade-out instant motion=off"
+grid_press
+grid_traced "grid-fade-in instant motion=off"
+! log_has "$grid_slide_mark" "grid-anim grid-slide" || fail G-OV-APPGRID "animations off slid the grid"
+motion_policy Full
+sleep 0.3
+pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it and the dash over it; the grid slides up from below the monitor and back over 250 ms ease-out-sine, fades under Reduced Motion and is instant with animations off"
 xdotool key Escape
 
 # App folders, from GNOME's own keys.
@@ -2615,7 +2671,7 @@ fi
 pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad on the proof clock, the app grid under them the other way; Reduced Motion keeps the fades, animations off is instant"
 
 # GNOME 51 slides the app display up from below the screen on Show Apps, and
-# back down, over 250 ms ease-out-sine beside the grid's fade
+# back down, over 250 ms ease-out-sine at full opacity
 # (overviewControls.js `_getAppDisplayBoxForState`, #499). From y=800 to
 # y=232 here, 568 px.
 motion_policy Full
@@ -2637,8 +2693,7 @@ anim_clock 125
 grid_slide_traced "frame dy=166.4"
 anim_clock 250
 grid_slide_traced "settle dy=0.0"
-# The fade back runs on the frame clock, so the way down is sampled on real
-# time: the slide lands before the 400 ms fade hides the grid.
+# The way down on real time: the grid hides once the slide lands.
 real_clock || fail G-GRID-SLIDE "removing the clock file did not resume real time"
 grid_slide_mark="$(log_mark)"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-hide.json" 20 --press "Show Apps" ||
@@ -2650,14 +2705,18 @@ for grid_slide_policy in FadesOnly:fade-only Off:off; do
     sleep 1
     grid_slide_mark="$(log_mark)"
     xdotool key super+a
-    grid_slide_traced "in instant dy=0.0 motion=${grid_slide_policy#*:}"
+    log_wait "$grid_slide_mark" "grid-anim grid-fade-in " ||
+        fail G-GRID-SLIDE "no fade in place of the slide in (${grid_slide_policy#*:})"
     cstate '.overview_app_grid' "app grid without a slide" ||
         fail G-GRID-SLIDE "Super+A did not show the app grid"
     sleep 1
     grid_slide_mark="$(log_mark)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-${grid_slide_policy%:*}.json" 20 --press "Show Apps" ||
         fail G-GRID-SLIDE "could not press Show Apps"
-    grid_slide_traced "out instant dy=0.0 motion=${grid_slide_policy#*:}"
+    log_wait "$grid_slide_mark" "grid-anim grid-fade-out " ||
+        fail G-GRID-SLIDE "no fade in place of the slide out (${grid_slide_policy#*:})"
+    ! log_has "$grid_slide_mark" "grid-anim grid-slide" ||
+        fail G-GRID-SLIDE "the grid slid with motion ${grid_slide_policy#*:}"
 done
 motion_policy Full
 xdotool key Escape
@@ -2666,7 +2725,7 @@ if ! cstate '.overview_open | not' "grid-slide overview closed" 3; then
     cstate '.overview_open | not' "grid-slide overview closed" ||
         fail G-GRID-SLIDE "the overview would not close"
 fi
-pass G-GRID-SLIDE "Show Apps slides the app grid up 568 px over 250 ms ease-out-sine on the proof clock and back down; Reduced Motion and animations off draw it in place"
+pass G-GRID-SLIDE "Show Apps slides the app grid up 568 px over 250 ms ease-out-sine on the proof clock and back down; Reduced Motion and animations off do not slide it"
 
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape

@@ -2139,9 +2139,11 @@ def notify_lock(action, key, *args, kind="lock"):
         if action == "settings":
             return start_settings(key, "notifications")
         if action == "tree":
-            nodes = json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()),
-                                         timeout=40))["nodes"]
-            return {"nodes": nodes, "scene": scene()}
+            dump = json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()),
+                                        timeout=40))
+            if "gates_error" in dump:
+                raise RuntimeError(dump["gates_error"])
+            return {"nodes": dump["nodes"], "scene": scene()}
         return {"settings": {role: {name: setting("get", paths[role], name)
                                     for name in ("enable", "show-banners", "show-in-lock-screen")}
                              for role in roles}}

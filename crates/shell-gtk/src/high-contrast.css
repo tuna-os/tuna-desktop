@@ -30,12 +30,14 @@
   box-shadow: inset 0 0 0 2px #ffffff;
 }
 
-/* Panel menus (.popup-menu-content): GNOME drops the shadow too. */
+/* Panel menus (.popup-menu-content): GNOME drops the shadow too. The
+   shadow is made clear, not removed: GTK places the menu inside its surface
+   by the shadow's extent, so `none` moves every control. */
 popover.tuna-shell-popover > contents {
   background-color: #1a1a1a;
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.5);
-  box-shadow: none;
+  box-shadow: 0 2px 4px 0 transparent;
 }
 /* The panel at 60% brightness under an open toggle menu. */
 popover.tuna-qs.qs-dimmed > contents {
@@ -308,7 +310,8 @@ window.tuna-strip-minimap .strip-minimap-view {
 }
 
 /* The pad OSD's controls (draw_hc_inset); the backdrop over the monitor
-   stays as it is. Its menus are drawn like the panel's. */
+   stays as it is. Its menus are drawn like the panel's, clear shadow
+   included. */
 window.tuna-pad-osd button:not(:disabled),
 window.tuna-pad-osd entry {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
@@ -322,7 +325,7 @@ window.tuna-pad-osd popover > contents {
   background-color: #1a1a1a;
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.5);
-  box-shadow: none;
+  box-shadow: 0 2px 4px 0 transparent;
 }
 
 /* The screenshot UI (_screenshot.scss). The switch and its buttons are

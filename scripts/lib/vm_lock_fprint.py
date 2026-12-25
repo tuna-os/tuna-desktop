@@ -24,6 +24,10 @@ its finger.
   same compositor and lock screen processes, and the password unlocks. Once
   the mock is back the next lock verifies again and a finger unlocks. This
   stands for a vanished fprintd service, not a USB reader unplugged;
+- as many fingers that do not match as the installed pam_fprintd's max-tries:
+  the session stays locked, the reader is released and nothing claims it again
+  in that lock, a matching finger sent then does not unlock, and the password
+  unlocks. The next lock offers fingerprint again and a finger unlocks it;
 - the control, with no enrolled prints: the compositor asks for the prints,
   nothing claims the reader, and the password still unlocks.
 
@@ -52,7 +56,11 @@ POLL = 0.3
 # Stopping and masking fprintd.service, the mock's start and its bus name.
 ACTION_TIMEOUT = 90
 STEPS = ("before", "claimed", "no-match", "match", "vanish-claimed", "vanished", "vanish-password",
-         "return-claimed", "return-match", "no-prints-before", "no-prints", "password")
+         "return-claimed", "return-match", "max-claimed", "released", "exhausted", "exhausted-match",
+         "exhausted-password", "again-claimed", "again-match", "no-prints-before", "no-prints", "password")
+# pam_fprintd released the reader after its last try and nothing took it again.
+EXHAUSTED_STEPS = ("exhausted", "exhausted-match", "exhausted-password")
+NOT_VERIFYING = "net.reactivated.Fprint.Test.Error.NotVerifying"
 # Observed while the mock is off the bus, so without a reader.
 GONE_STEPS = ("vanished", "vanish-password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
@@ -151,6 +159,7 @@ def judge(report):
                                    or last["return-match"]["claimed"] is not False):
         found.append("a finger that matches did not unlock the session after fprintd returned "
                      "and release the reader")
+    found += exhaustion_problems(report, steps, last, held)
     if "before" in last:
         # A helper may come and go; none of the first processes may be replaced.
         first = last["before"]["processes"]
@@ -169,10 +178,55 @@ def judge(report):
             found.append("the reader was claimed without enrolled prints")
     if "password" in last and last["password"]["locked"] is not False:
         found.append("the password did not unlock the session without enrolled prints")
-    if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["vanish-password", "password"]:
-        found.append(f"a password was typed outside its two unlocks: {report['inputs']}")
+    if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != [
+            "vanish-password", "exhausted-password", "password"]:
+        found.append(f"a password was typed outside its three unlocks: {report['inputs']}")
     if report["stop"] is None or report["stop"]["restored"] is not True:
         found.append(f"the guest was not restored: {(report['stop'] or {}).get('errors')}")
+    return found
+
+
+def exhaustion_problems(report, steps, last, held):
+    """What the fingers that ran out of tries fail of the gate."""
+    tries = report["start"].get("max_tries")
+    if type(tries) is not int or tries < 1:
+        return [f"the installed pam_fprintd's max-tries is unknown: {tries!r}"]
+    found = []
+    fingers = [row for row in report["inputs"] if row["step"] == "max-finger"]
+    if len(fingers) != tries or any(row["sent"] != "verify-no-match" for row in fingers):
+        found.append(f"pam_fprintd's {tries} tries did not get as many fingers that do not match: {fingers}")
+    late = [row for row in report["inputs"] if row["step"] == "exhausted-match"]
+    if [(row["sent"], row["accepted"]) for row in late] != [("verify-match", False)]:
+        found.append(f"no matching finger was tried, and refused, after the last one: {late}")
+    if "max-claimed" not in last:
+        return found
+    first = last["max-claimed"]
+    if (first["locked"] is not True or first["claimed"] is not True or first["verifying"] is not True
+            or not by_worker(first["claimant"])):
+        return found + [f"GDM's worker was not scanning before the fingers ran out: {first}"]
+    retries = [value for value in report["samples"] if value["step"] == "max-retry"]
+    if any(value["locked"] is not True or (value["claimed"] and value["claimant"] is not None
+           and value["claimant"]["pid"] != first["claimant"]["pid"]) for value in retries):
+        found.append("the session did not stay locked in one pam_fprintd conversation while it had tries left")
+    if "released" in last and (last["released"]["claimed"] is not False
+                               or last["released"]["verifying"] is not False):
+        found.append(f"the reader was not released after {tries} fingers that do not match")
+    if any(value["locked"] is not True for step in ("released", "exhausted", "exhausted-match")
+           for value in steps[step]) or any(step in last and not held(step)
+                                            for step in ("exhausted", "exhausted-match")):
+        found.append(f"the session did not stay locked after the last finger that does not match for {MIN_HOLD} s")
+    if any(value["claimed"] is not False or value["verifying"] is not False or value["claims"] != first["claims"]
+           or value["verify_starts"] != first["verify_starts"] + tries - 1
+           for step in EXHAUSTED_STEPS for value in steps[step]):
+        found.append("the reader was claimed or verified again after the last finger that does not match")
+    if "exhausted-password" in last and last["exhausted-password"]["locked"] is not False:
+        found.append("the password did not unlock the session after the last finger that does not match")
+    if "again-claimed" in last and "again-match" in last:
+        again, matched = last["again-claimed"], last["again-match"]
+        if (again["locked"] is not True or again["claimed"] is not True or again["verifying"] is not True
+                or again["claims"] <= first["claims"] or not by_worker(again["claimant"])
+                or matched["locked"] is not False or matched["claimed"] is not False):
+            found.append("the next lock did not offer fingerprint again and unlock with a finger")
     return found
 
 
@@ -258,6 +312,41 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         if not match("return-match"):
             raise RuntimeError("a finger that matches did not unlock the session after fprintd returned")
 
+    def exhaust(tries):
+        """Every try of one pam_fprintd conversation, then the next lock."""
+        lock("max-lock")
+        if not scan("max-claimed"):
+            raise RuntimeError("no fingerprint verification began before the fingers were to run out")
+        for attempt in range(1, tries + 1):
+            starts = report["samples"][-1]["verify_starts"]
+            sent("max-finger", "verify-no-match")
+            guest("fprint-press", "verify-no-match")
+            if attempt < tries and not until(
+                    "max-retry", lambda value: value["verify_starts"] > starts and value["verifying"],
+                    RESTART_TIMEOUT):
+                raise RuntimeError(f"no further verification began after finger {attempt} of {tries}")
+        if not until("released", lambda value: value["claimed"] is False, RESTART_TIMEOUT):
+            raise RuntimeError(f"the reader was not released after {tries} fingers that do not match")
+        until("exhausted", lambda value: True, RESTART_TIMEOUT, HOLD)
+        # The mock takes a finger only while verifying: any other refusal fails.
+        try:
+            guest("fprint-press", "verify-match")
+            accepted = True
+        except RuntimeError as refused:
+            if NOT_VERIFYING not in str(refused):
+                raise
+            accepted = False
+        report["inputs"].append({"step": "exhausted-match", "sent": "verify-match", "accepted": accepted})
+        until("exhausted-match", lambda value: True, RESTART_TIMEOUT, HOLD)
+        if any(value["locked"] is not True for value in report["samples"]
+               if value["step"] in ("released", "exhausted", "exhausted-match")):
+            raise RuntimeError("the session did not stay locked after the last finger that does not match")
+        if not password("exhausted-password"):
+            raise RuntimeError("the password did not unlock the session after the last finger that does not match")
+        lock("again-lock")
+        if not scan("again-claimed") or not match("again-match"):
+            raise RuntimeError("the next lock did not offer fingerprint again and unlock with a finger")
+
     def drive():
         observe("before")
         lock("lock")
@@ -271,6 +360,7 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         if not match("match"):
             raise RuntimeError("a finger that matches did not unlock the session and release the reader")
         vanish()
+        exhaust(report["start"]["max_tries"])
 
         guest("fprint-enrolled", "false")
         queries = observe("no-prints-before")["print_queries"]
@@ -332,7 +422,9 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
                f"{'also' if start['shipped'] else 'not'} in the shipped image) against an emulated fprintd and "
                "reader: a finger that does not match stays locked and is asked again, a finger that matches unlocks "
                "with no password typed and releases the reader; with fprintd gone mid-scan the session stays locked, "
-               "the password unlocks and the returned fprintd is verified against again; without enrolled prints nothing claims it and the "
+               "the password unlocks and the returned fprintd is verified against again; after "
+               f"{start['max_tries']} fingers that do not match the reader is released, the session stays locked "
+               "until the password and the next lock takes a finger again; without enrolled prints nothing claims it and the "
                "password unlocks (lifecycle/lock-fprint.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked session.

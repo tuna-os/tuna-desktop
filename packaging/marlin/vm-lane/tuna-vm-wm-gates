@@ -47,6 +47,7 @@ DISPLAY = re.compile(r":[0-9]{1,3}")
 SCENE_KEYS = ("windows", "focused", "minimized", "above", "stacking", "outputs", "layers",
               "overview_open", "overview_progress", "previews", "x11_ready", "x11_display", "locked",
               "workspaces", "active_workspace", "workspace_slide", "multitasking", "modal_dim",
+              "tile_preview", "interactive_move_window",
               "input_aids", "cursor", "pointer_position", "focus_policy")
 # The Multitasking keys V-WORKSPACES-FIXED, V-WORKSPACES-PERSIST and
 # V-WORKSPACES-SETTINGS' cleanup may change as the session user, each with
@@ -57,6 +58,9 @@ MULTITASKING = {
     "dynamic-workspaces": ("org.gnome.mutter", re.compile(r"true|false")),
     "workspaces-only-on-primary": ("org.gnome.mutter", re.compile(r"true|false")),
 }
+# The two keys V-MULTITASKING-SETTINGS-APPS-EDGES' cleanup may put back, apart
+# from MULTITASKING so V-WORKSPACES-*' get and restore stay their own three.
+APPS_EDGES = {"edge-tiling": "org.gnome.mutter", "current-workspace-only": "org.gnome.shell.app-switcher"}
 # The one key V-MODAL-DIM may change, apart from MULTITASKING so that gate's
 # get and restore stay its own three keys.
 ATTACH_MODAL = ("org.gnome.mutter", "attach-modal-dialogs")
@@ -493,6 +497,25 @@ def multitasking(base, action, name=None, value=None):
     return {name: base.call_user("gsettings", "get", schema, name)}
 
 
+def apps_edges(base, action, name=None, value=None):
+    """The session user's own values of the APPS_EDGES keys. `get` returns
+    what dconf stores, "" for a key at its default, which `set` resets."""
+    if action == "get":
+        return {key: base.call_user("dconf", "read", f"/{schema.replace('.', '/')}/{key}")
+                for key, schema in APPS_EDGES.items()}
+    if action != "set" or name not in APPS_EDGES or value not in ("true", "false", ""):
+        raise ValueError("unknown app switching or edge tiling action, key or value")
+    command = ("set", APPS_EDGES[name], name, value) if value else ("reset", APPS_EDGES[name], name)
+    base.call_user("gsettings", *command)
+    return {name: value}
+
+
+def shell_tree(base):
+    """The session shell's showing AT-SPI nodes."""
+    return json.loads(base.call_user(sys.executable, base.SELF, "--a11y-dump-all", str(base.session_shell()),
+                                     timeout=40))
+
+
 def settings(base, action, key):
     """Stock GNOME Settings on its Multitasking page for V-WORKSPACES-SETTINGS:
     open it, read its AT-SPI tree, close it. The lane's keys do the rest."""
@@ -747,6 +770,10 @@ def main():
         result = menu(base)
     elif action == "wm-multitasking":
         result = multitasking(base, *args)
+    elif action == "wm-apps-edges":
+        result = apps_edges(base, *args)
+    elif action == "wm-shell-tree":
+        result = shell_tree(base)
     elif action == "wm-settings":
         result = settings(base, args[0], nonce(args[1]))
     elif action == "wm-keybindings":

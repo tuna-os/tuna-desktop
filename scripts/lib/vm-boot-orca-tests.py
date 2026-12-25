@@ -959,6 +959,74 @@ class PublicOrcaNavigation(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             lane.public_speech_tokens(["private malformed payload"])
 
+    def test_public_speech_tokens_keep_only_the_fixed_notification_summary(self):
+        entries = [{"kind": "speech", "text": "Notification, Tuna VM, Tuna Orca Notify, private body"},
+                   {"kind": "speech", "text": "private notification"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["tuna orca notify"])
+
+    def notification_actions(self, locked, directory):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name in ("orca_notify", "orca_notify_close")]
+        calls = []
+        def call(*args, user=False):
+            calls.append((args, user))
+            return "u 7" if "Notify" in args else ""
+        scope = {"call": call, "inventory": lambda: {"state": {"locked": locked}},
+                 "ORCA_NOTIFICATION": Path(directory) / "notification"}
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), str(file), "exec"), scope)
+        return scope, calls
+
+    def test_notification_fixture_is_the_real_notify_call_and_is_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scope, calls = self.notification_actions(False, directory)
+            self.assertEqual(scope["orca_notify"](), {"notification_id": 7})
+            args, user = calls[0]
+            self.assertTrue(user)
+            self.assertEqual(args[:6], ("busctl", "--user", "call", "org.freedesktop.Notifications",
+                                        "/org/freedesktop/Notifications", "org.freedesktop.Notifications"))
+            self.assertEqual(args[6], "Notify")
+            self.assertIn("Tuna Orca Notify", args)
+            self.assertEqual(scope["orca_notify_close"](), {"closed_id": 7})
+            self.assertEqual(calls[1][0][6:], ("CloseNotification", "u", "7"))
+            self.assertEqual(scope["orca_notify_close"](), {"closed_id": None})
+            self.assertEqual(len(calls), 2)
+
+    def test_notification_fixture_refuses_a_locked_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scope, calls = self.notification_actions(True, directory)
+            with self.assertRaisesRegex(RuntimeError, "unlocked"):
+                scope["orca_notify"]()
+            self.assertEqual(calls, [])
+
+    def test_notification_gate_captures_arrival_and_focus_then_always_closes(self):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and "orca-notify-close" in ast.unparse(n.finalbody[0]))
+        for fail in (False, True):
+            events = []
+            def public_capture(label, expected, action):
+                events.append((label, expected))
+                action()
+                if fail:
+                    raise RuntimeError("no speech")
+            scope = {"public_capture": public_capture,
+                     "agent": SimpleNamespace(run=lambda action: events.append(action)),
+                     "qmp": SimpleNamespace(keys=lambda *chord: events.append(chord))}
+            code = compile(ast.Module(body=[gate], type_ignores=[]), str(file), "exec")
+            if fail:
+                with self.assertRaisesRegex(RuntimeError, "no speech"):
+                    exec(code, scope)
+                self.assertEqual(events[-1], "orca-notify-close")
+            else:
+                exec(code, scope)
+                self.assertEqual(events, [
+                    ("orca-notification-arrival", "tuna orca notify"), "orca-notify",
+                    ("orca-notification-focus", "tuna orca notify"), ("meta_l", "n"),
+                    "orca-notify-close"])
+
     def test_public_capture_rejects_triggers_outside_original_pcm_window(self):
         start, end, before, after = OrcaPublicWindow().receipts()
         start["receipt"].update(started_monotonic=10.0, ready_monotonic=10.5)

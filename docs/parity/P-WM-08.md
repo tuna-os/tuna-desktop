@@ -35,6 +35,7 @@
 - proof:D-WORKSPACES-PRIMARY
 - proof:V-WORKSPACES-FIXED
 - proof:V-WORKSPACES-SETTINGS
+- proof:V-MULTITASKING-SETTINGS-APPS-EDGES
 - proof:V-WORKSPACES-PERSIST
 
 **Evidence:**
@@ -51,5 +52,6 @@ A main run containing the merged gate is accepted here in place of a pull reques
 Earlier, in main run 51658806339, the gate failed, its keyboard walk never recognising focus in the Number of Workspaces field.
 V-WORKSPACES-FIXED sets the count keys as the session user there, and V-WORKSPACES-PERSIST reads all three workspace keys back from the next session's compositor after a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
 Still missing: physical multiple-output qualification ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), a run on the published image (beta.4 or later), and a side-by-side GNOME 51 comparison.
-Also not verified on the installed image: the Settings page's App Switching and Window Resize (edge tiling) controls, covered only by the nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF gates; restart persistence of those keys; and `center-new-windows`, covered only by cargo tests and the nested G-CENTER-NEW-WINDOWS.
+The V-MULTITASKING-SETTINGS-APPS-EDGES gate is added for the page's App Switching and Window Resize (edge tiling) controls ([vm-proofs.md](../testing/vm-proofs.md)) but not yet shown passing on the installed image; until it is, they are covered only by the nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF gates.
+Also not verified: restart persistence of those keys; and `center-new-windows`, covered only by cargo tests and the nested G-CENTER-NEW-WINDOWS.
 Startup-sequence workspace leases are not applicable: GNOME produces them only for launches onto a named workspace, a path Tuna's overview lacks ([#337](https://github.com/tuna-os/tuna-desktop/issues/337); [scope](../testing/multitasking-preferences.md))
