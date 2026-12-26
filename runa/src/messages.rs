@@ -1,0 +1,252 @@
+//! The session thread's side of the message list: notifications as the surfaces draw them, how
+//! long a banner stays, and the media players.
+
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use gio::prelude::*;
+use tuna_shell_host::intake::INLINE_REPLY;
+use tuna_shell_host::notification_policy::SourcePolicy;
+use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
+
+use crate::mpris::{Mpris, media_visible};
+use crate::notices::{Icon, Notice, Player, Styled};
+use crate::notify;
+use crate::pictures::Pictures;
+
+/// `MessageTray.NOTIFICATION_TIMEOUT` of GNOME Shell 51, after the banner has come in.
+pub const BANNER_TIME: Duration = Duration::from_millis(4200);
+/// Its `HIDE_TIMEOUT`, once the pointer has left a banner.
+pub const LEFT: Duration = Duration::from_millis(200);
+/// Nobody has done anything for this long: a banner waits for them.
+const AWAY: u64 = 1000;
+/// How long it stays once they are back.
+const BACK: Duration = Duration::from_secs(2);
+const ASK_AGAIN: Duration = Duration::from_millis(500);
+
+/// The lengths a source icon and a message's own picture are drawn at.
+const SOURCE: u32 = 16;
+const PICTURE: u32 = 48;
+
+/// The name and the icon of who sent it. Its app's own come before what the sender says.
+pub fn source(n: &Notification) -> (String, String) {
+    let entry = n.desktop_entry();
+    let app = (!entry.is_empty())
+        .then(|| notify::desktop_app(entry))
+        .flatten();
+    match &app {
+        Some(app) => (app.name.clone(), app.icon.clone().unwrap_or_default()),
+        None => (n.app().to_owned(), n.icon().to_owned()),
+    }
+}
+
+/// A notification as it is drawn.
+pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictures>) -> Notice {
+    let entry = n.desktop_entry();
+    let (app, icon) = source(n);
+    let thread = match (n.thread(), n.gtk()) {
+        (Some(thread), _) => Some(format!("{}\n{}", thread.category, thread.id)),
+        (None, Some(gtk)) => gtk.thread_prefix().map(|id| format!("\n\n{id}")),
+        (None, None) => None,
+    };
+    let actions = n.actions();
+    let replies = |id: &str| id == INLINE_REPLY && n.gtk().is_none();
+    let reply = actions.iter().find(|a| replies(&a.id));
+    let others = actions
+        .iter()
+        .filter(|a| a.id != "default" && !replies(&a.id));
+    // The shell's own are done with once their banner is.
+    let pending = match n.shell_owned() {
+        true => Vec::new(),
+        false => n.pending_actions(),
+    };
+    let shown: Vec<_> = others.map(|a| (a.id.clone(), a.label.clone())).collect();
+    let listed = shown.iter().filter(|(id, _)| pending.contains(&&**id));
+    Notice {
+        id: n.id,
+        source: if entry.is_empty() { &app } else { entry }.to_owned(),
+        app,
+        icon: pictures.icon(&icon, SOURCE),
+        thread,
+        picture: pictures.icon(n.image(), PICTURE),
+        title: n.summary().to_owned(),
+        body: Styled::read(&n.body_pango()),
+        received: n.received(),
+        listed: listed.cloned().collect(),
+        actions: shown,
+        has_default: actions.iter().any(|a| a.id == "default"),
+        reply: reply.map(|a| match a.label.as_str() {
+            "" => "Reply".to_owned(),
+            label => label.to_owned(),
+        }),
+        expanded: center.banner_opens_expanded(n.id),
+    }
+}
+
+/// The banner to show: the one that is up, else the most urgent one, and of those the first.
+pub fn next_banner(center: &NotificationCenter, up: Option<u64>) -> Option<&Notification> {
+    let all = center.banners();
+    if let Some(n) = all.iter().find(|n| Some(n.id) == up) {
+        return Some(n);
+    }
+    let rank = |n: &&&Notification| match n.urgency {
+        Urgency::Critical => 0,
+        Urgency::High => 1,
+        Urgency::Normal => 2,
+        Urgency::Low => 3,
+    };
+    all.iter().min_by_key(rank).copied()
+}
+
+/// The media players that the message list shows.
+pub fn players(mpris: &Rc<Mpris>, pictures: &Rc<Pictures>) -> Vec<Player> {
+    players_where(mpris, pictures, |policy| media_visible(policy, false))
+}
+
+/// Those whose app's settings allow it.
+pub fn players_where(
+    mpris: &Rc<Mpris>,
+    pictures: &Rc<Pictures>,
+    may: impl Fn(&SourcePolicy) -> bool,
+) -> Vec<Player> {
+    let all = mpris.players().into_iter();
+    let shown = all.filter(|p| may(&p.policy));
+    shown
+        .map(|p| {
+            let p = p.entry;
+            Player {
+                icon: p
+                    .source_icon
+                    .map_or(Icon::Missing, |icon| pictures.icon(&icon, SOURCE)),
+                cover: p
+                    .cover_url
+                    .map_or(Icon::Missing, |url| pictures.cover(&url, PICTURE)),
+                id: p.bus_name,
+                app: p.source,
+                title: p.title,
+                artists: p.body,
+                playing: p.playing,
+                previous: p.can_go_previous,
+                next: p.can_go_next,
+            }
+        })
+        .collect()
+}
+
+/// Waits until somebody is there to read a banner, and says how long it stays then. An error
+/// counts as somebody.
+pub async fn someone_there(bus: &gio::DBusConnection) -> Duration {
+    let mut time = BANNER_TIME;
+    loop {
+        let name = "org.gnome.Mutter.IdleMonitor";
+        let idle = bus.call_future(
+            Some(name),
+            "/org/gnome/Mutter/IdleMonitor/Core",
+            name,
+            "GetIdletime",
+            None,
+            glib::VariantTy::new("(t)").ok(),
+            gio::DBusCallFlags::NO_AUTO_START,
+            1000,
+        );
+        let idle = idle.await.ok().and_then(|v| v.get::<(u64,)>());
+        if idle.is_none_or(|(ms,)| ms <= AWAY) {
+            return time;
+        }
+        time = BACK;
+        glib::timeout_future(ASK_AGAIN).await;
+    }
+}
+
+/// Runs `changed` whenever a setting for the notifications of a listed app changes. The settings
+/// it returns have to be kept.
+pub fn watch_policy(
+    center: &Mutex<NotificationCenter>,
+    watched: &mut Vec<(String, gio::Settings)>,
+    changed: impl Fn() + Clone + 'static,
+) {
+    use tuna_shell_host::notification_policy::GioPolicyStore;
+    let center = center.lock().unwrap_or_else(|e| e.into_inner());
+    let listed = center.history().iter().chain(center.hidden());
+    for n in listed.filter(|n| !n.app_id().is_empty()) {
+        if watched.iter().any(|(id, _)| id == n.app_id()) {
+            continue;
+        }
+        if let Some(settings) = GioPolicyStore::app_settings(n.app_id()) {
+            let changed = changed.clone();
+            settings.connect_changed(None, move |_, _| changed());
+            // GSettings only signals keys that have been read since.
+            let keys = settings.settings_schema().map(|s| s.list_keys());
+            keys.into_iter()
+                .flatten()
+                .for_each(|key| _ = settings.value(&key));
+            watched.push((n.app_id().to_owned(), settings));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuna_shell_host::notifications::{Incoming, NotificationAction};
+
+    fn arrive(center: &mut NotificationCenter, title: &str, urgency: Urgency) -> u64 {
+        let action = |id: &str, label: &str| NotificationAction {
+            id: id.into(),
+            label: label.into(),
+        };
+        center.deliver(Incoming {
+            app: "chat".into(),
+            title: title.into(),
+            body: "a <b>bold</b> word".into(),
+            markup: true,
+            actions: vec![
+                action("default", ""),
+                action(INLINE_REPLY, "Answer"),
+                action("mute", "Mute"),
+            ],
+            urgency,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_most_urgent_banner_comes_first_and_stays() {
+        let mut center = NotificationCenter::new();
+        let [low, normal, critical, later] = [
+            ("low", Urgency::Low),
+            ("normal", Urgency::Normal),
+            ("critical", Urgency::Critical),
+            ("later", Urgency::Critical),
+        ]
+        .map(|(title, urgency)| arrive(&mut center, title, urgency));
+        let next = |up| next_banner(&center, up).map(|n| n.id);
+        assert_eq!(next(None), Some(critical));
+        // Some never have a banner.
+        assert_eq!(next(Some(low)), Some(critical));
+        assert_eq!(next(Some(normal)), Some(normal));
+        center.dismiss(critical).unwrap();
+        center.dismiss(later).unwrap();
+        // One that is up and gone makes way.
+        assert_eq!(
+            next_banner(&center, Some(critical)).map(|n| n.id),
+            Some(normal)
+        );
+    }
+
+    #[test]
+    fn a_notification_is_read_for_drawing() {
+        let mut center = NotificationCenter::new();
+        let id = arrive(&mut center, "Ada", Urgency::Critical);
+        let n = center.history().iter().find(|n| n.id == id).unwrap();
+        let n = notice(n, &center, &Rc::default());
+        assert_eq!((n.app.as_str(), n.source.as_str()), ("chat", "chat"));
+        assert_eq!(n.body.text, "a bold word");
+        assert_eq!(n.actions, [("mute".to_owned(), "Mute".to_owned())]);
+        assert_eq!(n.reply.as_deref(), Some("Answer"));
+        assert!(n.has_default && n.expanded);
+        // What it says stays out of logs.
+        assert!(!format!("{n:?}").contains("Ada"));
+    }
+}

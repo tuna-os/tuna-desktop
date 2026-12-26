@@ -57,17 +57,22 @@ fn gradia() -> Option<gio::AppInfo> {
 
 /// Post "Screenshot captured" for a shot saved at `path` (`None`: kept
 /// on the clipboard only), with Gradia's actions when it is installed.
-pub fn post_saved(notify: &Rc<NotifyUi>, summary: &str, body: &str, path: Option<&Path>) {
-    const SOURCE: &str = "Screenshot";
+pub fn post_saved(
+    notify: &Rc<NotifyUi>,
+    source: &str,
+    summary: &str,
+    body: &str,
+    path: Option<&Path>,
+) {
     const ICON: &str = "screenshot-recorded-symbolic";
     let app = path.filter(|_| enabled()).and_then(|_| gradia());
     let actions = actions(app.is_some(), path.is_some());
     let (Some(app), Some(path), false) = (app, path, actions.is_empty()) else {
-        notify.post(SOURCE, ICON, summary, body);
+        notify.post(source, ICON, summary, body);
         return;
     };
     let Some(id) =
-        notify.post_with_actions(SOURCE, ICON, summary, body, &actions, Urgency::Normal, None)
+        notify.post_with_actions(source, ICON, summary, body, &actions, Urgency::Normal, None)
     else {
         return;
     };
@@ -78,7 +83,7 @@ pub fn post_saved(notify: &Rc<NotifyUi>, summary: &str, body: &str, path: Option
         Rc::new(move || {
             let context = tuna_shell_host::apps::application_launch_context();
             if let Err(e) = app.launch_uris(&[uri.as_str()], Some(&context)) {
-                eprintln!("tuna-shell-gtk: Open in Gradia: {e}");
+                eprintln!("{}: Open in Gradia: {e}", crate::NAME);
             }
         }),
     );
@@ -97,7 +102,7 @@ pub fn post_saved(notify: &Rc<NotifyUi>, summary: &str, body: &str, path: Option
                         let _ = child.wait();
                     });
                 }
-                Err(e) => eprintln!("tuna-shell-gtk: Extract Text: {e}"),
+                Err(e) => eprintln!("{}: Extract Text: {e}", crate::NAME),
             }
         }),
     );

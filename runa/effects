@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Checks that the compositor does what the settings and the user ask Runa for, in a headless
+# session: by the compositor's own account of itself, not by what Runa says it sent.
+#
+# Usage: runa/effects GTK_BIN_DIR RUNA_BINARY
+#
+# The magnifier and its keys, the colour filter, shake to find, the overview's own key, Activities
+# and auto-maximize; the pointer in a screenshot; the shell started again from Run a Command; the busy pointer while an app starts;
+# and apps that come to the front with a key or a notification. Takes about a minute.
+#
+# scripts/tuna-magnifier-scroll-proof and tuna-launcher-proof take Runa too: `--bin-dir` is a folder
+# where it goes by the GTK shell's name.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-effects-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+apps=()
+stop() {
+    [ ${#apps[@]} = 0 ] || kill "${apps[@]}" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$bins"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+# never WHAT EXPRESSION: not in the next second either.
+never() {
+    local i
+    for i in 1 2 3 4 5; do ! has "$2" || fail "$1"; sleep 0.2; done
+    echo "ok: $1"
+}
+
+agent start --bin-dir "$bins" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar has its buttons" shows 'button "Activities"'
+
+# With no window open, so that nothing but the pointer is in the middle of the screen.
+shots=$(agent run printenv HOME)/Pictures/Screenshots
+taken() { [ "$(find "$shots" -name '*.png' | wc -l)" = "$1" ]; }
+# take N KEY...: the Nth screenshot, with these keys before Return.
+take() {
+    local n=$1 key; shift
+    sleep 1  # their names are of a second
+    agent key Print >/dev/null
+    check "the screenshot tool opens" shows 'button "Show Pointer"'
+    for key; do agent key "$key" >/dev/null; done
+    agent key Return >/dev/null
+    check "a picture is saved" taken "$n"
+    sleep 0.5
+    find "$shots" -name '*.png' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2- >"$bins/shot-$n"
+}
+agent hover 640,400 >/dev/null
+take 1 c
+take 2 c p
+take 3 s
+take 4 s p
+pointer=$("$python" - "$bins"/shot-{1,2,3,4} <<'END'
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+names = [open(path).read().strip() for path in sys.argv[1:]]
+screen, pointer, with_it, area = (GdkPixbuf.Pixbuf.new_from_file(name) for name in names)
+def rows(p, x, y, w, h):
+    n, line, data = p.get_n_channels(), p.get_rowstride(), p.get_pixels()
+    return [[data[r * line + c * n:][:3] for c in range(x, x + w)] for r in range(y, y + h)]
+assert (screen.get_width(), area.get_width(), area.get_height()) == (1280, 320, 200)
+# Not the top, which has the clock and the notification about the last one.
+one, two = (rows(p, 0, 250, 1280, 500) for p in (screen, pointer))
+changed = [(c, r + 250) for r in range(500) for c in range(1280) if one[r][c] != two[r][c]]
+assert changed, "no pointer"
+(left, right), (top, bottom) = ((min(v), max(v)) for v in zip(*changed))
+assert 600 <= left and right <= 690 and 360 <= top and bottom <= 450, (left, top, right, bottom)
+assert rows(with_it, 0, 0, 320, 200) == rows(pointer, 480, 300, 320, 200), "none in the area"
+assert rows(area, 0, 0, 320, 200) == rows(screen, 480, 300, 320, 200), "one in the area"
+print(f"{left},{top} to {right},{bottom}")
+END
+) || fail "the pointer is in a screenshot only with Show Pointer"
+echo "ok: the pointer is in a screenshot with Show Pointer, at $pointer, also in the next one, and not without"
+
+universal=org.gnome.desktop.a11y.applications
+check "nothing is magnified at first" has 'not s["magnifier"]["active"]'
+set_key $universal screen-magnifier-enabled true
+check "the setting turns the magnifier on" has 's["magnifier"]["active"]'
+set_key org.gnome.desktop.a11y.magnifier mag-factor 3.0
+check "and says how strong it is" has 's["magnifier"]["mag_factor"] == 3'
+agent key super+alt+minus >/dev/null
+check "Alt+Super+- makes it weaker" has 's["magnifier"]["mag_factor"] < 3'
+agent key super+alt+equal >/dev/null
+check "Alt+Super+= makes it stronger" has 's["magnifier"]["mag_factor"] == 3'
+agent key super+alt+8 >/dev/null
+check "Alt+Super+8 turns it off" has 'not s["magnifier"]["active"]'
+check "and the setting too" is_set $universal screen-magnifier-enabled false
+
+set_key org.tuna.shell.color-filter filter protanopia-correction
+check "a filter that is off changes no colours" has 's["color_filter"]["filter"] == "none"'
+set_key org.tuna.shell.color-filter enabled true
+check "one that is on does" has 's["color_filter"]["matrix"]'
+set_key org.tuna.shell.color-filter enabled false
+check "until it is turned off" has 's["color_filter"]["matrix"] is None'
+
+set_key org.tuna.shell.pointer shake-to-find true
+check "a shaken pointer is looked for" has 's["cursor"]["shake"]["enabled"]'
+agent hover 640,400 >/dev/null
+display=$(agent run printenv DISPLAY)
+for _ in 1 2 3 4 5 6; do
+    DISPLAY=$display xdotool mousemove 440 400 sleep 0.03 mousemove 640 400 sleep 0.03 \
+        mousemove 840 400 sleep 0.03 mousemove 640 400 sleep 0.03
+done
+check "and grows" has 's["cursor"]["shake"]["shakes"] > 0'
+set_key org.tuna.shell.pointer shake-to-find false
+check "until that is turned off" has 'not s["cursor"]["shake"]["enabled"]'
+
+open='s["overview_open"]'
+# The right Super key itself: xdotool finds the name on another key.
+right() { DISPLAY=$display xdotool key 134; }
+set_key org.gnome.mutter overlay-key Super_R
+check "the overview has the key the user chose" has 's["multitasking"]["overlay_key"] == "Super_R"'
+agent key Super_L >/dev/null
+never "the usual one does nothing" "$open"
+right
+check "the chosen one opens it" has "$open"
+right
+check "and closes it" has "not $open"
+set_key org.gnome.mutter overlay-key "''"
+check "it can have none" has 's["multitasking"]["overlay_keycodes"] == []'
+agent key Super_L >/dev/null
+never "then no key opens it" "$open"
+agent run gsettings reset org.gnome.mutter overlay-key >/dev/null
+check "and the usual one again" has '125 in s["multitasking"]["overlay_keycodes"]'
+
+# The compositor opens the overview as the button goes down; the shell must not close it again as it
+# comes up.
+press() { DISPLAY=$display xdotool mousemove "$1" 16 mousedown 1 sleep 0.15 mouseup 1; }
+wide_as() { agent logs | sed -n 's/.*Activities at 0+\([0-9]*\)$/\1/p' | tail -1; }
+told() { [ -n "$(wide_as)" ]; }
+check "the compositor knows where Activities is" told
+wide=$(wide_as)
+press $((wide / 2))
+check "a click on Activities opens the overview" has "$open"
+never "and leaves it open" "not $open"
+press $((wide / 2))
+check "a second one closes it" has "not $open"
+never "and leaves it closed" "$open"
+press $((wide + 8))
+never "beside it there is nothing to click" "$open"
+agent click "toggle button:Activities" >/dev/null
+check "a screen reader opens it too" has "$open"
+never "and leaves it open" "not $open"
+agent click "toggle button:Activities" >/dev/null
+check "and closes it" has "not $open"
+agent key ctrl+alt+Tab >/dev/null
+agent key Return >/dev/null
+check "so does the keyboard open it" has "$open"
+never "and leaves it open" "not $open"
+agent key Escape >/dev/null
+check "Escape closes it" has "not $open"
+
+big() {
+    agent run env TUNA_TEST_SIZE=1200x720 "$python" "$root/scripts/lib/tuna-test-window.py" "$1" \
+        >/dev/null 2>&1 &
+    apps+=($!)
+}
+wide() { has "any(w['app_id'] == 'tuna-test-$1' and w['rect'][2] $2 for w in s['windows'])"; }
+big Full
+check "a window that nearly fills the screen opens maximized" wide full "== 1280"
+set_key org.gnome.mutter auto-maximize false
+check "unless the user doesn't want that" has 'not s["multitasking"]["auto_maximize"]'
+big Free
+check "then it keeps its size" wide free "< 1280"
+
+shell() { "$python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["shell"]["pid"])' "$state"; }
+# The compositor takes a shell that ends sooner than this for one that crashed.
+while [ "$(ps -o etimes= -p "$(shell)")" -lt 11 ]; do sleep 1; done
+before=$(shell)
+agent key alt+F2 >/dev/null
+check "Alt+F2 asks for a command" shows 'text box "Run a Command"'
+agent type r >/dev/null
+agent key Return >/dev/null
+check "\"r\" starts another shell" has "s['shell']['pid'] not in (None, $before)"
+check "which has the bar" shows 'button "Activities"'
+check "isn't taken for a crash" has 's["shell"]["restarts_used"] == 0'
+check "and leaves the windows alone" wide free "< 1280"
+check "the command is in the history" is_set org.gnome.shell command-history "['r']"
+
+apps_dir=${state%/state.json}/home/.local/share/applications
+mkdir -p "$apps_dir"
+cat >"$apps_dir/org.tunaos.RunaProbe.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=Runa Probe
+Exec=$python $root/runa/data/probe.py $bins/marker 4
+END
+marked() { grep -qx "$1" "$bins/marker"; }
+probe="any(w['app_id'] == 'org.tunaos.RunaProbe' for w in s['windows'])"
+focused='s["focused_app_id"] == "org.tunaos.RunaProbe"'
+found() {
+    shows 'Runa Probe' && return
+    ! has "$open" || agent key Escape
+    agent key super
+    agent type "runa probe"
+    sleep 1
+    shows 'Runa Probe'
+}
+check "a new app is found" found
+agent key Return >/dev/null
+check "while it starts, the pointer is busy" has 's["startup"]["busy"]'
+has "not $probe" || fail "the app was there already"
+check "its window comes" has "$probe"
+check "and the pointer is no longer busy" has 'not s["startup"]["busy"]'
+
+check "it reserves a key" marked grabbed
+big Other
+check "another window has the keyboard" has 's["focused_app_id"] == "tuna-test-other"'
+agent key XF86AudioPlay >/dev/null
+check "the key brings a token" marked token
+check "with which the app comes to the front" has "$focused"
+big Third
+check "another window has the keyboard" has 's["focused_app_id"] == "tuna-test-third"'
+agent key super+v >/dev/null
+check "its notification is in the list" shows "Probe is done"
+agent click "Probe is done" >/dev/null
+check "pressing that asks the app to show itself" marked shown
+check "and it may come to the front" has "$focused"
+
+# The restart above is the only end of the shell that it logs.
+problems=$(agent logs --problems | grep -v 'no crashes\|ShellExited { code: Some(75) }' || true)
+[ -z "$problems" ] || fail "a clean log: $problems"
+echo "ok: nothing crashed"

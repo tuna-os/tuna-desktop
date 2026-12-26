@@ -58,8 +58,9 @@ NAME = "org.gnome.keyring.SystemPrompter"
 PATH = "/org/gnome/keyring/Prompter"
 IFACE = "org.gnome.keyring.internal.Prompter"
 CALLBACK = "org.gnome.keyring.internal.Prompter.Callback"
-# What the proof types into A's dialog in the isolation scenario.
-ISOLATION_PASSWORD = "isolation-secret-7"
+# What is typed into A's dialog in the isolation scenario. tuna-keyring-prompter-proof.sh types
+# the default; runa/prompts makes up its own.
+ISOLATION_PASSWORD = os.environ.get("TUNA_KEYRING_TEST_PASSWORD", "isolation-secret-7")
 CALLBACK_XML = """<node><interface name="%s">
   <method name="PromptReady">
     <arg name="reply" type="s" direction="in"/>

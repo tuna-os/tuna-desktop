@@ -780,15 +780,20 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
-(`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
-warning are on screen one at a time, in that order of precedence. The service and
-the GTK shell's prompter have not been tested together: each is tested with
-stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
+(`crates/shell-gtk/src/share_prompter.rs` and `share_prompter/service.rs`).
+[Runa's](#runas-prompter) has the same. A `Confirm` dialog, the offer and a
+warning are on screen one at a time, in that order of precedence. The built
+service and the GTK shell's prompter are tested together as far as a no
+(`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE`): in a nested shell, with a stand-in
+compositor and server and both executable checks unchanged, each kind of request
+opens the real dialog, a no reaches the caller as `Declined` and the server
+receives no change. **A yes with the real shell is still untested**, and so
+are `ShowLink` and `Warn` between the two. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
 code has had its [security review](#review-of-the-services-share-code), which
-says what shows each [condition](#conditions). Sending stays off because the
-service has not been tested with the shell's prompter, and turning it on is a
+says what shows each [condition](#conditions). Sending stays off because no
+test has confirmed a change with the shell's prompter, and turning it on is a
 slice of its own. Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
@@ -796,9 +801,10 @@ public link to edit (`UnsupportedShare`), as
 [measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
 without the password or expiry that it enforces. `Warn` goes only to the
 prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
-stand-ins, not in a nested shell; a press is dated by its event's time, which the
-compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
-otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
+stand-ins, not in a nested shell; a press is dated by its event's time on
+`CLOCK_MONOTONIC`, which the compositor also gives the on-screen keyboard's keys
+since [#3248](https://github.com/tuna-os/tuna-desktop/pull/3248), and input
+stamped otherwise confirms nothing;
 the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,
 XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
@@ -1057,7 +1063,7 @@ host name is shown in its ASCII (punycode) form.
 | Cancel, Escape or the dialog closed | `Declined` |
 | No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
 | The session is locked or inactive, or becomes so while the dialog is open | No dialog or it closes: `Declined` |
-| No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
+| No prompter, one that fails a check, or no dialog can be shown (another desktop) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
 | The prompter leaves the bus or replies with another type or an error other than `Busy` | `NoConfirmation` |
 | The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
 | Another request is unfinished, a link offer is open, a dialog closed in the last 10 seconds, or the 10 minute pause (below) is running | `Busy`, without a dialog |
@@ -1549,10 +1555,10 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a and 3d-2b-2b are done, of the
-   sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk). The
-   service mounts new drive folders only with `--placeholders`. 3e, entering and
-   leaving, is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are done,
+   of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts new drive folders only with `--placeholders`. 3e-2, the
+   rest of entering and leaving, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1560,7 +1566,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a and 3d-2b-2b are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1678,17 +1684,31 @@ As built in 3d-2b-2b, which lifts the refusal of `link` and `symlink`:
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
-- `folders.json` records a layout only for `mounted` accounts, and is then
-  version 2; an account without one has a real folder. `entering` and `leaving`
-  refuse the whole file, as an unknown version does.
-- Nothing leaves the `mounted` state. Without the option, the account has an
-  empty folder and no drive; its files stay in the content folder.
+- `folders.json` records a layout only for `mounted` and `leaving` accounts, and
+  is then version 2; an account without one has a real folder. `entering`
+  refuses the whole file, as an unknown version does.
+- Only a start leaves the `mounted` state: without the option (3e-1, below),
+  every `mounted` folder is moved back. With it, none is.
 - Nothing unmounts when the process ends, and no dead mount is detached. After
   the service stops or crashes, the account has no drive until
   `fusermount3 -u` of its folder, or a reboot.
 - A failure is told on stderr only. There is no notification.
 - A new folder whose content folder is not empty, left from before, stays a
   real folder.
+
+As built in 3e-1, *Leaving* at start:
+
+- A start without the option moves every `mounted` or `leaving` folder back,
+  also of accounts that are disabled or removed, before any drive is opened and
+  without asking Online Accounts. A start with the option only finishes
+  `leaving` ones, and does not enter them again.
+- Nothing is unmounted. A mount point that is on another file system than the
+  home folder, as a live or dead mount is, is left alone, and so is the record.
+- A `mounted` record whose mount point is missing is left alone too: only a
+  `leaving` one can have had it removed by the service.
+- A move that fails is tried again at the next start, not at the next listing of
+  the accounts.
+- The moved folder keeps the content folder's mode, 0700.
 
 ### Mechanism
 
@@ -2069,7 +2089,7 @@ work and a missing `/dev/fuse` fails the job.
 | --- | --- | --- | --- |
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
-| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
@@ -2077,14 +2097,16 @@ work and a missing `/dev/fuse` fails the job.
 | 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_special_files_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-2b (done) | Links, as above | `mount_makes_symlinks_that_are_not_synced`, `mount_hard_links_local_files`, `mount_refuses_links_over_remote_files` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-1 (done) | Leaving at start without the option, and recovery of a move that stopped | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_crash_at_each_step_of_a_move_loses_nothing` (leaving only), `files_in_the_mount_point_stop_the_move` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-2 | Entering, leaving while the service runs, lazy unmounts, recovery of entering, stale mounts, `SIGTERM`, disabled accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
-Until 3e, no existing folder is moved, and nothing moves a `mounted` one back.
-Without the option, or if the mount fails, the service opens no drive for it and
-says so. `RemoveFolder` of it is `Failed`. The files of a disabled account's
-drive stay in the content folder, out of view, until the account is back. A
+Until 3e-2, no existing folder is entered, and only a start without the option
+moves a `mounted` one back. If that move or the mount fails, the service opens no
+drive for it and says so. `RemoveFolder` of it is `Failed`. With the option, the
+files of a disabled account's drive stay in the content folder, out of view,
+until the account is back. A
 dead mount after a crash is left for the person to detach, and its account is
 skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
 and is a real one. Making placeholders the default is not part of these, and
@@ -2491,10 +2513,25 @@ a log; and no action, bus member, control command, variable or option confirms.
 A native program of the same user can still cover or forge the dialog
 ([above](#accepted-native-programs-of-the-same-user)).
 
+#### Runa's prompter
+
+Runa's prompter was built after this review, on 2026-12-26, and the review above does not cover it.
+It serves the bus with the GTK shell's code, which moved to `share_prompter/service.rs` for that
+and does what it did, and has its own dialog and its own judgement of a press
+(`runa/src/share_prompt.rs`). Claude, the AI agent that wrote it, checked it against this ADR's
+requirements while building it. That is neither a review by somebody else nor **an independent audit
+by a person**.
+
+Two things differ from the GTK dialog. A press is not dated by its event's time, which Runa's toolkit
+does not give; the button opens later instead, once everything sent before has been handled
+([how](../spec/runa/prompts.md#sharing-from-a-cloud-drive)). And the confirming button offers assistive
+technology no action, where the GTK button has one that does nothing. The table there says which test
+checks what.
+
 #### Tests owed by the shell
 
 `share_prompt_*` are in `crates/shell-host`, `share_prompter_*` in
-`crates/shell-gtk`. "Widgets" is `share_prompter_dialog_on_real_widgets`.
+`crates/shell-gtk`; most of these run in `runa/` as well. "Widgets" is `share_prompter_dialog_on_real_widgets`.
 
 | Requirement | Tests |
 | --- | --- |
@@ -2528,8 +2565,9 @@ code at
 fix below was made with it.
 
 **Verdict: passed with the fix below, for the service's share code.** This does
-not turn sending on: the shipped service has no switch. The service and the
-shell's prompter have still not been tested together.
+not turn sending on: the shipped service has no switch. At that commit the
+service and the shell's prompter had not been tested together; since then
+`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, not a yes.
 
 #### Covered
 

@@ -38,6 +38,9 @@ KEYS = {"enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escap
         "pagedown": "Next", "home": "Home", "end": "End", "super": "super", "meta": "super",
         "win": "super", "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
         "print": "Print", "menu": "Menu"}
+# By their place on a PC keyboard: xdotool finds F9 on a level of its key that takes Alt with some
+# versions of the keyboard layouts, and presses that too.
+KEYS |= {f"f{n}": str(66 + n if n < 11 else 84 + n) for n in range(1, 13)}
 
 
 def role_of(role):
@@ -101,7 +104,7 @@ class Desktop:
         placed, taken = {}, set()
         tops = [top for app in root.children for top in app.children
                 if "showing" in top.states and top.extents]
-        shell = {app.key for app in root.children if app.name.startswith("tuna-shell")}
+        shell = {app.key for app in root.children if app.name.startswith(("tuna-shell", "runa-tuna"))}
         # Active windows first, so of two alike the focused one gets the focused rect.
         for top in sorted(tops, key=lambda t: "active" not in t.states):
             size = list(top.extents[2:])
@@ -392,17 +395,20 @@ class Desktop:
         if node is not None and role_of(node.role) in ACTIONABLE and "sensitive" not in node.states:
             raise AgentError(f"{words} is disabled")
         code = {"left": 1, "middle": 2, "right": 3}[button]
-        if point:
+        # Rune says where something was before the layout around it changed, so a click may miss.
+        moved = (node is not None and not pointer and button == "left" and count == 1
+                 and node.toplevel is not None and node.toplevel.parent.name.startswith("runa-tuna"))
+        # GtkMenuButton's own node has no action; the button inside it does.
+        doer = node and next((n for n in node.walk() if "Action" in n.interfaces and "showing" in n.states
+                              and role_of(n.role) in ACTIONABLE | {"menu"}
+                              and self.tree.actions(n)), None)
+        if point and not (moved and doer):
             menu = self._outside_menu(*point)
             self._input("mousemove", *point)
             self._input("click", "--repeat", count, "--delay", 80, code)
             note = (". An open menu was in the way: the click closed it, and may have done nothing "
                     "else. Check, and click again if needed" if menu else "")
             return self._done(f"clicked {words} at {point[0]},{point[1]}{note}", target=str(target))
-        # GtkMenuButton's own node has no action; the button inside it does.
-        doer = node and next((n for n in node.walk() if "Action" in n.interfaces and "showing" in n.states
-                              and role_of(n.role) in ACTIONABLE | {"menu"}
-                              and self.tree.actions(n)), None)
         if pointer or button != "left" or count != 1 or doer is None:
             raise AgentError(f"{words} cannot be reached with the pointer (covered, off screen, or "
                              "its position is uncertain); take a screenshot and click a point")

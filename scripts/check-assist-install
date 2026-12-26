@@ -76,7 +76,7 @@ def check_binary(binary, owner):
 def check_files(root, owner):
     for binary in (BINARY, APP):
         check_binary(root / binary, owner)
-    # No viewer exists yet: NoDisplay goes with ADR 0028 step 6.
+    # No viewer exists yet: NoDisplay goes with ADR 0028 step 6c.
     require(root / DESKTOP, {'Type': 'Application', 'Exec': 'tuna-assist-app', 'NoDisplay': 'true'})
     require(root / ACTIVATION, {'Name': BUS_NAME, 'Exec': f'/{BINARY}', 'SystemdService': f'{NAME}.service'})
     require(root / UNIT, {'Type': 'dbus', 'BusName': BUS_NAME, 'ExecStart': f'/{BINARY}'})

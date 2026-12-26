@@ -6,12 +6,14 @@ Usage: tuna-overview-hover-panel-reference [--capture DIR] [--out FILE] [--publi
 DIR is the output of `scripts/tuna-gnome-reference --overview-hover-panel`
 (overview-hover-panel.json, its frames and image.txt; default
 target/gnome-reference-overview-hover-panel). For each direction (pointer onto
-a window preview and off it) the reference keeps how it was triggered, the transitions GNOME ran and,
+a window preview and off it, for a 640x480 window and for a portrait one) the
+reference keeps the preview's resting size, how it was triggered, the transitions GNOME ran and,
 as one list per value with an entry per sample time, the preview's window,
 title and close button. The panel background is not captured;
 overview-hover-panel.js says why. A capture that failed, lacks a direction,
-sample, frame or field, has a direction without transitions, or one whose
-sampled values never move is rejected, so a partial capture cannot become the
+sample, frame or field, has a direction without transitions, one whose sampled
+values never move, or a portrait one whose resting window is not taller than
+wide, is rejected, so a partial capture cannot become the
 measured reference.
 
 --publish also prints the reference as one compact JSON line, the last line of
@@ -35,7 +37,8 @@ SCRIPT = root / "tests/gnome-reference/overview-hover-panel.js"
 TIMES = [0, 50, 100, 150, 200, 250]
 PARTS = ("window", "title", "close_button")
 # Direction: whether the overlay is shown once settled.
-DIRECTIONS = {"hover-enter": True, "hover-leave": False}
+DIRECTIONS = {"hover-enter": True, "hover-leave": False,
+              "hover-enter-portrait": True, "hover-leave-portrait": False}
 # What started a direction's transitions: the virtual pointer or, where GNOME
 # ignored it, the preview's own showOverlay or hideOverlay.
 INPUTS = ("pointer", "signal")
@@ -135,7 +138,12 @@ def distil_direction(direction, directory):
     shown = DIRECTIONS[name]
     if any(settled[part]["visible"] is not shown for part in ("title", "close_button")):
         fail(f"{name}: settled with the overlay {'hidden' if shown else 'shown'}")
-    return {"name": name, "input": source, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
+    if name.endswith("-portrait"):
+        # At rest: before the pointer enters, and once it has left.
+        resting = (samples[0] if shown else settled)["window"]["rect"]
+        if not resting or not resting[3] > resting[2]:
+            fail(f"{name}: the resting window is not taller than wide")
+    return {"name": name, "input": source, "preview_size": pair(name, direction, "preview_size", 2), "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
 
 
 def distil(capture, image, directory):

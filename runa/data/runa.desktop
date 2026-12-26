@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Runa Tuna (experimental)
+Comment=Tuna Desktop with its shell and settings drawn by Rune
+Exec=env TUNA_SHELL_BIN=runa-tuna tuna-session
+TryExec=runa-tuna
+Type=Application
+DesktopNames=Runa;Tuna;GNOME;
+X-GDM-SessionRegisters=true

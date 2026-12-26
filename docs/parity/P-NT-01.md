@@ -24,7 +24,7 @@
 - cargo:body_markup::tests::only_web_and_mail_links_are_links
 - cargo:body_markup::tests::malformed_and_unknown_tags_are_literal
 - cargo:notify::group_tests::hostile_bodies_are_valid_pango_showing_their_plain_text
-- cargo:app_remove::tests::notices_show_markup_in_an_app_name_literally
+- cargo:uninstall::tests::notices_show_markup_in_an_app_name_literally
 - proof:G-NOTIFY-BLOCKED
 - proof:G-NOTIFY-EXPIRE
 - cargo:notify::timer_tests::banners_time_out_like_gnome

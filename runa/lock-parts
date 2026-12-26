@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# What the lock screen has besides the password, in a headless session: notifications and players as
+# the settings allow them, the bar with its menus, ending the session from there, swiping, the Caps
+# Lock warning and the on-screen keyboard. Each is also tried as a way in.
+#
+# Usage: runa/lock-parts GTK_BIN_DIR RUNA_BINARY
+#
+# It has a password of its own (libpam-wrapper) and stand-ins for UPower and logind. Takes about two
+# minutes. The other ways to log in are in runa/lock-options, several monitors in runa/lock-monitors.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '6p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/lock-parts needs libpam-wrapper" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+# Letters only: the on-screen keyboard has them without a change of its keys.
+password=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n' | tr 0-9 g-p)
+echo "$(id -un):$password:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-lock-parts-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+started=()
+end() {
+    agent stop >/dev/null 2>&1 || true
+    [ ${#started[@]} = 0 ] || kill "${started[@]}" 2>/dev/null || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+shot() { [ -z "${KEEP:-}" ] || agent screenshot "$KEEP/$1.png" >/dev/null; }
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; shot failed; tail -n 5 "$work"/*.log >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# now WHAT COMMAND...: it has to succeed at once.
+now() { local what=$1; shift; "$@" >/dev/null 2>&1 || fail "$what"; echo "ok: $what"; }
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+locked() { agent status | grep -qF '"locked": true'; }
+unlocked() { agent status | grep -qF '"locked": false'; }
+still_locked() {
+    local i
+    for i in $(seq 8); do locked || fail "$1"; sleep 0.2; done
+    echo "ok: $1"
+}
+set_key() { agent run gsettings set "$@"; }
+call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "$3" -- "${@:4}"; }
+click() { agent click "$1" >/dev/null; }
+clock() { shows 'button "Unlock"'; }
+question() { shows 'password text "Password"'; }
+ready() { grep -q ready "$work/$1.log"; }
+lock() {
+    agent key super+l >/dev/null
+    check "it locks" locked
+    check "the clock is there" clock
+    sleep 0.5
+}
+unlock() {
+    question || agent key Return >/dev/null
+    check "the question is there" question
+    agent type "$password" >/dev/null; sleep 0.5; agent key Return >/dev/null
+    check "the password unlocks" unlocked
+}
+
+dbus-daemon --session --nofork --print-address=1 >"$work/address" &
+started+=($!)
+for _ in $(seq 25); do [ -s "$work/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+touch "$work/power"
+TUNA_STUB_SERVICES=upower,logind,accounts \
+    "$python" "$root/scripts/lib/tuna-service-stubs.py" "$work" "$work/power" >"$work/stubs.log" 2>&1 &
+started+=($!)
+check "the stand-ins are there" ready stubs
+battery() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower \
+        --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+        --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.Device "$1" "$2" >/dev/null
+}
+battery IsPresent '<true>'
+battery Percentage '<42.0>'
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+# Installed settings may be older than GNOME 51's `restart-enabled`.
+schemas=$work/share/glib-2.0/schemas
+"$python" "$root/scripts/lib/tuna-screensaver-schema.py" "$schemas"
+[ ! -d "$schemas" ] || glib-compile-schemas "$schemas"
+export XDG_DATA_DIRS=$work/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+TUNA_SESSION_KIND=hardware LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+
+# Two apps that notify, and one that plays.
+apps=$(agent run sh -c 'echo "$XDG_DATA_HOME/applications"')
+mkdir -p "$apps"
+for app in Mail Chat Music; do
+    printf '[Desktop Entry]\nType=Application\nName=Proof %s\nExec=touch %s\nIcon=mail-unread\n' \
+        "$app" "$work/opened" >"$apps/org.tuna.proof.$app.desktop"
+done
+app_key() {
+    local id=${1,,}
+    set_key "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/org-tuna-proof-$id/" "$2" "$3"
+}
+# notify APP TITLE BODY [URGENCY]
+notify() {
+    call org.freedesktop.Notifications /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.Notify "Proof" 0 mail-unread "$2" "$3" \
+        '["default", "Open"]' "{\"desktop-entry\": <\"org.tuna.proof.$1\">, \"urgency\": <byte ${4:-1}>}" -1 >/dev/null
+}
+sleep 2
+app_key Chat details-in-lock-screen true
+lock
+
+now "nothing is said without notifications" hides 'group "Notifications"'
+notify Mail "Secret subject" "Secret body"
+check "an app that notifies is named" shows 'Proof Mail'
+now "without what it says" hides 'Secret'
+notify Mail "Secret second" "Secret body"
+check "but how often" shows '"2"'
+notify Mail "Secret alarm" "Secret body" 2
+check "nor when it is critical" shows '"3"'
+now "a critical one says nothing more" hides 'Secret'
+notify Chat "Bob" "Dinner at eight"
+check "an app that may shows what it says" shows 'Dinner at eight'
+shot notices
+app_key Chat details-in-lock-screen false
+check "until it may not" hides 'Dinner at eight'
+app_key Chat show-in-lock-screen false
+check "one that is kept off the lock screen goes" hides 'Proof Chat'
+app_key Mail enable false
+check "and one that may not notify at all" hides 'Proof Mail'
+app_key Mail enable true
+check "it comes back" shows 'Proof Mail'
+set_key org.gnome.desktop.notifications show-in-lock-screen false
+check "none show when none are to" hides 'Proof Mail'
+set_key org.gnome.desktop.notifications show-in-lock-screen true
+check "until they are" shows 'Proof Mail'
+click 500,760
+still_locked "a click on one unlocks nothing"
+now "and opens nothing" test ! -e "$work/opened"
+
+agent run "$python" "$root/scripts/lib/tuna-mpris-player-stub.py" "$work/player" 120 >"$work/player.log" 2>&1 &
+started+=($!)
+check "a player shows" shows 'button "Play"'
+click 'button:Play'
+check "its button reaches it" grep -q '^call PlayPause' "$work/player"
+check "and turns" shows 'button "Pause"'
+still_locked "that doesn't unlock"
+shot player
+
+# The bar, and what it may do.
+check "the battery is there" shows '42'
+now "nothing of the desktop's bar is" hides 'button "Activities"'
+now "and no name of a network" hides 'Wired'
+agent key Escape >/dev/null
+check "the clock comes back" clock
+agent key Return >/dev/null
+check "a key brings the question, whatever has been pressed" question
+check "both pages have the notifications" shows 'Proof Mail'
+saver=org.gnome.desktop.screensaver
+click 'Power'
+check "the power menu opens" shows 'Suspend'
+now "without restarting, which isn't on" hides 'Restart…'
+now "nor logging out" hides 'Log Out'
+shot power
+set_key $saver restart-enabled true
+check "with the setting it may" shows 'Restart…'
+set_key org.gnome.desktop.lockdown disable-log-out true
+check "not against an administrator" hides 'Restart…'
+set_key org.gnome.desktop.lockdown disable-log-out false
+check "it is back" shows 'Restart…'
+did() { grep -q "$1" "$work/power"; }
+click 'Restart…'
+check "it asks first" shows 'The system will restart automatically'
+! did '^Reboot' || fail "nothing restarts before"
+shot restart
+agent type "$password" >/dev/null; agent key Escape >/dev/null
+check "Escape says no" hides 'The system will restart automatically'
+still_locked "what is typed over the question goes nowhere"
+! did '^Reboot' || fail "nothing has restarted"
+echo "ok: nothing has restarted"
+question || agent key Return >/dev/null
+click 'Power'
+click 'Restart…'
+check "it asks again" shows 'The system will restart automatically'
+set_key $saver restart-enabled false
+check "the question goes when it isn't allowed any more" hides 'The system will restart automatically'
+agent key Return >/dev/null; sleep 1
+! did '^Reboot' || fail "and nobody can say yes"
+echo "ok: and nobody can say yes"
+set_key $saver restart-enabled true
+check "with the setting it is back" shows 'The system will restart automatically'
+click 'button:Restart'
+check "yes restarts" did '^Reboot'
+still_locked "the session stays locked until then"
+set_key $saver restart-enabled false
+
+access=org.gnome.desktop.a11y
+set_key $access always-show-universal-access-status true
+check "the accessibility menu is there when it is wanted" shows 'Accessibility'
+click 'Accessibility'
+check "it opens" shows 'Large Text'
+click 'Large Text'
+check "it switches" sh -c "$(declare -f agent); python='$python' root='$root' name='$name'; agent run gsettings get org.gnome.desktop.interface text-scaling-factor | grep -q 1.25"
+click 'Large Text'
+agent key Escape >/dev/null
+check "Escape closes it" hides 'Large Text'
+now "and only that" question
+set_key org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+check "the layout is there with a choice" shows '"Keyboard"'
+click 'Keyboard'
+check "its menu names them" shows 'German'
+click 'German'
+check "it closes" hides 'German'
+set_key org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+
+# A finger, the wheel and Caps Lock.
+agent key Escape >/dev/null
+check "the clock is back" clock
+agent drag 200,500 200,300 >/dev/null
+check "a pull brings the question" question
+agent drag 200,300 200,560 >/dev/null
+check "and one back the clock" clock
+agent scroll 200,400 1 >/dev/null
+check "the wheel does too" question
+# `agent key` would take it back at once.
+caps() {
+    "$python" - "$root" "$name" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from tuna_agent import Session
+Session.attach(sys.argv[2]).run(["xdotool", "key", "Caps_Lock"])
+EOF
+}
+caps
+check "Caps Lock warns" shows 'Caps lock is on.'
+shot caps
+caps
+check "and stops" hides 'Caps lock is on.'
+
+# The on-screen keyboard.
+now "no keyboard shows on the screen" hides 'Hide Keyboard'
+set_key $access.applications screen-keyboard-enabled true
+check "with the setting it does" shows 'Hide Keyboard'
+shot keyboard
+agent key Escape >/dev/null
+check "not on the clock" hides 'Hide Keyboard'
+agent key Return >/dev/null
+check "it comes with the question" shows 'Hide Keyboard'
+click 'button:Hide Keyboard'
+check "it can be hidden" hides 'Hide Keyboard'
+click 'password text:Password'
+check "a click on the field brings it back" shows 'Hide Keyboard'
+press() { local i; for ((i = 0; i < ${#1}; i++)); do click "button:${1:i:1}"; done; }
+press "${password:0:3}"; click 'button:Enter'
+check "a wrong password is refused" shows 'password authentication didn’t work'
+still_locked "and leaves the session locked"
+sleep 3
+press "$password"
+click 'button:Enter'
+check "the password unlocks" unlocked
+set_key $access.applications screen-keyboard-enabled false
+
+# A dialog from before the lock can't be answered on the lock screen.
+call org.gnome.Shell /org/gnome/SessionManager/EndSessionDialog \
+    org.gnome.SessionManager.EndSessionDialog.Open 0 0 60 '[]' >/dev/null
+check "a program asks to log out" shows 'will be logged out automatically'
+call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver.Lock >/dev/null
+check "it locks over that" locked
+check "the clock is there" clock
+now "the lock screen doesn't show it" hides 'logged out'
+agent key Return >/dev/null; agent key Return >/dev/null
+still_locked "nor can it be answered"
+agent key Escape >/dev/null; sleep 1
+clock || agent key Escape >/dev/null
+unlock
+check "it is there again after" shows 'will be logged out automatically'
+agent key Escape >/dev/null
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+for secret in "$password" 'Secret subject' 'Dinner at eight'; do
+    ! grep -qaF "$secret" "$TUNA_AGENT_HOME/$name/session.log" || fail "the log has neither"
+done
+echo "ok: nothing crashed, and neither the password nor a notification is in the log"

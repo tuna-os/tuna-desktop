@@ -102,8 +102,9 @@ or qualify camera hardware. The receipt records the publisher executable
 hash, shipped metadata hashes, fixture override, and observed transitions.
 
 Graph leg (`crates/shell-gtk/src/privacy.rs`,
-`audio_state.rs::privacy_scan`, wired into the `pw-dump --monitor`
-loop in `services.rs`): on every graph event and every settings
+`audio_state.rs::privacy_scan`, carried out by `privacy_enforcer.rs`
+from the `pw-dump --monitor` loop in `services.rs`; Runa Tuna runs the
+same files from its own): on every graph event and every settings
 change, the shell mutes what the policy requires and destroys
 what must not exist:
 
@@ -131,6 +132,10 @@ deferred past the per-tick dispatch budget, or one whose command
 fails, re-plans on the next tick instead of being forgotten. Each
 tick dispatches at most 64 steps; the bounded queue drains the
 rest on later ticks, and failed steps schedule a bounded retry.
+
+What was muted is in the memory of the shell. After a restart with a switch on, the
+GTK shell takes the nodes for muted by the user, and leaves them so when the switch is
+turned back. Runa Tuna gives `privacy_enforcer.rs` a file for it and unmutes them.
 
 Deliberate deltas from GNOME: Tuna cuts apps off that use the camera
 where GNOME denies new portal sessions only, and Tuna mutes

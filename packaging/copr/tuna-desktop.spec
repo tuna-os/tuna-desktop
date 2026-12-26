@@ -68,8 +68,8 @@ Requires:       libcanberra-backend-pulse
 # The D-Bus filter of extensions that declare dbus-talk, in-tree ones
 # included; without it they do not start.
 Requires:       xdg-dbus-proxy
-# tuna-assisted's encoder (#1825, ADR 0028): videoconvert (base), vp8enc and
-# vp8dec (good).
+# tuna-assisted's encoder and tuna-assist-app's decoder (#1825, ADR 0028):
+# videoconvert (base), vp8enc and vp8dec (good).
 Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 # Its video source, pipewiresrc.

@@ -476,44 +476,164 @@ impl Machine {
         }
     }
 
-    fn mode(&self, folder: &str) -> u32 {
-        let found = self.home.join(folder).symlink_metadata().unwrap();
-        found.permissions().mode() & 0o7777
+    /// What a start without the option does first.
+    fn leave_placeholders(&self, data: &std::path::Path) {
+        accounts::leave_placeholders(&self.home, &self.state, data);
     }
 }
 
+/// What `folders.json` says of an account whose folder is a real one.
+const REAL_FOLDER: &str = r#"{"version":1,"folders":{"a":"Nextcloud"}}"#;
+
 #[test]
-fn a_mounted_folder_without_the_option_opens_no_drive() {
+fn a_mounted_folder_without_the_option_becomes_a_real_one() {
     let machine = Machine::new();
-    let server = DavServer::with(&[]);
-    let (_data, names) = mounted_folder(&machine, "mounted");
+    let server = DavServer::with(&[("remote.txt", "remote")]);
+    let (data, _names) = mounted_folder(&machine, "mounted");
+    let content = data.join("a/files");
+    let files = [
+        ("kept.txt", "kept"),
+        ("folder/unsynced.txt", "unsynced"),
+        (".goutputstream-ABC123", "temporary"),
+        (".xdp-kept.txt-ABC123", "portal"),
+    ];
+    std::fs::create_dir(content.join("folder")).unwrap();
+    for (name, text) in files {
+        std::fs::write(content.join(name), text).unwrap();
+    }
+    let inode = content.metadata().unwrap().ino();
+
+    machine.leave_placeholders(&data);
+    let root = machine.home.join("Nextcloud");
+    assert_eq!(root.metadata().unwrap().ino(), inode, "moved, not copied");
+    for (name, text) in files {
+        assert_eq!(std::fs::read_to_string(root.join(name)).unwrap(), text);
+    }
+    assert!(!content.exists());
+    assert_eq!(machine.stored_names(), REAL_FOLDER);
+
     let start = machine.open(&[Account::nextcloud("a", &server)]);
-    assert_eq!(start.folders(), []);
-    assert_eq!(start.skipped(), [("a", Reason::NotMounted)]);
-    assert_eq!(start.asked, []);
-    assert_eq!(machine.stored_names(), names);
-    assert_eq!(machine.mode("Nextcloud"), 0o500);
-    assert_eq!(std::fs::read_dir(&machine.state).unwrap().count(), 1);
+    assert_eq!(start.folders(), [("Nextcloud", "Nextcloud")]);
+    assert_eq!(start.skipped(), []);
+    let drive = start.accounts.folders[0].drive();
+    assert_eq!(drive.content_folder(), drive.root());
+    assert_eq!(server.requests(), [""; 0]);
+    assert_eq!(server.paths(), ["remote.txt"]);
+}
+
+#[test]
+fn a_crash_at_each_step_of_a_move_loses_nothing() {
+    let server = DavServer::with(&[]);
+    // Leaving, stopped before or after each of its steps.
+    let steps = ["not begun", "recorded", "removed", "renamed"];
+    for (step, option) in steps
+        .iter()
+        .flat_map(|step| [(*step, false), (*step, true)])
+    {
+        // Not begun, the folder is still mounted, which the option keeps.
+        if option && step == "not begun" {
+            continue;
+        }
+        let case = format!("{step}, option {option}");
+        let machine = Machine::new();
+        let layout = if step == "not begun" {
+            "mounted"
+        } else {
+            "leaving"
+        };
+        let (data, _names) = mounted_folder(&machine, layout);
+        let (root, content) = (machine.home.join("Nextcloud"), data.join("a/files"));
+        if matches!(step, "removed" | "renamed") {
+            std::fs::remove_dir(&root).unwrap();
+        }
+        if step == "renamed" {
+            std::fs::rename(&content, &root).unwrap();
+        }
+        let account = [Account::nextcloud("a", &server)];
+        let start = if option {
+            machine.open_with_placeholders(&account, &data)
+        } else {
+            machine.leave_placeholders(&data);
+            machine.open(&account)
+        };
+        assert_eq!(start.folders(), [("Nextcloud", "Nextcloud")], "{case}");
+        let drive = start.accounts.folders[0].drive();
+        assert_eq!(drive.content_folder(), drive.root(), "{case}");
+        let kept = std::fs::read_to_string(root.join("kept.txt")).unwrap();
+        assert_eq!(kept, "kept", "{case}");
+        assert!(!content.exists(), "{case}");
+        assert_eq!(machine.stored_names(), REAL_FOLDER, "{case}");
+    }
+    assert_eq!(server.requests(), [""; 0]);
+}
+
+#[test]
+fn files_in_the_mount_point_stop_the_move() {
+    let server = DavServer::with(&[]);
+    for (layout, option) in [("mounted", false), ("leaving", false), ("leaving", true)] {
+        let case = format!("{layout}, option {option}");
+        let machine = Machine::new();
+        let (data, names) = mounted_folder(&machine, layout);
+        let root = machine.home.join("Nextcloud");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(root.join("new.txt"), "new").unwrap();
+        let account = [Account::nextcloud("a", &server)];
+        let start = if option {
+            machine.open_with_placeholders(&account, &data)
+        } else {
+            machine.leave_placeholders(&data);
+            machine.open(&account)
+        };
+        assert_eq!(start.folders(), [], "{case}");
+        assert_eq!(start.skipped(), [("a", Reason::NotMounted)], "{case}");
+        assert_eq!(start.asked, [], "{case}");
+        assert_eq!(machine.stored_names(), names, "{case}");
+        let kept = std::fs::read_to_string(data.join("a/files/kept.txt")).unwrap();
+        assert_eq!(kept, "kept", "{case}");
+        let new = std::fs::read_to_string(root.join("new.txt")).unwrap();
+        assert_eq!(new, "new", "{case}");
+    }
 }
 
 #[test]
 fn a_mounted_folder_that_is_not_as_recorded_opens_no_drive() {
     let server = DavServer::with(&[]);
-    for spoil in ["mount point", "content folder"] {
+    let spoils = [
+        "mount point",
+        "no mount point",
+        "a link as mount point",
+        "content folder",
+    ];
+    for (spoil, option) in spoils.iter().flat_map(|s| [(*s, false), (*s, true)]) {
+        let case = format!("{spoil}, option {option}");
         let machine = Machine::new();
         let (data, names) = mounted_folder(&machine, "mounted");
         let root = machine.home.join("Nextcloud");
-        if spoil == "mount point" {
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::write(root.join("new.txt"), "new").unwrap();
-        } else {
-            std::fs::rename(data.join("a/files"), data.join("a/elsewhere")).unwrap();
-            std::fs::create_dir(data.join("a/files")).unwrap();
+        match spoil {
+            "mount point" => {
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+                std::fs::write(root.join("new.txt"), "new").unwrap();
+            }
+            "no mount point" => std::fs::remove_dir(&root).unwrap(),
+            "a link as mount point" => {
+                std::fs::remove_dir(&root).unwrap();
+                symlink("nowhere", &root).unwrap();
+            }
+            _ => {
+                std::fs::rename(data.join("a/files"), data.join("a/elsewhere")).unwrap();
+                std::fs::create_dir(data.join("a/files")).unwrap();
+            }
         }
-        let start = machine.open_with_placeholders(&[Account::nextcloud("a", &server)], &data);
-        assert_eq!(start.folders(), [], "{spoil}");
-        assert_eq!(start.skipped(), [("a", Reason::NotMounted)], "{spoil}");
-        assert_eq!(machine.stored_names(), names, "{spoil}");
+        let account = [Account::nextcloud("a", &server)];
+        let start = if option {
+            machine.open_with_placeholders(&account, &data)
+        } else {
+            machine.leave_placeholders(&data);
+            machine.open(&account)
+        };
+        assert_eq!(start.folders(), [], "{case}");
+        assert_eq!(start.skipped(), [("a", Reason::NotMounted)], "{case}");
+        assert_eq!(machine.stored_names(), names, "{case}");
         assert_eq!(std::fs::read_dir(&machine.state).unwrap().count(), 1);
     }
 }
@@ -521,7 +641,7 @@ fn a_mounted_folder_that_is_not_as_recorded_opens_no_drive() {
 #[test]
 fn a_layout_that_is_not_handled_is_refused() {
     let server = DavServer::with(&[]);
-    for layout in ["entering", "leaving", "other"] {
+    for layout in ["entering", "other"] {
         let machine = Machine::new();
         let (_data, names) = mounted_folder(&machine, layout);
         let _goa = Goa::start(&machine.bus.address, &[Account::nextcloud("a", &server)]);

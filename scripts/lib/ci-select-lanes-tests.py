@@ -1106,12 +1106,26 @@ class Selection(unittest.TestCase):
         # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
         # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.
         for path in ("crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-gtk/src/share_prompter/service.rs",
                      "crates/shell-host/src/share_prompt.rs",
                      "crates/shell-host/src/share_prompt/caller.rs",
                      "scripts/lib/tuna-share-prompt-isolation-proof.sh",
                      "scripts/lib/tuna-share-prompt-a11y.py",
                      "scripts/lib/tuna-clouddrive-stub.py",
                      "scripts/lib/tuna-service-stubs.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run))
+
+    def test_the_share_prompts_service_gate_runs_in_orca_speech(self):
+        # #3088: G-CLOUDDRIVE-SHARE-PROMPT-SERVICE runs the built service
+        # with the shell's prompter, in the isolation gate's slice.
+        for path in ("crates/clouddrive/src/service/confirm.rs",
+                     "crates/clouddrive/src/drive/share.rs",
+                     "crates/clouddrive/Cargo.toml",
+                     "crates/clouddrive/examples/share-prompt-server.rs",
+                     "crates/clouddrive/tests/support/webdav.rs",
+                     "scripts/lib/tuna-share-identity-stub.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run))
@@ -1462,6 +1476,7 @@ class Selection(unittest.TestCase):
         # (NEEDS: marlin-vm, which needs arch-package).
         # The UI an app's portal request opens also runs V-PORTAL-INTERACTIVE.
         for path, portal in (("crates/shell-gtk/src/screenshot_ui.rs", ["portal-security"]),
+                             ("crates/shell-gtk/src/screenshot_rules.rs", ["portal-security"]),
                              ("crates/shell-gtk/src/screenshot_screens.rs", [])):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):

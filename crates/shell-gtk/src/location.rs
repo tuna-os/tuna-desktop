@@ -1,25 +1,21 @@
-//! The location consent dialog. The GeoClue agent behind it is
-//! `tuna_shell_agents::location`.
+//! The location consent dialog's words and its one open question. The GeoClue
+//! agent behind it is `tuna_shell_agents::location`; the shell draws the
+//! [`View`].
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use gtk::prelude::*;
-use gtk4 as gtk;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_agents::location::{accuracy_name, ACC_NONE};
+use tuna_shell_agents::location::{self as service, accuracy_name, LocationAgent, ACC_NONE};
 
-/// First-use location consent: the overlay dialog behind the agent's `on_question`.
+use crate::consent::{Choice, OnChoice, View};
+
+/// First-use location consent: the overlay dialog behind `on_prompt`.
 /// Allow answers at the requested level (clamped to the live ceiling
 /// by the caller); Deny, Escape and close answer `NONE`. A prompt that
 /// arrives while one is pending denies the older one first (latest
 /// wins, fail closed).
 pub struct LocationPrompt {
-    window: gtk::Window,
-    /// The modal fade in and out (`ModalDialog`, 100 ms).
-    fade: crate::transient::ModalFade,
-    title: gtk::Label,
-    detail: gtk::Label,
+    view: Rc<dyn View>,
     pending: RefCell<Option<PendingPrompt>>,
 }
 
@@ -28,84 +24,18 @@ pub struct LocationPrompt {
 type PendingPrompt = (String, u32, Rc<dyn Fn(u32)>);
 
 impl LocationPrompt {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
-        let window = gtk::Window::new();
-        window.set_application(Some(app));
-        window.set_title(Some("Location access"));
-        window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some("tuna-location-consent"));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.add_css_class("modal-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_margin_top(24);
-        card.set_margin_bottom(24);
-        let title = gtk::Label::new(None);
-        title.add_css_class("message-dialog-title");
-        title.set_wrap(true);
-        title.set_max_width_chars(50);
-        card.append(&title);
-        let detail = gtk::Label::new(None);
-        detail.add_css_class("message-dialog-description");
-        detail.set_wrap(true);
-        card.append(&detail);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.add_css_class("modal-dialog-button-box");
-        let deny = gtk::Button::with_label("Deny");
-        let allow = gtk::Button::with_label("Allow");
-        for button in [&deny, &allow] {
-            button.add_css_class("modal-dialog-button");
-            buttons.append(button);
-        }
-        card.append(&buttons);
-        window.set_child(Some(&card));
-        let ui = Rc::new(Self {
-            fade: crate::transient::ModalFade::new(&window),
-            window,
-            title,
-            detail,
-            pending: RefCell::new(None),
-        });
-        let weak = Rc::downgrade(&ui);
-        deny.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(false);
+    pub fn new(make: impl FnOnce(OnChoice) -> Rc<dyn View>) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &Weak<Self>| {
+            let weak = weak.clone();
+            Self {
+                view: make(Rc::new(move |choice| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.respond(choice == Choice::Allow);
+                    }
+                })),
+                pending: RefCell::new(None),
             }
-        });
-        let weak = Rc::downgrade(&ui);
-        allow.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(true);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        let weak = Rc::downgrade(&ui);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(ui) = weak.upgrade() {
-                    ui.respond(false);
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        ui.window.add_controller(keys);
-        let weak = Rc::downgrade(&ui);
-        ui.window.connect_close_request(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(false);
-            }
-            glib::Propagation::Stop
-        });
-        ui
+        })
     }
 
     /// Show first-use consent for `desktop_id` at `req`. Denies any
@@ -114,24 +44,24 @@ impl LocationPrompt {
         if let Some((_, _, old)) = self.pending.borrow_mut().take() {
             old(ACC_NONE);
         }
-        self.title.set_text(&format!(
+        let title = format!(
             "Allow {} to access your location?",
             app_display_name(&desktop_id)
-        ));
+        );
         let level = accuracy_name(req).to_ascii_lowercase();
-        self.detail.set_text(&format!(
+        let detail = format!(
             "This app is asking for {level} location. You can change this later in Settings."
-        ));
+        );
         *self.pending.borrow_mut() = Some((desktop_id, req, respond));
-        self.fade.present();
+        self.view.show(&title, &detail);
     }
 
     fn respond(&self, allow: bool) {
         if let Some((_, req, respond)) = self.pending.borrow_mut().take() {
-            self.fade.hide();
+            self.view.hide();
             respond(if allow { req } else { ACC_NONE });
         } else {
-            self.fade.hide();
+            self.view.hide();
         }
     }
 }
@@ -153,4 +83,24 @@ fn app_display_name(desktop_id: &str) -> String {
         .and_then(tuna_shell_host::apps::handler_entry_from_file)
         .map(|entry| entry.name)
         .unwrap_or_else(|| desktop_id.to_owned())
+}
+
+/// Puts the agent's questions to `prompt`, and hands it the answers.
+pub fn ask_with(agent: &Rc<LocationAgent>, prompt: Rc<LocationPrompt>) {
+    let weak = Rc::downgrade(agent);
+    agent.on_question(move |question| {
+        let agent = weak.clone();
+        let request = question.request;
+        let respond = move |level| {
+            let choice = if level == ACC_NONE {
+                service::Choice::Deny
+            } else {
+                service::Choice::Allow
+            };
+            if let Some(agent) = agent.upgrade() {
+                agent.answer(request, choice);
+            }
+        };
+        prompt.show(question.app_id, question.level, Rc::new(respond));
+    });
 }

@@ -1416,13 +1416,17 @@ class SnapshotLaunchStart(unittest.TestCase):
                                                "plane_offset": 0x278D00}},
                     **change)
 
-    def desktop(self, launches, launch_crash):
-        """A start that fails per `launches`; the stored launch crash is `launch_crash`."""
-        calls = []
+    def desktop(self, launches, *stored):
+        """A start that fails per `launches`; each read of the stored launch crash
+        returns the next of `stored`, the last one for good, or raises it."""
+        calls, records = [], list(stored)
         class Desktop:
             def guest(self, domain, operation, **arguments):
                 calls.append(operation)
-                return launch_crash
+                record = records.pop(0) if len(records) > 1 else records[0]
+                if isinstance(record, Exception):
+                    raise record
+                return record
             def start(self, app_id, search_name):
                 calls.append("start")
                 outcome = launches.pop(0)
@@ -1449,11 +1453,124 @@ class SnapshotLaunchStart(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
             core_apps_media._snapshot_start(d, {"crash": None})
 
-    def test_second_launch_crash_fails(self):
+    def test_second_launch_crash_fails_by_its_name(self):
         d, calls = self.desktop(["crash"], self.record())
-        with self.assertRaisesRegex(TimeoutError, "child retired late"):
-            core_apps_media._snapshot_start(d, {"crash": {"earlier": True}})
-        self.assertEqual(calls, ["start"])
+        with self.assertRaisesRegex(RuntimeError, "crashed again") as raised:
+            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+        self.assertIsInstance(raised.exception.__cause__, TimeoutError)
+        self.assertEqual(calls, ["start", "camera-launch-crash"])
+
+    def test_second_launch_crash_of_another_kind_fails(self):
+        d, calls = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+        self.assertEqual(calls.count("start"), 1)
+
+    def test_launch_failure_without_a_new_crash_keeps_its_error(self):
+        # The newest stored core can still be the one already relaunched after.
+        for record in ({"ready": False}, self.record()):
+            d, calls = self.desktop(["crash"], record)
+            with self.subTest(ready=record["ready"]), \
+                    self.assertRaisesRegex(TimeoutError, "child retired late"):
+                core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47210}}})
+            self.assertEqual(calls.count("start"), 1)
+
+    def crash(self, pid):
+        record = self.record()
+        record["journal"]["pid"] = pid
+        record["journal"]["coredump_message"] = SNAPSHOT_COREDUMP.replace("47210", str(pid))
+        return record
+
+    SPENT = {"journal": {"pid": 47000}}
+
+    def test_the_relaunch_crashing_too_fails_by_its_name(self):
+        d, calls = self.desktop(["crash", "crash"], self.crash(47210), self.crash(47300))
+        with self.assertRaisesRegex(RuntimeError, "crashed again"):
+            core_apps_media._snapshot_start(d, {"crash": None})
+        self.assertEqual(calls, ["start", "camera-launch-crash"] * 2)
+
+    def test_the_mid_run_relaunch_crashing_too_fails_by_its_name(self):
+        d, calls = self.desktop(["crash"], self.crash(47300))
+        def run(actor, relaunched):
+            raise TimeoutError("tree reads failed")
+        def mid_run(d, guard, actor, failed):
+            guard["crash"] = self.SPENT
+            return self.SPENT
+        with mock.patch.object(core_apps_media, "_llvmpipe_crash", side_effect=mid_run), \
+                self.assertRaisesRegex(RuntimeError, "crashed again"):
+            core_apps_media._streaming(d, {"crash": None}, [{}], run)
+        self.assertEqual(calls, ["start", "camera-launch-crash"])
+
+    def test_an_unreadable_core_keeps_the_launch_error(self):
+        # The guest refuses the read after an unretired child, and reading an
+        # old core needs the Vivid device that the device-lost launch removed.
+        for guard in ({"crash": None}, {"crash": self.SPENT}):
+            d, calls = self.desktop(["crash"], RuntimeError("retirement unconfirmed"))
+            with self.subTest(guard=guard), \
+                    self.assertRaisesRegex(TimeoutError, "child retired late") as raised:
+                core_apps_media._snapshot_start(d, guard)
+            self.assertIn("retirement unconfirmed", raised.exception.__notes__[0])
+            self.assertEqual(calls.count("start"), 1)
+
+    def test_an_unreadable_mid_run_crash_keeps_the_run_error(self):
+        # A restart inside the crosscut that fails leaves the closed actor here:
+        # it departed, and it left no core to read.
+        for read in ("departed", "camera-crash"):
+            class Desktop:
+                def guest(self, domain, operation, **arguments):
+                    if operation == read:
+                        raise TimeoutError("no record")
+                    return {"original_process_departed": True}
+                def await_state(self, label, probe, predicate, timeout):
+                    return probe()
+            def run(actor, relaunched):
+                raise RuntimeError("the run's own error")
+            with self.subTest(read=read), \
+                    self.assertRaisesRegex(RuntimeError, "own error") as raised:
+                core_apps_media._streaming(Desktop(), {"crash": None},
+                                           [{"pid": 2, "start_ticks": 3}], run)
+            self.assertIn("no record", raised.exception.__notes__[0])
+
+    def camera_restart(self, failing, *stored):
+        """Run `_camera` up to its `failing`th restart, which raises; the first
+        launch has crashed once if `stored` holds two records."""
+        d = mock.MagicMock()
+        reads = list(stored)
+        d.guest.side_effect = lambda domain, operation, **arguments: (
+            reads.pop(0) if operation == "camera-launch-crash" else mock.MagicMock())
+        d.start.side_effect = ([TimeoutError("first launch")] if len(reads) > 1 else []) \
+            + [mock.MagicMock()] * 3
+        restarts = []
+        def restart(actor, search):
+            restarts.append(search)
+            if len(restarts) == failing:
+                raise TimeoutError("restart failed")
+            return mock.MagicMock()
+        d.restart.side_effect = restart
+        d.crosscut.side_effect = lambda actor, probe, restart_probe, restart: restart(actor, "Camera")
+        def streaming(d, guard, live, run):
+            if run.__name__ == "crosscut":
+                return run(live[0], False)
+            return {"consumer": None, "baseline": None, "ime": None}
+        patches = {name: mock.DEFAULT for name in (
+            "_camera_inventory", "_camera_denied", "_camera_stream_lost",
+            "_camera_outage_held", "_wait_text", "_button")}
+        with mock.patch.multiple(core_apps_media, _streaming=streaming, **patches) as mocks:
+            mocks["_camera_stream_lost"].return_value = {}
+            core_apps_media._camera(d)
+
+    def test_every_restart_names_a_second_crash(self):
+        for failing in range(1, 6):
+            with self.subTest(restart=failing), \
+                    self.assertRaisesRegex(RuntimeError, "crashed again"):
+                self.camera_restart(failing, self.crash(47210), self.crash(47300))
+
+    def test_a_restart_failure_without_a_second_crash_keeps_its_error(self):
+        for stored in ((self.crash(47210), self.crash(47210)), ()):
+            for failing in range(1, 6):
+                with self.subTest(restart=failing, spent=bool(stored)), \
+                        self.assertRaisesRegex(TimeoutError, "restart failed"):
+                    self.camera_restart(failing, *stored)
 
     def test_healthy_start_never_queries_a_crash(self):
         d, calls = self.desktop(["ok"], self.record())

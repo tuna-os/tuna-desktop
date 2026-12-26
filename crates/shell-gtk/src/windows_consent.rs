@@ -15,26 +15,13 @@ use gtk4::gio;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_agents::windows_consent::{Choice, WindowsConsent};
 
+use crate::client_grants::{self, detail, display_name, WINDOWS};
+
 pub use tuna_shell_agents::windows_consent::settings;
 
 /// The app's name from its desktop file, else its id.
-fn display_name(app: &str) -> String {
-    let file = format!("{}.desktop", app.trim_end_matches(".desktop"));
-    if file.contains('/') {
-        return app.to_owned();
-    }
-    tuna_shell_host::apps::default_app_dirs()
-        .iter()
-        .map(|dir| dir.join(&file))
-        .find(|path| path.is_file())
-        .as_deref()
-        .and_then(tuna_shell_host::apps::handler_entry_from_file)
-        .map(|entry| entry.name)
-        .unwrap_or_else(|| app.to_owned())
-}
-
-pub fn title(name: &str) -> String {
-    format!("Allow “{name}” to see and switch your windows?")
+fn name_of(app: &str) -> String {
+    display_name(app, &tuna_shell_host::apps::default_app_dirs())
 }
 
 pub struct Consent {
@@ -71,9 +58,7 @@ impl Consent {
         title.set_wrap(true);
         title.set_max_width_chars(50);
         card.append(&title);
-        let hint = gtk::Label::new(Some(
-            "It will see the titles of your open windows, and can focus or close them.",
-        ));
+        let hint = gtk::Label::new(Some(detail(WINDOWS)));
         hint.add_css_class("message-dialog-description");
         hint.set_wrap(true);
         card.append(&hint);
@@ -97,7 +82,8 @@ impl Consent {
         let weak = Rc::downgrade(&ui);
         ui.service.on_question(move |question| {
             if let Some(ui) = weak.upgrade() {
-                ui.title.set_text(&self::title(&question.name));
+                ui.title
+                    .set_text(&client_grants::title(WINDOWS, &question.name));
                 ui.shown.set(question.request);
                 ui.fade.present();
             }
@@ -139,13 +125,13 @@ impl Consent {
 
     /// Ask about `app_id`, unless a prompt is already up.
     pub fn ask(&self, app_id: &str) {
-        self.service.ask(app_id, &display_name(app_id));
+        self.service.ask(app_id, &name_of(app_id));
     }
 
     /// Put the question about `app_id` on screen.
     #[cfg(test)]
     pub(crate) fn prompt(&self, app_id: &str) {
-        self.service.prompt(app_id, &display_name(app_id));
+        self.service.prompt(app_id, &name_of(app_id));
     }
 
     /// Take the prompt down unanswered (the session locked).
@@ -169,9 +155,9 @@ mod tests {
     #[test]
     fn the_question_names_the_app() {
         assert_eq!(
-            title("Compass"),
+            client_grants::title(WINDOWS, "Compass"),
             "Allow “Compass” to see and switch your windows?"
         );
-        assert_eq!(display_name("sub/evil"), "sub/evil");
+        assert_eq!(name_of("sub/evil"), "sub/evil");
     }
 }

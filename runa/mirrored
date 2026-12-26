@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Works Runa in a language that is read from right to left, in a headless session: the pointer goes
+# to where things are drawn, so a surface that looks mirrored but isn't pressed there fails too.
+#
+# Usage: runa/mirrored GTK_BIN_DIR RUNA_BINARY
+#
+# The locale is Hebrew for characters alone, as GTK and Runa ask for the direction: the words stay
+# English. It is made with localedef, from the package `locales`. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-mirrored-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -r "$bins"' EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED LC_ALL
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+focused() { agent snapshot | grep -F -- "$1" | grep -qF '[focused]'; }
+# at NAME: the middle of what is called that, as "X Y".
+at() {
+    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1
+    "$python" "$root/runa/data/where.py" "$bins/tree.json" "$state" "$1"
+}
+x() { local place; place=$(at "$1") && echo "${place% *}"; }
+# before A B: reading comes to A first, so it is to the right of B.
+before() { local a b; a=$(x "$1") && b=$(x "$2") && [ "$a" -gt "$b" ]; }
+left_of() { local a; a=$(x "$1") && [ "$a" -lt "$2" ]; }
+right_of() { local a; a=$(x "$1") && [ "$a" -gt "$2" ]; }
+# click NAME [OPTION...]: with the pointer, where it is drawn.
+click() { local place what=$1; shift; place=$(at "$what") || fail "$what is there"; agent click "${place/ /,}" "$@" >/dev/null; }
+
+mkdir "$bins/locales" "$bins/apps"
+# It warns of what the locale leaves out.
+localedef -i he_IL -f UTF-8 "$bins/locales/he_IL.UTF-8" >/dev/null 2>&1 || true
+[ -d "$bins/locales/he_IL.UTF-8" ] || { echo "runa/mirrored needs localedef and he_IL" >&2; exit 2; }
+export XDG_DATA_DIRS=$bins/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+mkdir -p "$bins/share/applications"
+# More than a page, and before all others.
+for n in $(seq -w 0 29); do
+    printf '[Desktop Entry]\nType=Application\nName=Aa %s\nExec=true\nIcon=applications-system\n' "$n" \
+        >"$bins/share/applications/runa-mirrored-$n.desktop"
+done
+LOCPATH=$bins/locales LANG=C.UTF-8 LC_CTYPE=he_IL.UTF-8 "$python" "$root/scripts/tuna-agent" start \
+    --name "$name" --bin-dir "$bins" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar starts at the right" right_of 'Activities' 1150
+check "and ends at the left" left_of 'System' 130
+
+click System
+check "Quick Settings open at the left" left_of 'Lock Screen' 640
+agent key Escape >/dev/null
+check "and close" hides 'frame "Quick Settings"'
+
+# The overview.
+agent run gsettings set org.gnome.shell favorite-apps \
+    "['runa-mirrored-00.desktop', 'runa-mirrored-01.desktop']" >/dev/null
+agent key super >/dev/null
+check "the overview opens" shows 'button "Show Apps"'
+check "the dash has its first app at the right" before 'Aa 00' 'Aa 01'
+check "and its button for all apps at the left" before 'Aa 01' 'Show Apps'
+click 'Show Apps'
+check "the app grid opens" shows 'button "Aa 02"'
+check "it starts at the right" before 'Aa 02' 'Aa 03'
+click 'Next Page'
+check "the next page comes" hides 'button "Aa 02"'
+agent key Page_Up >/dev/null
+check "and goes" shows 'button "Aa 02"'
+sleep 0.5
+# Between the two after it, counted from the right.
+from=$(at 'Aa 02') third=$(x 'Aa 03') fourth=$(at 'Aa 04')
+agent drag "${from/ /,}" "$(((third + ${fourth% *}) / 2)),${fourth#* }" >/dev/null
+check "an app goes where it is dropped" before 'Aa 02' 'Aa 04'
+check "and the one before it has moved up" before 'Aa 03' 'Aa 02'
+click 'Aa 03' --button right
+check "the menu of an app opens" shows 'menu item "Pin to Dash"'
+agent key Escape >/dev/null
+check "and closes" hides 'menu item "Pin to Dash"'
+agent type "aa 0" >/dev/null
+check "apps are found" shows 'Aa 04'
+check "the first one found is at the right" before 'Aa 00' 'Aa 03'
+agent key Escape >/dev/null
+sleep 0.5
+shows 'button "Show Apps"' && agent key super >/dev/null
+check "the overview closes" hides 'button "Show Apps"'
+
+# The window switcher, held open.
+cat >"$bins/window.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id=f"org.tuna.proof.{sys.argv[1]}")
+app.connect("activate", lambda app: Gtk.ApplicationWindow(application=app, title=sys.argv[1]).present())
+app.run([])
+EOF
+agent open "$python" "$bins/window.py" First >/dev/null
+agent open "$python" "$bins/window.py" Second >/dev/null
+agent run xdotool keydown alt key Tab
+check "the switcher opens" shows 'frame "Switch Windows"'
+check "it starts with the window in use, at the right" before org.tuna.proof.Second org.tuna.proof.First
+agent run xdotool keyup alt
+check "and closes" hides 'frame "Switch Windows"'
+echo "all of it is mirrored"

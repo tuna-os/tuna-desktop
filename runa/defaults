@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# Runa with what an image such as Ohio switches on for everybody, in a headless session.
+#
+# Usage: runa/defaults GTK_BIN_DIR RUNA_BINARY
+#
+# Blur, the dock that hides and goes through an app's windows, the clipboard history and what it
+# keeps of secrets, search by some letters, the store's rows in app menus, Gradia, cloud drives, and
+# who may see the windows and the clipboard. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/path" "$dir/flatpak/exports/share/applications"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-defaults-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+# A flatpak that has the app once, and says what it was asked to do.
+cat >"$dir/path/flatpak" <<END
+#!/bin/sh
+echo "\$*" >>"$dir/flatpak.log"
+[ "\$1" != info ] || [ "\$2" = --user ]
+END
+chmod +x "$dir/path/flatpak"
+entry() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\n' "$2" "$3" >"$dir/flatpak/exports/share/applications/$1.desktop"; }
+entry org.tuna.Draw Draw /bin/true
+entry org.tuna.Store Store /bin/true
+entry be.alexandervanhee.gradia Gradia /bin/true
+# It writes down which folder it is to open. With NoFuse it gets the address as the shell gave it.
+printf '#!/bin/sh\necho "$1" >"%s"\n' "$dir/opened" >"$dir/path/tuna-folder-probe"
+chmod +x "$dir/path/tuna-folder-probe"
+entry tuna-folder-probe Folders "$dir/path/tuna-folder-probe %u"
+printf 'MimeType=inode/directory;\nX-GIO-NoFuse=true\n' >>"$dir/flatpak/exports/share/applications/tuna-folder-probe.desktop"
+printf '[Default Applications]\ninode/directory=tuna-folder-probe.desktop;\n' >"$dir/flatpak/exports/share/applications/mimeapps.list"
+export PATH="$dir/path:$PATH"
+export XDG_DATA_DIRS="$dir/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+client=
+cloud=
+stop() {
+    local program
+    for program in $client $cloud; do kill "$program" 2>/dev/null || true; done
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+logs() { has "$1" agent logs --lines 400; }
+last() { local lines; lines=$(agent logs --lines 400 | grep -F -- "runa-tuna: $1" | tail -n 1); [[ $lines == *"$2"* ]]; }
+set_() { agent run gsettings set "$@"; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+set_ org.gnome.shell favorite-apps "['org.gnome.Calculator.desktop']"
+# A search would start Files, which then has the name that the stand-in for it takes.
+set_ org.gnome.desktop.search-providers disable-external true
+set_ org.tuna.shell.dock enabled true
+set_ org.tuna.shell.blur enabled true
+check "the shell says what is blurred" logs "runa-tuna: shell blur: panel true dash true quick settings true"
+# is EXPRESSION: of `s`, what the compositor says of itself.
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+is() { "$python" -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(not eval(sys.argv[2]))' "$state" "$1"; }
+bms=org.tuna.shell.blur-my-shell
+check "the lock screen has no effects of its own" is 's["lock_effects"] is None'
+set_ $bms pipelines "{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'a'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>, <{'type': <'color'>, 'id': <'b'>, 'params': <{'color': <(1.0, 0.0, 0.0, 0.5)>, 'blend_mode': <0>}>}>]>}}"
+check "until a pipeline tints it" is 's["lock_effects"]["color_rgba_milli"] == [1000, 0, 0, 500]'
+agent run gsettings reset $bms pipelines >/dev/null
+check "and none again" is 's["lock_effects"] is None'
+set_ $bms.applications blur true
+set_ $bms.applications enable-all true
+check "windows are sharp in the overview" is 's["overview_window_blur"] is False'
+set_ $bms.applications blur-on-overview true
+check "until they are to be blurred there" is 's["overview_window_blur"] is True'
+agent run gsettings reset-recursively $bms.applications >/dev/null
+check "the dock shows" last "dock " shown
+check "with the trash" shows 'button "Trash"'
+agent open gnome-calculator >/dev/null
+agent key super+Up >/dev/null
+check "it hides from a window" last "dock " hidden
+# Some versions of it are high enough to reach the dock without being maximized.
+agent key super+Down >/dev/null
+agent key super+h >/dev/null
+check "and comes back" last "dock " shown
+set_ org.tuna.shell.dock dock-fixed true
+agent click button:Calculator >/dev/null
+agent run gnome-calculator >/dev/null 2>&1 &
+two() { [ "$(agent status | grep -c '"app_id": "org.gnome.Calculator"')" = 2 ]; }
+check "there are two windows of an app" two
+focused() { agent status | "$python" -c 'import json, sys; print(*(w["id"] for w in json.load(sys.stdin)["windows"] if w["focused"]))'; }
+sleep 1
+first=$(focused)
+agent click button:Calculator >/dev/null
+other() { [ "$(focused)" != "$first" ]; }
+check "a click in the dock goes to the other one" other
+# The window used last goes to the next workspace, and the other one stays here.
+gone=$(focused)
+agent key super+shift+Next >/dev/null
+on() { is "s['active_workspace'] == $1"; }
+check "a window is taken to the next workspace" on 1
+agent key super+Prior >/dev/null
+check "the first one is back" on 0
+agent run env TUNA_TEST_SIZE=300x200 "$python" "$root/scripts/lib/tuna-test-window.py" Between >/dev/null 2>&1 &
+between=$!
+check "another app is used here" is 's["focused_app_id"] == "tuna-test-between"'
+agent key super+Next >/dev/null
+there() { on 1 && [ "$(focused)" = "$gone" ]; }
+check "and then the window over there" there
+agent key super+Prior >/dev/null
+check "the first workspace is back" on 0
+agent click button:Calculator >/dev/null
+here() { is 's["focused_app_id"] == "org.gnome.Calculator"' && [ "$(focused)" != "$gone" ]; }
+check "a click in the dock shows the window that is here" here
+on 0 || fail "that leaves the workspace"
+kill $between
+
+request() {
+    local n=$(($(cat "$dir/copies.ack" 2>/dev/null || echo 0) + 1)) i
+    echo "{\"generation\": $n, $1}" >"$dir/copies.new"
+    mv "$dir/copies.new" "$dir/copies"
+    for i in $(seq 50); do [ "$(cat "$dir/copies.ack" 2>/dev/null)" = "$n" ] && { sleep 0.5; return; }; sleep 0.1; done
+    fail "a program copies"
+}
+set_ org.tuna.shell.clipboard enabled true
+set_ org.tuna.shell.clipboard toggle-clipboard-history "['<Super>v']"
+agent run "$python" "$root/scripts/lib/tuna-clipboard-client.py" "$dir/copies" >/dev/null 2>&1 &
+client=$!
+check "a window to copy from" shows 'Clipboard Client'
+request '"copy": "The first copy"'
+request '"copy": "hunter2", "concealed": true'
+request '"copy": "The last copy"'
+agent key super+v >/dev/null
+check "Super+V lists the copies" shows 'The first copy"'
+check "with a secret one masked" shows 'hidden"'
+hides hunter2 || fail "the secret isn't shown"
+agent click "button:Show password" >/dev/null
+check "until it is asked for" shows hunter2
+agent key Escape >/dev/null
+check "Escape closes the menu" hides 'frame "Clipboard"'
+agent key super+v >/dev/null
+check "and masks the secret again" shows 'hidden"'
+hides hunter2 || fail "the secret was forgotten"
+agent type first >/dev/null
+check "typing searches" hides 'hidden"'
+agent key Return >/dev/null
+request '"paste": true'
+check "and Enter copies what was found" grep -qx "The first copy" "$dir/copies.paste"
+
+refused() {
+    has AccessDenied agent run gdbus call --session --dest org.gnome.Shell --object-path /org/tunaos/compass/Shell/Windows \
+        --method org.tunaos.compass.Shell.Windows.ListWindows
+}
+check "a stranger gets no list of windows" refused
+reads() { has NotAllowed agent run "$python" "$root/scripts/lib/tuna-clipboard-dbus-client.py" list 0 10; }
+check "nor of copies" reads
+
+set_ org.tuna.shell.screenshot gradia-integration true
+agent key shift+Print >/dev/null
+check "a screenshot is announced" shows 'Screenshot captured'
+agent key super+n >/dev/null
+check "and can go to Gradia" shows 'button "Open in Gradia"'
+check "or give its text" shows 'button "Extract Text"'
+agent click "button:Extract Text" >/dev/null
+check "with Gradia's own command" grep -q -- "run be.alexandervanhee.gradia --ocr-file=/" "$dir/flatpak.log"
+
+agent key super >/dev/null
+check "the overview opens" shows 'text box "Search"'
+agent type clcltr >/dev/null
+sleep 1
+set_ org.tuna.shell.search fuzzy-app-search true
+check "some letters find an app" shows 'button "Calculator" [ref'
+set_ org.tuna.shell.app-menu flatpak-store-pages true
+set_ org.tuna.shell.app-menu store-app-id org.tuna.Store
+agent key Escape >/dev/null
+set_ org.gnome.shell favorite-apps "['org.tuna.Draw.desktop']"
+check "a Flatpak app is in the dash" shows 'button "Draw"'
+sleep 1
+at=$("$python" - "$root/scripts/lib" "$name" <<'END'
+import sys
+sys.path.insert(0, sys.argv[1])
+from tuna_agent.session import Session
+x, y, _, h = next(l["rect"] for l in Session.attach(sys.argv[2]).state()["layers"] if l["namespace"] == "tuna-shell-dash")
+print(x + 48, y + h // 2)
+END
+)
+agent run xdotool mousemove "${at% *}" "${at#* }" click 3
+check "its menu has the store page" shows '"App Details"'
+agent click "Uninstall…" >/dev/null
+check "and asks before it goes" shows '"Remove Draw?"'
+check "keeping its data" shows 'radio button "Keep Data" [ref'
+agent click "radio button:Delete Data" >/dev/null
+agent click button:Uninstall >/dev/null
+check "or not" grep -qx "uninstall --user -y org.tuna.Draw --delete-data" "$dir/flatpak.log"
+check "and says that it is gone" shows 'Draw was successfully removed.'
+
+agent key Escape >/dev/null
+drive="$dir/My Drive #1"
+mkdir "$drive"
+stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive --method "org.tuna.Proof.Fixture.$1" "${@:2}" >/dev/null; }
+called() { grep -Fq -- " call $1 pid=" "$dir/cloud.log"; }
+uri() { "$python" -c 'import sys; from gi.repository import Gio; print(Gio.File.new_for_path(sys.argv[1]).get_uri())' "$1"; }
+agent click menu:System >/dev/null
+check "quick settings open" shows 'toggle button "Dark Style"'
+hides 'toggle button "Cloud Drives"' || fail "there are no cloud drives without their service"
+# The inner shell writes down its own number, which is then the service's.
+agent run sh -c "echo \$\$ >\"\$1\"; shift; exec \"\$@\"" sh "$dir/cloud.pid" \
+    "$python" "$root/scripts/lib/tuna-clouddrive-stub.py" "$dir/cloud.log" >/dev/null 2>&1 &
+check "the service of cloud drives is asked" called "GetStatus ()"
+cloud=$(cat "$dir/cloud.pid")
+sleep 0.5
+hides 'toggle button "Cloud Drives"' || fail "there is no toggle without a drive"
+stand_in Set syncing 3 "[('Mine', '$drive')]"
+check "a drive brings the toggle" shows 'Syncing 3 files'
+agent click "toggle button:Cloud Drives" >/dev/null
+check "which pauses it" called "SetPaused (true,)"
+check "and says so" shows Paused
+stand_in SetPauseReason metered
+check "with the reason" shows Metered
+agent click "toggle button:Cloud Drives" >/dev/null
+check "and goes on" called "SetPaused (false,)"
+agent click "button:Cloud Drives Menu" >/dev/null
+check "its menu can pause" shows 'menu item "Pause Syncing"'
+agent click "menu item:Open Mine" >/dev/null
+check "and opens the drive" grep -qxF "$(uri "$drive")" "$dir/opened"
+check "which closes quick settings" hides 'toggle button "Dark Style"'
+stand_in Conflict "$dir/a.txt" "$dir/b.txt"
+stand_in Conflict "$drive/a.txt" "$drive/a (copy).txt"
+stand_in Conflict "$drive/b.txt" "$drive/b (copy).txt"
+check "conflicts are told together" shows 'Two Versions of 2 Files Were Kept'
+agent key super+n >/dev/null
+check "and can be shown" shows 'button "Show Conflict"'
+agent click "button:Show Conflict" >/dev/null
+check "the newest of them" called "ShowItems (['$(uri "$drive/b.txt")', '$(uri "$drive/b (copy).txt")'], '')"
+stand_in Set error 1 "[('Mine', '$drive')]"
+check "an error is told" shows 'Cloud Drives Could Not Sync'
+stand_in Set up-to-date 0 "[('Mine', '$drive')]"
+check "until it is over" hides 'Cloud Drives Could Not Sync'
+agent key Escape >/dev/null
+agent click menu:System >/dev/null
+check "the toggle is there" shows 'toggle button "Cloud Drives"'
+kill "$cloud"
+cloud=
+check "until the service leaves" hides 'toggle button "Cloud Drives"'
+agent key Escape >/dev/null
+
+set_ org.tuna.shell.clipboard enabled true
+agent key Escape Escape Escape >/dev/null 2>&1 || true
+agent key super+l >/dev/null
+check "the screen locks" has '"locked": true' agent status
+agent key super+v >/dev/null
+sleep 1
+hides 'frame "Clipboard"' || fail "the lock screen has no clipboard"
+echo "ok: the lock screen has no clipboard"
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

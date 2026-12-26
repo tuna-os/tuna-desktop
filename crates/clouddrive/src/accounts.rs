@@ -3,6 +3,7 @@
 //!
 //! With placeholders, a newly made folder is a mount point, and its files are
 //! in a content folder below the data folder (ADR 0020, sub-slice 3a-2b).
+//! Without them, [`leave_placeholders`] moves such a folder back.
 //!
 //! What GOA says is untrusted. The password, address and user name of an
 //! account, and GOA's error texts, are in no error, reason or `Debug` output.
@@ -17,7 +18,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::OFlags;
+use rustix::fs::{renameat_with, OFlags, RenameFlags, CWD};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
@@ -169,7 +170,35 @@ pub async fn open_with_placeholders(
     state: &Path,
     data: &Path,
 ) -> Result<Accounts, Error> {
+    leave(home, state, data, false);
     open_all(connection, home, state, Some(data)).await
+}
+
+/// For a start without placeholders, before [`open`] or [`follow`]: makes each
+/// mounted folder a real one again, by moving its content folder below `data`
+/// to its place. A folder that is not as recorded stays recorded, and gets no
+/// drive. Uploads and deletes nothing, and removes only an empty mount point.
+pub fn leave_placeholders(home: &Path, state: &Path, data: &Path) {
+    leave(home, state, data, true);
+}
+
+/// Moves back the folders recorded as `leaving`, which a start that stopped
+/// half way left, and with `all` also the `mounted` ones. Does nothing with a
+/// damaged names file: opening the drives reports it.
+fn leave(home: &Path, state: &Path, data: &Path, all: bool) {
+    let Ok(mut names) = Names::read(home, state) else {
+        return;
+    };
+    let layouts = names.layouts.iter();
+    let ids: Vec<String> = layouts
+        .filter(|(_, record)| all || record.layout == Layout::Leaving)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        if names.move_back(&id, data).is_err() {
+            not_mounted();
+        }
+    }
 }
 
 async fn open_all(
@@ -349,7 +378,7 @@ fn open_drive(
     let open = |content: &Path| {
         Drive::with_content_folder(&root, content, engine.clone(), &store, &identity).map(Arc::new)
     };
-    let (drive, mounted) = match (names.mounted.get(id), data) {
+    let (drive, mounted) = match (names.layouts.get(id), data) {
         // `mountable` checked the folders.
         (Some(_), Some(data)) => {
             let drive = content_path(data, id)
@@ -474,14 +503,16 @@ struct Contents<F, L> {
 }
 
 /// What the folder of an account is. Other states are refused.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Layout {
     Folder,
     Mounted,
+    /// Being moved from the content folder back to a real one.
+    Leaving,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     layout: Layout,
@@ -493,8 +524,8 @@ struct Record {
 #[derive(Default)]
 struct Stored {
     folders: BTreeMap<String, String>,
-    /// The inodes of the content folders of the `mounted` accounts.
-    mounted: BTreeMap<String, u64>,
+    /// Of the accounts whose folder is not a real one.
+    layouts: BTreeMap<String, Record>,
 }
 
 /// Which folder is whose, as in [`NAMES_FILE`].
@@ -503,7 +534,7 @@ struct Names {
     home: PathBuf,
     state: PathBuf,
     folders: BTreeMap<String, String>,
-    mounted: BTreeMap<String, u64>,
+    layouts: BTreeMap<String, Record>,
 }
 
 impl Names {
@@ -517,21 +548,21 @@ impl Names {
             home,
             state: state.to_owned(),
             folders: stored.folders,
-            mounted: stored.mounted,
+            layouts: stored.layouts,
         })
     }
 
-    /// The roots that are mount points.
+    /// The roots that are mount points, or are not moved back yet.
     fn mounted_roots(&self) -> impl Iterator<Item = String> + '_ {
-        let names = self.mounted.keys().filter_map(|id| self.folders.get(id));
+        let names = self.layouts.keys().filter_map(|id| self.folders.get(id));
         names.map(|name| self.home.join(name).to_string_lossy().into_owned())
     }
 
     /// Fails if the folder of the account is a mount point that cannot be
-    /// mounted now: without `data`, or if a folder is not as recorded. Changes
-    /// nothing.
+    /// mounted now: without `data`, while it is being moved back, or if a
+    /// folder is not as recorded. Changes nothing.
     fn mountable(&self, id: &str, data: Option<&Path>) -> Result<(), Reason> {
-        let Some(&inode) = self.mounted.get(id) else {
+        let Some(&Record { layout, inode }) = self.layouts.get(id) else {
             return Ok(());
         };
         let name = self.folders.get(id);
@@ -540,7 +571,7 @@ impl Names {
             content.is_ok_and(|found| found.is_dir() && found.ino() == inode)
                 && empty_folder(&self.home.join(name)).is_ok()
         });
-        if as_recorded {
+        if as_recorded && layout == Layout::Mounted {
             Ok(())
         } else {
             Err(not_mounted())
@@ -567,7 +598,8 @@ impl Names {
         })() else {
             return Ok(None);
         };
-        self.mounted.insert(id.to_owned(), inode);
+        let layout = Layout::Mounted;
+        self.layouts.insert(id.to_owned(), Record { layout, inode });
         if self.save().is_ok() {
             let drive = open(&content);
             if let Ok(found) = drive.and_then(|drive| Ok((drive.clone(), mount_at(drive)?))) {
@@ -578,9 +610,67 @@ impl Names {
         // restore its mode.
         std::fs::set_permissions(root, mode).map_err(|_| Reason::Local)?;
         // Without this on disk, the folder must not be used as a real one.
-        self.mounted.remove(id);
+        self.layouts.remove(id);
         self.save().map_err(|_| Reason::Local)?;
         Ok(None)
+    }
+
+    /// Moves the content folder of the account `id` to the place of its mount
+    /// point by one rename, and records a real folder. The record says
+    /// `leaving` on disk before anything moves, and the recorded inode tells
+    /// how far an earlier try got. On an error nothing more is changed.
+    fn move_back(&mut self, id: &str, data: &Path) -> io::Result<()> {
+        let (Some(name), Some(&record)) = (self.folders.get(id), self.layouts.get(id)) else {
+            return Ok(());
+        };
+        let (root, content) = (self.home.join(name), content_path(data, id));
+        // That of a mount differs, and no rename goes from one to another.
+        let device = self.home.metadata()?.dev();
+        let is_recorded = |path: &Path| match path.symlink_metadata() {
+            Ok(found) => Ok(found.is_dir() && found.ino() == record.inode && found.dev() == device),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+        let leaving = record.layout == Layout::Leaving;
+        if is_recorded(&content)? {
+            let mount_point = match root.symlink_metadata() {
+                Ok(found) if found.dev() == device => {
+                    empty_folder(&root)?;
+                    true
+                }
+                Ok(_) => return Err(io::ErrorKind::ResourceBusy.into()),
+                // Removed by an earlier try.
+                Err(error) if leaving && error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            let layout = Layout::Leaving;
+            self.layouts
+                .insert(id.to_owned(), Record { layout, ..record });
+            if let Err(error) = self.save() {
+                self.layouts.insert(id.to_owned(), record);
+                return Err(error);
+            }
+            // Fails for a folder with anything in it, and for a mount point.
+            if mount_point {
+                std::fs::remove_dir(&root)?;
+            }
+            renameat_with(CWD, &content, CWD, &root, RenameFlags::NOREPLACE)?;
+        } else if !(leaving && is_recorded(&root)?) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        // The rename is on disk before the record says that it was made.
+        for folder in [Some(self.home.as_path()), content.parent()]
+            .into_iter()
+            .flatten()
+        {
+            File::open(folder)?.sync_all()?;
+        }
+        let left = self.layouts.remove(id);
+        let saved = self.save();
+        if saved.is_err() {
+            self.layouts.extend(left.map(|left| (id.to_owned(), left)));
+        }
+        saved
     }
 
     /// The folder the account had before, if any, which must still be there.
@@ -629,7 +719,7 @@ impl Names {
             match stored {
                 Some(stored) if !stored.folders.contains_key(id) => std::fs::remove_dir(&path)?,
                 Some(stored) => {
-                    (self.folders, self.mounted) = (stored.folders, stored.mounted);
+                    (self.folders, self.layouts) = (stored.folders, stored.layouts);
                 }
                 None => {}
             }
@@ -650,23 +740,15 @@ impl Names {
             }
         }
         self.folders.remove(id);
-        self.mounted.remove(id);
+        self.layouts.remove(id);
         self.save()
     }
 
     fn save(&self) -> io::Result<()> {
-        let layouts: BTreeMap<&String, Record> = self
-            .mounted
-            .iter()
-            .map(|(id, &inode)| {
-                let layout = Layout::Mounted;
-                (id, Record { layout, inode })
-            })
-            .collect();
-        let (version, layouts) = if layouts.is_empty() {
+        let (version, layouts) = if self.layouts.is_empty() {
             (NAMES_VERSION, None)
         } else {
-            (LAYOUTS_VERSION, Some(layouts))
+            (LAYOUTS_VERSION, Some(&self.layouts))
         };
         let bytes = serde_json::to_vec(&Contents {
             version,
@@ -695,12 +777,11 @@ fn parse(bytes: &[u8]) -> Option<Stored> {
         && folders
             .iter()
             .all(|(id, name)| is_valid_id(id) && RelPath::child(None, name).is_some());
-    let mounted = layouts
+    let layouts = layouts
         .into_iter()
-        .filter(|(_, record)| matches!(record.layout, Layout::Mounted))
-        .map(|(id, record)| (id, record.inode))
+        .filter(|(_, record)| record.layout != Layout::Folder)
         .collect();
-    valid.then_some(Stored { folders, mounted })
+    valid.then_some(Stored { folders, layouts })
 }
 
 #[cfg(test)]

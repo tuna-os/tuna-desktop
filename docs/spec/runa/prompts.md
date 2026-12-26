@@ -1,0 +1,170 @@
+# Runa Tuna: passwords and permission
+
+How other programs ask the user something: an administrator's password (polkit), the password of a
+network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
+
+Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
+Rune is allowed with test credentials only, in nested and headless sessions
+([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
+away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
+
+## Who does what
+
+Runa checks no password and stores none. Its services do the asking. The three that ask for
+passwords are in `runa/src/agents`: they are the GTK shell's of December 2026, separated from the GTK
+windows. The GTK shell runs its own, polkit's and the keyring's from `crates/shell-agents`
+([ADR 0024](../../adr/0024-runa-polkit-keyring-consent.md)), so **a fix in one has to be made in the
+other**. The rest are files that both shells run, in `crates/shell-gtk/src` and
+`crates/shell-agents/src`:
+
+| Service | Asks for | Who checks the answer | Both shells |
+|---|---|---|---|
+| `agents/polkit.rs` | An administrator's right | polkit's helper, with PAM | No |
+| `agents/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Only `network_secrets.rs` |
+| `agents/keyring_prompter.rs`, `crates/shell-agents/src/keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
+| `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
+| `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
+| `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
+| `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
+
+Runa's part:
+
+| Where | What |
+|---|---|
+| `runa/src/prompts.rs` | The open questions, on the session thread; takes each answer to the service that asked |
+| `runa/src/prompt.rs` | The dialog with fields. What is typed is only here until it is sent |
+| `runa/src/mount_operation.rs` | The questions about mounts, in the place of the GTK shell's dialogs |
+| `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
+| `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
+| `runa/src/share_prompt.rs` | The dialog about a share, and which presses confirm it |
+
+While the session is locked, a parent's approval of more screen time shows
+[on the lock screen](lock-screen.md#the-time-a-parent-allows), and polkit's other requests wait, by
+the GTK shell's rules (`crates/shell-agents/src/polkit_requests.rs`). A request that is open when the session locks starts over
+after the unlock, and an approval that is open when it unlocks is cancelled.
+
+A volume of VeraCrypt has GNOME's PIM, "Hidden Volume", "Windows System Volume" and "Uses Keyfiles",
+which sends the user to GNOME's Disks. "Remember Password" starts as it was left
+(`org.gnome.shell remember-mount-password`), and shows where the asker can save.
+
+## How an answer travels
+
+1. A masked field is Rune's `SecretInput`. Only a field that anybody may read, such as a user name,
+   is a `TextEdit`.
+2. Submitting moves the text out into a `Typed`, and the masked field is empty. After two different
+   new keyring passwords both have to be typed again.
+3. The `Typed` moves to the session thread in an `Answer`, over a channel of its own. The commands
+   that wait are handled first, so an answer can't overtake them. It carries the question's number,
+   and is dropped when that question is over.
+4. `Prompts::reply` takes it to the service that asked.
+
+`Typed` is wiped when it goes and prints as redacted, without its length. It can't be cloned,
+compared, displayed or serialised; the build fails if somebody adds that. The network agent holds
+typed and stored passwords in a `Secret` of its own (`network_secrets.rs`), which keeps the same
+rules. `Session` and `Cmd` can be cloned and compared, so neither can hold either of them. What
+describes a field to the dialog has no room for a secret: a masked one only says whether an answer
+is known already.
+
+These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus messages:
+
+| Copy | Where |
+|---|---|
+| Network: the connection NetworkManager sends, the stored passwords in it, and the VPN helper's prompt, as GLib reads them | `network_secrets.rs`, `network_agent.rs` |
+| Network: the reply to NetworkManager, as a GLib variant and a D-Bus message. `secret-tool`'s pipes | `reply_settings` in `network_agent.rs`, `tool` in `network_secrets.rs` |
+| Network: the text of the GTK shell's own entries | `crates/shell-gtk/src/network_agent.rs` |
+| Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
+| polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
+| Mounts: the `GMountOperation`, whose password GLib keeps until it is gone | `mount_rules.rs` |
+| Mounts: the answer to another program, as a GLib variant and a D-Bus message that anybody on the session's bus may watch, as in GNOME | `password_reply` in `mount_handler.rs` |
+| Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |
+
+## What must hold
+
+| | Checked by |
+|---|---|
+| 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
+| 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
+| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while the password is revealed in the polkit, network and keyring dialogs; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
+| 4. No question but a parent's approval shows while the session is locked, and that one only once the time is up, when there is no password field whose keys it could take. One that shows already stays until it is answered, should the limit end meanwhile. Answering it unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
+| 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
+| 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
+| 7. What asks for passwords for other programs, mounts and keyrings, has a bus connection of its own, so that a sandboxed app which may talk to one of the shell's other names can't reach it. Texts and queues have limits | `runa/prompts`; `mount_handler.rs`'s and `polkit_requests.rs`'s tests |
+| 8. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
+
+`runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
+received, and that they got no cancelled one. It searches the whole tree, with what a password field
+gives as its text (`runa/words`).
+
+`runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue, a program that mounts and a keyring ask, on buses of
+their own. `runa/vm/drive` tries the real polkit, with a wrong password, the right one and Escape, and
+the real GeoClue with a Flatpak app that asks for the location, on an
+[installed system](lock-screen.md#on-an-installed-system). Not tried: the real NetworkManager and
+keyring, Orca on these dialogs, VPN plugins, smart cards, and picking a new network with a password
+in quick settings.
+
+Still open, in an issue of its own: no pull request runs `cargo test` in `runa/`
+([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)), only the session scripts.
+
+The shell's shortcuts, and so Super+L, do nothing while a question is open. That is the
+compositor's rule for windows that take all keys, in both shells.
+
+## Sharing from a cloud drive
+
+[ADR 0020](../../adr/0020-cloud-drive-service.md) says what has to hold for the dialog that confirms
+a share, the offer to copy a new public link and the warning. Both shells run the same code for who
+may ask, what may be asked, when something shows and for how long. These are Runa's own part:
+
+| | Checked by |
+|---|---|
+| 1. Only a press on the button confirms: a pointer or a finger that goes down and up on it, or Enter or Space with the focus on it. A repeated key, a press that is taken away and another mouse button don't | `share_prompt.rs`'s tests, `runa/cloud` |
+| 2. The press begins after the dialog was on the screen with the keyboard for a second without a break | the same |
+| 3. That second begins again when the dialog loses the keyboard, is hidden or moves, or when the monitors change | `share_prompt.rs`'s tests |
+| 4. Cancel has the focus, and Enter and Escape cancel | the same, `runa/cloud` |
+| 5. The button has a name and no action for assistive technology, so a screen reader reads it and can't press it | the same, `runa/cloud` |
+| 6. All names and ids are shown in full, as plain text. What doesn't fit on the smallest monitor is refused, and if a monitor becomes too small later the button does nothing | `share_prompt.rs`'s tests |
+| 7. Locking takes it away, and nothing shows while it isn't known whether the session is locked | `runa/cloud`, `service.rs`'s tests |
+| 8. An answer counts only for the dialog it was given in | `share_prompt.rs`'s tests |
+
+The GTK shell compares the time of the press with the time the second was over. Rune doesn't tell
+when an event happened, only that it came, and that can be late if the drawing thread stood still. So
+the button opens later than after a second. It waits another 250 ms, as a tap on a touchpad is only
+told of once the finger is up. Then it asks the compositor three times for word that a new frame is
+on the screen, each time after the last answer. Events come in order. When the first answer is there,
+everything the compositor sent before it has been read; by the second it has been taken from its
+queue, and by the third the frame that handles it is done. What was pressed before the button
+opened has come by then, and counts as too early until it is let go. If no answer comes, as with a
+dark screen, the button stays shut. `share_prompt.rs`'s tests go through the orders in which a thread
+can read these queues, and `runa/cloud` stops the shell during the second, clicks, and lets it go on.
+
+`runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
+There is only a stand-in for the service.
+
+## Input methods
+
+While a password is asked for, in a question here, on the lock screen or in an app's password field,
+only the keyboard layouts are left of the input sources, as in GNOME (`Input::set_aside` in
+`runa/src/input.rs`): IBus is told to pass keys on, and shows nothing. Afterwards the source from
+before is back. `runa/methods` checks it with an input method that composes into every field.
+
+- Without any keyboard layout among the sources it is the US one, where GNOME leaves the input
+  method in use
+- Runa's own password fields send nothing to IBus: Rune turns text input off in them. From an app's
+  field IBus still hears each key and hands it back, as in GNOME. If it doesn't answer when it is
+  told to, it keeps the input method it had
+- As no text input is on, the on-screen keyboard doesn't come by itself over Runa's own password
+  fields. The [lock screen](lock-screen.md#what-is-on-it) draws one of its own, which edits its field
+  and sends nothing anywhere
+
+## Not there
+
+- The user's picture, which the GTK shell doesn't show either; the disc stays a symbol
+- What the portals ask, such as sharing the screen, is not the shell's to draw
+
+## Check release builds
+
+The checks in `runa/prompts` have to run on a release build as well. On 2026-12-24 one granted an app
+the location (with accuracy 0) after "Deny": Rust 1.97 to 1.99.1 (LLVM 22 to 23.1.1) loses the
+comparison with 0 after `if level == 0 { 0 } else { level.min(max) }`. `clamp_accuracy` in
+`crates/shell-agents/src/location.rs` no longer has that shape, and `runa-gpu.yml` runs the checks on
+the release build.

@@ -1058,9 +1058,10 @@ impl State {
         })
     }
 
-    /// Whether an open app folder has the keyboard. Escape is the folder's
-    /// then and closes it alone, as in GNOME (appDisplay.js
-    /// `AppFolderDialog`); the overview stays.
+    /// Whether an open app folder has the keyboard, or the app menu that
+    /// Runa shows on the same surface. Escape is theirs then and closes
+    /// them alone, as in GNOME (appDisplay.js `AppFolderDialog`); the
+    /// overview stays.
     pub fn app_folder_has_keyboard(&self) -> bool {
         self.keyboard_focus_root().is_some_and(|focus| {
             self.panel_surfaces.iter().any(|record| {
@@ -1136,6 +1137,12 @@ impl State {
             }
         }
         surfaces
+    }
+
+    /// Whether `surface` is one of the shell's layer surfaces itself.
+    #[cfg(feature = "drm")]
+    pub(crate) fn is_shell_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|r| r.surface == *surface)
     }
 
     /// The GTK dash surfaces with the output each is on (the primary's

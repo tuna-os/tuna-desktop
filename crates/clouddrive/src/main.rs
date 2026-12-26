@@ -66,11 +66,11 @@ async fn serve(placeholders: bool) -> Result<(), &'static str> {
     let _syncing = service::start_syncing(&connection, Schedule::default())
         .await
         .map_err(|_| "cannot start syncing")?;
-    let (home, state) = (&folders.home, &folders.state);
+    let (home, state, data) = (&folders.home, &folders.state, &folders.data);
     let _accounts = if placeholders {
-        let data = &folders.data;
         accounts::follow_with_placeholders(&connection, home, state, accounts::SETTLE, data).await
     } else {
+        accounts::leave_placeholders(home, state, data);
         accounts::follow(&connection, home, state, accounts::SETTLE).await
     }
     .map_err(|_| "cannot follow the accounts")?;

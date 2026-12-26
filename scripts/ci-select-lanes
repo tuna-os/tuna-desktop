@@ -229,6 +229,7 @@ CODE_OWNED = [
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
+    ("crates/shell-gtk/src/dock_outputs.rs", ["hotplug", "gtk-shell"]),
     # Its window-preview menu (G-DOCK-PREVIEWS).
     ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
     # Switch User… locks first (G-SWITCH-USER-LOCK, scripts/tuna-lock-auth-proof).
@@ -297,6 +298,7 @@ CODE_OWNED = [
     # V-STOCK-CUSTOM-SHORTCUTS (#346): stock Settings inhibits the shell's
     # shortcuts while it reads a chord.
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
+    ("crates/shell-gtk/src/consent_window.rs", ["portal-security"]),
     ("crates/shell-agents/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
@@ -361,6 +363,7 @@ CODE_OWNED = [
     ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity", "hotplug"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
+    ("crates/shell-gtk/src/blur_state.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/resize_popup.rs", ["blur-parity"]),
     ("crates/compositor/src/windows/resize_popup.rs", ["blur-parity"]),
@@ -370,6 +373,7 @@ CODE_OWNED = [
     ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech"]),
     # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs only in orca-speech.
     ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/share_prompter/*", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt.rs", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt/*", ["orca-speech"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
@@ -396,6 +400,7 @@ CODE_OWNED = [
     # The dialogs G-ORCA-SPEECH-DIALOG and -DIALOG-SECRET read.
     ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/end_session.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
     # The keyring prompter's service (G-KEYRING-*): gtk-shell and the
     # installed journey drive it, and its dialog is read by orca-speech.
@@ -480,6 +485,8 @@ OWNED = [
     # Its opt-in wiring into the session: G-EXTENSION-BROKER-SHELL.
     ("crates/compositor/src/extension_broker.rs", ["gtk-shell"]),
     ("crates/shell-gtk/src/extensions/remote.rs", ["gtk-shell"]),
+    # What both shells do with extensions; G-EXTENSIONS and the ports' gates.
+    ("crates/shell-gtk/src/extensions/host.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
@@ -833,6 +840,8 @@ OWNED = [
     # client. orca-speech runs it: its Ubuntu 26.04 bus reports ProcessFD.
     ("scripts/lib/tuna-share-prompt-isolation-proof.sh", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech"]),
+    # The compositor of G-CLOUDDRIVE-SHARE-PROMPT-SERVICE there.
+    ("scripts/lib/tuna-share-identity-stub.py", ["orca-speech"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
@@ -879,7 +888,9 @@ OWNED = [
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
-    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    # orca-speech runs it with the shell's share prompter
+    # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088).
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs", "orca-speech"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
     # desktop-proofs checks them against the shell and the service
@@ -1006,6 +1017,7 @@ OWNED = [
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
     # D-SCREENSHOT-WINDOWS-MULTI proves the per-monitor window selectors.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
+    ("crates/shell-gtk/src/screenshot_rules.rs", [*CORE, "drm-smoke", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch

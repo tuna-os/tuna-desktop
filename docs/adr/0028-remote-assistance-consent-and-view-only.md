@@ -1,6 +1,6 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii and 5 are built: the
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a and 6b are built: the
   [host app](#as-built-step-5a) calls `Allow` on the person's press, and since
   [step 5b](#as-built-step-5b) the packages install it, hidden from the app grid. After `Allow`
   and the portal grant, the service sends the screen to the paired helper, view only. There is no
@@ -126,7 +126,7 @@ Rules for (b):
   longer one, and frames over 7680×4320, before it allocates for them.
 - A slow link drops raw frames before encoding. At most one encoded frame waits to be sent.
 - Step 4a has no decoder, so it does not check the 7680×4320 limit. The step that adds the viewer's
-  decoder (step 6) must.
+  decoder (step 6b) must.
 - Nothing is written to disk. The viewer offers no recording, but it cannot stop a helper from
   recording their own screen.
 - **New dependencies**, to add in the step that uses them: the `gstreamer` and `gstreamer-app`
@@ -332,7 +332,9 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 4b-ii (built) | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
 | 5a (built) | The host app: invite, the consent prompt with the name or fingerprint, end. Installed by nothing until 5b | State logic, a stand-in `org.tunaos.Assist1` on a private bus, widgets under X11 | `G-ASSIST-HOST-APP-LOGIC`, `desktop-proofs` | Yes, the prompt |
 | 5b (built) | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
-| 6 | The helper's viewer; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
+| 6a (built) | `OpenFrames` on `org.tunaos.Assist1`: the helper's caller takes the received frames on a pipe. Nothing decodes them | Private bus: frames arrive intact from the first; only the browsing caller, once; a stalled reader delays no ending; every ending closes the pipe | `G-ASSIST-FRAMES-HANDOFF`, `desktop-proofs` | Yes |
+| 6b (built) | A bounded VP8 decoder that enforces 7680×4320 and 4 MiB | Good frames decode; bad and over-size ones are refused | `G-ASSIST-DECODE`, `desktop-proofs` | Yes, the frame parser |
+| 6c | The helper's UI and viewer in `crates/assist-app`; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
 At step 2
@@ -425,7 +427,7 @@ changes.
 
 The Arch package, the Fedora RPM and the `.deb` install `/usr/bin/tuna-assist-app` and
 `org.tunaos.AssistApp.desktop`. The desktop file has `NoDisplay=true`: there is no viewer yet, so
-the app must not appear in the app grid. **Step 6 removes that line** (and the requirement for it in
+the app must not appear in the app grid. **Step 6c removes that line** (and the requirement for it in
 [`check-assist-install`](../../scripts/check-assist-install)).
 
 The helper decides when the prompt appears, so View only is insensitive until one second after the
@@ -436,6 +438,43 @@ active and focused throughout.
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
 app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394).
+
+## As built (step 6a)
+
+Step 6 was too large for one change, so it is split into 6a (frame handoff), 6b (decoder) and 6c
+(UI and viewer). Claude, the decider acting under the maintainer's delegation on #1825, ruled so;
+it is not an independent audit by a person.
+
+The helper's caller calls `OpenFrames` while it browses, before `Pair`, and gets the read end of a
+pipe. The service writes each frame of the next session to it, as a four-byte big-endian length and
+then the frame ([`service.rs`](../../crates/assisted/src/service.rs) documents the call). It queues
+nothing beyond what `FrameReceiver` holds and the one frame being written. A stalled reader holds up
+only the host's frames. Every ending closes the write end, so the last frame may be cut short and
+the reader must treat that as the end. Without `OpenFrames`, or once the read end is closed, the
+frames are discarded. The service writes none to disk and logs none. The frames are the peer's
+bytes, not checked beyond their length: 6b's decoder must treat them as hostile.
+
+`G-ASSIST-FRAMES-HANDOFF` tests this on a private bus with stand-ins. Step 6a needs a security
+review before it merges.
+
+## As built (step 6b)
+
+[`decoder.rs`](../../crates/assist-app/src/decoder.rs) in the host app's crate takes the pipe of
+[step 6a](#as-built-step-6a). Nothing calls it: the app does not call `OpenFrames` and shows no
+picture until 6c.
+
+- A thread reads one frame at a time. A length of zero or over 4 MiB is refused before anything is
+  allocated. A pipe that ends, also inside a frame, is a normal end.
+- The VP8 frame header (RFC 6386) is checked before `vp8dec` sees the frame. Every keyframe needs
+  the start code and a size from 1×1 to 7680×4320; the first frame must be a keyframe.
+- The first refusal, or the first frame `vp8dec` cannot decode, ends the decoder for good.
+- At most one frame waits to be decoded, and until it is taken the reader is held up. At most one
+  decoded picture waits, and a newer one replaces it. Pictures are RGBA, `width * 4` bytes a row.
+- A read cannot be interrupted, so after a drop or a refusal the thread keeps the pipe until the
+  read under way returns.
+
+`G-ASSIST-DECODE` tests this with frames `vp8enc` makes of test pictures. The frame parser needs a
+security review before it merges.
 
 ## Consequences
 
