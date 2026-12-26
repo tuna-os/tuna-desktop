@@ -3067,7 +3067,7 @@ jobs:
         id: clouddrive-flatpak-deps
         if: ${{ !cancelled() }}
         run: |
-          scripts/ci-apt-get install -y --no-install-recommends apparmor bubblewrap flatpak python3-gi xdg-desktop-portal xdg-desktop-portal-gtk
+          scripts/ci-apt-get install -y --no-install-recommends apparmor bubblewrap flatpak python3-gi python3-pyatspi at-spi2-core scrot fonts-cantarell xdg-desktop-portal xdg-desktop-portal-gtk
           test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
           command -v fusermount3
       - *check-tool-checkout

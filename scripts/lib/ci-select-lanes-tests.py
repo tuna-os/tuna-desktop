@@ -2670,6 +2670,11 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         deps = next(s for s in job["steps"] if s.get("id") == "clouddrive-flatpak-deps")
         for package in ("flatpak", "xdg-desktop-portal", "xdg-desktop-portal-gtk", "bubblewrap"):
             self.assertIn(package, deps["run"].split())
+        # tuna-agent's session starts the accessibility bus (at-spi2-core) and
+        # every Proof.shot runs scrot; the job's check-apt list has neither,
+        # and this step installs without recommends.
+        for package in ("at-spi2-core", "scrot", "fonts-cantarell", "python3-pyatspi"):
+            self.assertIn(package, deps["run"].split())
         self.assertIn("/dev/fuse", deps["run"])
         self.assertIn("clouddrive-flatpak", m._upload_names(job))
         # No job on the container fleet runs it.
