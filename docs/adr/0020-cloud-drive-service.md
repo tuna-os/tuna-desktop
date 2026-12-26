@@ -1548,17 +1548,17 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a and 3d-2b-1 are done, of the sub-slices 3a to 3g
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1 and 3d-2b-2a are done, of the sub-slices 3a to 3g
    under [Placeholders on disk](#placeholders-on-disk). The service mounts new
-   drive folders only with `--placeholders`. 3d-2b-2 is next.
+   drive folders only with `--placeholders`. 3d-2b-2b, links, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a and
-3d-2b-1 are implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
+3d-2b-1 and 3d-2b-2a are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1635,6 +1635,22 @@ As built in 3d-2b-1, which lifts some of the refusals of 3d-2a:
   through its handle, and `ftruncate` works on it. Its name stays held until it
   is closed, so a sync does not update what took its place before then.
 - Stand-ins are treated as other local files.
+
+As built in 3d-2b-2a, which lifts the refusal of `rmdir` and `rename` for
+folders that only this device has:
+
+- A server folder is one that the catalogue has from a listing, or with a file
+  below it that has a base, a remote revision or a hidden mark. So a folder is
+  one from the upload of a file in it, before any listing and after a restart.
+- A folder can be renamed over an empty folder that only this device has.
+  Inode numbers and open-file protection follow it.
+- A folder renamed while a file in it is uploaded keeps the upload: the server
+  then has the file under the old name, which is hidden, and the next sync
+  uploads it under the new one. The old folder then shows, empty, as a server
+  folder.
+- A folder whose file was removed during its upload is a server folder.
+- A folder that shows nothing but holds what the mount does not show, such as a
+  pipe or a temporary file of the service, is `ENOTEMPTY`.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -2032,8 +2048,9 @@ work and a missing `/dev/fuse` fails the job.
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
 | 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename`, `mount_refuses_folder_link_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b-2 | Delete and rename of folders, the server folders, links, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_link_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2b | Links, as above | | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
