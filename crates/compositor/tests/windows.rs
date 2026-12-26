@@ -30627,3 +30627,79 @@ fn column_moves_to_the_neighbouring_monitor_whole() {
     assert_eq!(f.manager.model().focused(), Some(c));
     assert_eq!(columns(&f), (vec![], vec![vec![a], vec![b]]));
 }
+
+/// ADR 0019 slice 8: Super+Shift+arrows focus the neighbouring monitor, and
+/// keep their move meaning only on an axis with no other output.
+#[test]
+fn super_shift_arrows_focus_a_monitor_only_on_an_axis_with_one() {
+    let chord = |f: &mut ThreeFixture, keys: &[u32]| {
+        chord3(f, keys);
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    let focus = |f: &mut ThreeFixture, arrow: u32| {
+        chord(f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, arrow]);
+    };
+    let columns = |f: &ThreeFixture| (output_columns(f, "tuna-0"), output_columns(f, "secondary"));
+    let mut f = two_output_strips();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    // An empty neighbour takes the focus: no window keeps the keyboard, and
+    // the chord leads back from there.
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    let start = columns(&f);
+    focus(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), None);
+    assert_eq!(columns(&f), start);
+    focus(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), None);
+    assert_eq!(columns(&f), start);
+    focus(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    // The only output on the axis is the other way: consumed, no reorder.
+    focus(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(columns(&f), start);
+
+    // A neighbour with columns: the one focused last there, else back.
+    for id in [c, b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        move_right(&mut f, id);
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let start = columns(&f);
+    assert_eq!(start, (vec![vec![a]], vec![vec![c], vec![b]]));
+    focus(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(columns(&f), start);
+    focus(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    // A minimized window is passed over.
+    assert!(f.manager.minimize(&mut f.comp.state, c));
+    f.manager.reconcile(&mut f.comp.state);
+    focus(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(b));
+
+    // No output above or below: Up and Down move the window in its column.
+    let mut f = two_output_strips();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    chord(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!(columns(&f).0, vec![vec![a, b], vec![c]]);
+    focus(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(columns(&f).0, vec![vec![b, a], vec![c]]);
+    focus(&mut f, ARROW_UP_KEYCODE);
+    assert_eq!(columns(&f).0, vec![vec![a, b], vec![c]]);
+
+    // No output to either side: Left and Right move the column.
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    focus(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(columns(&f).0, vec![vec![c], vec![a, b]]);
+    focus(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(columns(&f).0, vec![vec![a, b], vec![c]]);
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
