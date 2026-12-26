@@ -864,7 +864,12 @@ window.tuna-overview-grid {
   /* GNOME's #dash .dash-background: #38383b, 28px corners. */
   background-color: #38383b;
   border-radius: 28px;
-  padding: 12px 10px;
+}
+
+/* The dash's padding, as the margin of its one inner box: GTK 4.22
+   leaves a parent's padding out of accessible bounds. */
+.overview-dash > .dash-content {
+  margin: 12px 10px;
 }
 
 .overview-dash .dash-tile {
@@ -1298,8 +1303,11 @@ window.tuna-switcher {
 }
 
 .tuna-switcher .switcher-list {
-  padding: 12px 12px 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.02);
+  /* As `popover.tuna-qs`: the padding is the children's margins, the
+     border an outline. */
+  padding: 0;
+  outline: 1px solid rgba(255, 255, 255, 0.02);
+  outline-offset: -1px;
   border-radius: 28px;
   background-color: #2e2e33;
   box-shadow: 0 8px 8px 0 rgba(0, 0, 0, 0.2);
@@ -1312,18 +1320,34 @@ window.tuna-switcher {
 /* GNOME 51's WindowSwitcher (altTab.js): square items around a 128px
    preview and one title under them, the list's bottom padding between,
    then the padding again. */
-.tuna-switcher .switcher-list.window-switcher {
-  padding: 12px;
+.tuna-switcher .switcher-list > * {
+  margin-left: 13px;
+  margin-right: 13px;
+}
+
+/* The row: nothing under it but the border in the app switcher. */
+.tuna-switcher .switcher-list > :first-child {
+  margin-top: 13px;
+  margin-bottom: 1px;
+}
+
+/* The title follows the row and holds the room under the list. */
+.tuna-switcher .switcher-list.window-switcher > :first-child {
+  margin-bottom: 0;
 }
 
 .tuna-switcher .window-switcher-title {
   margin-top: 12px;
 }
 
+.tuna-switcher .switcher-list.window-switcher > .window-switcher-title {
+  margin-bottom: 13px;
+}
+
 /* The same list on the surface over the window images, holding only
    the app icons: nothing else of it is painted. */
 .tuna-switcher .switcher-list.switcher-icons {
-  border-color: transparent;
+  outline-color: transparent;
   background: none;
   box-shadow: none;
 }
@@ -1344,8 +1368,8 @@ window.tuna-switcher {
 /* GNOME 51's InputSourcePopup (_switcher-popup.scss): the switcher
    list with square items, each source's short name 34pt in a 96px box
    over its display name. */
-.tuna-switcher .input-source-switcher {
-  padding: 12px;
+.tuna-switcher .input-source-switcher > :first-child {
+  margin-bottom: 13px;
 }
 
 .tuna-switcher .input-source-switcher-symbol {
@@ -1356,16 +1380,19 @@ window.tuna-switcher {
 
 /* GNOME 51's CtrlAltTabPopup (ctrlAltTab.js): the switcher list with
    square items, each group's 96px symbolic icon over its name. */
-.tuna-switcher .ctrl-alt-tab-switcher {
-  padding: 12px;
+.tuna-switcher .ctrl-alt-tab-switcher > :first-child {
+  margin-bottom: 13px;
 }
 
 /* GNOME's ThumbnailSwitcher: the same list, 2px around each frame,
    6px to the title; frames 256px wide with 8px corners. */
 .tuna-switcher .thumbnail-switcher {
-  padding: 12px;
   /* The shell sets the room under it: none at the monitor's edge. */
   margin-bottom: 0;
+}
+
+.tuna-switcher .thumbnail-switcher > :first-child {
+  margin-bottom: 13px;
 }
 
 .tuna-switcher .thumbnail-box {
@@ -2709,11 +2736,15 @@ window.tuna-folder-dialog .app-folder-dialog {
   border-radius: 64px;
   background-color: #38383b;
   color: #fafafb;
-  padding: 0 1px;
   box-shadow: inset 0 0 0 1px rgba(250, 250, 251, 0.1);
 }
-window.tuna-folder-dialog .folder-name-container {
-  padding: 24px 36px 0 36px;
+/* The dialog's 1px edge and the name row's padding are margins: GTK 4.22
+   leaves a parent's padding out of accessible bounds. */
+window.tuna-folder-dialog .app-folder-dialog > * {
+  margin: 0 1px;
+}
+window.tuna-folder-dialog .app-folder-dialog > .folder-name-container {
+  margin: 24px 37px 0 37px;
   min-height: 51px;
 }
 window.tuna-folder-dialog .folder-name-label {
@@ -2941,12 +2972,17 @@ window.tuna-ibus-candidates {
 window.tuna-ibus-candidates .candidate-popup-content {
   /* Room for the shadow inside the layer surface. */
   margin: 6px;
-  padding: 6px;
   color: #ffffff;
   background-color: #36363a;
-  border: 1px solid #424247;
+  /* The border and padding take no room here: GTK 4.22 leaves them out
+     of accessible bounds. */
+  outline: 1px solid #424247;
+  outline-offset: -1px;
   border-radius: 12px;
   box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
+window.tuna-ibus-candidates .candidate-popup-inner {
+  margin: 7px;
 }
 window.tuna-ibus-candidates .candidate-index {
   padding: 0 6px 0 0;
@@ -2968,10 +3004,10 @@ window.tuna-ibus-candidates .candidate-page-button-box {
   min-height: 29px; /* 2em */
 }
 window.tuna-ibus-candidates .vertical .candidate-page-button-box {
-  padding-top: 12px;
+  margin-top: 12px;
 }
 window.tuna-ibus-candidates .horizontal .candidate-page-button-box {
-  padding-left: 12px;
+  margin-left: 12px;
 }
 /* .button: st-mix($fg_color, $bg_color, 9%), 4% lighter hovered. */
 window.tuna-ibus-candidates button.candidate-page-button {
@@ -3006,9 +3042,9 @@ window.tuna-dock.dock-bottom .overview-dash { margin-bottom: 8px; }
 window.tuna-dock.dock-top .overview-dash { margin-top: 8px; }
 window.tuna-dock.dock-left .overview-dash { margin-left: 8px; }
 window.tuna-dock.dock-right .overview-dash { margin-right: 8px; }
-window.tuna-dock.dock-left .overview-dash,
-window.tuna-dock.dock-right .overview-dash {
-  padding: 10px 12px;
+window.tuna-dock.dock-left .overview-dash > .dash-content,
+window.tuna-dock.dock-right .overview-dash > .dash-content {
+  margin: 10px 12px;
 }
 window.tuna-dock.dock-left .overview-dash .dash-tile,
 window.tuna-dock.dock-right .overview-dash .dash-tile {

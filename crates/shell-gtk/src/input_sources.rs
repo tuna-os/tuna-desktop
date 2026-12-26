@@ -1367,6 +1367,21 @@ impl tuna_osk::view::Languages for InputSources {
     }
 }
 
+/// The switching popup over two layouts, for the accessible bounds test.
+#[cfg(test)]
+pub(crate) fn bounds_preview(app: &gtk::Application) -> Rc<InputSources> {
+    let ui = InputSources::new(app, Rc::new(|_| {}));
+    let sources = ["us", "de"]
+        .map(|id| Source {
+            kind: "xkb".to_owned(),
+            id: id.to_owned(),
+        })
+        .to_vec();
+    ui.manager.borrow_mut().set_sources(sources, &[]);
+    ui.popup_show(false, 0);
+    ui
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

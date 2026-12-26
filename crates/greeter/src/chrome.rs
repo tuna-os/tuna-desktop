@@ -78,6 +78,15 @@ impl Chrome {
         }
     }
 
+    /// The login screen's on-screen keyboard, for the bounds test.
+    #[cfg(test)]
+    pub fn prompt_keys(&self) -> Option<&Rc<PromptKeyboard>> {
+        match &self._keyboard {
+            ScreenKeyboard::Prompt(keyboard) => Some(keyboard),
+            ScreenKeyboard::Session(_) => None,
+        }
+    }
+
     /// The panel's right side (the `gdm` mode's `keyboard`,
     /// `quickSettings`).
     pub fn panel_end(&self) -> gtk::Box {
