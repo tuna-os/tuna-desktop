@@ -1562,9 +1562,11 @@ impl NotifyUi {
     /// default action, else its installed app opens (never for a notice of
     /// the shell's own) and takes the other notifications it sent with
     /// `Notify` away, unless they are resident (notificationDaemon.js
-    /// `source.open()`). Returns whether the notification now goes, for
-    /// the caller to remove, or else to refresh. One already gone or a
-    /// locked session does nothing.
+    /// `source.open()`); without an installed app, it clears the sending
+    /// process's other non-resident `Notify` notifications when known.
+    /// Returns whether the notification now goes, for the caller to remove,
+    /// or else to refresh. One already gone or a locked session does
+    /// nothing.
     fn activate(&self, id: u64) -> bool {
         if self.locked.get() {
             return false;
@@ -1573,15 +1575,29 @@ impl NotifyUi {
             let n = center.history().iter().find(|n| n.id == id)?;
             let app = (!n.shell_owned() && !n.app_id().is_empty()).then(|| n.app_id().to_owned());
             let has_default = n.actions().iter().any(|a| a.id == "default");
-            // Only a `Notify` one gets here with an app: the
-            // org.gtk.Notifications ones all have a default action.
-            let others: Vec<u64> = center
-                .history()
-                .iter()
-                .filter(|o| o.id != id && Some(o.app_id()) == app.as_deref())
-                .filter(|o| !o.resident() && !o.shell_owned() && o.gtk().is_none())
-                .map(|o| o.id)
-                .collect();
+            let others: Vec<u64> = if has_default || n.shell_owned() || n.gtk().is_some() {
+                Vec::new()
+            } else if let Some(app_id) = app.as_deref() {
+                // Only a `Notify` one gets here with an app: the
+                // org.gtk.Notifications ones all have a default action.
+                center
+                    .history()
+                    .iter()
+                    .filter(|o| o.id != id && o.app_id() == app_id)
+                    .filter(|o| !o.resident() && !o.shell_owned() && o.gtk().is_none())
+                    .map(|o| o.id)
+                    .collect()
+            } else if let Some(pid) = n.sender_pid() {
+                center
+                    .history()
+                    .iter()
+                    .filter(|o| o.id != id && o.app_id().is_empty() && o.sender_pid() == Some(pid))
+                    .filter(|o| !o.resident() && !o.shell_owned() && o.gtk().is_none())
+                    .map(|o| o.id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             Some((has_default, app, n.resident(), others))
         });
         let Some((has_default, app, resident, others)) = found else {
@@ -1590,15 +1606,17 @@ impl NotifyUi {
         if has_default {
             // A default action already used leaves nothing to run.
             self.press(id, "default");
-        } else if let Some(app_id) = app {
+        } else {
             self.settle_banner(id, resident);
             for &other in &others {
                 self.settle_banner(other, false);
             }
-            self.gtk_followup(&Invoked::Gtk {
-                app_id,
-                open_app: true,
-            });
+            if let Some(app_id) = app {
+                self.gtk_followup(&Invoked::Gtk {
+                    app_id,
+                    open_app: true,
+                });
+            }
             self.forget(&others);
         }
         !resident
@@ -6341,6 +6359,114 @@ mod gtk_action_lifecycle_tests {
             }
             let what = format!("from a card: {from_card}, resident: {resident}");
             assert_eq!(opened.get(), 1, "{what}");
+            let stays: Vec<u64> = resident.then_some(used).into_iter().chain(kept).collect();
+            assert_eq!(left(), stays, "{what}");
+            settle(&ui);
+            assert_eq!(banners.get(), i32::from(!from_card), "{what}");
+            ui.clear.emit_clicked();
+            settle(&ui);
+        }
+
+        // Without a default action and without an installed app, activating
+        // clears other non-resident Notify notifications from the same
+        // sender_pid (and stops them from bannering), while keeping resident
+        // ones, other sender_pids, installed apps, and sender_pid: None.
+        let unapped = |title: &str, sender_pid: Option<u32>| Incoming {
+            app: "Unapped".to_owned(),
+            title: title.to_owned(),
+            sender_pid,
+            ..Default::default()
+        };
+        for (from_card, resident) in [(true, false), (true, true), (false, false), (false, true)] {
+            if from_card {
+                open_menu();
+            }
+            banners.set(0);
+            opened.set(0);
+            let (used, kept) = {
+                let mut center = center.lock().unwrap();
+                let used = center.deliver(Incoming {
+                    resident,
+                    ..unapped("Used", Some(111))
+                });
+                // Normal urgency so it queues a banner that must not show.
+                center.deliver(unapped("Same pid", Some(111)));
+                let kept = [
+                    center.deliver(quiet(Incoming {
+                        resident: true,
+                        ..unapped("Resident same pid", Some(111))
+                    })),
+                    center.deliver(quiet(unapped("Other pid", Some(222)))),
+                    center.deliver(quiet(Incoming {
+                        sender_pid: Some(111),
+                        ..plain("Installed app")
+                    })),
+                    center.deliver(quiet(unapped("No pid", None))),
+                ];
+                (used, kept)
+            };
+            ui.refresh();
+            if from_card {
+                if let Some(group) = with_class(&list, "collapsed") {
+                    wait_for("the group is on screen", || group.is_mapped());
+                    group
+                        .downcast_ref::<gtk::Button>()
+                        .expect("the group is a button")
+                        .emit_clicked();
+                }
+                click(&card("Used"));
+                close_menu();
+            } else {
+                settle(&ui);
+                assert_eq!(ui.showing.get(), Some(used));
+                click(&with_class(ui.banner_box.upcast_ref(), "banner").unwrap());
+            }
+            let what = format!("un-apped from card: {from_card}, resident: {resident}");
+            assert_eq!(opened.get(), 0, "{what}");
+            let stays: Vec<u64> = resident.then_some(used).into_iter().chain(kept).collect();
+            assert_eq!(left(), stays, "{what}");
+            settle(&ui);
+            assert_eq!(banners.get(), i32::from(!from_card), "{what}");
+            ui.clear.emit_clicked();
+            settle(&ui);
+        }
+
+        // Restored un-apped notifications (sender_pid: None) still settle
+        // their own banner without taking other notifications away.
+        for (from_card, resident) in [(true, false), (true, true), (false, false), (false, true)] {
+            if from_card {
+                open_menu();
+            }
+            banners.set(0);
+            let (used, kept) = {
+                let mut center = center.lock().unwrap();
+                let used = center.deliver(Incoming {
+                    resident,
+                    ..unapped("Restored", None)
+                });
+                let kept = [
+                    center.deliver(quiet(unapped("Other none", None))),
+                    center.deliver(quiet(unapped("Other pid", Some(333)))),
+                ];
+                (used, kept)
+            };
+            ui.refresh();
+            if from_card {
+                if let Some(group) = with_class(&list, "collapsed") {
+                    wait_for("the group is on screen", || group.is_mapped());
+                    group
+                        .downcast_ref::<gtk::Button>()
+                        .expect("the group is a button")
+                        .emit_clicked();
+                }
+                click(&card("Restored"));
+                close_menu();
+            } else {
+                settle(&ui);
+                assert_eq!(ui.showing.get(), Some(used));
+                click(&with_class(ui.banner_box.upcast_ref(), "banner").unwrap());
+            }
+            let what = format!("restored un-apped from card: {from_card}, resident: {resident}");
             let stays: Vec<u64> = resident.then_some(used).into_iter().chain(kept).collect();
             assert_eq!(left(), stays, "{what}");
             settle(&ui);
