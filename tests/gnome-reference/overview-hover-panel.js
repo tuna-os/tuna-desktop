@@ -5,7 +5,8 @@
 //
 // The frozen-transition sampler of overview-transitions.js, with one test
 // window in the window picker and a virtual pointer moved onto its preview and
-// off again. GNOME hides the overlay only after an idle timeout
+// off again: first a 640x480 window, then, replacing it, a portrait 360x560 one
+// (the -portrait directions). GNOME hides the overlay only after an idle timeout
 // (WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT, 750 ms in the source): that wait is not
 // sampled, and time 0 of hover-leave is when GNOME issues the transitions.
 // Where the virtual pointer starts no transition within a bounded wait, the
@@ -22,6 +23,7 @@
 //   js/ui/windowPreview.js: a Clutter.MotionController calls _onEnter and
 //     _onLeave; showOverlay(animate) and hideOverlay(animate) ease the title,
 //     the close button and window_container; _adjustOverlayOffsets follows its scale.
+//   js/ui/scripting.js: createTestWindow, waitTestWindows, destroyTestWindows.
 //   data/theme/gnome-shell-sass/widgets/_panel.scss: $panel_transition_duration.
 //   src/st/st-widget.c: st_widget_recompute_style, transition_animation.
 //   src/st/st-theme-node-transition.c: st_theme_node_transition_new.
@@ -41,6 +43,11 @@ const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 const TIMES = [0, 50, 100, 150, 200, 250];
 // Over the wallpaper: no preview, dash or hot corner.
 const AWAY = [20, 700];
+// The test windows, one at a time, and what their directions are called.
+const WINDOWS = [
+    {width: 640, height: 480, suffix: ''},
+    {width: 360, height: 560, suffix: '-portrait'},
+];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
     'autoReverse', 'animationRequired', 'onComplete', 'onStopped']);
 const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
@@ -219,9 +226,41 @@ async function hover(name, preview, target, method, result) {
         fail(`timed out waiting for ${name}: a transition`);
 }
 
+const controls = () => Main.overview._overview.controls;
+
+// Opens one test window and the overview; returns its only preview, at rest.
+async function openPreview({width, height}) {
+    await Scripting.createTestWindow({width, height});
+    await Scripting.waitTestWindows();
+    await Scripting.sleep(1000);
+    Main.overview.show();
+    await waitFor('the overview to open', () => Main.overview.visible &&
+        !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
+    await Scripting.sleep(1500);
+    const previews = findPreviews(global.stage);
+    if (previews.length !== 1)
+        throw new Error(`expected one window preview, found ${previews.length}`);
+    const [preview] = previews;
+    if (preview._title.visible)
+        throw new Error('the preview overlay is shown before the pointer is on it');
+    return preview;
+}
+
+// Leaves the overview closed and without a window, the pointer on nothing.
+async function closePreview(preview) {
+    await move(...AWAY);
+    await waitFor('the overlay to hide',
+        () => !preview._title.visible && !preview._closeButton.visible);
+    Main.overview.hide();
+    await waitFor('the overview to close', () => !Main.overview.visible);
+    await Scripting.destroyTestWindows();
+    await waitFor('the test window to go', () => global.get_window_actors().length === 0);
+}
+
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample(name, preview, target, method, result) {
-    Object.assign(result, {name, input: 'pointer', transitions: [], samples: [], settled: null});
+async function sample(name, preview, previewSize, target, method, result) {
+    Object.assign(result, {name, input: 'pointer', preview_size: previewSize,
+        transitions: [], samples: [], settled: null});
     armed = {held: [], ms: 0};
     await hover(name, preview, target, method, result);
     await Scripting.sleep(150); // companions GNOME issues a moment later
@@ -261,7 +300,6 @@ export async function run() {
         directions: [],
     };
     const save = () => GLib.file_set_contents(`${OUT}/overview-hover-panel.json`, JSON.stringify(reference, null, 1));
-    const controls = () => Main.overview._overview.controls;
     try {
         enter('fixture');
         await Scripting.disableHelperAutoExit();
@@ -269,29 +307,26 @@ export async function run() {
         Main.overview.hide();
         await Scripting.sleep(2000);
         await move(...AWAY);
-        await Scripting.createTestWindow({width: 640, height: 480});
-        await Scripting.waitTestWindows();
-        await Scripting.sleep(1000);
-        Main.overview.show();
-        await waitFor('the overview to open', () => Main.overview.visible &&
-            !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
-        await Scripting.sleep(1500);
-        const previews = findPreviews(global.stage);
-        if (previews.length !== 1)
-            throw new Error(`expected one window preview, found ${previews.length}`);
-        const [preview] = previews;
-        if (preview._title.visible)
-            throw new Error('the preview overlay is shown before the pointer is on it');
-        const [x, y] = preview.window_container.get_transformed_position();
-        const [width, height] = preview.window_container.get_transformed_size();
-        for (const [name, target, method] of [
-            ['hover-enter', [x + width / 2, y + height / 2], 'showOverlay'],
-            ['hover-leave', AWAY, 'hideOverlay'],
-        ]) {
-            enter(name);
-            const result = {};
-            reference.directions.push(result);
-            await sample(name, preview, target, method, result);
+        let preview = null;
+        for (const size of WINDOWS) {
+            enter(`fixture${size.suffix}`);
+            if (preview)
+                await closePreview(preview);
+            preview = await openPreview(size);
+            const [x, y] = preview.window_container.get_transformed_position();
+            // The resting size, for both directions.
+            const previewSize = preview.window_container.get_transformed_size();
+            const [width, height] = previewSize;
+            for (const [direction, target, method] of [
+                ['hover-enter', [x + width / 2, y + height / 2], 'showOverlay'],
+                ['hover-leave', AWAY, 'hideOverlay'],
+            ]) {
+                const name = `${direction}${size.suffix}`;
+                enter(name);
+                const result = {};
+                reference.directions.push(result);
+                await sample(name, preview, [...previewSize], target, method, result);
+            }
         }
         save();
         print('GREF overview hover panel done');

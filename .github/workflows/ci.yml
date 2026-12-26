@@ -1629,6 +1629,11 @@ jobs:
         env:
           TUNA_HW_CURSOR: "1"
         run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors-hw-cursor
+      - name: Output hotplug storm with TUNA_HW_CURSOR=1
+        if: ${{ !cancelled() }}
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts/stress-hw-cursor
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -6489,6 +6494,7 @@ jobs:
           python3 scripts/lib/drm_hw_cursor.py combine ledger-in/hw-cursor-lanes/assertions.txt
           ledger-in/drm-smoke/dual-hw-cursor/assertions.txt
           ledger-in/hotplug/dock-monitors-hw-cursor/assertions.txt
+          ledger-in/hotplug/stress-hw-cursor/assertions.txt
           ledger-in/drm-smoke/hw-cursor/assertions.txt
           ledger-in/drm-smoke/idle-wakeups-hw-cursor/assertions.txt
           ledger-in/drm-smoke/scroll-parity-hw-cursor/assertions.txt
