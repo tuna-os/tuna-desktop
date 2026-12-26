@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures_lite::StreamExt;
@@ -21,7 +22,7 @@ use zeroize::Zeroizing;
 use super::{leave, list, open_drive, password, usable, Account, Error, Names, Usable};
 use super::{BUS_NAME, MANAGER_PATH};
 use crate::schedule::{Alarm, Woken};
-use crate::service::{Served, Service, Take};
+use crate::service::{Mounts, Served, Service, Take};
 
 /// The usual delay of [`follow`]: one change in Settings is several signals.
 pub const SETTLE: Duration = Duration::from_millis(500);
@@ -52,11 +53,27 @@ fn gio_trash(folder: &Path) -> io::Result<()> {
 /// Following of the accounts. Dropping it ends that, also a question for a
 /// password. The folders stay served.
 #[must_use = "dropping it stops following the accounts"]
-pub struct Following(Arc<Alarm>);
+pub struct Following {
+    alarm: Arc<Alarm>,
+    /// Gives the mounts of the service when it ends.
+    thread: Option<JoinHandle<Mounts>>,
+}
+
+impl Following {
+    /// Ends following, as dropping does, and then unmounts every folder, for
+    /// the end of the process. Waits for a folder that is being opened, so
+    /// that none is mounted afterwards. Blocks, so not for a D-Bus thread.
+    pub fn close(mut self) {
+        self.alarm.stop();
+        if let Some(Ok(mounts)) = self.thread.take().map(JoinHandle::join) {
+            mounts.unmount_all();
+        }
+    }
+}
 
 impl Drop for Following {
     fn drop(&mut self) {
-        self.0.stop();
+        self.alarm.stop();
     }
 }
 
@@ -130,7 +147,10 @@ async fn start(
     // Before the first listing, so that no change between the two is lost.
     let signals = Signals::subscribe(connection).await?;
     let alarm = Arc::<Alarm>::default();
-    let following = Following(alarm.clone());
+    let mut following = Following {
+        alarm: alarm.clone(),
+        thread: None,
+    };
     // Also of accounts that are gone, which are never opened. A damaged file
     // names none, and nothing is opened then.
     if let Ok(names) = Names::read(home, state) {
@@ -153,9 +173,10 @@ async fn start(
         trash,
         names: Arc::default(),
     };
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("clouddrive-accounts".into())
         .spawn(move || follower.run())?;
+    following.thread = Some(thread);
     Ok(following)
 }
 
@@ -299,7 +320,7 @@ struct Follower {
 }
 
 impl Follower {
-    fn run(mut self) {
+    fn run(mut self) -> Mounts {
         let connection = self.connection.clone();
         let mut closed = pin!(connection.closed());
         let waker = Waker::from(self.alarm.clone());
@@ -314,6 +335,7 @@ impl Follower {
         }
         // Nothing would notice any more that an account is back.
         self.service.keep_all();
+        self.service.mounts()
     }
 
     /// Goes on with everything as far as it can without waiting.

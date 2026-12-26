@@ -2883,7 +2883,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 29 passed' "$log" \
+            && grep -q '^test result: ok. 32 passed' "$log" \
             && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
@@ -2906,6 +2906,11 @@ jobs:
             && grep -q '^test catalogue_lists_offline_after_a_restart \.\.\. ok$' "$log" \
             && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
             && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
+            && grep -q '^test a_dead_mount_is_replaced \.\.\. ok$' "$log" \
+            && grep -q '^test a_live_mount_is_not_detached \.\.\. ok$' "$log" \
+            && grep -q '^test sigterm_unmounts_the_folder \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --lib only_a_dead_mount_of_this_file_system_is_detached >> "$log" 2>&1 \
+            && grep -q '^test mount::tests::only_a_dead_mount_of_this_file_system_is_detached \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
             && grep -q '^test a_mounted_folder_without_the_option_becomes_a_real_one \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_that_is_not_as_recorded_opens_no_drive \.\.\. ok$' "$log" \
@@ -2925,6 +2930,7 @@ jobs:
             cat "$log"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step is finished at the next start, also with the option; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-STOP pass SIGTERM ends the service successfully with its mounted drive folder unmounted, also while a file is open, and its content folder intact; after the service was killed, the next start detaches its dead mount and mounts the folder again, or without --placeholders moves it back with every file; a live mount and another file system are not detached' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
