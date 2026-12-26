@@ -102,6 +102,8 @@ changed on one side and waiting for a sync is `syncing`.
   one rename. The core then checks the file that came out: anything that is
   not the last synced content becomes a conflict copy, even if it was saved
   during the download.
+- A file that is open through a mount is not replaced or removed, and nothing
+  is downloaded for it. A later sync does it, after the file is closed.
 - A download takes over the permission bits (read, write, execute) of the file
   it replaces, and is no more readable than that file while it is written. A
   new file or folder gets the usual permissions under the umask. Other
@@ -110,7 +112,8 @@ changed on one side and waiting for a sync is `syncing`.
 - An upload names the revision it replaces, and the engine refuses it if the
   remote has another.
 - `FreeUpSpace` needs the local content to equal the last synced content and
-  the remote to confirm that revision, so it does not work offline.
+  the remote to confirm that revision, so it does not work offline. It is
+  refused for a file that is open through a mount.
 - A missing local file becomes a placeholder. It does not delete the remote
   file. A renamed file is therefore a new file, and a placeholder at the old
   name; a pinned one is downloaded there again.
@@ -129,8 +132,9 @@ operation scans.
   mounted file system, and follows folders as deep as the remote listing does
   (128 levels).
 - It leaves out, without a report: symlinks, devices, pipes and sockets; the
-  core's own temporary files (`.tuna-clouddrive-*.tmp`); and names starting
-  with `.goutputstream-`, GLib's temporary files. Other hidden files are
+  core's own temporary files (`.tuna-clouddrive-*.tmp`); names starting
+  with `.goutputstream-`, GLib's temporary files; and regular files named
+  `.xdp-*`, the document portal's temporary files. Other hidden files are
   ordinary files.
 - It reports in `SyncReport::skipped`, and goes on after: a name that is not
   UTF-8, a folder that cannot be read, is too deep or is on another file
@@ -588,7 +592,8 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
   `GetState` knows a file or folder there, as what is only online has no local
   entry. If `GetState` fails otherwise, the file is not copied. What a drive
   never uploads is not copied either and counts as failed: a stand-in, and a
-  `.goutputstream-*` or `.tuna-clouddrive-*.tmp` file. Sources are only read.
+  `.goutputstream-*`, `.xdp-*` or `.tuna-clouddrive-*.tmp` file. Sources are
+  only read.
   Nothing is shared.
 - Limit: `GetState` knows what is only online from the listings since the service
   started. Before the first successful one, as when offline or paused since the
