@@ -236,7 +236,10 @@ async fn tool(args: &[String], input: Option<Secret>, missing_ok: bool) -> Resul
         timed.force_exit()
     });
     // Drain both pipes concurrently, with fixed bounds even for a broken plugin.
-    let context = glib::MainContext::default();
+    // The caller's thread-default context: the shell's default context in
+    // production, a fresh context in tests, so the thread-local sources
+    // this creates are never left on the shared default context.
+    let context = glib::MainContext::ref_thread_default();
     let stdout = context.spawn_local(read_bounded(
         process.clone(),
         process.stdout_pipe().unwrap(),
@@ -269,7 +272,10 @@ async fn tool(args: &[String], input: Option<Secret>, missing_ok: bool) -> Resul
     let waited = process.wait_future().await;
     let result = write.and_then(|_| out?).and_then(|out| Ok((out, err??)));
     // A fired one-shot source is already gone; only remove a still-live source.
-    if glib::MainContext::default()
+    // Remove it on every path: a leaked timeout closure is finalized on
+    // whichever thread next iterates the context, and a thread-local
+    // closure aborts when dropped anywhere but its creating thread.
+    if glib::MainContext::ref_thread_default()
         .find_source_by_id(&timer)
         .is_some()
     {
@@ -529,10 +535,12 @@ mod tests {
     use super::*;
     #[test]
     fn helper_output_is_bounded_and_the_process_is_reaped() {
-        // block_on on the default context acquires it; exclude the other
+        // Each dispatch test runs on its own context, so the thread-local
+        // closures it creates are finalized on this thread, never on
+        // another test's block_on. The guard still excludes the other
         // dispatch-guard holders first.
         let _dispatch = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
+        let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
                 context.block_on(async {
@@ -649,7 +657,7 @@ mod tests {
     #[test]
     fn helper_input_travels_through_stdin_unchanged() {
         let _dispatch = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
+        let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
                 context.block_on(async {
@@ -667,6 +675,30 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[test]
+    fn a_failed_helper_leaves_no_source_for_another_thread() {
+        // The timeout source used to stay attached on the error path, and
+        // its thread-local closure aborted the suite when another thread
+        // finalized it. Drop the context on another thread: any leaked
+        // thread-local source fails here instead of in an unrelated test.
+        let _dispatch = crate::test_dispatch_guard();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let binary = ["sh".into(), "-c".into(), "printf '\\377'".into()];
+                    assert_eq!(
+                        tool(&binary, None, false).await.unwrap_err(),
+                        "secret helper output is not UTF-8"
+                    );
+                });
+            })
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || drop(context)).join().unwrap();
+        });
     }
 
     #[test]
