@@ -256,7 +256,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- hover growth of a square preview (not captured; the landscape and portrait are);
+- hover growth of a square preview (`overview-hover-panel` now records `hover-enter-square` and `hover-leave-square`, but the capture has not been run; the landscape and portrait are captured);
 - a held swipe between the window picker and app grid (card corner radius and shadow);
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).

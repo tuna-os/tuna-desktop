@@ -6,14 +6,15 @@ Usage: tuna-overview-hover-panel-reference [--capture DIR] [--out FILE] [--publi
 DIR is the output of `scripts/tuna-gnome-reference --overview-hover-panel`
 (overview-hover-panel.json, its frames and image.txt; default
 target/gnome-reference-overview-hover-panel). For each direction (pointer onto
-a window preview and off it, for a 640x480 window and for a portrait one) the
+a window preview and off it, for a 640x480 window, a portrait one and a square one) the
 reference keeps the preview's resting size, how it was triggered, the transitions GNOME ran and,
 as one list per value with an entry per sample time, the preview's window,
 title and close button. The panel background is not captured;
 overview-hover-panel.js says why. A capture that failed, lacks a direction,
 sample, frame or field, has a direction without transitions, one whose sampled
 values never move, or a portrait one whose resting window is not taller than
-wide, is rejected, so a partial capture cannot become the
+wide or a square one whose resting window
+width and height differ by more than 1 px, is rejected, so a partial capture cannot become the
 measured reference.
 
 --publish also prints the reference as one compact JSON line, the last line of
@@ -38,7 +39,8 @@ TIMES = [0, 50, 100, 150, 200, 250]
 PARTS = ("window", "title", "close_button")
 # Direction: whether the overlay is shown once settled.
 DIRECTIONS = {"hover-enter": True, "hover-leave": False,
-              "hover-enter-portrait": True, "hover-leave-portrait": False}
+              "hover-enter-portrait": True, "hover-leave-portrait": False,
+              "hover-enter-square": True, "hover-leave-square": False}
 # What started a direction's transitions: the virtual pointer or, where GNOME
 # ignored it, the preview's own showOverlay or hideOverlay.
 INPUTS = ("pointer", "signal")
@@ -143,6 +145,10 @@ def distil_direction(direction, directory):
         resting = (samples[0] if shown else settled)["window"]["rect"]
         if not resting or not resting[3] > resting[2]:
             fail(f"{name}: the resting window is not taller than wide")
+    if name.endswith("-square"):
+        resting = (samples[0] if shown else settled)["window"]["rect"]
+        if not resting or abs(resting[2] - resting[3]) > 1:
+            fail(f"{name}: the resting window is not square")
     return {"name": name, "input": source, "preview_size": pair(name, direction, "preview_size", 2), "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
 
 
