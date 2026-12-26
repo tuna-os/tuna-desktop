@@ -778,6 +778,10 @@ jobs:
       # the system interpreter, for PIL.
       - run: /usr/bin/python3 scripts/tests/test_gtk_shell_shard_gates.py
       - run: python3 scripts/tests/test_share_prompt_isolation.py
+      # A new gate name without its shard manifest line fails here, not only in
+      # the next full run's gtk-shell and journey jobs (#3368).
+      - run: python3 scripts/lib/tuna-proof-gate-names-tests.py
+      - run: python3 scripts/lib/tuna-proof-shards-tests.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py

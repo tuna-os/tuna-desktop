@@ -24,8 +24,17 @@ full unsharded run passes:
       Fail, listing the difference, unless the (assertions file, gate)
       pairs passed under the DIRs are exactly the manifest's lines for
       those artifacts, and no assertions file records a failure.
+  names --manifest FILE --elsewhere FILE [--root DIR]
+      The pull request's cheap half of `check`, which needs no run: fail if a
+      script under DIR/scripts, or a proof job of DIR's ci.yml, names a gate
+      that has no manifest line, and print the line to add. --elsewhere lists
+      the scripts (paths under DIR, or globs of them) and the gates that never
+      reach these artifacts.
 """
 import argparse
+import collections
+import fnmatch
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -74,6 +83,87 @@ def read_manifest(path):
             raise SystemExit(f"tuna-proof-shards: {path}:{number}: expected ARTIFACT<TAB>FILE<TAB>GATE")
         entries.add(tuple(fields))
     return entries
+
+
+GATE = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+"
+# A name starts after anything but a word, or after the "\n" of an assertions
+# file written as one string, and is whole: one built with a variable is skipped.
+START = r"(?:(?<=\\n)|(?<![\w${}-]))"
+END = r"(?![\w${*-])"
+GATE_NAME = re.compile("|".join((
+    # pass G, fail G, assert_state G
+    rf"""\b(?:pass|fail|assert_state)[ (]+["']?({GATE}){END}""",
+    # gate = "G", x_gate=G, gate[0] = "G", gate("G", ...)
+    rf"""(?i:\bgate|_gate)(?:(?:\[\w+\])?[ \t]*=[ \t]*|\([ \t]*)["']?({GATE}){END}""",
+    # An assertions line, "G pass ..."; a quoted marker needs no hyphen.
+    rf"""{START}({GATE}) pass\b""",
+    r"""["']([A-Z][A-Z0-9]+) pass ["']""",
+    # Any other mention under the prefixes of gates: a label, a table.
+    rf"""{START}((?:G|WL|MD|MP)(?:-[A-Z0-9]+)+){END}""",
+)))
+WORKFLOW = ".github/workflows/ci.yml"
+# The jobs whose evidence the two aggregators check.
+PROOF_JOBS = ("gtk-shell-shard", "gtk-shell", "journey-package", "journey-shard", "journey")
+
+
+def named(text):
+    """The gates a script or job names, its comment lines aside."""
+    for line in text.splitlines():
+        if not line.lstrip().startswith(("#", "//")):
+            for match in GATE_NAME.finditer(line):
+                yield match[match.lastindex]
+
+
+def script_gates(root):
+    """{gate: where it is named}: every script but the scripts' own tests, and
+    the workflow's proof jobs."""
+    found = collections.defaultdict(set)
+    for path in sorted((root / "scripts").rglob("*")):
+        rel = path.relative_to(root)
+        if (not path.is_file() or path.suffix in (".manifest", ".md", ".pyc", ".txt", ".gz", ".png")
+                or "tests" in rel.parts or "-tests" in path.name or path.name.startswith("test_")):
+            continue
+        for gate in named(path.read_text(errors="replace")):
+            found[gate].add(rel.as_posix())
+    workflow = root / WORKFLOW
+    if workflow.is_file():
+        for job in re.split(r"^  (?=[\w-]+:$)", workflow.read_text(), flags=re.M):
+            if job.partition(":")[0] in PROOF_JOBS:
+                for gate in named(job):
+                    found[gate].add(WORKFLOW)
+    return found
+
+
+def names(args):
+    expected = read_manifest(args.manifest)
+    listed = {gate for _, _, gate in expected}
+    elsewhere = {line.strip() for line in Path(args.elsewhere).read_text().splitlines()
+                 if line.strip() and not line.startswith("#")}
+    found = script_gates(Path(args.root))
+    # A new gate most likely lands where its script's other gates do.
+    places = collections.defaultdict(collections.Counter)
+    for artifact, rel, gate in expected:
+        for script in found.get(gate, ()):
+            places[script][artifact, rel] += 1
+    unlisted = 0
+    for gate, scripts in sorted(found.items()):
+        scripts = sorted(script for script in scripts
+                         if not any("/" in entry and fnmatch.fnmatch(script, entry) for entry in elsewhere))
+        if gate in listed or gate in elsewhere or not scripts:
+            continue
+        unlisted += 1
+        common = [place for place, _ in places[scripts[0]].most_common(2)] or [("<ARTIFACT>", "<FILE>")]
+        print(f"UNLISTED  {gate} (in {', '.join(scripts)}); add to {args.manifest}:")
+        for place in common:
+            print("\t".join((*place, gate)))
+    if unlisted:
+        print(f"tuna-proof-shards: {unlisted} gates have no manifest line. Add the lines above that "
+              "name a run which passes the gate (see the file's other lines; keep it sorted), or, if "
+              f"no gtk-shell or journey run does, add the gate or its script to {args.elsewhere}",
+              file=sys.stderr)
+        return 1
+    print(f"tuna-proof-shards: every gate the proofs name is in {args.manifest} or {args.elsewhere}")
+    return 0
 
 
 def manifest(args):
@@ -182,6 +272,11 @@ def main(argv=None):
     command.add_argument("--manifest", required=True)
     command.add_argument("artifacts", nargs="+", metavar="ARTIFACT=DIR")
     command.set_defaults(run=check)
+    command = commands.add_parser("names")
+    command.add_argument("--manifest", required=True)
+    command.add_argument("--elsewhere", required=True)
+    command.add_argument("--root", default=".")
+    command.set_defaults(run=names)
     args = parser.parse_args(argv)
     return args.run(args)
 

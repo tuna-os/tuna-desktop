@@ -1174,6 +1174,9 @@ NO_LANE = [
     # them (#1219).
     "scripts/tuna-doc-refs",
     "scripts/lib/tuna-doc-refs-allowlist.txt",
+    # Gates the shard manifest need not list: only the check job reads it
+    # (#3368).
+    "scripts/lib/tuna-proof-gates-elsewhere.txt",
     # Runs the check job's already built test programs (#3190).
     "scripts/tuna-prebuilt-test",
     # The crate layering rules and their checker: the check job runs them
