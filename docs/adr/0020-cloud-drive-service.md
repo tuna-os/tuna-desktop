@@ -780,12 +780,16 @@ have not been tested together: each is tested with stand-ins. **Sending is not
 implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
 service sends only reading requests. The list of the account's shares is read but
 not yet used. Also missing in the service are the checks after sending and public
-links. Limits of the dialog as it is: the accept path is tested only with
+link handling. Limits of the dialog as it is: the accept path is tested only with
 stand-ins, not in a nested shell; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
-there is no test yet for the second [condition](#conditions) (accessibility
-through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest
+of the second [condition](#conditions), the accessibility half is tested on the
+GTK widgets under Xvfb (`G-CLOUDDRIVE-SHARE-A11Y`: a client behind
+`xdg-dbus-proxy` with Flatpak's accessibility rules cannot list the
+applications, read the dialog or invoke an action on its confirming button),
+while the XTEST half is missing, as are condition 4 for the service and the
+security review of the sending code; a dialog that does not fit on the smallest
 screen is refused rather than scrolled; and being covered by a surface that does
 not take the keyboard focus does not restart the delay. Code that creates,
 changes or removes a share needs its own security review, and must meet the
