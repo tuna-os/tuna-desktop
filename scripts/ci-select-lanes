@@ -883,7 +883,9 @@ OWNED = [
     # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* in desktop-proofs. The
     # packages build and install it (step 3c-ii): journey checks the .deb
     # (G-ASSIST-INSTALL) and arch-package the Arch package.
-    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs"]),
+    # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
+    # against the real portal (ADR 0028 step 3).
+    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
     # The installed-package check those lanes and fedora-package run.
@@ -1012,6 +1014,9 @@ OWNED = [
     ("scripts/lib/tuna-drm-lease-probe.c", ["drm-smoke"]),
     ("scripts/tuna-portal-security", ["portal-security"]),
     ("scripts/lib/tuna-portal-artifact*", ["portal-security"]),
+    # G-ASSIST-CONSENT's driver (#1825); its run script is under
+    # tests/portal-reference.
+    ("scripts/lib/tuna-assist-consent-proof.py", ["portal-security"]),
     # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
     ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),

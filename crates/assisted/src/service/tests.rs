@@ -26,6 +26,10 @@ use crate::{
     PairingHost, RunError, SignError, Subnet,
 };
 
+mod screen;
+
+use screen::{Desk, Portal};
+
 const WAIT: Duration = Duration::from_secs(30);
 const HELPER_ID: &str = "@helper:example.org";
 
@@ -170,6 +174,7 @@ impl Mdns {
         Lan {
             answer: ANSWER,
             timing: Timing::default(),
+            screen_bus: Arc::new(|| Box::pin(zbus::Connection::session())),
             browse: Box::new(move |subnets| {
                 let (send, mut events) = mpsc::unbounded_channel();
                 *browser.events.lock().unwrap() = Some(send);
@@ -271,6 +276,11 @@ struct Desktop {
     fake: Fake,
     mdns: Mdns,
     service: JoinHandle<Result<(), ServeError>>,
+    /// The stand-ins for the ScreenCast portal and the screen saver.
+    portal: Portal,
+    saver: Desk,
+    /// Whether the next screen connection fails.
+    bus_fails: Arc<AtomicBool>,
     /// The service's own connection, which owns its name.
     served: zbus::Connection,
     _identity: zbus::Connection,
@@ -329,8 +339,25 @@ impl Desktop {
             .await
             .unwrap();
         let mdns = Mdns::default();
+        let portal = Portal::start(&address).await;
+        let saver = Desk::start(&address).await;
         let service = connect(&address).await;
         let mut lan = mdns.lan(addresses);
+        let bus_address = address.clone();
+        let bus_fails: Arc<AtomicBool> = Arc::default();
+        let failing = Arc::clone(&bus_fails);
+        lan.screen_bus = Arc::new(move || {
+            let address = bus_address.clone();
+            let fails = failing.swap(false, Ordering::SeqCst);
+            Box::pin(async move {
+                if fails {
+                    return Err(zbus::Error::InvalidReply);
+                }
+                zbus::connection::Builder::address(address.as_str())
+                    .build()
+                    .await
+            })
+        });
         lan.answer = answer;
         lan.timing = timing;
         let served = service.clone();
@@ -341,6 +368,9 @@ impl Desktop {
             fake,
             mdns,
             service,
+            portal,
+            saver,
+            bus_fails,
             served,
             _identity: identity,
         };
