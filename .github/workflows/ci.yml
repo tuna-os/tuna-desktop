@@ -778,6 +778,10 @@ jobs:
       # the system interpreter, for PIL.
       - run: /usr/bin/python3 scripts/tests/test_gtk_shell_shard_gates.py
       - run: python3 scripts/tests/test_share_prompt_isolation.py
+      # A new gate name without its shard manifest line fails here, not only in
+      # the next full run's gtk-shell and journey jobs (#3368).
+      - run: python3 scripts/lib/tuna-proof-gate-names-tests.py
+      - run: python3 scripts/lib/tuna-proof-shards-tests.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
@@ -2119,7 +2123,7 @@ jobs:
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
             && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
             && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \
@@ -2139,8 +2143,15 @@ jobs:
             nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus \
             a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus \
             a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus \
+            a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus \
+            a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus \
+            without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus \
+            every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus \
+            a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus \
+            a_restarted_service_does_not_send_a_request_again_over_the_bus \
+            no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
             the_service_process_sends_no_share_change_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
+            && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -4068,9 +4079,9 @@ jobs:
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
-              ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
-              ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay and style sheet under a private 1920x1080 X11 screen (#3312): each button, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus, the shortcuts card and the mount processes, end-session, held files and remove folder lists under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
               ('screenshot-request', 'TUNA_REQUIRE_SCREENSHOT_REQUEST=1', 'screenshot_ui::tests::actual_gtk_ui_keeps_an_apps_request', 'SCREENSHOT-REQUEST pass ', 'actual GTK screenshot UI under private X11 with stand-ins for the frozen screen and the focused window picture (#590); the layer surface, the portal and real input are proven by V-PORTAL-INTERACTIVE and G-SCREENSHOT-INTERACTIVE-OFF'),

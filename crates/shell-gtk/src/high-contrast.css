@@ -43,7 +43,10 @@ popover.tuna-shell-popover > contents {
    as an outline (style.css). */
 popover.tuna-qs > contents,
 popover.tuna-cal > contents,
-popover.tuna-clipboard > contents {
+popover.tuna-clipboard > contents,
+popover.tuna-tray-menu > contents,
+popover.tuna-dwell-menu > contents,
+popover.tuna-app-menu > contents {
   outline-color: rgba(255, 255, 255, 0.5);
 }
 /* The panel at 60% brightness under an open toggle menu. */
@@ -186,11 +189,9 @@ window.tuna-banners .message,
   background-color: #272727;
   color: #ffffff;
 }
-window.tuna-banners .message {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
-}
-/* A list card has no border for an inset shadow to start inside of
+/* A card has no border for an inset shadow to start inside of
    (style.css), so its rings are outlines 1px in. */
+window.tuna-banners .message,
 .tuna-cal .message {
   outline: 1px solid rgba(255, 255, 255, 0.4);
   outline-offset: -2px;
@@ -287,7 +288,7 @@ window.tuna-switcher .item-box.selected {
 /* The window menu, as the panel menus above. */
 window.tuna-window-menu .popup-menu-content {
   background-color: #1a1a1a;
-  border-color: rgba(255, 255, 255, 0.5);
+  outline-color: rgba(255, 255, 255, 0.5);
   box-shadow: none;
 }
 window.tuna-window-menu button.popup-menu-item:hover:not(:disabled),
@@ -469,9 +470,12 @@ window.tuna-lock .unlock-power-card {
   color: #ffffff;
 }
 /* The outline is Tuna's: GNOME's lock screen cards have no edge. */
-window.tuna-lock .unlock-dialog-notification-source,
-window.tuna-lock .unlock-dialog-notifications-container .message {
+window.tuna-lock .unlock-dialog-notification-source {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-lock .unlock-dialog-notifications-container .message {
+  outline: 1px solid rgba(255, 255, 255, 0.4);
+  outline-offset: -2px;
 }
 
 /* The overview's search entry (%system_entry). */

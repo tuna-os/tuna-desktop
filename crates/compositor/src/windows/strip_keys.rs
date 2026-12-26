@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use smithay::input::keyboard::xkb;
-use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
+use tuna_shell_control::{Direction, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
 
 use super::accelerators::accelerator_matches;
 use crate::tablet_actions::{
@@ -24,6 +24,7 @@ pub(super) enum StripAction {
     FocusWindow(i32),
     MoveColumn(i32),
     MoveColumnEnd(i32),
+    MoveColumnToMonitor(Direction),
     MoveColumnToWorkspace(i32),
     MoveColumnToPreviousWorkspace,
     /// The workspace at this index, from 0; past the end, the last one.
@@ -86,7 +87,7 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 78] = {
+const KEYS: [(&str, StripAction, &[&str]); 82] = {
     use StripAction as A;
     [
         (
@@ -125,7 +126,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Left",
                 "<Super><Control>Left",
-                "<Super><Control><Shift>Left",
                 "<Super><Shift>comma",
                 "<Super><Control>comma",
                 "<Super><Control><Shift>comma",
@@ -137,7 +137,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Right",
                 "<Super><Control>Right",
-                "<Super><Control><Shift>Right",
                 "<Super><Shift>period",
                 "<Super><Control>period",
                 "<Super><Control><Shift>period",
@@ -152,6 +151,26 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             "move-column-to-last",
             A::MoveColumnEnd(1),
             &["<Super><Control>End"],
+        ),
+        (
+            "move-column-to-monitor-left",
+            A::MoveColumnToMonitor(Direction::Left),
+            &["<Super><Control><Shift>Left"],
+        ),
+        (
+            "move-column-to-monitor-right",
+            A::MoveColumnToMonitor(Direction::Right),
+            &["<Super><Control><Shift>Right"],
+        ),
+        (
+            "move-column-to-monitor-up",
+            A::MoveColumnToMonitor(Direction::Up),
+            &["<Super><Control><Shift>Up"],
+        ),
+        (
+            "move-column-to-monitor-down",
+            A::MoveColumnToMonitor(Direction::Down),
+            &["<Super><Control><Shift>Down"],
         ),
         (
             "move-column-to-workspace-up",
@@ -179,7 +198,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Up",
                 "<Super><Control>Up",
-                "<Super><Control><Shift>Up",
                 "<Super><Shift><Alt>Up",
                 "<Super><Control><Shift><Alt>Up",
             ],
@@ -190,7 +208,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Down",
                 "<Super><Control>Down",
-                "<Super><Control><Shift>Down",
                 "<Super><Shift><Alt>Down",
                 "<Super><Control><Shift><Alt>Down",
             ],
