@@ -102,7 +102,9 @@
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.tuna-desktop ];
           packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer just python3 ];
           # For tuna-assisted's encoder, which the package above does not build.
-          buildInputs = with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good ];
+          buildInputs = (with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good ])
+            # pipewiresrc.
+            ++ [ pkgs.pipewire ];
           LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
         };
       });

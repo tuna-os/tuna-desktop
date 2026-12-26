@@ -801,10 +801,11 @@ no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; its
 accessibility half is also tested on the GTK widgets under Xvfb
 (`G-CLOUDDRIVE-SHARE-A11Y`). Condition 4 for the service and the security review
 of the sending code are missing. A dialog that does not fit on the smallest
-screen is refused rather than scrolled; and being covered by a surface that does
-not take the keyboard focus does not restart the delay. Code that creates,
-changes or removes a share needs its own security review, and must meet the
-review's
+screen is refused rather than scrolled, and a press does not confirm once it no
+longer fits; and blanking the screen without locking it does not restart the
+delay. The shell prompter has had its
+[security review](#review-of-the-shell-prompter). Code that creates, changes or
+removes a share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -1018,6 +1019,16 @@ change access, remove access), with:
   something else does not confirm. The second starts again whenever the dialog
   was covered or hidden or lost focus. A click or key press that began before the
   delay ended does not count.
+- The dialog learns that it is covered only by losing the focus, so the
+  compositor lets nothing cover it that leaves it the focus. While it, the link
+  offer or a warning is up, shell surfaces that take no keyboard (notification
+  banners, the OSD) stay below it, and no client's drag icon, cursor surface or
+  switcher thumbnail is drawn over it. A shell dialog that takes the keyboard
+  still goes above, and the delay starts again when it has gone. While such a
+  dialog is above, the prompt does not have the keyboard, so shell surfaces
+  stack as without a prompt: the on-screen keyboard and the input method's
+  candidates can go over that dialog. They go below the prompt again when it
+  gets the keyboard back.
 
 The confirming button has no accelerator and is not an action exported on D-Bus
 (`org.gtk.Actions`), and no bus member, control command, variable or option
@@ -1533,19 +1544,19 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c and 3d-1 are done, of the sub-slices 3a to 3g under
+   3a-2b, 3b, 3c, 3d-1 and 3d-2a are done, of the sub-slices 3a to 3g under
    [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
-   folders read-only, and only with `--placeholders`.
+   folders only with `--placeholders`. 3d-2b is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c and 3d-1 are
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1 and 3d-2a are
 implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
-size and time in listings, the catalogue and its file, a read-only mount of them
+size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
 downloading everything ([`guard`](../../crates/clouddrive/src/guard.rs)) and the
 service's use of them for
@@ -1554,10 +1565,8 @@ option, so by default a placeholder is not on disk for anyone. Where it says
 *unverified*, it is a reading of source or documentation, or an expectation,
 that nobody has tried.
 
-The mount of 3a-2a differs from the design below in this. It is mounted
-read-only (`ro`), so the kernel refuses every change with `EROFS`, the `EPERM`
-cases of [Operations](#operations) too. It shows no extended attributes, and a
-download does not set the content file's time to the remote one. A process
+The mount of 3a-2a differs from the design below in this. It shows no extended
+attributes, and a download does not set the content file's time to the remote one. A process
 waiting for a download cannot interrupt it.
 
 As built in 3d-1:
@@ -1575,6 +1584,31 @@ As built in 3d-1:
   another reason updates it.
 - The scan and the file watch leave out files named `.xdp-*`, in real folders
   too.
+
+As built in 3d-2a:
+
+- The mount is read-write. Writing, `truncate`, `O_TRUNC`, `fsync`, making files
+  and folders, and `chmod`, `chown` and times of local items work on the content
+  folder. `chmod` drops the set-user-ID, set-group-ID and sticky bits. Of the
+  root, only the times can be set. A local item shows the owner and times of
+  its content file, and the mount shows the free space of the content folder's
+  file system.
+- Writing to or truncating an online-only file downloads it first, as `open`
+  does, with the same limit and refused readers, also when it is truncated to
+  nothing. `chmod`, `chown` and times of it, or of a server folder that the
+  content folder does not have, are `EPERM`.
+- A new file or folder never takes a name that is shown: that is `EEXIST`, also
+  for an online-only one. `.Trash` and `.Trash-<uid>` at the root are `EPERM`.
+- A handle that can write is in the open-file count of 3d-1 before its file is
+  opened or made. A local change is uploaded also while the file is open.
+- `unlink`, `rmdir`, every `rename`, `link`, `symlink` and `mknod` are `EPERM`,
+  on local files too. So are new files named `.goutputstream-*` or `.xdp-*`,
+  which are made to be renamed over a file and could not be removed.
+- Until 3d-2b, an app that saves by renaming a temporary file over the file
+  fails to, unless it then writes in place, as GLib is expected to
+  (*unverified*). A temporary or lock file of another name that an app makes
+  stays, and is uploaded.
+- Setting an extended attribute is not supported.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -1632,7 +1666,7 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
   not shown until the next listing.
 - It also keeps an inode number for each path, also for what the mount shows
   from the content folder only. A number is not reused, stays through a
-  download and a restart and, from 3d-2, follows a rename. The kernel builds a FUSE file handle
+  download and a restart and, from 3d-2b, follows a rename. The kernel builds a FUSE file handle
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
@@ -1965,12 +1999,13 @@ work and a missing `/dev/fuse` fails the job.
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
-| 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
-| 3d-2 | Writes, truncate, replace, delete and rename of files and folders as above | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both`, `mount_delete_and_rename_are_refused` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b | Replace, delete, rename and links of files and folders as above, with the hidden marks, server folders and stand-ins | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
@@ -2294,3 +2329,88 @@ and `libseat`; no real Nextcloud server was used.
 
 **Outcome: passed with required changes**, which are now in the design above.
 The conditions above stay, and ADR 0010 stays Proposed.
+
+### Review of the shell prompter
+
+Claude, an AI agent, did this review on 2026-12-26 on the maintainer's delegated
+authority, for [#3175](https://github.com/tuna-os/tuna-desktop/issues/3175)
+(condition 5). It is **not an independent audit by a person**. It reviewed the
+code at
+[`71ef99bbb`](https://github.com/tuna-os/tuna-desktop/commit/71ef99bbb), and the
+fixes below were made with it.
+
+**Verdict: passed with the fixes below, for the shell prompter only.** The
+service's sending code did not exist at the reviewed commit. It was merged
+since, turned off, and this review does not cover it. It still needs its own
+review and conditions 1 to 4. **Condition 4 (the real Nextcloud measurements
+against the service) is not met.**
+
+#### Covered
+
+- `crates/shell-host/src/share_prompt.rs` and `share_prompt/` (the caller check,
+  the request and its text, the delay, pauses and link offer), and
+  `crates/shell-gtk/src/share_prompter.rs`.
+- Their wiring: the lock state and logind's `Active` in the shell, the
+  connection declared with `DeclareBusName` and which control sessions the
+  compositor publishes names of, and what the compositor draws over a layer
+  surface. Layer surfaces and the session lock are the supervised shell's only,
+  and input-method popups the IBus bridge's only (`lib.rs`, `protocols.rs`).
+  X11 override-redirect windows are drawn below the Overlay layer
+  (`runtime.rs`, `scene_elements`).
+
+**Not covered:** the service and any sending code; a session on real hardware; a
+real Flatpak sandbox; the RemoteDesktop portal and libei; the clipboard on the
+Tuna compositor; monitors plugged in while a dialog is open; GTK,
+gtk4-layer-shell and Smithay themselves. What the compositor leaves out is tested
+by the stacking order, by which pointer a frame chooses and by the elements the
+drag icon and switcher renderers return, not by comparing drawn pixels.
+
+No finding: the caller check refuses on every missing fact; `Cancel` and
+`ShowLink` work only for the connection concerned; an unknown lock or session
+state counts as locked, also while the shell reconnects to the compositor;
+names reach plain-text labels only and the address never reaches the screen or
+a log; and no action, bus member, control command, variable or option confirms.
+
+#### Findings
+
+| # | Finding | Disposition |
+| --- | --- | --- |
+| 1 | The documented limit (a surface that takes no focus does not restart the delay) was open to ordinary and sandboxed clients: a drag icon, and a cursor surface while a button is held, are of any size and drawn over every layer surface | Fixed in the compositor: neither is drawn over a share prompt (`layer.rs`, `drawn_dnd_icon`, `drawn_cursor_image`), for the pointer and a tablet tool's cursor |
+| 2 | A notification banner, whose text any app chooses, or the OSD, mapped after the dialog, was drawn over it | Fixed: while the prompt has the keyboard, only a surface that takes it goes above (`layer_layout`); under a newer dialog, surfaces stack as without a prompt, so the on-screen keyboard can type into it |
+| 3 | The switcher's window images, if it was open, are drawn over every layer | Fixed: not drawn while a share prompt is up (`a_share_prompt_leaves_out_the_switchers_window_images`) |
+| 4 | Whether the card fits was checked only when it was built, so a press could confirm after the screen shrank and pushed lines out of view | Fixed: checked again at the press |
+| 5 | Owed tests were missing for long names that fit, for focus lost by the real widgets, and for an `exe` link that reads as the installed path | Added |
+| 6 | Blanking the screen without locking it does not restart the delay | Accepted limit: it takes a press on a button the person cannot see, within the dialog's 2 minutes |
+| 7 | A key meant for something else can close the link offer or a warning, which have no delay | Accepted: it shares nothing; the link stays listed in Sharing |
+| 8 | A warning that no longer fits after an unlock is held unshown | Accepted: it follows a `Confirm` dialog that fit and showed more |
+| 9 | With the visual bell on, any client can flash the screen over the dialog | Accepted: a flat colour, no content of the client's |
+
+A native program of the same user can still cover or forge the dialog
+([above](#accepted-native-programs-of-the-same-user)).
+
+#### Tests owed by the shell
+
+`share_prompt_*` are in `crates/shell-host`, `share_prompter_*` in
+`crates/shell-gtk`. "Widgets" is `share_prompter_dialog_on_real_widgets`.
+
+| Requirement | Tests |
+| --- | --- |
+| The caller check refuses; also another inode behind an `exe` link that reads as the installed path, and a bus without `ProcessFD` | `share_prompt_caller_refuses_a_sender_that_does_not_own_the_name`, `…_another_inode`, `…_an_exe_link_that_reads_as_the_installed_path`, `…_without_a_pidfd`, `share_prompter_refuses_a_caller_that_fails_the_check` |
+| `Cancel` or `ShowLink` from another connection, a second `ShowLink`, one after no confirmation | `share_prompter_ignores_cancel_and_leaving_of_another_connection`, `share_prompter_refuses_a_link_not_confirmed_twice_or_with_a_bad_address`, `share_prompt_allows_no_link_offer_without_that_confirmation` |
+| Every address `GetWebUrl` refuses | `share_prompt_takes_only_an_https_address_without_a_user` |
+| `Busy` for 10 seconds after each way of closing | `share_prompt_pauses_after_every_way_of_closing`, `share_prompter_replies_to_each_way_of_closing` |
+| 10 minutes after 3 without a yes; a yes resets | `share_prompt_pauses_long_after_three_dialogs_without_a_yes` |
+| `Busy` while a dialog or link offer is open, also for a restarted service | `share_prompter_ignores_cancel_and_leaving_of_another_connection`, `share_prompt_is_busy_while_a_link_offer_is_open_for_two_minutes` |
+| The offer names the confirmed file; its 2 minutes | `share_prompt_allows_one_link_offer_after_a_confirmed_public_link`, `share_prompter_is_busy_while_the_link_offer_is_open_for_two_minutes` |
+| Locked: `ShowLink` fails, `Warn` is held, an offer is hidden, nothing drawn | `share_prompter_hides_the_link_offer_while_locked_or_inactive`, `share_prompter_holds_a_warning_until_unlock_and_dismissal` |
+| Lock and inactive session | `share_prompt_declines_unless_unlocked_and_active`, `share_prompter_shows_nothing_unless_unlocked_and_active`, `share_prompter_counts_as_active_only_if_logind_says_so` |
+| Missing, unknown or wrongly typed field: no dialog | `share_prompt_refuses_missing_unknown_and_wrongly_typed_fields`, `share_prompter_refuses_bad_and_oversized_requests_without_a_dialog` |
+| Names with control characters, separators, over 1024 bytes; zero-width shown as `�` | `share_prompt_refuses_control_characters_and_long_names`, `share_prompt_shows_invisible_characters_and_refuses_them_in_ids` |
+| Person or group; "after" text losing the right to share on; change and removal wording; all fixed text the shell's | `share_prompt_shows_who_and_what_access_in_the_shells_words`, `share_prompt_words_a_removal_as_the_end_of_one_share`, `share_prompt_writes_each_dialog_line_for_line`, `share_prompt_warns_in_the_shells_words` |
+| An id in full; one that does not fit refused | `share_prompt_shows_invisible_characters_and_refuses_them_in_ids`, widgets |
+| What it shows, focus, Escape, timeout | Widgets |
+| Long names leave every field and both buttons visible | Widgets |
+| The delay: only on screen with focus, again after focus is lost, not for an earlier press | `share_prompt_delay_counts_only_on_screen_with_focus`, `share_prompter_press_counts_only_if_it_began_after_the_delay`, `share_prompter_dates_a_press_by_its_event`, widgets |
+| Again after the dialog was covered | `only_what_takes_the_keyboard_covers_the_share_prompt`, `a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor`, `a_share_prompt_leaves_out_the_drag_icon`, `a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor`, `a_share_prompt_leaves_out_the_switchers_window_images` (`crates/compositor`), widgets (focus) |
+| No exported action presses the button | Widgets; `G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` for accessibility and XTEST |
+| A headless compositor does not take the name | `nested_headless_and_greeter_compositors_do_not_take_the_name` |

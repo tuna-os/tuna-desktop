@@ -269,6 +269,7 @@ impl WindowManager {
                 ..
             } => {
                 if down {
+                    self.focus_output_at(state, pos);
                     let consumed = lock.is_none() && self.tablet_press_focus(state, pos);
                     if consumed {
                         return;

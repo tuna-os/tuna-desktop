@@ -1,22 +1,99 @@
-//! The screen request of an allowed session (ADR 0028, step 3), against
+//! The screen of an allowed session (ADR 0028, steps 3 and 4b-ii), against
 //! stand-ins for the ScreenCast portal and `org.gnome.ScreenSaver` on the
 //! private bus. They show what the service asks and closes, not what a real
-//! portal does with it: `G-ASSIST-CONSENT` does that.
+//! portal does with it: `G-ASSIST-CONSENT` and `G-ASSIST-VIEW` do that. The
+//! video is a test picture in the place of `pipewiresrc`.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::io::Read;
+use std::os::fd::RawFd;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gstreamer as gst;
+use gstreamer::prelude::*;
 use n0_future::StreamExt;
 use tokio::time::timeout;
 use zbus::{Message, MessageStream};
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::*;
+use crate::encoder::EncodeError;
+use crate::frames::FrameReceiver;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
+/// The streams of a grant; `None` is the stand-in's one monitor.
+type Streams = Option<&'static [(u32, u32)]>;
+/// The node the stand-in grants.
+const NODE: u32 = 42;
+
+const PICTURE: &str = "videotestsrc is-live=true ! \
+                       video/x-raw,width=64,height=64,framerate=30/1 ! identity name=seen";
+
+/// Stands in for `pipewiresrc`.
+#[derive(Clone)]
+pub(super) struct Video {
+    /// What the next source is made of; `None` is a missing element.
+    description: Arc<Mutex<Option<String>>>,
+    /// The node of each source made.
+    made: Arc<Mutex<Vec<u32>>>,
+    /// The buffers the sources have produced.
+    produced: Arc<AtomicUsize>,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            description: Arc::new(Mutex::new(Some(PICTURE.into()))),
+            made: Arc::default(),
+            produced: Arc::default(),
+        }
+    }
+}
+
+impl Video {
+    pub(super) fn source(&self) -> Arc<Source> {
+        let video = self.clone();
+        Arc::new(move |remote: RawFd, node| {
+            assert!(remote >= 0);
+            gst::init().unwrap();
+            video.made.lock().unwrap().push(node);
+            let description = video.description.lock().unwrap().clone();
+            let description =
+                description.ok_or_else(|| EncodeError::Unavailable("no pipewiresrc".into()))?;
+            let bin = gst::parse::bin_from_description(&description, true).unwrap();
+            let pad = bin.static_pad("src").unwrap();
+            let produced = Arc::clone(&video.produced);
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                produced.fetch_add(1, Ordering::SeqCst);
+                gst::PadProbeReturn::Ok
+            });
+            Ok(bin.upcast())
+        })
+    }
+
+    fn made(&self) -> Vec<u32> {
+        self.made.lock().unwrap().clone()
+    }
+
+    /// Returns once no source runs.
+    async fn stopped(&self) {
+        timeout(PROMPT, async {
+            loop {
+                let before = self.produced.load(Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if self.produced.load(Ordering::SeqCst) == before {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the pipeline stops");
+    }
+}
 
 /// What the stand-in does with a method of the ScreenCast portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +119,10 @@ struct State {
     session: String,
     /// Calls not replied to.
     held: Vec<Message>,
+    /// The streams `Start` grants, by node and source type, if not one monitor.
+    streams: Option<Vec<(u32, u32)>>,
+    /// The other end of the remote last given out.
+    remote: Option<UnixStream>,
 }
 
 #[derive(Clone)]
@@ -110,6 +191,11 @@ impl Portal {
                 assert_eq!(parent, "");
                 options
             }
+            "OpenPipeWireRemote" => {
+                let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
+                    body.deserialize().unwrap();
+                options
+            }
             other => panic!("the portal was asked to {other}"),
         };
         let token = |name: &str| {
@@ -138,7 +224,9 @@ impl Portal {
             }
             answer
         };
-        let path = zbus::ObjectPath::try_from(request.as_str()).unwrap();
+        // `OpenPipeWireRemote` is no request: it has no token.
+        let request = request.trim_end_matches('/');
+        let path = zbus::ObjectPath::try_from(request).unwrap();
         match answer {
             Answer::Silent => {}
             Answer::Error => {
@@ -148,6 +236,14 @@ impl Portal {
             Answer::Ask => {
                 let _ = self.connection.reply(&header, &path).await;
             }
+            // Its reply is the descriptor, with no `Response`.
+            Answer::Respond(_) if member == "OpenPipeWireRemote" => {
+                let (given, kept) = UnixStream::pair().unwrap();
+                kept.set_nonblocking(true).unwrap();
+                self.state.lock().unwrap().remote = Some(kept);
+                let given = zbus::OwnedFd::from(std::os::fd::OwnedFd::from(given));
+                let _ = self.connection.reply(&header, &given).await;
+            }
             Answer::Respond(code) => {
                 let _ = self.connection.reply(&header, &path).await;
                 let session = self.state.lock().unwrap().session.clone();
@@ -155,10 +251,21 @@ impl Portal {
                 if member == "CreateSession" {
                     results.insert("session_handle", Variant::from(session.as_str()));
                 }
+                if member == "Start" {
+                    let streams = self.state.lock().unwrap().streams.clone();
+                    let streams: Vec<(u32, HashMap<&str, Variant<'_>>)> = streams
+                        .unwrap_or_else(|| vec![(NODE, 1)])
+                        .into_iter()
+                        .map(|(node, kind)| {
+                            (node, HashMap::from([("source_type", Variant::from(kind))]))
+                        })
+                        .collect();
+                    results.insert("streams", Variant::from(streams));
+                }
                 self.connection
                     .emit_signal(
                         Some(sender.as_str()),
-                        request.as_str(),
+                        request,
                         "org.freedesktop.portal.Request",
                         "Response",
                         &(code, results),
@@ -180,6 +287,16 @@ impl Portal {
             .iter()
             .map(|(method, _)| method.clone())
             .collect()
+    }
+
+    fn grants(&self, streams: &[(u32, u32)]) {
+        self.state.lock().unwrap().streams = Some(streams.to_vec());
+    }
+
+    /// Returns once every copy of the remote given out is closed.
+    async fn remote_closed(&self) {
+        let mut remote = self.state.lock().unwrap().remote.take().unwrap();
+        until_true(move || matches!(remote.read(&mut [0; 1]), Ok(0))).await;
     }
 
     fn closed(&self) -> Vec<&'static str> {
@@ -328,7 +445,12 @@ async fn hosting(desktop: &Desktop) -> (Client, Session) {
     (caller, session)
 }
 
-const ALL: [&str; 3] = ["CreateSession", "SelectSources", "Start"];
+const ALL: [&str; 4] = [
+    "CreateSession",
+    "SelectSources",
+    "Start",
+    "OpenPipeWireRemote",
+];
 
 /// Allowed, and the portal has been asked for all of it.
 async fn granted(desktop: &Desktop) -> (Client, Session) {
@@ -336,6 +458,22 @@ async fn granted(desktop: &Desktop) -> (Client, Session) {
     caller.allow().await.unwrap();
     desktop.portal.asked("Start").await;
     (caller, session)
+}
+
+/// The helper is told it is viewing.
+async fn viewed(session: &mut Session) {
+    let event = timeout(WAIT, session.event()).await.expect("an event");
+    assert_eq!(event, SessionEvent::Viewing);
+}
+
+/// Allowed, granted, and a frame has arrived.
+async fn viewing(desktop: &Desktop) -> (Client, Session, FrameReceiver) {
+    let (caller, mut session) = granted(desktop).await;
+    viewed(&mut session).await;
+    let mut frames = session.take_frames().unwrap();
+    let frame = timeout(WAIT, frames.next()).await.expect("a frame");
+    assert!(frame.is_some_and(|frame| !frame.is_empty()));
+    (caller, session, frames)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -359,7 +497,8 @@ async fn the_portal_is_not_asked_without_an_allow() {
 async fn allow_asks_for_one_monitor_with_the_cursor_and_nothing_kept() {
     let desktop = Desktop::start().await;
     let (_caller, mut session) = granted(&desktop).await;
-    // Granted: the session goes on, and the helper is not told it is viewing.
+    viewed(&mut session).await;
+    // The session goes on.
     lasts(&mut session, Duration::from_millis(500)).await;
     let calls = desktop.portal.state.lock().unwrap().calls.clone();
     let names = |options: &[(String, String)]| -> Vec<String> {
@@ -486,6 +625,7 @@ async fn a_cancelled_failed_or_closed_portal_ends_the_session() {
     }
     let desktop = Desktop::start().await;
     let (mut caller, mut session) = granted(&desktop).await;
+    viewed(&mut session).await;
     lasts(&mut session, Duration::from_millis(300)).await;
     desktop.portal.close_session().await;
     assert_eq!(caller.session_ended().await, why("host", "portal"));
@@ -507,6 +647,9 @@ async fn a_lock_ends_the_session_before_and_after_the_grant() {
         let desktop = Desktop::start().await;
         desktop.portal.answer("Start", answer);
         let (mut caller, mut session) = granted(&desktop).await;
+        if answer == Answer::Respond(0) {
+            viewed(&mut session).await;
+        }
         lasts(&mut session, Duration::from_millis(300)).await;
         desktop.saver.lock().await;
         assert_eq!(caller.session_ended().await, why("host", "locked"));
@@ -528,6 +671,7 @@ async fn an_unreadable_lock_state_gets_no_screen() {
     // Lost after the grant.
     let desktop = Desktop::start().await;
     let (mut caller, mut session) = granted(&desktop).await;
+    viewed(&mut session).await;
     lasts(&mut session, Duration::from_millis(300)).await;
     desktop.saver.gone().await;
     assert_eq!(caller.session_ended().await, why("host", "no-lock-state"));
@@ -587,4 +731,157 @@ async fn a_bus_connection_that_failed_is_made_again() {
     lasts(&mut session, UNREAD).await;
     assert!(!desktop.bus_fails.load(Ordering::SeqCst), "it was tried");
     locks_before_allow(&desktop, &mut caller, &mut session).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_viewing_and_no_frame_before_the_grant() {
+    let desktop = Desktop::start().await;
+    desktop.portal.answer("Start", Answer::Ask);
+    let (_caller, mut session) = granted(&desktop).await;
+    let mut frames = session.take_frames().unwrap();
+    lasts(&mut session, Duration::from_millis(500)).await;
+    let frame = timeout(Duration::from_millis(500), frames.next()).await;
+    assert!(frame.is_err(), "a frame before the grant");
+    assert_eq!(desktop.video.made(), [0u32; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_the_grant_the_granted_node_is_sent_to_the_helper() {
+    let desktop = Desktop::start().await;
+    let (_caller, _session, mut frames) = viewing(&desktop).await;
+    assert_eq!(desktop.video.made(), [NODE]);
+    for _ in 0..3 {
+        assert!(timeout(WAIT, frames.next()).await.unwrap().is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_stream_list_or_remote_ends_the_session() {
+    let cases: [(Streams, Answer); 5] = [
+        (Some(&[]), Answer::Respond(0)),
+        (Some(&[(1, 1), (2, 1)]), Answer::Respond(0)),
+        // A window, not a monitor.
+        (Some(&[(1, 2)]), Answer::Respond(0)),
+        (None, Answer::Error),
+        // A reply with no descriptor.
+        (None, Answer::Ask),
+    ];
+    for (streams, remote) in cases {
+        let desktop = Desktop::start().await;
+        if let Some(streams) = streams {
+            desktop.portal.grants(streams);
+        }
+        desktop.portal.answer("OpenPipeWireRemote", remote);
+        let (mut caller, mut session) = hosting(&desktop).await;
+        caller.allow().await.unwrap();
+        assert_eq!(
+            caller.session_ended().await,
+            why("host", "portal"),
+            "{streams:?} {remote:?}"
+        );
+        assert_eq!(ended(&mut session).await, BY_PEER);
+        assert_eq!(desktop.video.made(), [0u32; 0]);
+        gone(&desktop.portal).await;
+    }
+}
+
+/// The pipeline is stopped, the remote and the portal session are closed, and
+/// the helper gets no frame.
+async fn nothing_follows(desktop: &Desktop, mut frames: FrameReceiver) {
+    timeout(PROMPT, async { while frames.next().await.is_some() {} })
+        .await
+        .expect("no more frames");
+    desktop.video.stopped().await;
+    desktop.portal.remote_closed().await;
+    gone(&desktop.portal).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_frame_follows_an_ending_and_the_remote_is_closed() {
+    // This side's End.
+    let desktop = Desktop::start().await;
+    let (caller, _session, frames) = viewing(&desktop).await;
+    caller.end().await.unwrap();
+    nothing_follows(&desktop, frames).await;
+
+    // The peer's.
+    let desktop = Desktop::start().await;
+    let (_caller, session, frames) = viewing(&desktop).await;
+    session.end();
+    nothing_follows(&desktop, frames).await;
+
+    // The helper disconnecting.
+    let desktop = Desktop::start().await;
+    let (_caller, session, frames) = viewing(&desktop).await;
+    drop(session);
+    nothing_follows(&desktop, frames).await;
+
+    // A lock.
+    let desktop = Desktop::start().await;
+    let (mut caller, _session, frames) = viewing(&desktop).await;
+    desktop.saver.lock().await;
+    assert_eq!(caller.session_ended().await, why("host", "locked"));
+    nothing_follows(&desktop, frames).await;
+
+    // The portal closing its session.
+    let desktop = Desktop::start().await;
+    let (mut caller, _session, frames) = viewing(&desktop).await;
+    desktop.portal.close_session().await;
+    assert_eq!(caller.session_ended().await, why("host", "portal"));
+    nothing_follows(&desktop, frames).await;
+
+    // The caller leaving the bus.
+    let desktop = Desktop::start().await;
+    let (caller, _session, frames) = viewing(&desktop).await;
+    caller.connection.close().await.unwrap();
+    nothing_follows(&desktop, frames).await;
+
+    // The service stopping.
+    let desktop = Desktop::start().await;
+    let (_caller, _session, frames) = viewing(&desktop).await;
+    desktop.served.clone().close().await.unwrap();
+    nothing_follows(&desktop, frames).await;
+
+    // The session's lifetime.
+    let timing = Timing {
+        lifetime: Duration::from_secs(3),
+        ..Timing::default()
+    };
+    let desktop = Desktop::timed(vec![loopback()], ANSWER, timing).await;
+    let (_caller, _session, frames) = viewing(&desktop).await;
+    nothing_follows(&desktop, frames).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_source_or_a_failing_pipeline_ends_the_session_with_a_reason() {
+    let breaks = "videotestsrc is-live=true ! video/x-raw,width=64,height=64 ! \
+                  identity error-after=10";
+    for (description, reason) in [(None, "no-video"), (Some(breaks), "video")] {
+        let desktop = Desktop::start().await;
+        *desktop.video.description.lock().unwrap() = description.map(str::to_owned);
+        let (mut caller, mut session) = hosting(&desktop).await;
+        caller.allow().await.unwrap();
+        assert_eq!(caller.session_ended().await, why("host", reason));
+        assert_eq!(ended(&mut session).await, BY_PEER);
+        desktop.portal.remote_closed().await;
+        gone(&desktop.portal).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_the_portal_takes_away_ends_the_session_for_the_portals_reason() {
+    let desktop = Desktop::start().await;
+    // It breaks before the portal says that it closed the session, as when
+    // the node is removed.
+    *desktop.video.description.lock().unwrap() = Some(
+        "videotestsrc is-live=true ! video/x-raw,width=64,height=64 ! identity error-after=10"
+            .into(),
+    );
+    let (mut caller, _session) = hosting(&desktop).await;
+    caller.allow().await.unwrap();
+    // The last buffer before the error.
+    until_true(|| desktop.video.produced.load(Ordering::SeqCst) >= 9).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    desktop.portal.close_session().await;
+    assert_eq!(caller.session_ended().await, why("host", "portal"));
 }

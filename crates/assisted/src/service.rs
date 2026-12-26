@@ -1,7 +1,9 @@
 //! `org.tunaos.Assist1` on the session bus: both sides of attended remote
-//! help (ADR 0023, step 3b-ii, and ADR 0028, steps 2 and 3). `tuna-assisted`
-//! serves it. It pairs, holds the session and asks the ScreenCast portal for
-//! the screen; no frame is read or sent.
+//! help (ADR 0023, step 3b-ii, and ADR 0028, steps 2, 3 and 4b-ii).
+//! `tuna-assisted` serves it. It pairs, holds the session, asks the ScreenCast
+//! portal for the screen and, once granted, sends it to the helper as VP8
+//! frames. There is no viewer yet: the helper's side takes the frames and
+//! discards them.
 //!
 //! The person who wants help uses these:
 //!
@@ -23,7 +25,8 @@
 //!   started the invitation, and to nobody else.
 //! - `Allow()`: the person's yes to the paired helper. The service then asks
 //!   the ScreenCast portal for one monitor, and the portal asks the person.
-//!   There are no frames yet, so the helper is not told that it is viewing.
+//!   Only after that grant is the screen read; the helper is told that it is
+//!   viewing once the encoder runs, and gets frames from then on.
 //!   It fails with `…Error.Failed` until `paired` has been reported,
 //!   after an earlier answer, and once the session is over. A session that
 //!   ends first cuts the Matrix ID lookup short, on both sides: `paired` and
@@ -34,8 +37,9 @@
 //! With neither within 60 s of the claim, the session ends. It also ends when
 //! the host's screen locks, before the answer or after it (a lock state that
 //! cannot be read before the answer is tried again until then), and when the
-//! portal cancels, fails or closes its session. Every ending withdraws what
-//! was asked of the portal, and `End`, `Refuse` and `StopBrowsing` return
+//! portal cancels, fails or closes its session, and when the video fails. Every
+//! ending stops the video pipeline, discards the frames not yet sent and
+//! withdraws what was asked of the portal, and `End`, `Refuse` and `StopBrowsing` return
 //! once it is withdrawn.
 //!
 //! `CancelInvitation`, `GetState`, `Allow` and `Refuse` fail with
@@ -88,7 +92,9 @@
 //!   so: the helper is not told a refusal from any other choice), `silence`,
 //!   `lifetime`, `protocol`, `flood`, `lost` or `off-subnet`; on the host also
 //!   `locked`, `no-lock-state` (the lock state cannot be read, so the screen
-//!   is not asked for) or `portal`. It comes after
+//!   is not asked for), `portal`, `no-video` (GStreamer or an element of the
+//!   pipeline, such as `pipewiresrc`, is missing) or `video` (the pipeline
+//!   failed). It comes after
 //!   the host's `StateChanged("paired", …)`, but may come before `Pair`
 //!   returns, so subscribe first.
 //!
@@ -100,11 +106,13 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::os::fd::{AsRawFd, RawFd};
 use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gstreamer as gst;
 use iroh::Endpoint;
 use n0_future::StreamExt;
 use p2panda_core::{Signature, VerifyingKey};
@@ -121,12 +129,14 @@ use zbus::object_server::SignalEmitter;
 use zeroize::Zeroizing;
 
 use crate::discovery::{label, FoundHost, Subnet};
+use crate::encoder::{EncodeError, Encoder};
+use crate::frames::{FrameReceiver, FrameSender};
 use crate::helper::pair_session_until;
 use crate::host::{HostError, PairingHost};
 use crate::interfaces::lan_subnets;
 use crate::mdns::LanBrowser;
-use crate::portal;
-use crate::session::{Cause, Session, SessionEnd, SessionEvent, Timing};
+use crate::portal::{self, Grant};
+use crate::session::{Cause, Notice, Session, SessionEnd, SessionEvent, Timing};
 use crate::signer::{IdentitySigner, SignError};
 use crate::wire::{self, RunError};
 
@@ -144,6 +154,10 @@ const RESOLVE: Duration = Duration::from_secs(10);
 /// How long the host's person has to answer, from the claim (ADR 0028).
 const ANSWER: Duration = Duration::from_secs(60);
 
+/// How long the screen side is given to say why, when the video fails: the
+/// portal taking the stream away breaks the pipeline too.
+const ACCOUNT: Duration = Duration::from_millis(500);
+
 /// Where the service listens, how it announces and browses, and how long it
 /// waits for an answer. The shipped binary has only [`Lan::installed`]; tests
 /// have their own.
@@ -156,7 +170,12 @@ struct Lan {
     browse: Box<Browse>,
     /// A new bus connection for one session's screen request.
     screen_bus: Arc<ScreenBus>,
+    /// The video source of a granted screen.
+    source: Arc<Source>,
 }
+
+/// Makes the source for a node on the portal's PipeWire remote.
+type Source = dyn Fn(RawFd, u32) -> Result<gst::Element, EncodeError> + Send + Sync + 'static;
 
 type ScreenBus = dyn Fn() -> Pin<Box<dyn Future<Output = zbus::Result<zbus::Connection>> + Send>>
     + Send
@@ -182,6 +201,7 @@ impl Lan {
             }),
             browse: Box::new(|subnets| Box::pin(LanBrowser::start(subnets))),
             screen_bus: Arc::new(|| Box::pin(zbus::Connection::session())),
+            source: Arc::new(portal::pipewire_source),
         }
     }
 }
@@ -265,6 +285,48 @@ struct Screen {
     allow: Option<oneshot::Sender<()>>,
     /// Why the screen side ends the session.
     ended: oneshot::Receiver<&'static str>,
+    /// Sent when the granted screen is being encoded.
+    viewing: oneshot::Receiver<()>,
+    /// [`show`]. Dropping it stops the pipeline.
+    picture: Pin<Box<dyn Future<Output = &'static str> + Send>>,
+}
+
+/// Encodes the screen the portal grants into `frames`, and says so on
+/// `viewing`. It returns, with why, only if that fails; dropped, it sets the
+/// pipeline to Null and closes the PipeWire remote.
+async fn show(
+    granted: oneshot::Receiver<Grant>,
+    frames: FrameSender,
+    source: Arc<Source>,
+    viewing: oneshot::Sender<()>,
+) -> &'static str {
+    let Ok(grant) = granted.await else {
+        return std::future::pending().await;
+    };
+    // Declared before the encoder, so that it is closed after the pipeline.
+    let remote = grant.remote;
+    let started = async {
+        let source = source(remote.as_raw_fd(), grant.node)?;
+        Encoder::start(source, frames).await
+    };
+    let failed = match started.await {
+        Ok(mut encoder) => {
+            let _ = viewing.send(());
+            encoder.ended().await.err()
+        }
+        Err(error) => Some(error),
+    };
+    match failed {
+        // The session is over, and says why itself.
+        None | Some(EncodeError::SessionOver) => std::future::pending().await,
+        Some(error) => {
+            eprintln!("tuna-assisted: {error}");
+            match error {
+                EncodeError::Unavailable(_) => "no-video",
+                _ => "video",
+            }
+        }
+    }
 }
 
 /// Holds `session` until this side's caller, the peer, a limit, `answer` or
@@ -274,8 +336,17 @@ async fn keep(
     session: &mut Session,
     say: &mut watch::Receiver<Say>,
     mut answer: Option<Deadline>,
-    mut screen: Option<&mut Screen>,
+    screen: Option<&mut Screen>,
 ) -> &'static str {
+    let (mut allow, mut ended, mut viewing, mut picture) = match screen {
+        Some(screen) => (
+            Some(&mut screen.allow),
+            Some(&mut screen.ended),
+            Some(&mut screen.viewing),
+            Some(&mut screen.picture),
+        ),
+        None => (None, None, None, None),
+    };
     loop {
         let waiting = answer.is_some();
         let due = answer.unwrap_or_else(Deadline::now);
@@ -288,9 +359,21 @@ async fn keep(
             say.wait_for(wanted).await.map_or(Say::End("ended"), |s| *s)
         };
         let withdrawn = async {
-            match screen.as_mut() {
+            match ended.as_mut() {
                 // It is gone only if its task failed.
-                Some(screen) => (&mut screen.ended).await.unwrap_or("portal"),
+                Some(ended) => (&mut **ended).await.unwrap_or("portal"),
+                None => std::future::pending().await,
+            }
+        };
+        let started = async {
+            match viewing.as_mut() {
+                Some(viewing) => (&mut **viewing).await.is_ok(),
+                None => std::future::pending().await,
+            }
+        };
+        let failed = async {
+            match picture.as_mut() {
+                Some(picture) => picture.as_mut().await,
                 None => std::future::pending().await,
             }
         };
@@ -312,12 +395,30 @@ async fn keep(
                 }
                 Say::Allow | Say::Nothing => {
                     answer = None;
-                    if let Some(allow) = screen.as_mut().and_then(|s| s.allow.take()) {
+                    if let Some(allow) = allow.as_mut().and_then(|allow| allow.take()) {
                         // It fails only if the screen side has ended.
                         let _ = allow.send(());
                     }
                 }
             },
+            started = started => {
+                viewing = None;
+                if started {
+                    // False only once the session is over.
+                    session.send(Notice::Viewing);
+                }
+            }
+            why = failed => {
+                let account = async {
+                    match ended {
+                        Some(ended) => timeout(ACCOUNT, ended).await.ok()?.ok(),
+                        None => None,
+                    }
+                };
+                let why = account.await.unwrap_or(why);
+                session.end();
+                return why;
+            }
             event = session.event() => if let SessionEvent::Ended(end) = event {
                 return reason(end);
             }
@@ -952,16 +1053,32 @@ impl Caller<'_> {
         let answer = Some(session.started() + self.shared.lan.answer);
         let (allow, allowed) = oneshot::channel();
         let (ended_send, ended) = oneshot::channel();
+        let (grant, granted) = oneshot::channel();
+        let (viewing_send, viewing) = oneshot::channel();
         // Dropped to withdraw the screen, also if this task is aborted.
         let (stop, stopped) = oneshot::channel();
         let bus = Arc::clone(&self.shared.lan.screen_bus);
-        let withdrawal =
-            self.shared
-                .runtime
-                .spawn(portal::screen(move || bus(), allowed, ended_send, stopped));
+        let withdrawal = self.shared.runtime.spawn(portal::screen(
+            move || bus(),
+            allowed,
+            grant,
+            ended_send,
+            stopped,
+        ));
+        // A host's session has one; without it nothing is sent.
+        let picture: Pin<Box<dyn Future<Output = &'static str> + Send>> =
+            match session.frame_sender() {
+                Some(frames) => {
+                    let source = Arc::clone(&self.shared.lan.source);
+                    Box::pin(show(granted, frames, source, viewing_send))
+                }
+                None => Box::pin(std::future::pending()),
+            };
         let mut screen = Screen {
             allow: Some(allow),
             ended,
+            viewing,
+            picture,
         };
         // The lookup neither holds up the session nor extends the deadline,
         // and is given up when the session is over, whoever ended it.
@@ -993,6 +1110,8 @@ impl Caller<'_> {
                 _ = gone.wait_for(|gone| *gone) => None,
                 why = keep(&mut session, &mut said, answer, Some(&mut screen)) => Some(why),
             };
+            // The pipeline stops and the PipeWire remote closes here.
+            screen.picture = Box::pin(std::future::pending());
             drop(over);
             why
         };
@@ -1135,6 +1254,10 @@ async fn one_run(
         }
     };
     paired.store(true, Ordering::SeqCst);
+    // There is no viewer yet. It ends with the session.
+    if let Some(frames) = session.take_frames() {
+        tokio::spawn(discard(frames));
+    }
     // The host has claimed: stopping now only cuts the lookup short. A stop
     // that came after the last message is still there to be seen.
     let mut lookup_said = said.clone();
@@ -1158,6 +1281,12 @@ async fn one_run(
     let why = together(kept, report).await;
     tell_ended(&shared.connection, &owner, "helper", why).await;
     session.closed().await;
+}
+
+/// Takes the host's frames as they come and keeps none, so that the host is
+/// not held up and nothing piles up here.
+async fn discard(mut frames: FrameReceiver) {
+    while frames.next().await.is_some() {}
 }
 
 /// The run itself. Returns the session and the host's identity key.

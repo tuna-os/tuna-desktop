@@ -1065,11 +1065,11 @@ const CSS: &str = "
   font-family: \"Adwaita Sans\", \"Cantarell\", sans-serif;
   font-size: 11pt;
 }
-.tuna-shortcuts .tuna-shortcuts-header { padding: 12px 18px; }
-.tuna-shortcuts .tuna-shortcuts-sidebar { background: transparent; padding: 6px; }
-.tuna-shortcuts .tuna-shortcuts-results { padding: 12px 18px 18px 18px; }
-.tuna-shortcuts .tuna-shortcuts-modifiers { padding: 0 18px 12px 18px; }
-.tuna-shortcuts .tuna-shortcuts-footer { padding: 9px 18px; }
+.tuna-shortcuts .tuna-shortcuts-header { margin: 12px 18px; }
+.tuna-shortcuts .tuna-shortcuts-sidebar { background: transparent; padding: 0; margin: 6px; }
+.tuna-shortcuts .tuna-shortcuts-results { margin: 12px 18px 18px 18px; }
+.tuna-shortcuts .tuna-shortcuts-modifiers { margin: 0 18px 12px 18px; }
+.tuna-shortcuts .tuna-shortcuts-footer { margin: 9px 18px; }
 .tuna-keycap {
   min-width: 20px;
   min-height: 24px;

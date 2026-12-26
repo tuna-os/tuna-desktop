@@ -15,9 +15,11 @@ space on its children as margins. Draw a border as an `outline` with
 inside a widget's size request, so a child that asks for a width has to add its
 margins to it (`close_dialog.rs`).
 
-`QS-BOUNDS` and `DIALOG-BOUNDS` (`crates/shell-gtk/src/a11y_text_tests.rs`)
-hold the quick-settings buttons, and the dialogs' buttons, entries and check
-buttons, to their drawn positions.
+`QS-BOUNDS`, `DIALOG-BOUNDS` and `MENU-BOUNDS`
+(`crates/shell-gtk/src/a11y_text_tests.rs`) hold the quick-settings buttons,
+the dialogs' buttons, entries and check buttons, and the buttons, search
+entries, list rows and message cards of the date menu, clipboard history,
+layout tour and shortcuts overlay to their drawn positions.
 
 ## Measured offsets
 
@@ -28,20 +30,25 @@ switches, scales and check buttons that the surface showed under test.
 | Surface | Containers (left, top inset) | Offset | Status |
 |---|---|---|---|
 | Quick settings | popover contents (19, 19) | (-19, -19) | Fixed |
-| Date menu: message header | contents (7, 7), `.calendar-area` (4, 4), `.message` (7, 7), `.message-header` (6, 0) | (-24, -18) | Open |
-| Date menu: list controls | contents, `.calendar-area`, `.message-list-controls` (12, 12) | (-23, -23) | Open |
-| Date menu: calendar | contents, `.calendar-area`, `.calendar` (1, 1) | (-12, -12) | Open |
-| Date menu: other | contents, `.calendar-area` | (-11, -11) | Open |
-| Clipboard history: items | contents (7, 7), `.clipboard-content` (6, 6), `.clipboard-item` (6, 6) | (-19, -19) | Open |
-| Clipboard history: other | contents, `.clipboard-content` | (-13, -13) | Open |
+| Date menu: message header | contents (7, 7), `.calendar-area` (4, 4), `.message` (7, 7), `.message-header` (6, 0) | (-24, -18) | Fixed |
+| Date menu: media controls | contents, `.calendar-area`, `.message` (7, 7), `.message-box` (6, 6) | (-24, -24) | Fixed |
+| Date menu: group header | contents, `.calendar-area`, `.message-group-header` (6, 6) | (-17, -17) | Fixed |
+| Date menu: list controls | contents, `.calendar-area`, `.message-list-controls` (12, 12) | (-23, -23) | Fixed |
+| Date menu: calendar | contents, `.calendar-area`, `.calendar` (1, 1) | (-12, -12) | Fixed |
+| Date menu: other | contents, `.calendar-area` | (-11, -11) | Fixed |
+| Clipboard history: items | contents (7, 7), `.clipboard-content` (6, 6), `.clipboard-item` (6, 6) | (-19, -19) | Fixed |
+| Clipboard history: other | contents, `.clipboard-content` | (-13, -13) | Fixed |
 | End-session, uninstall, polkit, keyring, network, close, audio device, consent, display change, keyboard accessibility and welcome dialogs: buttons | `.modal-dialog` (24, 24), button box (0, 6) | (-24, -30) | Fixed |
 | Run a Command, uninstall, polkit, keyring, network and audio device dialogs: content | `.modal-dialog` (24, 24), content box (0, 12) | (-24, -36) | Fixed |
 | Mount password dialog | content box (0, 12) | (0, -12) | Fixed |
-| Layout tour | `.layout-tour` (19, 19) | (-19, -19) | Open |
-| Shortcuts overlay header | `.tuna-shortcuts-header` (18, 12) | (-18, -12) | Open |
-| Shortcuts overlay modifiers | `.tuna-shortcuts-modifiers` (18, 0) | (-18, 0) | Open |
+| Layout tour | `.layout-tour` (19, 19) | (-19, -19) | Fixed |
+| Shortcuts overlay header | `.tuna-shortcuts-header` (18, 12) | (-18, -12) | Fixed |
+| Shortcuts overlay modifiers | `.tuna-shortcuts-modifiers` (18, 0) | (-18, 0) | Fixed |
+| Shortcuts overlay categories | `.tuna-shortcuts-sidebar` (6, 6) | (-6, -6) | Fixed |
+| Shortcuts overlay results | `.tuna-shortcuts-results` (18, 12) | (-18, -12) | Fixed |
 
-"Open" rows are not fixed yet; none is known to be impossible.
+The shortcuts overlay's footer (the tour buttons, hidden under test) uses the
+same margins but is not measured.
 
 ## Not measured yet
 
@@ -50,7 +57,7 @@ These have padding or a border around controls in their stylesheets:
 - Shell: quick-settings toggle menus (`.qs-menu`, 13px, inside the fixed
   popover), tray, dwell, app and window menus, dock and dash, app grid and
   folder dialog, dock previews, window switcher, screenshot UI, IBus candidate
-  popup and on-screen keyboard popovers.
+  popup, on-screen keyboard popovers and notification banners.
 - Lock screen (`window.tuna-lock`): power rows and the authentication menu
   popup.
 - Login screen (`crates/greeter/src/style.css`): the bottom button group,

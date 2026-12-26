@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustix::fs::{
-    fchmod, fstat, fsync, mkdirat, open, openat, readlinkat, renameat_with, statat, unlinkat,
-    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat,
+    chmod, chownat, fchmod, fstat, fsync, mkdirat, open, openat, readlinkat, renameat_with, statat,
+    unlinkat, utimensat, AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Stat, Timestamps,
+    Uid,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -644,6 +645,94 @@ impl Tree {
         self.read(path)?.map(digest_of).transpose()
     }
 
+    /// Opens the regular file at `path` with `access`, one of
+    /// [`OFlags::RDONLY`], [`OFlags::WRONLY`] and [`OFlags::RDWR`], for a
+    /// mount. Creates and truncates nothing.
+    pub(crate) fn open_file(&self, path: &RelPath, access: OFlags) -> io::Result<File> {
+        open_in(&self.folder(path, false)?, path.split().1, access)
+    }
+
+    /// Makes the folders that `path` is in, where they are not there.
+    pub(crate) fn make_parents(&self, path: &RelPath) -> io::Result<()> {
+        self.folder(path, true).map(drop)
+    }
+
+    /// A new, empty file at `path` with the permissions `mode`, open with
+    /// `access`. Fails if anything is there. Its folder must be there.
+    pub(crate) fn create_file(
+        &self,
+        path: &RelPath,
+        access: OFlags,
+        mode: u32,
+    ) -> io::Result<File> {
+        let folder = self.folder(path, false)?;
+        let mode = Mode::from_raw_mode(mode) & permission_bits();
+        let flags = access | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = openat(&folder, path.split().1, flags, mode)?;
+        // Not narrowed by the service's umask: the caller's is in `mode`.
+        fchmod(&file, mode)?;
+        Ok(file.into())
+    }
+
+    /// A new folder at `path` with the permissions `mode`. Fails if anything
+    /// is there. The folder it is in must be there.
+    pub(crate) fn create_folder(&self, path: &RelPath, mode: u32) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        mkdirat(
+            &folder,
+            path.split().1,
+            Mode::from_raw_mode(mode) & permission_bits(),
+        )?;
+        self.set_mode(path, mode)
+    }
+
+    /// Sets the permissions of the file or folder at `path`.
+    pub(crate) fn set_mode(&self, path: &RelPath, mode: u32) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        // A handle of any file, also one without read permission.
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = openat(&folder, path.split().1, flags, Mode::empty())?;
+        let kind = FileType::from_raw_mode(fstat(&file)?.st_mode);
+        if !matches!(kind, FileType::RegularFile | FileType::Directory) {
+            return Err(Errno::OPNOTSUPP.into());
+        }
+        let file = format!("/proc/self/fd/{}", file.as_raw_fd());
+        Ok(chmod(file, Mode::from_raw_mode(mode) & permission_bits())?)
+    }
+
+    /// As `lchown`.
+    pub(crate) fn set_owner(
+        &self,
+        path: &RelPath,
+        user: Option<u32>,
+        group: Option<u32>,
+    ) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        let (user, group) = (user.map(Uid::from_raw), group.map(Gid::from_raw));
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        Ok(chownat(&folder, path.split().1, user, group, flags)?)
+    }
+
+    /// Sets the times of what is at `path` (`None` for the root), of a
+    /// symlink itself.
+    pub(crate) fn set_times(&self, path: Option<&RelPath>, times: &Timestamps) -> io::Result<()> {
+        let (folder, name) = match path {
+            Some(path) => (self.folder(path, false)?, path.split().1),
+            None => (self.root.try_clone()?, "."),
+        };
+        Ok(utimensat(&folder, name, times, AtFlags::SYMLINK_NOFOLLOW)?)
+    }
+
+    /// Makes what the folder at `path` (`None` for the root) holds survive a
+    /// power failure. Nothing to do if it is not there.
+    pub(crate) fn sync_dir(&self, path: Option<&RelPath>) -> io::Result<()> {
+        match self.descend(path.map(RelPath::as_str), false) {
+            Ok(folder) => Ok(fsync(folder)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Makes what the folder of `path` now holds survive a power failure.
     pub fn sync_folder(&self, path: &RelPath) -> io::Result<()> {
         Ok(fsync(self.folder(path, false)?)?)
@@ -829,13 +918,17 @@ fn permissions_in(folder: &OwnedFd, name: &str) -> io::Result<Option<Mode>> {
 }
 
 fn read_in(folder: &OwnedFd, name: &str) -> io::Result<File> {
+    open_in(folder, name, OFlags::RDONLY)
+}
+
+fn open_in(folder: &OwnedFd, name: &str, access: OFlags) -> io::Result<File> {
     // Checked before opening too, since opening a device can have effects.
     let kind = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode;
     if FileType::from_raw_mode(kind) != FileType::RegularFile {
         return Err(io::Error::other("not a regular file"));
     }
     // NONBLOCK: a pipe swapped in meanwhile must not hang the open.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(openat(folder, name, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));

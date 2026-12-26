@@ -2222,6 +2222,29 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" || true
             exit 1
           fi
+      # No client draws over the share confirmation while it keeps the
+      # keyboard (ADR 0020, #3175): its delay would not start again. Appends
+      # to the assertions of the steps above.
+      - name: Verify that nothing covers the share confirmation
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          # The GL test of the switcher's window images fails, not skips.
+          TUNA_REQUIRE_SHARE_PROMPT: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          log="$RUNNER_TEMP/clouddrive/share-prompt-cover.log"
+          if cargo test --locked -p tuna-compositor --test layer only_what_takes_the_keyboard_covers_the_share_prompt > "$log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$log" \
+            && cargo test --locked -p tuna-compositor --test data_device a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor > "$log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$log" \
+            && cargo test --locked -p tuna-compositor --lib surface_order_tests::a_share_prompt > "$log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$log"; then
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-COVER pass While a share prompt is up, the compositor keeps notification banners and other shell overlays that take no keyboard below it unless a newer dialog has the keyboard, and draws no client drag icon, client pointer or tablet cursor surface or switcher window image over it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$log"
+            exit 1
+          fi
       # The service's search for the shell's overview (#1978), on the same
       # stand-ins, and the shipped provider files as the shell reads them.
       # Appends to the assertions of the step above.
@@ -2670,7 +2693,7 @@ jobs:
           path: ${{ runner.temp }}/scroll-proof-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  # The read-only mount of a drive (#1977, ADR 0020, sub-slice 3a-2a) makes
+  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a and 3d-2a) makes
   # real FUSE mounts, so it runs on a hosted runner, not in the container
   # fleet. Part of the desktop-proofs lane.
   clouddrive-mount:
@@ -2694,12 +2717,16 @@ jobs:
           command -v fusermount3
       # The workspace lint leaves out this test target, which needs a feature.
       - run: cargo clippy --locked -p tuna-clouddrive --features mount-tests --test mount -- -D warnings
-      - name: Verify the read-only cloud drive mount
+      - name: Verify the cloud drive mount
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 15 passed' "$log" \
+            && grep -q '^test result: ok. 18 passed' "$log" \
+            && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
+            && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
+            && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
+            && grep -q '^test mount_delete_and_rename_are_refused \.\.\. ok$' "$log" \
             && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
             && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
             && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
@@ -2717,10 +2744,11 @@ jobs:
             && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
             && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; and removing, renaming, linking and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -3200,7 +3228,7 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
-          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, dated by the event and not by when it was handled, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, also again after another window had the focus, dated by the event and not by when it was handled, not once the screen has become too small for the card, long names that fit are shown in full with both buttons, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
@@ -3995,6 +4023,7 @@ jobs:
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay and style sheet under a private 1920x1080 X11 screen (#3312): each button, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus, the shortcuts card and the mount processes, end-session, held files and remove folder lists under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
               ('screenshot-request', 'TUNA_REQUIRE_SCREENSHOT_REQUEST=1', 'screenshot_ui::tests::actual_gtk_ui_keeps_an_apps_request', 'SCREENSHOT-REQUEST pass ', 'actual GTK screenshot UI under private X11 with stand-ins for the frozen screen and the focused window picture (#590); the layer surface, the portal and real input are proven by V-PORTAL-INTERACTIVE and G-SCREENSHOT-INTERACTIVE-OFF'),
@@ -4004,7 +4033,7 @@ jobs:
               artifacts.mkdir(parents=True, exist_ok=False)
               # These open windows of up to 1920x1080, which GTK clamps to
               # a smaller screen; the others keep xvfb-run's default.
-              screen = ['-s', '-screen 0 1920x1080x24'] if name in ('shortcuts-layout', 'text-scale', 'scrollbars', 'dialog-bounds') else []
+              screen = ['-s', '-screen 0 1920x1080x24'] if name in ('shortcuts-layout', 'text-scale', 'scrollbars', 'dialog-bounds', 'menu-bounds') else []
               argv = ['env', '-u', 'WAYLAND_DISPLAY', '-u', 'WAYLAND_SOCKET', 'dbus-run-session', '--', 'xvfb-run', '-a', *screen, 'env', 'GDK_BACKEND=x11', admit, str(binary), test, '--exact', '--include-ignored', '--test-threads=1', '--nocapture']
               with (artifacts / 'output.txt').open('w') as output:
                   child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -4458,7 +4487,7 @@ jobs:
     timeout-minutes: 40
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good fontconfig adwaita-fonts xdg-dbus-proxy namcap
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire fontconfig adwaita-fonts xdg-dbus-proxy namcap
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -6374,6 +6403,7 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \

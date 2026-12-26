@@ -1,6 +1,6 @@
 //! The pairing handshake of attended remote help on the LAN: its transport,
 //! discovery and service (ADR 0023, delivery steps 3a and 3b), and the session
-//! a pairing leads to (ADR 0028, steps 1, 2 and 4a; #1825).
+//! a pairing leads to (ADR 0028, steps 1 to 3, 4a, 4b-i and 4b-ii; #1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks
@@ -15,8 +15,9 @@
 //! allow, the ScreenCast portal is asked for the screen, and the grant is
 //! withdrawn when the session ends (step 3). A host's [`Session`] can carry
 //! frames to the helper's (step 4a), and an [`Encoder`] turns a video source
-//! into such frames (step 4b-i). Nothing captures the screen yet: nothing gives
-//! the encoder a source outside tests, and the service sends no frame.
+//! into such frames (step 4b-i). Once the portal has granted the screen, the
+//! service gives the encoder that stream as its source and sends the frames
+//! (step 4b-ii). There is no viewer: the helper's service discards them.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
