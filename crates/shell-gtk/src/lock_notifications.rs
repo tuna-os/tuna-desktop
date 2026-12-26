@@ -88,8 +88,20 @@ pub struct NotificationsBox {
     /// The players' `MediaMessage`s, above the sources.
     media: gtk::Box,
     sources: gtk::Box,
-    shown: RefCell<Vec<LockEntry>>,
-    shown_media: RefCell<Vec<MediaEntry>>,
+    shown: Rc<RefCell<Vec<LockEntry>>>,
+    /// The live players' rows, newest first. A departing row is not here:
+    /// it only stays in `media` until it has zoomed out.
+    media_rows: RefCell<Vec<MediaRow>>,
+}
+
+/// One player's row on the lock screen, as the calendar's list keeps them
+/// (`notify::MediaRow`).
+struct MediaRow {
+    /// What it shows now.
+    entry: MediaEntry,
+    /// The list item, zoomed in and out as GNOME's items are.
+    item: crate::transient::MotionBin,
+    message: MediaMessage,
 }
 
 impl NotificationsBox {
@@ -116,8 +128,8 @@ impl NotificationsBox {
             list,
             media,
             sources,
-            shown: RefCell::default(),
-            shown_media: RefCell::default(),
+            shown: Rc::default(),
+            media_rows: RefCell::default(),
         }
     }
 
@@ -158,28 +170,123 @@ impl NotificationsBox {
     }
 
     /// Show the media players above the sources (`_addPlayer` inserts each
-    /// at index 0), rebuilding only when they changed; `act` drives the
-    /// named player.
+    /// at index 0), live as the calendar's list does (`_addPlayer`,
+    /// `_removePlayer`, `_update`): a new player's message zooms in, one
+    /// that left zooms out, and the others update in place, so a pressed
+    /// control keeps its focus; `act` drives the named player.
     pub fn show_media(&self, players: &[MediaEntry], act: &MediaActions) {
-        if *self.shown_media.borrow() == players {
+        {
+            let rows = self.media_rows.borrow();
+            if rows.len() == players.len() && rows.iter().zip(players).all(|(r, p)| r.entry == *p) {
+                return;
+            }
+        }
+        let mut rows = std::mem::take(&mut *self.media_rows.borrow_mut());
+        let mut gone = Vec::new();
+        rows.retain(|row| {
+            let stays = players.iter().any(|p| p.bus_name == row.entry.bus_name);
+            if !stays {
+                gone.push(row.item.clone());
+            }
+            stays
+        });
+        let mut added = Vec::new();
+        let mut next = Vec::with_capacity(players.len());
+        for player in players {
+            let row = match rows
+                .iter()
+                .position(|r| r.entry.bus_name == player.bus_name)
+            {
+                Some(i) => {
+                    let mut row = rows.swap_remove(i);
+                    if row.entry != *player {
+                        row.message.update(player);
+                        row.entry = player.clone();
+                    }
+                    row
+                }
+                None => {
+                    let message = MediaMessage::new(player, act, gtk::AccessibleRole::Group);
+                    let item = crate::transient::MotionBin::new(&message.widget);
+                    self.media.append(&item);
+                    added.push(item.clone());
+                    MediaRow {
+                        entry: player.clone(),
+                        item,
+                        message,
+                    }
+                }
+            };
+            next.push(row);
+        }
+        // Newest first; a departing row stays below until it is gone.
+        let mut previous: Option<gtk::Widget> = None;
+        for row in &next {
+            self.media.reorder_child_after(&row.item, previous.as_ref());
+            previous = Some(row.item.clone().upcast());
+        }
+        *self.media_rows.borrow_mut() = next;
+        for item in &gone {
+            self.remove_media_item(item);
+        }
+        self.update_visibility();
+        if self.media.is_mapped() {
+            for item in &added {
+                item.animate(
+                    &crate::transient::Player::new("message"),
+                    crate::transient::MESSAGE_MS,
+                    |_, t| crate::transient::message(t, true),
+                    || {},
+                );
+            }
+        }
+    }
+
+    /// `_removePlayer`: the message zooms out, then leaves the list.
+    fn remove_media_item(&self, item: &crate::transient::MotionBin) {
+        let detach = {
+            let (scroller, media, shown, item) = (
+                self.scroller.clone(),
+                self.media.clone(),
+                self.shown.clone(),
+                item.clone(),
+            );
+            move || {
+                if item.parent().as_ref() == Some(media.upcast_ref::<gtk::Widget>()) {
+                    media.remove(&item);
+                }
+                sync_visibility(&scroller, &media, &shown);
+            }
+        };
+        if !item.is_mapped() {
+            detach();
             return;
         }
-        while let Some(child) = self.media.first_child() {
-            self.media.remove(&child);
-        }
-        for player in players {
-            let message = MediaMessage::new(player, act, gtk::AccessibleRole::Group);
-            self.media.append(&message.widget);
-        }
-        self.media.set_visible(!players.is_empty());
-        *self.shown_media.borrow_mut() = players.to_vec();
-        self.update_visibility();
+        item.set_can_target(false);
+        item.animate(
+            &crate::transient::Player::new("message"),
+            crate::transient::MESSAGE_MS,
+            |_, t| crate::transient::message(t, false),
+            detach,
+        );
     }
 
     fn update_visibility(&self) {
-        self.scroller
-            .set_visible(!self.shown.borrow().is_empty() || !self.shown_media.borrow().is_empty());
+        sync_visibility(&self.scroller, &self.media, &self.shown);
     }
+}
+
+/// The media box shows while it has a row, a departing one included; the
+/// whole box while it has that or a source (`_updateVisibility`).
+fn sync_visibility(
+    scroller: &gtk::ScrolledWindow,
+    media: &gtk::Box,
+    shown: &RefCell<Vec<LockEntry>>,
+) {
+    // Not `is_visible`, which also asks the (maybe hidden) scroller.
+    let has_media = media.first_child().is_some();
+    media.set_visible(has_media);
+    scroller.set_visible(has_media || !shown.borrow().is_empty());
 }
 
 /// The middle control's icon and accessible name (`MediaMessage._update`):
