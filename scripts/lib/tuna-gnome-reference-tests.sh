@@ -763,10 +763,13 @@ function load({searches = Infinity, resizable = true} = {}) {
         ease(value, params) { this.animate('value', value, params); }
     }
     const card = new Actor({style: 'workspace-background'});
+    // The card shrinks as the overview moves up towards the app grid.
+    card.get_transformed_size = () => [3 / controls._stateAdjustment.value, 4 / controls._stateAdjustment.value];
     const workspace = new Actor({children: [card]});
     const windows = [];
     const clients = [];
     const pointer = [];
+    const settings = [];
     // A window and its preview, which moves with the overview's state.
     const openWindow = () => {
         const id = 20 - windows.length; // newer windows list first
@@ -799,9 +802,58 @@ function load({searches = Infinity, resizable = true} = {}) {
         _searchController: search,
         grab_key_focus() { focused.push('controls'); },
     };
+    // The overview's swipe tracker: it takes a swipe once the fingers have moved
+    // 16 units, follows it 300 units to a state and, on the end, eases back to
+    // state 1, the nearest. It reads natural scrolling from the last setting.
+    const swipe = {
+        phases: [], handlers: new Map(), total: 0, taken: false, fingers: [],
+        connect(name, callback) {
+            const id = this.handlers.size + 1;
+            this.handlers.set(id, [name, callback]);
+            return id;
+        },
+        disconnect(id) { this.handlers.delete(id); },
+        emit(name, ...args) {
+            for (const [signal, callback] of this.handlers.values()) {
+                if (signal === name)
+                    callback(this, ...args);
+            }
+        },
+        _touchpadGesture: {
+            _touchpadSettings: {get_boolean: name => {
+                assert.equal(name, 'natural-scroll');
+                return settings.at(-1)?.value ?? false;
+            }},
+            _handleEvent(stage, event) {
+                assert.equal(stage, fakes.global.stage);
+                assert.equal(event.type(), fakes.Clutter.EventType.TOUCHPAD_SWIPE);
+                const phase = event.get_gesture_phase();
+                const [, dy] = event.get_gesture_motion_delta_unaccelerated();
+                swipe.phases.push([phase, event.get_time()]);
+                swipe.fingers.push(event.get_touchpad_gesture_finger_count());
+                assert.deepEqual(event.get_coords(), [640, 400]);
+                if (phase === 'BEGIN') {
+                    swipe.total = 0;
+                    swipe.taken = false;
+                } else if (phase === 'UPDATE') {
+                    swipe.total -= dy;
+                    if (swipe.total < 16 && !swipe.taken)
+                        return;
+                    swipe.taken = true;
+                    controls._stateAdjustment.value = 1 + swipe.total / 300;
+                    swipe.emit('update', controls._stateAdjustment.value);
+                } else {
+                    controls._stateAdjustment.ease(1, {duration: 220, mode: 3});
+                    swipe.emit('end', 220, 1);
+                }
+            },
+        },
+    };
     const fakes = {
         Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7},
-            InputDeviceType: {POINTER_DEVICE: 0}},
+            InputDeviceType: {POINTER_DEVICE: 0},
+            EventType: {TOUCHPAD_SWIPE: 'touchpad-swipe'},
+            TouchpadGesturePhase: {BEGIN: 'BEGIN', UPDATE: 'UPDATE', END: 'END'}},
         St: {Adjustment, Widget: Actor},
         Gio: {
             _promisify() {},
@@ -816,6 +868,10 @@ function load({searches = Infinity, resizable = true} = {}) {
                     clients.push(client);
                     return client;
                 }
+            },
+            Settings: class {
+                constructor({schema_id: schema}) { this.schema = schema; }
+                set_boolean(name, value) { settings.push({schema: this.schema, name, value}); }
             },
             FileCreateFlags: {NONE: 0},
             File: {new_for_path: path => ({replace: () => ({path, close() {}})})},
@@ -837,8 +893,9 @@ function load({searches = Infinity, resizable = true} = {}) {
         }},
         Config: {PACKAGE_VERSION: 'fake, not GNOME output'},
         Main: {
-            layoutManager: {primaryIndex: 0},
+            layoutManager: {primaryIndex: 0, primaryMonitor: {x: 0, y: 0, width: 1280, height: 800}},
             overview: {
+                _swipeTracker: swipe,
                 visible: true, animationInProgress: false, _overview: {controls},
                 hide() { this.visible = false; },
                 show() { this.visible = true; },
@@ -885,7 +942,7 @@ function load({searches = Infinity, resizable = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, focused, grid, clients, pointer, saved: () => saved};
+    return {script, stdout, focused, grid, clients, pointer, settings, swipe, saved: () => saved};
 }
 
 // A query without results fails, and the record says where: in the unsampled
@@ -902,12 +959,32 @@ for (const [searches, stage, directions] of [
     assert(!broken.stdout.includes('GREF overview transitions done'));
 }
 
+// A swipe the tracker does not take, or reads without natural scrolling, fails
+// at its own stage with no window open and leaves no handler on the tracker.
+for (const [message, change] of [
+    [/GNOME did not take the swipe/, refusing => {
+        refusing.swipe._touchpadGesture._handleEvent = () => {};
+    }],
+    [/the tracker reads natural-scroll as false/, refusing => {
+        refusing.swipe._touchpadGesture._touchpadSettings.get_boolean = () => false;
+    }],
+]) {
+    const refusing = load();
+    change(refusing);
+    await assert.rejects(refusing.script.run(), message);
+    assert.equal(refusing.saved().stage, 'app-grid-swipe-return');
+    assert.equal(refusing.saved().directions.length, 6);
+    assert.equal(refusing.swipe.handlers.size, 0);
+    assert.equal(refusing.clients.length, 0);
+}
+
 // A window that never takes its size fails the fixture of the windowed
 // directions, after the others are sampled, and leaves no client running.
 const stuck = load({resizable: false});
 await assert.rejects(stuck.script.run(), /timed out waiting for window 1 at 640x360/);
 assert.equal(stuck.saved().stage, 'window fixture');
 assert.equal(stuck.saved().directions.length, 6);
+assert.equal(stuck.saved().app_grid_swipe.settled.state, 1);
 assert.deepEqual(stuck.clients.map(c => c.exited), [true]);
 
 const fake = load();
@@ -960,6 +1037,39 @@ for (const direction of [searchApps, clearApps])
     assert.deepEqual([...new Set([...direction.samples, direction.settled].map(s => s.state))], [2]);
 assert.deepEqual(searchApps.samples.map(s => s.search_results.paint_opacity), [0, 63.75, 127.5, 191.25, 255, 255]);
 assert.deepEqual(clearApps.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
+// The held swipe: natural scrolling set and read back, a BEGIN, six UPDATEs of
+// three fingers at 100 ms intervals and an END at 616 ms, with a frame held
+// after the fourth and the sixth, then a release that settles on the window picker.
+const swipe = fake.saved().app_grid_swipe;
+assert.deepEqual(fake.settings, [{schema: 'org.gnome.desktop.peripherals.touchpad', name: 'natural-scroll', value: true}]);
+assert.equal(swipe.name, 'app-grid-swipe-return');
+assert.deepEqual([swipe.fingers, swipe.natural_scroll], [3, true]);
+assert.deepEqual(swipe.events.map(e => [e.phase, e.t_ms, e.dy]), [
+    ['BEGIN', 0, 0], ['UPDATE', 100, -8], ['UPDATE', 200, -12], ['UPDATE', 300, -24],
+    ['UPDATE', 400, -24], ['UPDATE', 500, -30], ['UPDATE', 600, -30], ['END', 616, 0],
+]);
+assert.deepEqual(fake.swipe.phases, swipe.events.map(e => [e.phase, 1000 + e.t_ms]));
+assert.deepEqual([...new Set(fake.swipe.fingers)], [3]);
+assert.deepEqual(swipe.held.map(h => h.t_ms), [400, 600]);
+assert.deepEqual(swipe.held.map(h => h.png),
+    ['overview-app-grid-swipe-held-0.png', 'overview-app-grid-swipe-held-1.png']);
+assert.deepEqual(swipe.held.map(h => h.tracker_progress), [1 + 68 / 300, 1 + 128 / 300]);
+assert.deepEqual(swipe.held.map(h => h.state), swipe.held.map(h => h.tracker_progress));
+for (const held of swipe.held) {
+    assert.deepEqual(Object.keys(held).sort(),
+        ['app_display', 'card', 'png', 'search_results', 'state', 't_ms', 'thumbnails', 'tracker_progress']);
+    assert.equal(held.thumbnails, null);
+    assert.equal(held.search_results.visible, false);
+}
+assert(swipe.held[1].card.rect[2] < swipe.held[0].card.rect[2]);
+assert.deepEqual(swipe.release, {duration_ms: 220, end_progress: 1});
+assert.equal(swipe.settled.png, 'overview-app-grid-swipe-settled.png');
+assert.equal(swipe.settled.state, 1);
+assert.equal(fake.swipe.handlers.size, 0);
+for (const png of [...swipe.held.map(h => h.png), swipe.settled.png])
+    assert.equal(readFileSync(`${out}/${png}`, 'utf8'), 'fake frame');
+// The sampled directions are the same eight as before.
+assert.equal(fake.saved().directions.length, 8);
 NODE
 mkdir "$TMP/fake-transitions"
 node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"
