@@ -3,7 +3,9 @@
 XTEST clicks go, and what the accessibility client records and accepts."""
 import importlib.util
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -60,6 +62,65 @@ class Points(unittest.TestCase):
         self.assertEqual(out.stdout.split(), ["751,464", "529,464"])
 
 
+class Gate(unittest.TestCase):
+    def test_the_helpers_fail_the_gate_that_uses_them(self):
+        # The DRM proof sources them: a failure must name its own gate.
+        for setting, gate in (("", "G-CLOUDDRIVE-SHARE-PROMPT-SERVICE"),
+                              ("SP_GATE=G-OTHER", "G-OTHER")):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = subprocess.run(
+                    ["sh", "-c", '. "$1"; fail() { echo "$1"; exit 1; }; ' + setting + """
+                     SP_REPLY="$2/reply"; echo ok >"$SP_REPLY"; true & SP_CALL_PID=$!
+                     sp_declined Escape""", "sh",
+                     str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"), tmp],
+                    capture_output=True, text=True)
+            self.assertEqual(out.stdout.split(), [gate], out.stderr)
+
+
+class DrmCleanup(unittest.TestCase):
+    def test_cleanup_returns_with_the_service_and_a_call_running(self):
+        # #3088: the keyboard exits at the end of its fifo, so nothing started
+        # after `exec 7>` may hold that open while cleanup waits for it. The
+        # call is made by sp_request, whose `7>&-` this test covers.
+        script = (ROOT / "scripts/tuna-share-prompt-drm-proof").read_text()
+        functions = "".join(re.findall(r"^(?:stop|cleanup)\(\) \{\n.*?^\}\n", script, re.M | re.S))
+        with tempfile.TemporaryDirectory() as tmp:
+            service = Path(tmp) / "service/tuna-clouddrive"
+            service.parent.mkdir()
+            service.write_text("#!/bin/sh\nexec sleep 30\n")
+            service.chmod(0o755)
+            (Path(tmp) / "service/home/Nextcloud").mkdir(parents=True)
+            # The accessibility client: finds a dialog at once.
+            finder = Path(tmp) / "find"
+            finder.write_text("#!/bin/sh\necho '{\"texts\": [\"t\"]}' >\"$4\"\n")
+            finder.chmod(0o755)
+            run = '''. "$1"; eval "$2"; ARTIFACTS="$3"; SP_DIR="$3/service"
+                SEATD_PID=; SYSTEM_SEATD=; COMP_PID=; AT_SPI_PID=; STUBS_PID=
+                SYSTEM_BUS_PID=; SESSION_BUS_PID=; RUNTIME=
+                fail() { echo "$1: $2" >&2; exit 1; }
+                PY="$3/find"; ROOT=.; AT_SPI_BUS_ADDRESS=unix:path=x; sp_shot() { :; }
+                mkfifo "$3/fifo"; cat "$3/fifo" >/dev/null & KEYBOARD_PID=$!
+                exec 7>"$3/fifo"; KEYBOARD_OPEN=1
+                sp_service_call() { case "$1" in GetState) echo "'synced'" ;; *) sleep 30 ;; esac; }
+                sp_service_start
+                sp_request t Share t Request
+                cleanup'''
+            # A new session, so a hang can be killed with all its children.
+            process = subprocess.Popen(
+                ["sh", "-c", run, "sh",
+                 str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"),
+                 functions, tmp],
+                start_new_session=True)
+            try:
+                self.assertEqual(process.wait(timeout=10), 0)
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
+
 class Client(unittest.TestCase):
     def test_find_records_the_card(self):
         client = load_client()
@@ -97,6 +158,27 @@ class Client(unittest.TestCase):
             found = client.find(None, "Remove Access")
         self.assertEqual(found["share"]["path"], "share")
         self.assertEqual(found["texts"], ["Remove Access"])
+
+    def test_focused_fails_unless_the_button_has_focus(self):
+        # #3088: on the DRM backend Tab must have moved focus before Return.
+        client = load_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            found = Path(tmp) / "found.json"
+            found.write_text(json.dumps({"share": {"bus": ":1.1", "path": "/share"},
+                                         "cancel": {"bus": ":1.1", "path": "/cancel"}}))
+
+            def call(_bus, _name, path, *_args):
+                return ([1 << 12 if path == "/cancel" else 0, 0],)
+
+            with mock.patch.object(client, "connect"), mock.patch.object(client, "call", call):
+                with mock.patch.object(sys, "argv",
+                                       ["a11y", "focused", "unix:path=x", str(found), "cancel"]):
+                    client.main()
+                with mock.patch.object(sys, "argv",
+                                       ["a11y", "focused", "unix:path=x", str(found), "share"]):
+                    with self.assertRaises(SystemExit) as failed:
+                        client.main()
+        self.assertTrue(failed.exception.code)
 
     def test_press_fails_unless_the_action_was_performed(self):
         client = load_client()

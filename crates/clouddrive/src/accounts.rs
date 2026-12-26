@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use crate::catalogue::catalogue_file;
 use crate::drive::Drive;
 use crate::engine::Engine;
-use crate::mount::{mount, Mounted};
+use crate::mount::{detach_dead, mount, Mounted};
 use crate::process::prepare_state;
 use crate::service::Folder;
 use crate::store;
@@ -182,13 +182,19 @@ pub fn leave_placeholders(home: &Path, state: &Path, data: &Path) {
     leave(home, state, data, true);
 }
 
-/// Moves back the folders recorded as `leaving`, which a start that stopped
-/// half way left, and with `all` also the `mounted` ones. Does nothing with a
-/// damaged names file: opening the drives reports it.
+/// Detaches the dead mounts at the folders recorded as `mounted` or `leaving`,
+/// which a service that was killed left. Then moves back the folders recorded
+/// as `leaving`, which a start that stopped half way left, and with `all` also
+/// the `mounted` ones. Does nothing with a damaged names file: opening the
+/// drives reports it.
 fn leave(home: &Path, state: &Path, data: &Path, all: bool) {
     let Ok(mut names) = Names::read(home, state) else {
         return;
     };
+    // One that stays is not moved or mounted below.
+    for name in names.layouts.keys().filter_map(|id| names.folders.get(id)) {
+        detach_dead(&names.home.join(name));
+    }
     let layouts = names.layouts.iter();
     let ids: Vec<String> = layouts
         .filter(|(_, record)| all || record.layout == Layout::Leaving)

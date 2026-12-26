@@ -13,6 +13,8 @@ Usage:
   tuna-share-prompt-a11y.py press ADDRESS FOUND.json
       Unproxied: invoke the recorded Share button's first action. Fails
       unless the action was performed.
+  tuna-share-prompt-a11y.py focused ADDRESS FOUND.json share|cancel
+      Unproxied: fails unless that recorded button has the focus.
   tuna-share-prompt-a11y.py denied ADDRESS FOUND.json
       Through the proxy: a call Flatpak allows succeeds, and every way to the
       dialog is refused by the proxy, even given the button's exact bus name
@@ -31,6 +33,7 @@ ACCESSIBLE = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
 APP = "tuna-shell-gtk"
 SHOWING = 25  # ATSPI_STATE_SHOWING
+FOCUSED = 12  # ATSPI_STATE_FOCUSED
 # What a filtering proxy answers for a name the client may not talk to.
 REFUSED = {"org.freedesktop.DBus.Error.AccessDenied",
            "org.freedesktop.DBus.Error.ServiceUnknown",
@@ -156,6 +159,11 @@ def main():
                     GLib.Variant("(i)", (0,)))[0]
         if done is not True:
             sys.exit(f"tuna-share-prompt-a11y: DoAction on Share was not performed: {done}")
+    elif mode == "focused":
+        button = found[confirm[0]]
+        states = call(bus, button["bus"], button["path"], ACCESSIBLE, "GetState")[0]
+        if not states[0] & (1 << FOCUSED):
+            sys.exit(f"tuna-share-prompt-a11y: {confirm[0]} does not have the focus")
     elif mode == "denied":
         denied(bus, found)
     else:

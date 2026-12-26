@@ -241,8 +241,9 @@ its home.
   insert hint and scrolls at its edges. Dropping puts the window there, as a
   new column or into one, and makes that output its home. A gap on an empty
   output gives its first column. Escape, or an output change during the
-  drag, cancels it back to its old place (`strip_pointer_valid`). A resize
-  stays on its own output.
+  drag, cancels it back to its old place (`strip_pointer_valid`). A client's
+  xdg-toplevel drag of a column's window does the same, scrolling at the
+  edges as other client drags do. A resize stays on its own output.
 - **Pointer crossing outputs.** Crossing alone focuses nothing in `click`
   mode. In `sloppy` and `mouse` modes, `focus-follows-mouse-max-scroll` is
   measured against the hovered column's own strip.
@@ -349,8 +350,20 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      output also take such a window as the primary's. So do the edges a
      moved floating window resists, window placement, panel proximity,
      frame pacing, the work area a column maximizes into and the close
-     dialog's monitor. The size-change snapshot, a closing window's ghost
-     and an X11 window's override-redirect menus are not clipped yet.
+     dialog's monitor. The size-change snapshot and a closing window's
+     ghost are clipped too (#3389). So are an X11 window's
+     override-redirect menus: the dropdown menu, popup menu, menu and
+     combo types, whose `WM_TRANSIENT_FOR` chain leads to the window. They
+     take no input where they are cut off. The X server still has the menu
+     there, so while the pointer, a finger or a pen is on that part,
+     Xwayland is told a point outside every X11 window: a press there, on
+     an X11 window or under the menu's pointer grab, closes the menu like
+     any click outside it. It is told the position anew when a menu opens
+     or closes under a still one, or under a held button or finger. When
+     X11 windows cover the whole X screen, a press on that part reaches no
+     X11 window. No other override-redirect
+     window is clipped (drag icons, notifications, tooltips, untyped ones),
+     nor a menu tied to the window only by its process.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening
@@ -397,8 +410,9 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      during the drag.
    - Lane: `H-SCROLL-DRAG`. A Super+drag from A to B moves the column, and
      it returns to B after a replug.
-   - Implemented. A client's xdg-toplevel drag still drops only into its own
-     strip.
+   - Implemented, for a client's xdg-toplevel drag too:
+     `a_toplevel_dragged_strip_window_drops_into_another_outputs_strip` and
+     `H-SCROLL-TOPLEVEL-DRAG`.
 7. **Super+Shift+Ctrl+arrows move the column (#2005).**
    - `move_to_monitor` uses the same move in scroll mode.
      `set_fullscreen_on` keeps `move_to_strip`, which takes one window out of
@@ -445,6 +459,31 @@ Slice 2 is implemented:
 - `strip_columns_stay_off_the_neighbouring_output` in
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
+- `a_closing_strip_windows_ghost_stays_off_the_neighbouring_output` and
+  `a_strip_size_change_snapshot_is_cut_to_the_strips_output` in
+  `crates/compositor/src/runtime_surface_order_tests.rs`, and
+  `an_x11_strip_windows_menu_stays_off_the_neighbouring_output`,
+  `an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped`,
+  `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip`,
+  `a_grabbed_menu_gets_a_press_on_its_cut_off_part_as_one_outside`,
+  `a_drag_released_on_a_menus_cut_off_part_does_not_release_inside_it`,
+  `a_press_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_wheel_turn_after_a_menu_opens_under_a_still_pointer_does_not_reach_it`,
+  `a_menu_closing_under_a_still_pointer_gives_x11_the_real_position_again`,
+  `a_button_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
+  `a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
+  `a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it`,
+  `a_pen_held_still_while_a_menu_opens_with_x11_windows_everywhere_does_not_tip_into_x11`,
+  `a_pen_tip_at_a_new_position_without_motion_is_told_to_xwayland_there`,
+  `a_pen_held_still_while_a_menu_opens_over_a_window_tips_into_the_menu`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output`
+  and
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_on_outputs_of_unequal_height`
+  in `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Slice 3 is implemented (the view per strip, stored column ownership, a strip
 on every output and its edge previews):
@@ -477,6 +516,12 @@ Slice 6 is implemented:
   `a_strip_move_over_another_output_scrolls_that_strip_at_its_edges` in
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-DRAG` in `scripts/tuna-hotplug-stress`.
+- For a client's xdg-toplevel drag:
+  `a_toplevel_dragged_strip_window_drops_into_another_outputs_strip`,
+  `a_cancelled_toplevel_drag_over_another_output_puts_the_window_back` and
+  `a_toplevel_drag_over_another_output_scrolls_that_strip_at_its_edges` in
+  `crates/compositor/tests/windows.rs`, and `H-SCROLL-TOPLEVEL-DRAG` in
+  `scripts/tuna-hotplug-stress`.
 
 Slice 7 is implemented:
 

@@ -338,6 +338,12 @@ def diagnostic_kernel_attribution(root):
     return rows
 
 
+def hw_cursor(pairs):
+    """True when any measured session ran with TUNA_HW_CURSOR=1 (ADR 0015)."""
+    return any("observer_hw_cursor=true" in (json.loads((Path(pair[desktop]) / "report.json").read_text()).get("meta") or [])
+               for pair in pairs for desktop in DESKTOPS)
+
+
 def host_cpu(directory):
     """The measuring host's CPU model, or None for reports without host provenance."""
     report = json.loads((Path(directory) / "report.json").read_text())
@@ -743,12 +749,15 @@ def memory_markdown(rows, budgets, comparison, processes):
     return lines
 
 
-def markdown(rows, pairs, budgets, comparison=None, refused=(), hosts=(), kernel=(), processes=None):
+def markdown(rows, pairs, budgets, comparison=None, refused=(), hosts=(), kernel=(), processes=None, hw_cursor=False):
     lines = ["## Performance budgets: Tuna Desktop vs GNOME 51", "",
              f"{len(pairs)} {budgets.get('profile', 'stock')} paired sessions. Ratio is the median over pairs of Tuna / GNOME "
              f"(target <= {budgets.get('target_ratio', 1.0):.2f}). Budgets: `docs/perf/budgets.json`. "
              f"The {CONFIDENCE:.0%} interval is a seeded block bootstrap over pairs and intervals; "
              "`unstable` marks a decision whose interval straddles the budget.", ""]
+    if hw_cursor:
+        lines += ["**Hardware cursor run:** the Tuna sessions ran with `TUNA_HW_CURSOR=1` (ADR 0015). "
+                  "This is not the default measurement and no budget is set from it.", ""]
     provisional = unenforced(rows)
     if provisional:
         lines += [f"{len(provisional)} of {len(rows)} budgets are not enforced: "

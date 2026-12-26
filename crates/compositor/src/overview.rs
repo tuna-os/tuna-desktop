@@ -7321,84 +7321,122 @@ mod tests {
 
     /// GNOME 51.2's preview growth, pointer onto a preview and off it:
     /// the window actor's rectangle and scale at 0, 50, 100, 150, 200 and
-    /// 250 ms (capture run 51723243515, `overview-hover-panel.js`; every
-    /// transition 200 ms `EASE_OUT_QUAD`, no delay). The preview under test
-    /// takes GNOME's resting rectangle, so only the growth is compared. The
-    /// overlay's fade is the GTK shell's (`preview_chrome.rs`).
+    /// 250 ms (every transition 200 ms `EASE_OUT_QUAD`, no delay;
+    /// `overview-hover-panel.js`). The landscape 608x456 preview is run
+    /// 51723243515, the portrait 342x532 one run 51956783548 (both
+    /// `input` pointer). The preview under test takes GNOME's resting
+    /// rectangle, so only the growth is compared. The overlay's fade is the
+    /// GTK shell's (`preview_chrome.rs`).
     #[test]
     fn hover_matches_the_gnome_51_capture() {
-        const REST: [f64; 4] = [336.0, 156.0, 608.0, 456.0];
-        const ENTER: [([f64; 4], f64); 6] = [
-            (REST, 1.0),
+        type Frames = [([f64; 4], f64); 6];
+        const LANDSCAPE_REST: [f64; 4] = [336.0, 156.0, 608.0, 456.0];
+        const LANDSCAPE_ENTER: Frames = [
+            (LANDSCAPE_REST, 1.0),
             ([333.8125, 154.3594, 612.375, 459.2812], 1.0072),
             ([332.25, 153.1875, 615.5, 461.625], 1.0123),
             ([331.3125, 152.4844, 617.375, 463.0312], 1.0154),
             ([331.0, 152.25, 618.0, 463.5], 1.0164),
             ([331.0, 152.25, 618.0, 463.5], 1.0164),
         ];
-        const LEAVE: [([f64; 4], f64); 6] = [
+        const LANDSCAPE_LEAVE: Frames = [
             ([331.0, 152.25, 618.0, 463.5], 1.0164),
             ([333.1875, 153.8906, 613.625, 460.2188], 1.0093),
             ([334.75, 155.0625, 610.5, 457.875], 1.0041),
             ([335.6875, 155.7656, 608.625, 456.4688], 1.001),
-            (REST, 1.0),
-            (REST, 1.0),
+            (LANDSCAPE_REST, 1.0),
+            (LANDSCAPE_REST, 1.0),
+        ];
+        const PORTRAIT_REST: [f64; 4] = [469.0, 118.0, 342.0, 532.0];
+        const PORTRAIT_ENTER: Frames = [
+            (PORTRAIT_REST, 1.0),
+            ([467.5938, 115.8125, 344.8125, 536.375], 1.0082),
+            ([466.5898, 114.25, 346.8203, 539.5], 1.0141),
+            ([465.9883, 113.3125, 348.0234, 541.375], 1.0176),
+            ([465.7852, 113.0, 348.4297, 542.0], 1.0188),
+            ([465.7852, 113.0, 348.4297, 542.0], 1.0188),
+        ];
+        const PORTRAIT_LEAVE: Frames = [
+            ([465.7852, 113.0, 348.4297, 542.0], 1.0188),
+            ([467.1914, 115.1875, 345.6172, 537.625], 1.0106),
+            ([468.1953, 116.75, 343.6094, 534.5], 1.0047),
+            ([468.8008, 117.6875, 342.3984, 532.625], 1.0012),
+            (PORTRAIT_REST, 1.0),
+            (PORTRAIT_REST, 1.0),
         ];
         assert_eq!(HOVER_MS, 200.0);
         let windows = [win(1, 0, 320, 182, 640, 480)];
-        let mut base = layout(output(), 32, &[0], 0, &windows);
-        let [x, y, w, h] = REST;
-        base.previews[0].rect =
-            Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
-        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
-        let rest_scale = base.previews[0].scale;
-        let center = Point::from((x + w / 2.0, y + h / 2.0));
-        let mut motion = OverviewMotion::default();
-        opened(&mut motion);
-        motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
-        for (name, pointer, gnome) in [("enter", center, ENTER), ("leave", AWAY, LEAVE)] {
-            motion.step_scene(0.0, &base, cues(false, false), None, pointer);
-            if name == "leave" {
-                // GNOME's samples start after the idle timeout.
-                motion.step_scene(
-                    HOVER_LEAVE_DELAY_MS,
-                    &base,
-                    cues(false, false),
-                    None,
-                    pointer,
-                );
-            }
-            for (i, (rect, scale)) in gnome.into_iter().enumerate() {
-                let dt = if i == 0 { 0.0 } else { 50.0 };
-                motion.step_scene(dt, &base, cues(false, false), None, pointer);
-                let scene = motion.scene(&base, None, pointer, output(), 32, &windows);
-                let p = scene.previews[0];
-                let drawn = [p.exact.loc.x, p.exact.loc.y, p.exact.size.w, p.exact.size.h];
-                for (ours, theirs) in drawn.into_iter().zip(rect) {
-                    // GNOME's samples are rounded to 4 decimals.
-                    assert!(
-                        (ours - theirs).abs() <= 1e-3,
-                        "{name} {i}: {drawn:?}, GNOME {rect:?}"
+        // The rectangles' tolerance. The landscape samples are rounded to 4
+        // decimals and nothing more. Every portrait sample lies on a
+        // 256th-of-a-pixel grid GNOME snaps actor rectangles to, which the
+        // landscape's dyadic fractions (a whole 128th at each sample) never
+        // show: Tuna's unsnapped rectangle is off by at most 0.0034 px
+        // (width 348.0268 against 348.0234 at 150 ms), under one grid step.
+        // The scale, which GNOME does not snap, is held to 1e-4 in both.
+        const GRID: f64 = 1.0 / 256.0;
+        for (shape, rest, enter, leave, tolerance) in [
+            (
+                "landscape",
+                LANDSCAPE_REST,
+                LANDSCAPE_ENTER,
+                LANDSCAPE_LEAVE,
+                1e-3,
+            ),
+            (
+                "portrait",
+                PORTRAIT_REST,
+                PORTRAIT_ENTER,
+                PORTRAIT_LEAVE,
+                GRID + 1e-4,
+            ),
+        ] {
+            let mut base = layout(output(), 32, &[0], 0, &windows);
+            let [x, y, w, h] = rest;
+            base.previews[0].rect =
+                Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
+            base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+            let rest_scale = base.previews[0].scale;
+            let center = Point::from((x + w / 2.0, y + h / 2.0));
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
+            for (name, pointer, gnome) in [("enter", center, enter), ("leave", AWAY, leave)] {
+                motion.step_scene(0.0, &base, cues(false, false), None, pointer);
+                if name == "leave" {
+                    // GNOME's samples start after the idle timeout.
+                    motion.step_scene(
+                        HOVER_LEAVE_DELAY_MS,
+                        &base,
+                        cues(false, false),
+                        None,
+                        pointer,
                     );
                 }
-                assert!((p.scale / rest_scale - scale).abs() <= 1e-4, "{name} {i}");
-                // The published rectangle is in whole pixels.
-                assert!(
-                    (f64::from(p.rect.size.w) - rect[2]).abs() <= 1.0,
-                    "{name} {i}"
-                );
-                assert!(
-                    (f64::from(p.rect.loc.x) - rect[0]).abs() <= 1.0,
-                    "{name} {i}"
-                );
-                assert!(
-                    (f64::from(p.rect.size.h) - rect[3]).abs() <= 1.0,
-                    "{name} {i}"
-                );
-                assert!(
-                    (f64::from(p.rect.loc.y) - rect[1]).abs() <= 1.0,
-                    "{name} {i}"
-                );
+                for (i, (rect, scale)) in gnome.into_iter().enumerate() {
+                    let dt = if i == 0 { 0.0 } else { 50.0 };
+                    motion.step_scene(dt, &base, cues(false, false), None, pointer);
+                    let scene = motion.scene(&base, None, pointer, output(), 32, &windows);
+                    let p = scene.previews[0];
+                    let drawn = [p.exact.loc.x, p.exact.loc.y, p.exact.size.w, p.exact.size.h];
+                    for (ours, theirs) in drawn.into_iter().zip(rect) {
+                        assert!(
+                            (ours - theirs).abs() <= tolerance,
+                            "{shape} {name} {i}: {drawn:?}, GNOME {rect:?}"
+                        );
+                    }
+                    assert!(
+                        (p.scale / rest_scale - scale).abs() <= 1e-4,
+                        "{shape} {name} {i}"
+                    );
+                    // The published rectangle is in whole pixels.
+                    let published = [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h];
+                    for (ours, theirs) in published.into_iter().zip(rect) {
+                        assert!(
+                            (f64::from(ours) - theirs).abs() <= 1.0,
+                            "{shape} {name} {i}: {published:?}, GNOME {rect:?}"
+                        );
+                    }
+                }
             }
         }
     }

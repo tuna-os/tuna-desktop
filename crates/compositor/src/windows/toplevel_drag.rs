@@ -44,9 +44,10 @@
 //!
 //! In scroll mode, which Mutter has no counterpart for, a window of the
 //! floating layer is dragged as above. A strip window leaves the layout
-//! and follows the pointer above the strip; a drop puts it in the strip
-//! there, as a strip move does, and Escape returns one that was shown to
-//! its column and view. A strip command, a workspace change or leaving
+//! and follows the pointer above the strip; the strip under it shows the
+//! insert hint and scrolls at its edges, and a drop puts the window in it,
+//! as a strip move does, also on another output. Escape returns one that
+//! was shown to its column and view. A strip command, a workspace change or leaving
 //! scroll mode lets go of it. Launchers, dialogs on their parent and
 //! fullscreen columns stay put.
 
@@ -106,7 +107,7 @@ pub(super) struct ToplevelWindowDrag {
 
 /// Where a strip window was taken from.
 #[derive(Debug, Clone, Copy)]
-struct StripLift {
+pub(super) struct StripLift {
     workspace: u32,
     /// The view offset, and whether the window was on screen, when the
     /// drag began: Escape brings both back.
@@ -397,26 +398,34 @@ impl WindowManager {
             && self.window_layout(drag.id) == Some(WindowLayout::Strip)
     }
 
+    /// The strip window the drag holds, as a strip move of it, with where
+    /// it was lifted from and where the drag is.
+    pub(super) fn toplevel_strip_move(
+        &self,
+        state: &State,
+    ) -> Option<(StripPointer, StripLift, Point<f64, Logical>)> {
+        let drag = self.toplevel_drag?;
+        let lift = drag.strip?;
+        let owner = StripPointer {
+            id: drag.id,
+            button: crate::focus_policy::BUTTON_LEFT,
+            workspace: lift.workspace,
+            work: self.strip_owner_work_area(state, drag.id),
+            offset: lift.offset,
+        };
+        Some((owner, lift, drag.pos))
+    }
+
     /// Let go of a strip window: with `drop`, into the strip where the
     /// pointer is; else back into the column it is still a member of.
     pub(super) fn end_strip_toplevel_drag(&mut self, state: &mut State, drop: bool) {
-        let Some((id, lift, pos)) = self
-            .toplevel_drag
-            .and_then(|drag| Some((drag.id, drag.strip?, drag.pos)))
-        else {
+        let Some((owner, lift, pos)) = self.toplevel_strip_move(state) else {
             return;
         };
+        let id = owner.id;
         self.toplevel_drag = None;
         self.pointer_scene_dirty.set(true);
-        // Over another output the drop is cancelled, as a strip move's is.
-        if drop && !self.strip_drag_left_output(id, pos) {
-            let owner = StripPointer {
-                id,
-                button: crate::focus_policy::BUTTON_LEFT,
-                workspace: lift.workspace,
-                work: self.strip_owner_work_area(state, id),
-                offset: lift.offset,
-            };
+        if drop {
             self.commit_strip_move(state, owner, pos, true);
         } else if self.mode == SessionMode::Scroll {
             if lift.shown

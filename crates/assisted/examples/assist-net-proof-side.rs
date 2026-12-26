@@ -366,6 +366,17 @@ async fn view(address: IpAddr, prefix: u8) -> Result<(), Box<dyn Error>> {
                     share.to_string(),
                 ])
             })(),
+            // The latest picture, written to `path` as a PPM.
+            ["save", path] => (|| {
+                let seen = seen.lock().map_err(|_| "poisoned")?;
+                let (width, height, data) = seen.picture.as_ref().ok_or("no picture")?;
+                let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+                for row in data.chunks_exact(data.len() / height) {
+                    image.extend_from_slice(&row[..width * 3]);
+                }
+                std::fs::write(path, image)?;
+                Ok(Vec::new())
+            })(),
             _ => Err("unknown command".into()),
         };
         match answer {

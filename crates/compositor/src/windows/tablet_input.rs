@@ -17,7 +17,7 @@ use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, SERIAL_COUNTER},
-    wayland::tablet_manager::{TabletSeatTrait, TabletToolHandle},
+    wayland::tablet_manager::{TabletDescriptor, TabletSeatTrait, TabletToolHandle},
 };
 
 use super::WindowManager;
@@ -31,6 +31,12 @@ struct ToolFocus {
     handle: TabletToolHandle,
     /// The surface the tip went down on and its origin then, until it lifts.
     grab: Option<(WlSurface, Point<f64, Logical>)>,
+    /// Where the pen is.
+    pos: Point<f64, Logical>,
+    /// The point its client was last told instead of `pos`.
+    away: Option<Point<f64, Logical>>,
+    /// The surface the tool is focused on.
+    surface: Option<WlSurface>,
 }
 
 /// Tools in proximity, by descriptor.
@@ -89,12 +95,52 @@ impl WindowManager {
         if let Some(dialog) = self.close_dialog_hit(state, id, pos) {
             return Some(dialog);
         }
-        if self.modal_target(id) != id {
+        if self.modal_target(id) != id || (self.is_x11(id) && self.x11_unreachable(state, pos)) {
             return None;
         }
         let surface = self.surface_of(id)?;
         let origin = self.input_origin(id, &surface, pos);
         Some((surface, origin))
+    }
+
+    /// A tip or button event carries no position to its client: tell
+    /// Xwayland the pen's anew should a menu have opened or closed under it
+    /// since it was last told.
+    fn resync_x11_tool(
+        &mut self,
+        state: &mut State,
+        tablet: &TabletDescriptor,
+        tool: &TabletToolDescriptor,
+        pos: Point<f64, Logical>,
+        lock: Option<&WlSurface>,
+        time: u32,
+    ) {
+        let Some(tablet) = state.seat.tablet_seat().get_tablet(tablet) else {
+            return;
+        };
+        let Some(grab) = self.tablet.tools.get(tool).map(|focus| focus.grab.clone()) else {
+            return;
+        };
+        let target = match grab {
+            Some(grab) => Some(self.held_focus(state, &grab.0, pos).unwrap_or(grab)),
+            None => self.tablet_target(state, pos, lock),
+        };
+        let at = self.surface_location(state, target.as_ref().map(|(surface, _)| surface), pos);
+        let away = (at != pos).then_some(at);
+        let Some(focus) = self.tablet.tools.get_mut(tool) else {
+            return;
+        };
+        // A menu opening or closing over the pen changes its target, and a
+        // tip carries a position of its own: tell the client again.
+        let surface = target.as_ref().map(|(surface, _)| surface.clone());
+        if focus.away != away || focus.surface != surface || focus.pos != pos {
+            focus.away = away;
+            focus.surface = surface;
+            focus.pos = pos;
+            focus
+                .handle
+                .motion(at, target, &tablet, SERIAL_COUNTER.next_serial(), time);
+        }
     }
 
     /// A tip press: what a primary click at `pos` does to focus. Returns
@@ -214,12 +260,21 @@ impl WindowManager {
                     return;
                 };
                 let handle = seat.add_tool::<State>(state, &dh, &tool);
-                let focus = ToolFocus { handle, grab: None };
+                let mut focus = ToolFocus {
+                    handle,
+                    grab: None,
+                    pos,
+                    away: None,
+                    surface: None,
+                };
                 let target = self.tablet_target(state, pos, lock);
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
                 if let Some(target) = target {
+                    focus.surface = Some(target.0.clone());
+                    let at = self.surface_location(state, Some(&target.0), pos);
+                    focus.away = (at != pos).then_some(at);
                     focus.handle.proximity_in(
-                        pos,
+                        at,
                         target.clone(),
                         &tablet,
                         SERIAL_COUNTER.next_serial(),
@@ -228,7 +283,7 @@ impl WindowManager {
                     // The first frame's axes follow in a motion frame.
                     focus.queue_axes(&axes);
                     focus.handle.motion(
-                        pos,
+                        at,
                         Some(target),
                         &tablet,
                         SERIAL_COUNTER.next_serial(),
@@ -253,15 +308,21 @@ impl WindowManager {
                     None => self.tablet_target(state, pos, lock),
                 };
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
-                let Some(focus) = self.tablet.tools.get(&tool) else {
+                let at =
+                    self.surface_location(state, target.as_ref().map(|(surface, _)| surface), pos);
+                let Some(focus) = self.tablet.tools.get_mut(&tool) else {
                     return;
                 };
+                focus.pos = pos;
+                focus.surface = target.as_ref().map(|(surface, _)| surface.clone());
+                focus.away = (at != pos).then_some(at);
                 focus.queue_axes(&axes);
                 focus
                     .handle
-                    .motion(pos, target, &tablet, SERIAL_COUNTER.next_serial(), time);
+                    .motion(at, target, &tablet, SERIAL_COUNTER.next_serial(), time);
             }
             TabletEvent::Tip {
+                tablet,
                 tool,
                 down,
                 pos,
@@ -274,24 +335,32 @@ impl WindowManager {
                     if consumed {
                         return;
                     }
+                    self.resync_x11_tool(state, &tablet, &tool, pos, lock, time);
                     let target = self.tablet_target(state, pos, lock);
                     let Some(focus) = self.tablet.tools.get_mut(&tool) else {
                         return;
                     };
                     focus.grab = target;
                     focus.handle.tip_down(SERIAL_COUNTER.next_serial(), time);
-                } else if let Some(focus) = self.tablet.tools.get_mut(&tool) {
+                } else {
+                    self.resync_x11_tool(state, &tablet, &tool, pos, lock, time);
+                    let Some(focus) = self.tablet.tools.get_mut(&tool) else {
+                        return;
+                    };
                     focus.grab = None;
                     focus.handle.tip_up(time);
                 }
             }
             TabletEvent::Button {
+                tablet,
                 tool,
                 button,
                 pressed,
                 time,
-                ..
             } => {
+                if let Some(pos) = self.tablet.tools.get(&tool).map(|focus| focus.pos) {
+                    self.resync_x11_tool(state, &tablet, &tool, pos, lock, time);
+                }
                 if let Some(focus) = self.tablet.tools.get(&tool) {
                     focus.handle.button(
                         button,

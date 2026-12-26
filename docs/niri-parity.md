@@ -559,9 +559,9 @@ wheel binds and new windows go to the focused output's, the one of the window
 last focused or the one last pressed on, even where it has no columns; pointer
 motion alone does not move it in `click` mode. A sideways touchpad swipe scrolls
 the strip under the pointer, a finger's swipe the strip under the finger, and
-either focuses a column there. A window moved by pointer or finger drops into
-the strip under it, which becomes its home, while a resize, and a client's
-toplevel drag, stay in their strip. A client's drag-and-drop
+either focuses a column there. A window moved by pointer, finger or a client's
+toplevel drag (a torn-off browser tab) drops into the strip under it, which
+becomes its home, while a resize stays in its strip. A client's drag-and-drop
 scrolls the strip under the pointer, edge previews show at every
 output's left and right edges for its own strip, and an unplugged output's columns join the primary's, going back
 with their order, widths, tabs and heights when it is plugged in again. With
@@ -599,7 +599,8 @@ binding:
 4. **Move or swap workspaces between monitors:** no default chord. niri leaves
    its bind commented out, PaperWM's Ctrl+Alt+Shift+arrows collide with
    GNOME's move-to-workspace keys, and all outputs share the workspaces here.
-   Revisit if #1669 gives each output its own workspaces.
+   Revisit if each output gets its own workspaces
+   ([ADR 0019](adr/0019-scroll-mode-output-model.md), option B).
 
 niri and PaperWM ship the same defaults for 1 to 3, and Super+Ctrl+arrows
 already move columns, so giving Super+Shift+arrows to monitors loses no way to
@@ -801,8 +802,8 @@ opened, or one restored by the app's window session, wins over
 your own Super+Ctrl+V by then over `open-floating`.
 
 Still to come in [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007):
-opening on a given output
-([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)).
+opening on a given output. Every output now has a strip
+([Multiple monitors](#multiple-monitors)), but no rule names one yet.
 
 ## Position in the strip
 

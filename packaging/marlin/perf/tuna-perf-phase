@@ -479,6 +479,18 @@ def tuna_process():
     return found[0]
 
 
+def tuna_input_thread():
+    """A TUNA_HW_CURSOR=1 run must have the compositor's input thread."""
+    tasks = Path('/proc') / str(tuna_process()['pid']) / 'task'
+    for task in tasks.iterdir():
+        try:
+            if (task / 'comm').read_text() == 'tuna-input\n':
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the thread exited after the listing
+    raise RuntimeError('measured tuna-compositor has no tuna-input thread')
+
+
 def tuna_journal(identity, cursor=None):
     from tuna_overview_receipts import journal_rows, MAX_BYTES
     import tempfile
@@ -528,7 +540,7 @@ def main():
                                           "gnome-trace-start", "gnome-trace-stop", "gnome-trace-read",
                                           "gnome-trace-failed-stop", "gnome-trace-failed-stop-read",
                                            "kernel-trace-stop", "kernel-trace-read", "kernel-formats-read", "kernel-discovery-read",
-                                          "tuna-overview-start", "tuna-overview-stop"))
+                                          "tuna-overview-start", "tuna-overview-stop", "tuna-input-thread"))
     parser.add_argument("--index", type=int, default=0)
     parser.add_argument("--supervised-start", action="store_true")
     args = parser.parse_args()
@@ -565,6 +577,8 @@ def main():
         result["kernel_trace"] = kernel_trace(args.action.removeprefix("kernel-"), args.index)
     if args.action.startswith("tuna-overview-"):
         result["tuna_overview"] = tuna_overview(args.action.removeprefix("tuna-overview-"))
+    if args.action == "tuna-input-thread":
+        result["input_thread"] = tuna_input_thread()
     result["boottime_s"] = time.clock_gettime(time.CLOCK_BOOTTIME)
     print(json.dumps(result))
 
