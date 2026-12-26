@@ -24,7 +24,8 @@
 #               Sending is off, and nothing confirms here (see above).
 #
 # tuna-share-prompt-drm-proof sources it too, for the service's helpers: it
-# names its own gate in SP_GATE and replaces sp_shot.
+# names its own gate in SP_GATE and replaces sp_shot. It drives its keyboard
+# through fd 7, which the service and the calls must not inherit.
 
 SP_DIR=""
 SP_PROXY_PID=""
@@ -302,7 +303,7 @@ sp_service_start() {
     local gate="${SP_GATE:-G-CLOUDDRIVE-SHARE-PROMPT-SERVICE}" state=""
     sp_service_stop
     HOME="$SP_DIR/home" XDG_STATE_HOME="$SP_DIR/home/state" XDG_DATA_HOME="$SP_DIR/home/data" \
-        "$SP_DIR/tuna-clouddrive" >>"$ARTIFACTS/share-prompt-service.log" 2>&1 &
+        "$SP_DIR/tuna-clouddrive" >>"$ARTIFACTS/share-prompt-service.log" 2>&1 7>&- &
     SP_SERVICE_PID=$!
     for _ in $(seq 1 100); do
         state="$(sp_service_call GetState "$SP_DIR/home/Nextcloud/plan.odt" 2>/dev/null || true)"
@@ -324,7 +325,7 @@ sp_request() {
     sp_service_start
     SP_REPLY="$ARTIFACTS/share-prompt-service-$name.reply"
     : >"$SP_REPLY"
-    sp_service_call "$member" "$SP_DIR/home/Nextcloud/plan.odt" "$@" >"$SP_REPLY" 2>&1 &
+    sp_service_call "$member" "$SP_DIR/home/Nextcloud/plan.odt" "$@" >"$SP_REPLY" 2>&1 7>&- &
     SP_CALL_PID=$!
     rm -f "$found"
     for _ in $(seq 1 30); do

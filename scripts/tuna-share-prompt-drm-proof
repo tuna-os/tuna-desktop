@@ -50,6 +50,7 @@ STUBS_PID=""
 AT_SPI_PID=""
 COMP_PID=""
 KEYBOARD_PID=""
+KEYBOARD_OPEN=""
 SP_CALL_PID=""
 RUNTIME=""
 
@@ -85,10 +86,14 @@ stop() {
 
 cleanup() {
     stop "$SP_CALL_PID"
-    # The keyboard (root) exits when its command pipe closes.
-    exec 7>&-
-    if [ -n "$KEYBOARD_PID" ]; then wait "$KEYBOARD_PID" 2>/dev/null || true; fi
     sp_service_stop
+    # The keyboard (root) exits when its command pipe closes. One whose pipe
+    # was never opened would wait for a writer for ever.
+    exec 7>&-
+    if [ -n "$KEYBOARD_PID" ]; then
+        [ -n "$KEYBOARD_OPEN" ] || sudo kill "$KEYBOARD_PID" 2>/dev/null || true
+        wait "$KEYBOARD_PID" 2>/dev/null || true
+    fi
     stop "$SP_SERVER_PID"
     stop "$COMP_PID"
     stop "$AT_SPI_PID"
@@ -212,8 +217,8 @@ if systemctl is-active --quiet seatd 2>/dev/null; then
     SYSTEM_SEATD=1
     sudo systemctl stop seatd
 fi
-# shellcheck disable=SC2024
-sudo seatd -u "$(id -un)" -g "$(id -gn)" >"$ARTIFACTS/seatd.log" 2>&1 &
+# The log is the caller's, not root's, so the group takes the redirect.
+{ exec sudo seatd -u "$(id -un)" -g "$(id -gn)"; } >"$ARTIFACTS/seatd.log" 2>&1 &
 SEATD_PID=$!
 wait_for 5 test -S "$SEATD_SOCK" || fail "$GATE" "seatd never listened"
 
@@ -275,7 +280,11 @@ mkfifo "$RUNTIME/keyboard.fifo"
 : >"$ARTIFACTS/keyboard.log"
 sudo "$PY" "$ROOT/scripts/lib/tuna-uinput-keyboard.py" "$RUNTIME/keyboard.fifo" "$ARTIFACTS/keyboard.log" &
 KEYBOARD_PID=$!
+# Opening the pipe blocks until the keyboard reads it, so not before it is up.
+wait_for 15 grep -qx ready "$ARTIFACTS/keyboard.log" ||
+    fail "$GATE" "the uinput keyboard did not start: $(cat "$ARTIFACTS/keyboard.log")"
 exec 7>"$RUNTIME/keyboard.fifo"
+KEYBOARD_OPEN=1
 wait_for 15 state '.input_devices | any(.name == "Tuna Smoke Keyboard")' ||
     fail "$GATE" "libinput did not add the keyboard: $(cat "$ARTIFACTS/keyboard.log")"
 # For the shell to learn that the session is unlocked and active.

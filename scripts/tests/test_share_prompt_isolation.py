@@ -3,7 +3,9 @@
 XTEST clicks go, and what the accessibility client records and accepts."""
 import importlib.util
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -73,6 +75,42 @@ class Gate(unittest.TestCase):
                      str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"), tmp],
                     capture_output=True, text=True)
             self.assertEqual(out.stdout.split(), [gate], out.stderr)
+
+
+class DrmCleanup(unittest.TestCase):
+    def test_cleanup_returns_with_the_service_and_a_call_running(self):
+        # #3088: the keyboard exits at the end of its fifo, so nothing started
+        # after `exec 7>` may hold that open while cleanup waits for it.
+        script = (ROOT / "scripts/tuna-share-prompt-drm-proof").read_text()
+        functions = "".join(re.findall(r"^(?:stop|cleanup)\(\) \{\n.*?^\}\n", script, re.M | re.S))
+        with tempfile.TemporaryDirectory() as tmp:
+            service = Path(tmp) / "service/tuna-clouddrive"
+            service.parent.mkdir()
+            service.write_text("#!/bin/sh\nexec sleep 30\n")
+            service.chmod(0o755)
+            run = '''. "$1"; eval "$2"; ARTIFACTS="$3"; SP_DIR="$3/service"
+                SEATD_PID=; SYSTEM_SEATD=; COMP_PID=; AT_SPI_PID=; STUBS_PID=
+                SYSTEM_BUS_PID=; SESSION_BUS_PID=; RUNTIME=
+                mkfifo "$3/fifo"; cat "$3/fifo" >/dev/null & KEYBOARD_PID=$!
+                exec 7>"$3/fifo"; KEYBOARD_OPEN=1
+                sp_service_call() { case "$1" in GetState) echo "'synced'" ;; *) sleep 30 ;; esac; }
+                sp_service_start
+                sp_service_call Request & SP_CALL_PID=$!
+                cleanup'''
+            # A new session, so a hang can be killed with all its children.
+            process = subprocess.Popen(
+                ["sh", "-c", run, "sh",
+                 str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"),
+                 functions, tmp],
+                start_new_session=True)
+            try:
+                self.assertEqual(process.wait(timeout=10), 0)
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
 
 
 class Client(unittest.TestCase):
