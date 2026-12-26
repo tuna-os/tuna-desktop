@@ -20,6 +20,7 @@ use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
+use tuna_shell_host::model::ShellModel;
 use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
 
@@ -270,6 +271,7 @@ struct Core {
     /// Whether a locked session may be restarted.
     restart: Option<gio::Settings>,
     hint_timer: Option<glib::SourceId>,
+    swipe_timer: Option<glib::SourceId>,
     prompts: Option<Rc<Prompts>>,
     /// The icon that says that something knows where the user is.
     located: Option<String>,
@@ -457,6 +459,7 @@ fn run(
         touch: false,
         restart: end_session::restart_settings(),
         hint_timer: None,
+        swipe_timer: None,
         prompts: None,
         located: None,
         input: None,
@@ -511,11 +514,13 @@ fn run(
     core.borrow_mut().input = Some(input);
     start_messages(&core, to_open);
     if let Some(calendar) = calendar {
-        let core = core.clone();
+        let changed = core.clone();
         calendar.connect_changed(None, move |calendar, _| {
-            core.borrow_mut().session.dates = Same::new(read_dates(Some(calendar)));
-            refresh(&core);
+            changed.borrow_mut().session.dates = Same::new(read_dates(Some(calendar)));
+            refresh(&changed);
         });
+        // It only promises to tell of what was read since it is listened to.
+        core.borrow_mut().session.dates = Same::new(read_dates(Some(&calendar)));
         // It signals for as long as it lives.
         std::mem::forget(calendar);
     }
@@ -2115,7 +2120,7 @@ fn watch_input_settings(core: &Shared) {
             input.iter().for_each(|i| i.sync());
         }
     };
-    send();
+    // Watched before they are read, so that no change is missed.
     for s in all.all() {
         let send = send.clone();
         s.connect_changed(None, move |_, _| {
@@ -2123,6 +2128,7 @@ fn watch_input_settings(core: &Shared) {
             glib::idle_add_local_once(send);
         });
     }
+    send();
 }
 
 fn watch_control(core: &Shared) {
@@ -2297,6 +2303,15 @@ fn handle(core: &Shared, message: Handled) {
             if settle.is_some() && c.session.overview && !c.session.searching {
                 set_app_grid(c, at >= 2.0);
             }
+            c.swipe_timer.take().into_iter().for_each(|t| t.remove());
+            // Nothing says that an overview which didn't open is gone again.
+            if let Some(settle) = settle.filter(|_| at <= 0.0) {
+                let gone = Duration::from_secs_f32(settle.max(0.0));
+                rearm(core, &mut c.swipe_timer, gone, |c| {
+                    c.swipe_timer = None;
+                    c.session.swipe.overview = None;
+                });
+            }
         }
         Handled::OverviewWindowDrag(dragging) => {
             core.borrow_mut().session.dragging = dragging;
@@ -2425,14 +2440,11 @@ fn go_to(core: &Shared, part: Part) {
     s.leave_bar = s.leave_bar.wrapping_add(1);
     let place = match part {
         Part::Windows | Part::TopBar => {
-            // The focused window keeps the keyboard, and with none the last one gets it.
-            if let Some(control) = &mut c.control {
-                let model = control.model();
-                let none = !model.windows().iter().any(|w| w.active);
-                let last = model.mru_order().first().copied();
-                if let Some(id) = last.filter(|_| none) {
-                    let _ = control.activate_window(id);
-                }
+            // The focused window keeps the keyboard, and with none the last one here gets it.
+            if let Some(control) = &mut c.control
+                && let Some(id) = control.model().default_window()
+            {
+                let _ = control.activate_window(id);
             }
             return;
         }
@@ -3559,7 +3571,6 @@ fn set_keys(core: &Shared) {
 
 /// Asks for the keys now, and again whenever they change.
 fn watch_shortcuts(core: &Shared) {
-    set_keys(core);
     let listed = core.borrow().listed.clone();
     let layout = shortcuts::layout();
     for s in listed.all().chain(&layout) {
@@ -3572,6 +3583,7 @@ fn watch_shortcuts(core: &Shared) {
             });
         });
     }
+    set_keys(core);
     // For its signal, as long as the shell runs.
     std::mem::forget(layout);
 }
@@ -3832,15 +3844,20 @@ fn report(written: Result<(), glib::BoolError>) {
     }
 }
 
-/// The windows of an app, the last used one first.
+/// The windows of an app in the order they are raised in: those on this workspace first, as going to
+/// another one switches there, and of each kind the last used first.
 fn windows_of(c: &Core, id: &str) -> Vec<u64> {
-    let own = c.session.windows.iter();
-    let own = own.filter(|w| w.app.as_deref() == Some(id)).map(|w| w.id);
-    let mut own: Vec<_> = own.collect();
-    let used = c.control.as_ref().map(|c| c.model().mru_order());
-    let used = used.unwrap_or_default();
-    own.sort_by_key(|w| used.iter().position(|u| u == w).unwrap_or(usize::MAX));
-    own
+    let model = c.control.as_ref().map(|c| c.model());
+    in_order(model, &c.session.windows, id)
+}
+
+fn in_order(model: Option<&ShellModel>, windows: &[Window], app: &str) -> Vec<u64> {
+    let own = windows.iter().filter(|w| w.app.as_deref() == Some(app));
+    let own = own.map(|w| w.id).collect();
+    match model {
+        Some(model) => model.raise_order(own),
+        None => own,
+    }
 }
 
 /// Does what was asked for on the dock.
@@ -3936,23 +3953,10 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     }
 }
 
-/// Focuses the app's most recent window, or starts it. Closes the overview.
+/// Goes to a window of the app, or starts it. Closes the overview.
 fn open_app(c: &mut Core, id: &str, focus: bool) {
-    let running: Vec<u64> = c
-        .session
-        .windows
-        .iter()
-        .filter(|w| focus && w.app.as_deref() == Some(id))
-        .map(|w| w.id)
-        .collect();
-    let recent = c.control.as_ref().and_then(|control| {
-        let used = control.model().mru_order();
-        used.iter()
-            .find(|w| running.contains(w))
-            .or(running.first())
-            .copied()
-    });
-    if let Some(window) = recent {
+    let windows = windows_of(c, id);
+    if let Some(window) = windows.first().copied().filter(|_| focus) {
         if let Some(control) = c.control.as_mut() {
             let _ = control.activate_window(window);
         }
@@ -4130,6 +4134,35 @@ mod tests {
     use rune::SecretString;
 
     use super::*;
+
+    /// Files has window 3 on another workspace, used last, and window 5 on this one.
+    #[test]
+    fn an_app_shows_a_window_on_this_workspace_first() {
+        use tuna_shell_host::model::WindowEntry;
+        let window = |id, app: &str| Window {
+            id,
+            title: String::new(),
+            app: Some(app.into()),
+            focused: false,
+        };
+        let windows = [window(3, "files"), window(4, "web"), window(5, "files")];
+        let mut model = ShellModel::new();
+        model.apply_window_list(
+            vec![
+                WindowEntry::new(3, "away", false).with_workspace(1),
+                WindowEntry::new(4, "web", false),
+                WindowEntry::new(5, "here", false),
+            ],
+            vec![0, 1],
+        );
+        assert_eq!(in_order(Some(&model), &windows, "files"), [5, 3]);
+        assert_eq!(model.default_window(), Some(4));
+        // With none here it goes to the last used one.
+        model.set_active_workspace(2);
+        assert_eq!(in_order(Some(&model), &windows, "files"), [3, 5]);
+        assert_eq!(model.default_window(), None);
+        assert_eq!(in_order(None, &windows, "files"), [3, 5]);
+    }
 
     #[test]
     fn an_answer_does_not_overtake_commands() {

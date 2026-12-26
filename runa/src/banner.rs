@@ -19,8 +19,6 @@ use crate::words::tr;
 pub fn size() -> (f32, f32) {
     (521.0, (300.0 * shell::look().text_scale.max(1.0)).ceil())
 }
-/// How many lines of its text an open banner shows.
-const LINES: usize = 6;
 
 pub struct Banner {
     pub session: Arc<Session>,
@@ -29,9 +27,10 @@ pub struct Banner {
     pub shown: bool,
     /// Its own surface, to ask for the keyboard. `None` in tests.
     pub surface: Option<OverlayHandle<Banner>>,
-    open: bool,
-    /// The text has more than one line.
-    long: bool,
+    /// All of it shows.
+    pub open: bool,
+    /// How high all of its text is.
+    high: f32,
     hovered: bool,
     /// The keyboard was sent to it with Super+N.
     focused: bool,
@@ -55,7 +54,7 @@ impl Banner {
             shown: false,
             surface: None,
             open: false,
-            long: false,
+            high: 0.0,
             hovered: false,
             focused: false,
             held: false,
@@ -77,6 +76,7 @@ impl Banner {
             self.stop_replying();
             self.reply = TextEdit::default();
             self.open = banner.is_some_and(|n| n.expanded);
+            self.high = 0.0;
             self.held = false;
         }
         self.session = session;
@@ -116,9 +116,12 @@ impl Banner {
         }
     }
 
-    fn hover(&mut self, on: bool) {
+    fn hover(&mut self, on: bool, tx: &mut Tx) {
         self.hovered = on;
-        self.open |= on;
+        if on && !self.open {
+            self.open = true;
+            tx.animated();
+        }
         self.hold(LEFT);
     }
 
@@ -171,45 +174,25 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
     };
     let id = n.id;
     let some_actions = !n.actions.is_empty() || n.reply.is_some();
-    let label = if b.open { "Collapse" } else { "Expand" };
-    let arrow = "notification-expand-symbolic";
-    let expand = shell::message_button("expand", label, arrow)
-        .expanded(b.open)
-        .on_press(|b: &mut Banner| {
+    let more = some_actions || notices::long(b.high);
+    let expand = notices::expander("expand", b.open, more, |e| {
+        e.on_press(|b: &mut Banner, tx: &mut Tx| {
             b.open = !b.open;
+            tx.animated();
             if !b.open {
                 b.stop_replying();
                 b.hold(BANNER_TIME);
             }
-        });
-    // It keeps its place when there is nothing more to see.
-    let expand = match some_actions || b.long || b.open {
-        true => expand.rotate(if b.open { std::f32::consts::PI } else { 0.0 }),
-        false => el().size(28.0, 28.0),
-    };
+        })
+    });
     let close = shell::message_button("close-banner", &tr("Close"), "window-close-symbolic")
         .on_press(move |b: &mut Banner| b.cmds.send(Cmd::HideBanner(id)));
     let time = notices::age(n);
     let mut message = notices::message(n, &time);
     message.buttons = vec![expand, close];
     if !n.body.text.is_empty() {
-        let lines = if b.open { LINES } else { 1 };
-        // Out of sight, only to know how high all of it is.
-        let all = n.body.draw::<Banner>(LINES, false);
-        let line = shell::body().line_height;
-        let all = all
-            .key("measured")
-            .a11y_hidden()
-            .on_layout(move |b: &mut Banner, [_, _, _, h]| b.long = h > line * 1.5);
-        let measure = col()
-            .w_full()
-            .h(0.0)
-            .clip_x()
-            .clip_y()
-            .opacity(0.0)
-            .child(all);
-        let text = n.body.draw::<Banner>(lines, true);
-        message.body = Some(col().w_full().child(text).child(measure));
+        let told = |b: &mut Banner, _, high| b.high = high;
+        message.body = Some(notices::text(n, b.open, b.high, told));
     }
     let mut card = shell::message(message)
         .key("banner")
@@ -219,7 +202,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
         .label(a11y::banner_words(n))
         .focusable(true)
         .hit()
-        .on_hover_change(|b: &mut Banner, on, _| b.hover(on))
+        .on_hover_change(|b: &mut Banner, on, tx| b.hover(on, tx))
         .on_press(move |b: &mut Banner| {
             // A click beside the field must not lose what is in it.
             if b.replying {
@@ -231,11 +214,12 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
                 false => Cmd::HideBanner(id),
             });
         });
-    if some_actions && b.open {
-        card = card.child(match b.replying {
+    if some_actions {
+        let rows = match b.replying {
             true => field(b, n.reply.as_deref().unwrap_or_default()),
             false => buttons(n),
-        });
+        };
+        card = card.child(shell::expanding_rows(rows, b.open));
     }
     shell::dropping(crate::direction::read(shell::banner(card)).key(format!("banner-{id}")))
 }

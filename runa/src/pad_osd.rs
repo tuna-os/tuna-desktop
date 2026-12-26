@@ -451,7 +451,7 @@ fn editor(p: &PadUi, edited: &Edited) -> (El, f32) {
             true => (hint.clone(), shell::tint(0.5)),
             false => (edited.keys.clone(), Color::WHITE),
         };
-        let keys = shell::field()
+        let keys = shell::outlined(shell::field())
             .key("pad-keys")
             .role("textbox")
             .label(hint)

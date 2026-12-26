@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use adw::icon::symbolic;
-use adw::shell;
+use adw::shell::{self, pick};
 use rune::*;
 use tuna_osk::layout::{Action, EmojiSection, Key, Purpose, emoji_sections, place};
 use tuna_osk::model::{Effect, KeyRef, Keyboard};
@@ -12,6 +12,8 @@ use tuna_osk::rules::{
     EmojiPage, KEY_SIZE, KEYBOARD_ANIMATION_TIME_MS, cell, cells, compositor_input, emoji_pages,
     gesture_fraction, is_shift_key, key_name, keyboard_height,
 };
+
+use tuna_shell_control::{SUBKEYS_OFFSET, SUBKEYS_RISE};
 
 use crate::input::{Request, Typed};
 use crate::services::Ask;
@@ -33,6 +35,8 @@ const SETTINGS: &str = "settings";
 const SHADOW: f32 = 12.0;
 /// What points from a popup at its key, as GNOME's: how wide and how high it is.
 const ARROW: (f32, f32) = (20.0, 10.0);
+/// How far the list of languages comes up, and goes down again.
+const RISE: f32 = 6.0;
 /// How round the corners of the popups are.
 const CORNER: f32 = 18.0;
 const LANGUAGE_ROW: f32 = 37.0;
@@ -246,7 +250,11 @@ impl Osk {
         let at = [at[0], at[1] + self.words(), at[2], at[3]];
         let size = (size.0, size.1 + ARROW.1);
         let arrow = points_at(at, size.0, self.session.screen.0);
-        let spec = PopupSpec::new(over(at, size))
+        let place = match what {
+            More::Keys(..) => over_marked(at, size),
+            More::Languages(_) => over(at, size),
+        };
+        let spec = PopupSpec::new(place)
             .label(label)
             // The text field keeps the keyboard.
             .grab(PopupGrabPolicy::None)
@@ -256,6 +264,7 @@ impl Osk {
             what,
             arrow,
             sender,
+            shown: false,
         };
         match self.host.open_stateful(&spec, make, more_view) {
             PopupOutcome::Native(handle) => self.popup = Some(handle.id()),
@@ -332,6 +341,11 @@ pub fn poll(k: &mut Osk, _: f64, tx: &mut Tx) -> bool {
         }
     }
     for note in notes {
+        if let PopupNotification::Placed { id, .. } = note {
+            // The first frame has nothing in it: what is in that doesn't move.
+            let shown = |m: &mut MoreState| m.shown = true;
+            changed |= k.host.update_popup_state(id, shown);
+        }
         if let PopupNotification::Dismissed { id, .. } = note
             && k.popup == Some(id)
         {
@@ -360,6 +374,14 @@ pub fn over(at: Rect4, size: (f32, f32)) -> PopupPlacement {
         .flip_y(false)
 }
 
+/// The same for other characters. The compositor, which draws popups on their way out, knows them by
+/// their offset, and has them go as far as GNOME's.
+fn over_marked(at: Rect4, size: (f32, f32)) -> PopupPlacement {
+    let (x, y) = (SUBKEYS_OFFSET.0 as f32, SUBKEYS_OFFSET.1 as f32);
+    let [left, top, width, height] = at;
+    over([left, top + SHADOW - y, width, height], size).offset(x, y)
+}
+
 /// x, y, width and height on the surface.
 pub type Rect4 = [f32; 4];
 
@@ -367,10 +389,18 @@ pub type Rect4 = [f32; 4];
 pub fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> El {
     let (rest, hover, press) = match (on, special) {
         (true, _) => (accent, accent, accent),
-        (_, true) => (0x333333, 0x3e3e3e, 0x494949).srgb(),
-        (_, false) => (0x4d4d4d, 0x585858, 0x636363).srgb(),
+        (_, true) => pick(
+            (0x333333, 0x3e3e3e, 0x494949),
+            (0x4d4d4d, 0x575757, 0x616161),
+        )
+        .srgb(),
+        (_, false) => pick(
+            (0x4d4d4d, 0x585858, 0x636363),
+            (0x646464, 0x6e6e6e, 0x777777),
+        )
+        .srgb(),
     };
-    row()
+    let cap = row()
         .key(key)
         .role("button")
         .label(name.to_owned())
@@ -379,12 +409,16 @@ pub fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> E
         .radius(8.0)
         .fill(rest)
         .hover_fill(hover)
-        .press_fill(press)
-        .box_shadow(Shadow {
+        .press_fill(press);
+    // The line of high contrast takes the place of the shadow.
+    match shell::look().high_contrast {
+        true => shell::outlined(cap),
+        false => cap.box_shadow(Shadow {
             y: 1.0,
             color: Color::BLACK.alpha(0.2),
             ..Shadow::default()
-        })
+        }),
+    }
 }
 
 trait Three {
@@ -474,9 +508,9 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
         .role("group")
         .label(tr_or("Screen Keyboard", "On-Screen Keyboard"))
         .size(size.0, size.1)
-        .fill(Color::srgb(0x2e2e33))
+        .fill(Color::srgb(pick(0x2e2e33, 0x000000)))
         .hit()
-        .child(el().w_full().h(1.0).fill(shell::tint(0.02)))
+        .child(el().w_full().h(1.0).fill(shell::tint(pick(0.02, 0.2))))
         .children(words)
         .child(el().absolute(0.0, over).child(content));
     let card = shell::behind(card, shell::glass().keyboard);
@@ -574,10 +608,11 @@ fn emoji(k: &Osk, size: (f32, f32)) -> El {
             .items_center()
             .justify_center()
             .radius(8.0)
-            .hover_fill(Color::srgb(0x585858))
-            .press_fill(Color::srgb(0x636363))
+            .hover_fill(Color::srgb(pick(0x585858, 0x6e6e6e)))
+            .press_fill(Color::srgb(pick(0x636363, 0x777777)))
             .on_press(move |k: &mut Osk| k.pick(&text))
             .child(letter(&face.label));
+        let cap = shell::outlined(cap);
         match more.is_empty() {
             true => cap,
             false => cap.on_long_press(move |k: &mut Osk, _, _| k.more(more.clone(), at)),
@@ -653,10 +688,19 @@ struct MoreState {
     /// Where the middle of its key is.
     arrow: f32,
     sender: PopupActionSender,
+    /// False before its first frame.
+    shown: bool,
 }
 
 fn more_view(m: &MoreState, _: &mut Cx<MoreState>) -> El {
-    let (ground, line) = (Color::srgb(0x2e2e33), Color::srgb(0x44444a));
+    if !m.shown {
+        return el();
+    }
+    let (ground, line) = match m.what {
+        More::Keys(..) => pick((0x2e2e33, 0x44444a), (0x000000, 0x171717)),
+        More::Languages(_) => pick((0x2e2e33, 0x44444a), (0x1a1a1a, 0x8c8c8c)),
+    };
+    let (ground, line) = (Color::srgb(ground), Color::srgb(line));
     let card = |padding: f32| {
         col()
             .role("group")
@@ -708,12 +752,19 @@ fn more_view(m: &MoreState, _: &mut Cx<MoreState>) -> El {
         .ml(m.arrow - SHADOW - right / 2.0 - 0.5)
         .mt(-1.0)
         .a11y_hidden();
-    col()
+    let rise = match m.what {
+        More::Keys(..) => SUBKEYS_RISE as f32,
+        More::Languages(_) => RISE,
+    };
+    let popup = col()
         .w_full()
         .h_full()
         .padding(SHADOW)
         .child(card)
-        .child(arrow)
+        .child(arrow);
+    el().w_full()
+        .h_full()
+        .child(shell::rising(popup, rise).enter_in_instant())
 }
 
 /// A row for an input source, with a dot when it is the one in use.
@@ -799,5 +850,43 @@ mod arrow_tests {
         assert_eq!(points_at(key(1180.0), 300.0, 1280.0), 230.0);
         // It doesn't leave the straight part of the popup.
         assert_eq!(points_at(key(0.0), 300.0, 1280.0), 40.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The compositor tells the popups apart by this offset alone.
+    #[test]
+    fn more_characters_are_where_the_languages_would_be() {
+        let (at, size) = ([400.0, 60.0, 60.0, 56.0], (300.0, 90.0));
+        let (marked, usual) = (over_marked(at, size), over(at, size));
+        assert_eq!(marked.get_offset(), (0.0, -1.0));
+        assert_ne!(usual.get_offset(), (0.0, -1.0));
+        let top = |p: PopupPlacement| p.anchor_rect().y() + p.get_offset().1;
+        assert_eq!(top(marked), top(usual));
+        assert_eq!(marked.anchor_rect().x(), usual.anchor_rect().x());
+    }
+
+    #[test]
+    fn keys_are_lighter_and_have_a_line_with_high_contrast() {
+        let drawn = |high_contrast| {
+            shell::set_look(shell::Look {
+                high_contrast,
+                ..shell::Look::default()
+            });
+            let view = |_: &(), _: &mut Cx<()>| cap("a".into(), "a", false, false, Color::WHITE);
+            let env = rune::Env::new(true, 1.0);
+            let mut rt = rune::Runtime::new((), view, (60.0, 60.0), env);
+            rt.frame(0.0);
+            shell::set_look(shell::Look::default());
+            let mut all = rt.elements().into_iter();
+            let key = all.find(|e| e.key.as_deref() == Some("a")).expect("a key");
+            (key.fill, key.border_color.filter(|line| line.a > 0.0))
+        };
+        assert_eq!(drawn(false), (Color::srgb(0x4d4d4d), None));
+        let line = Some(shell::tint(0.4));
+        assert_eq!(drawn(true), (Color::srgb(0x646464), line));
     }
 }

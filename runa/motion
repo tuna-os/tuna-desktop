@@ -7,7 +7,7 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
+one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
 """
 import argparse
 import json
@@ -24,9 +24,24 @@ from PIL import Image, ImageChops, ImageStat  # noqa: E402
 from tuna_agent.session import Session  # noqa: E402
 
 SLOWER = 8
+# A window with a text field.
+FIELD = """
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+def start(app):
+    field = Gtk.Entry()
+    field.update_property([Gtk.AccessibleProperty.LABEL], ["Field"])
+    Gtk.ApplicationWindow(application=app, title="Fields", child=field, default_width=500).present()
+app = Gtk.Application(application_id="org.tuna.proof.Field")
+app.connect("activate", start)
+app.run([])
+"""
+# More than a line of a notification.
+LONG = "One two three four five six seven eight nine ten. " * 6
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
+PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
 
 
 def main():
@@ -199,6 +214,33 @@ class Check:
         some = ", ".join(f"{v} at {t:.1f} s" for t, v in between[::max(1, len(between) // 4)])
         print(f"ok: {what}: from {first} to {last}, {some}", flush=True)
 
+    def top(self, at):
+        """How far down in this part of the screen its first bright words are."""
+        box = self.picture(at).convert("L").point(lambda v: 255 if v > 200 else 0).getbbox()
+        return box[1] if box else at[3]
+
+    def slides(self, what, at, act, seconds):
+        """`act` has the words here come from below or go there, as bright as ever."""
+        self.rests(what)
+
+        top = lambda: self.top(at)  # noqa: E731
+        first = top()
+        act()
+        start, places = time.monotonic(), []
+        while (now := time.monotonic() - start) < seconds * SLOWER + 4.5:
+            places.append((now, top()))
+        self.pressed()
+        self.rests(what)
+        last = top()
+        low, high = sorted((first, last))
+        between = [(t, y) for t, y in places if low + 4 < y < high - 4]
+        rows = [y for _, y in between]
+        assert high == at[3] and low < at[3], f"{what}: {first} to {last}"
+        assert len(set(rows)) > 3, f"{what}: it is there at once: {rows}"
+        assert rows == sorted(rows, reverse=last < first), f"{what}: it goes to and fro: {rows}"
+        some = ", ".join(f"{y} at {t:.1f} s" for t, y in between[::max(1, len(between) // 4)])
+        print(f"ok: {what}: from {first} to {last}, {some}", flush=True)
+
     def moves(self, what, at, act, seconds, wait=0.0):
         """`act` changes this part of the screen within so many seconds, and not at once."""
         self.rests(what)
@@ -326,6 +368,9 @@ class Check:
         print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
 
     def overview(self):
+        # On a workspace of its own.
+        self.key("super+End")
+        window = self.window("Preview", "300x200")
         bar = (300, 4, 200, 24)
         self.moves("the bar gets clear in the overview", bar, lambda: self.key("super"), 0.25)
         dash = self.wait("the dash is there", lambda: self.state()["dash_icon_targets"])
@@ -334,6 +379,49 @@ class Check:
                    lambda: self.pointer(x + width / 2, y + height / 2), 0.15, 0.3)
         self.moves("and out", (int(x) - 100, int(y) - 65, 264, 44),
                    lambda: self.pointer(5, 500), 0.1)
+        # The title of a window under the pointer, below its icon.
+        preview = self.wait("the window has a preview", lambda: [
+            p for p in self.state()["previews"] if p["id"] == window])[0]["rect"]
+        left, top, width, height = preview
+        middle = left + width / 2
+        title = (int(middle) - 30, int(top + height) + 32, 60, 20)
+        self.fades("the title of a window comes", title,
+                   lambda: self.pointer(middle, top + height / 2), 0.2)
+        self.fades("and goes", title, lambda: self.pointer(5, 500), 0.2)
+        # Its button is over a wallpaper of the same brightness.
+        button = (int(left + width) - 16, int(top) - 16, 32, 32)
+        self.moves("so does its button", button,
+                   lambda: self.pointer(middle, top + height / 2), 0.2)
+        # The dash steps back for a window that is dragged, and comes back.
+        self.pointer(middle, top + height / 2, "mousedown", "1")
+        lift = lambda: self.pointer(middle + 60, top + height / 2 + 40)  # noqa: E731
+        part = (int(x), int(y), int(dash[0][3]), int(dash[0][4]))
+        self.moves("the dash steps back for a window that is dragged", part, lift, 0.125)
+        self.moves("and comes back", part, lambda: self.run("xdotool", "mouseup", "1"), 0.125)
+        self.pointer(5, 500)
+        self.key("super")
+        self.wait("the overview closes", lambda: not self.state()["overview_open"])
+        self.held()
+
+    def held(self):
+        """The search entry and the dash are there while fingers open the overview."""
+        self.rests("the desktop")
+        there = lambda: {"tuna-shell-overview", "tuna-shell-dash"} <= {  # noqa: E731
+            layer["namespace"] for layer in self.state()["layers"]}
+        assert not there(), "the search and the dash are on the desktop"
+        focused = self.state()["focused"]
+        self.swipe("begin")
+        for step in range(3):
+            self.swipe("update", dy=-20, at=20 * step + 20)
+        self.wait("the search and the dash come with the fingers", there)
+        self.picture().save(self.out / "held.png")
+        assert not self.state()["overview_open"] and self.state()["focused"] == focused, "it is open"
+        # Slowly back.
+        for step in range(3):
+            self.swipe("update", dy=20, at=500 * step + 600)
+        self.swipe("end", at=2500)
+        self.wait("they go with it", lambda: not there())
+        print("ok: the search and the dash are there while fingers hold the overview", flush=True)
 
     def grid(self):
         # The apps of its own, so that it doesn't matter which ones are installed: their names are lit
@@ -343,16 +431,23 @@ class Check:
         self.pointer(5, 500)
         self.key("super")
         time.sleep(0.4 * SLOWER)
-        self.fades("the app grid fades in", words, lambda: self.key("super+a"), 0.4, 0.1)
-        self.fades("and out", words, lambda: self.press("Show Apps"), 0.4, 3.0 / SLOWER)
+        self.slides("the app grid comes up from below", words, lambda: self.key("super+a"), 0.25)
+        # It makes way for what a search finds, and comes back.
+        look = lambda: self.run("xdotool", "type", "qqq")  # noqa: E731
+        self.fades("it fades out for a search", words, look, 0.25)
+        nothing = (440, 120, 400, 60)
+        again = lambda: self.key("Escape")  # noqa: E731
+        self.fades("what that found goes", nothing, again, 0.25)
+        self.fades("and comes", nothing, look, 0.25)
+        self.fades("the app grid is back after it", words, again, 0.25)
+        self.slides("and goes down again", words, lambda: self.press("Show Apps"), 0.25)
 
         def pull():
             self.swipe("begin")
             for step in range(5):
                 self.swipe("update", dy=-40, at=20 * step + 20)
 
-        # How bright the words are, whichever row they are on.
-        seen = lambda: self.picture(words).convert("L").getextrema()[1]  # noqa: E731
+        seen = lambda: self.top(words)  # noqa: E731
         self.rests("the pointer")
         none = seen()
         pull()
@@ -364,8 +459,38 @@ class Check:
         self.rests("the app grid")
         there = seen()
         self.picture().save(self.out / "let-go.png")
-        assert none + 20 < held < there - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
+        assert there + 20 < held < none - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
         print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
+
+    def keyboard(self):
+        """More characters come up out of their key, and go back down."""
+        accessible = "org.gnome.desktop.a11y"
+        self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "true")
+        self.session.launch([self.python, "-c", FIELD])
+        self.opened("org.tuna.proof.Field")
+        self.press("text box:Field")
+        self.pressed()
+        self.wait("the keyboard comes", lambda: self.finds('button "Hide Keyboard"'))
+        self.rests("the keyboard")
+        where = self.agent("hover", "button:e")
+        said = subprocess.run(where, capture_output=True, text=True, timeout=30, check=True).stdout
+        x, y = map(int, said.split()[-1].split(","))
+        above = (x - 200, y - 140, 400, 105)
+        self.moves("more characters come out of a key", above,
+                   lambda: self.run("xdotool", "mousedown", "1"), 0.15, 0.5)
+        self.run("xdotool", "mouseup", "1")
+        self.pointer(x + 66, y)
+        self.moves("and go back", above, lambda: self.run("xdotool", "click", "1"), 0.15)
+        key = lambda: self.picture((x - 20, y - 20, 1, 1)).getpixel((0, 0))  # noqa: E731
+        usual = key()
+        self.setting(f"{accessible}.interface", "high-contrast", "true")
+        self.wait("high contrast changes the keys", lambda: key() != usual)
+        self.picture().save(self.out / "keyboard.png")
+        print(f"ok: a key is {usual}, and {key()} with high contrast", flush=True)
+        self.setting(f"{accessible}.interface", "high-contrast", "false")
+        self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "false")
+        self.key("alt+F4")
+        self.wait("its window closes", lambda: not self.state()["windows"])
 
     def app(self, name, title, command):
         apps = self.session.dir / "home/.local/share/applications"
@@ -418,32 +543,43 @@ class Check:
         self.key("super+a")
         time.sleep(0.5 * SLOWER)
         self.rests("the grid")
-        self.grows("an app that starts", lambda: self.press("button:Motion 2"))
+        self.grows("an app that starts", self.orange_of("Motion 2"), lambda: self.press("button:Motion 2"))
         # The window that one was to open never came, so it can still be started.
         self.wait("the overview is closed", lambda: not self.state()["overview_open"])
         self.key("super+a")
         self.rests("the grid again")
+        icon = self.orange_of("Motion 1")
         self.press("button:Motion 1", "--button", "right")
         self.pressed()
         self.rests("the menu of an app")
-        self.grows("a new window from that menu", lambda: self.press("New Window"))
+        self.grows("a new window from that menu", icon, lambda: self.press("New Window"))
 
-    def grows(self, what, act):
+    def orange(self, at):
+        """How many pixels have the orange of the apps' icon, however faint."""
+        red, _, blue = self.picture(at).split()
+        return sum(ImageChops.subtract(red, blue).histogram()[40:])
+
+    def orange_of(self, app):
+        """The same of the icon of an app at rest in the grid."""
+        said = subprocess.run(self.agent("hover", f"button:{app}"), capture_output=True, text=True,
+                              timeout=30, check=True).stdout
+        x, y = map(int, said.split()[-1].split(","))
+        return self.orange((x - 50, y - 60, 100, 120))
+
+    def grows(self, what, icon, act):
+        """`act` has an icon that is so orange grow. The first picture may be late."""
         act()
         zoom = lambda: [layer["rect"] for layer in self.state()["layers"]  # noqa: E731
                         if layer["namespace"] == "tuna-shell-launch-zoom"]
         x, y, width, height = self.wait("it grows on a surface of its own", zoom)[0]
         self.picture().save(self.out / "launch.png")
-        # How many pixels have the orange of its icon, however faint.
         orange = []
         while zoom():
-            red, _, blue = self.picture((x, y, width, height)).split()
-            more = ImageChops.subtract(red, blue).histogram()
-            orange.append(sum(more[40:]))
+            orange.append(self.orange((x, y, width, height)))
         self.pressed()
-        assert max(orange) > 2 * orange[0], f"{what} doesn't grow: {orange}"
-        assert any(orange[0] < n < max(orange) for n in orange), f"{what} jumps: {orange}"
-        print(f"ok: {what} grows and fades: {orange}", flush=True)
+        assert max(orange) > 1.5 * icon, f"{what} doesn't grow from {icon}: {orange}"
+        assert len({n for n in orange if n > icon}) > 1, f"{what} jumps from {icon}: {orange}"
+        print(f"ok: {what} grows from {icon} and fades: {orange}", flush=True)
         self.rests("the launch")
 
     def menus(self):
@@ -455,6 +591,21 @@ class Check:
         opening = self.moves("a part of them opens", corner, press, 0.4)
         self.moves("and closes", corner, press, 0.4)
         assert opening[-1][0] - opening[0][0] > 0.5, "it opens faster than GNOME's"
+        # Pressed again on the way, it turns round where it is.
+        self.rests("the closed part")
+        shut = self.picture(corner)
+        press()
+        time.sleep(0.15 * SLOWER)
+        self.pressed()
+        half = self.picture(corner)
+        press()
+        self.pressed()
+        ways = [apart(self.picture(corner), shut) for _ in range(12)]
+        self.rests("the part that closed again")
+        far = apart(half, shut)
+        assert far > 0.05 and max(ways) < 1.6 * far, f"it jumps open: {far}, {ways}"
+        assert apart(self.picture(corner), shut) < 0.05, "it isn't as it was"
+        print(f"ok: it turns round on the way: {far:.1f}, {max(ways):.1f}", flush=True)
         self.moves("they fold up with the button", corner,
                    lambda: self.pointer(*system, "click", "1"), 0.15)
 
@@ -493,11 +644,11 @@ class Check:
             assert middles and max(middles) - min(middles) <= 2, f"the dash isn't in the middle: {[(l[0], l[-1]) for l in lit]}"
 
     def messages(self):
-        def send(app, title):
+        def send(app, title, text="More"):
             self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                      "--object-path", "/org/freedesktop/Notifications",
                      "--method", "org.freedesktop.Notifications.Notify",
-                     app, "0", "", title, "More", "[]", "{}", "5000")
+                     app, "0", "", title, text, "[]", "{}", "5000")
 
         self.setting("org.gnome.desktop.notifications", "show-banners", "false")
         for title in ("One", "Two"):
@@ -506,8 +657,10 @@ class Check:
         left = (250, 40, 420, 420)
         self.pointer(640, 16, "click", "1")
         self.rests("the date menu")
+        self.moves("a notification comes", left, lambda: send("Third", "New", LONG), 0.1)
+        self.moves("it shows all it says", left, lambda: self.press("button:Expand"), 0.2)
+        self.moves("and one line again", left, lambda: self.press("button:Collapse"), 0.2)
         self.moves("a group of notifications opens", left, lambda: self.press("button:Group"), 0.2)
-        self.moves("a notification comes", left, lambda: send("Third", "New"), 0.1)
         self.key("Escape")
 
 

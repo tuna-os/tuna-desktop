@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::panel::panel_height;
-use adw::shell;
+use adw::shell::{self, GridWay};
 use rune::*;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
@@ -94,6 +94,9 @@ pub struct Moving<T: 'static> {
 /// What a [`Moving`] surface draws from.
 pub trait Content: 'static {
     fn shown(&mut self) -> &mut bool;
+
+    /// Its surface is off the screen now.
+    fn hidden(&mut self) {}
 }
 
 impl Content for Popup {
@@ -111,6 +114,10 @@ impl Content for Dash {
 impl Content for Grid {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
+    }
+
+    fn hidden(&mut self) {
+        self.there = false;
     }
 }
 
@@ -187,6 +194,10 @@ impl<T: Content> Moving<T> {
         let hide = move || {
             *leaving.lock().unwrap_or_else(PoisonError::into_inner) = None;
             handle.hide();
+            handle.update(|content, tx| {
+                content.hidden();
+                tx.instant();
+            });
         };
         let timer = glib::timeout_add_local_once(self.time.get(), hide);
         *self.leaving.lock().unwrap_or_else(PoisonError::into_inner) = Some(timer);
@@ -216,7 +227,11 @@ impl<T: Content> Moving<T> {
     pub fn drop_now(&self) {
         self.stay();
         self.on.set(false);
-        self.handle.update(|content, _| *content.shown() = false);
+        self.handle.update(|content, tx| {
+            *content.shown() = false;
+            content.hidden();
+            tx.instant();
+        });
         self.handle.hide();
     }
 }
@@ -534,14 +549,13 @@ pub fn run() {
                 ScreenEdge::Bottom,
                 grid::grid,
             )
-            .margin(grid::BOTTOM)
             .span_edge(true)
             .exclusive_zone(ExclusiveZone::Ignore)
-            .options(held())
+            .options(keys())
             .on_key(grid::key),
             Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
-        shell::GRID_FADE,
+        0.0,
     );
     let state = || Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone());
     let dash = Dock::new(&mut app, state(), KeyPolicy::Exclusive);
@@ -940,6 +954,11 @@ pub fn run() {
     let swiped = Cell::new(Swipe::default());
     let pulling = Cell::new(None::<(f32, Option<f32>)>);
     let recorded = Cell::new(false);
+    let looked_for = Cell::new(false);
+    let found = Cell::new(false);
+    // Makes the search surface small again.
+    let shrinking = Arc::new(Mutex::new(None::<glib::SourceId>));
+    let (opened, bringing) = (Cell::new(false), Cell::new(false));
     let show = move |s: Arc<Session>, redraw: Redraw| {
         if looked.replace((s.look, s.text_scaling)) != (s.look, s.text_scaling) {
             // Sizes are asked for on this thread, and everything is drawn on the other.
@@ -1000,6 +1019,7 @@ pub fn run() {
                 grid.put(true);
             }
             grid.handle.update(move |g: &mut Grid, tx| {
+                g.there |= grid_on;
                 g.pull = Some((to, settle.unwrap_or(0.0)));
                 match settle {
                     Some(_) => tx.animated(),
@@ -1007,11 +1027,18 @@ pub fn run() {
                 }
             });
         } else if grid.on.get() != grid_on {
+            let way = match open && s.app_grid && looked_for.get() != s.searching {
+                true => GridWay::Search,
+                false => GridWay::Apps,
+            };
             grid.time
-                .set(Duration::from_secs_f32(shell::time(shell::GRID_FADE)));
-            grid.handle.update(|g: &mut Grid, _| g.pull = None);
+                .set(Duration::from_secs_f32(shell::grid_time(way)));
+            grid.handle.update(move |g: &mut Grid, tx| {
+                g.moves(grid_on, way, tx.clock());
+            });
         }
-        if !here {
+        looked_for.set(s.searching);
+        if !open {
             grid.drop_now();
         }
         grid.set(grid_on);
@@ -1026,6 +1053,18 @@ pub fn run() {
         if pickable && !s.app_grid && going.get() == Some(Place::Previews) {
             going.set(None);
             nav.go(Place::Previews, At::First);
+        }
+        // Fingers bring the search entry and the dash before the overview is open. They stay until
+        // it is, or until what fingers let go of is back.
+        let brings = |(state, settle): (f32, Option<f32>)| state > 0.0 || settle.is_some();
+        let brought = !open && !s.locked && s.swipe.overview.is_some_and(brings);
+        let docks = s.dock.as_ref().filter(|_| !s.locked);
+        let docks = docks.map_or(&[][..], |d| &d.docks);
+        if bringing.replace(brought) != brought && !open {
+            search.handle.resize(overview::search_size(&s));
+            search.set(brought);
+            dash.set(&s, docks.first(), brought);
+            further(&others, &s, docks.get(1..).unwrap_or_default(), brought);
         }
         if redraw != Redraw::All {
             return;
@@ -1051,9 +1090,14 @@ pub fn run() {
         }
 
         let next = s.clone();
-        search.handle.update(move |v: &mut Search, _| v.set(next));
+        search.handle.update(move |v: &mut Search, tx| {
+            if v.set(next) {
+                tx.animated();
+            }
+        });
         let wanted = focused.replace(s.search_focus) != s.search_focus;
-        if search.set(open) || (open && wanted) {
+        search.set(open || brought);
+        if (!opened.replace(open) || wanted) && open {
             grid.handle.release_keys();
             previews.handle.release_keys();
             previews.handle.update(|p: &mut Previews, tx| {
@@ -1066,7 +1110,23 @@ pub fn run() {
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
-        search.handle.resize(overview::search_size(&s));
+        let size = overview::search_size(&s);
+        let looks = open && s.searching;
+        let mut late = shrinking.lock().unwrap_or_else(PoisonError::into_inner);
+        if found.replace(looks) && open && !looks {
+            // What was found is still on its way out.
+            let (handle, shrinks) = (search.handle.clone(), shrinking.clone());
+            let shrink = move || {
+                *shrinks.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                handle.resize(size);
+            };
+            let time = Duration::from_secs_f32(shell::time(shell::SEARCH_FADE));
+            *late = Some(glib::timeout_add_local_once(time, shrink));
+        } else if looks || !open || late.is_none() {
+            late.take().into_iter().for_each(glib::SourceId::remove);
+            search.handle.resize(size);
+        }
+        drop(late);
 
         let next = s.clone();
         grid.handle.update(move |v: &mut Grid, tx| {
@@ -1077,16 +1137,16 @@ pub fn run() {
                 tx.focus_when_shown(key, tx.focus_visible());
             }
         });
-        grid.handle.resize((s.screen.0, grid::height(s.screen)));
+        grid.handle
+            .resize((s.screen.0, grid::height(s.screen) + grid::BOTTOM));
 
         locker.set(&s);
         labels.set(&s);
         pie.set(&s);
         input.set(&s);
-        let docks = s.dock.as_ref().filter(|_| !s.locked);
-        let docks = docks.map_or(&[][..], |d| &d.docks);
-        dash.set(&s, docks.first(), open);
-        further(&others, &s, docks.get(1..).unwrap_or_default(), open);
+        let over = open || brought;
+        dash.set(&s, docks.first(), over);
+        further(&others, &s, docks.get(1..).unwrap_or_default(), over);
         let there = match going.get() {
             Some(Place::Dash) => true,
             Some(Place::Grid) => s.app_grid && !s.searching,
@@ -1168,7 +1228,12 @@ pub fn run() {
         if on && s.banner.is_some() {
             let next = s.clone();
             banner.handle.update(move |b: &mut Banner, tx| {
-                if b.set(next) {
+                let was = b.open;
+                let keys = b.set(next);
+                if b.open != was {
+                    tx.animated();
+                }
+                if keys {
                     tx.focus_when_shown("banner", true);
                 }
             });

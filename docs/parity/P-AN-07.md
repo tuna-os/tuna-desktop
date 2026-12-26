@@ -221,3 +221,5 @@ Remaining differences that need a new GNOME 51 capture, dash first:
 - a held swipe's card corner radius and shadow;
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
+
+Runa Tuna has the app grid's slide, its cross-fade with search, the title and close button of a hovered window both ways, the dash's return after a drag and the search entry and dash during a swipe, checked part of the way in a slowed-down session by `runa/motion`, not against GNOME's capture.

@@ -113,7 +113,7 @@ pub fn height() -> f32 {
 /// The words, in the middle over the keys.
 pub fn view(words: &[String], width: f32) -> El {
     let words = words.iter().enumerate().map(|(i, word)| {
-        row()
+        let key = row()
             .key(format!("suggestion-{i}"))
             .role("button")
             .label(word.clone())
@@ -123,13 +123,14 @@ pub fn view(words: &[String], width: f32) -> El {
             .px(PADDING)
             .py(PADDING)
             .radius(ROUND)
-            .fill(Color::srgb(0x4d4d4d))
-            .hover_fill(Color::srgb(0x585858))
-            .press_fill(Color::srgb(0x636363))
+            .fill(Color::srgb(shell::pick(0x4d4d4d, 0x646464)))
+            .hover_fill(Color::srgb(shell::pick(0x585858, 0x6e6e6e)))
+            .press_fill(Color::srgb(shell::pick(0x636363, 0x777777)))
             .on_press(move |k: &mut Osk| {
                 k.cmds.send(Cmd::Input(Request::Candidate(i as u32, 1, 0)));
             })
-            .child(shell::line(word, text()).a11y_hidden())
+            .child(shell::line(word, text()).a11y_hidden());
+        shell::outlined(key)
     });
     direction::read(
         row()

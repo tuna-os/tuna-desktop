@@ -557,8 +557,10 @@ fn button(key: &str, label: &str) -> El {
 /// One of the buttons for what to take.
 fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> El {
     let on = t.look.mode == mode;
-    let fill = if on { 0x414148 } else { 0x2e2e33 };
-    let hover = if on { 0x414148 } else { 0x38383d };
+    let (fill, hover) = match on {
+        true => (0x414148, 0x414148),
+        false => (shell::pick(0x2e2e33, 0x000000), 0x38383d),
+    };
     let missing = t.look.record && mode == Mode::Window;
     let e = button(&format!("take-{key}"), label)
         .a11y_selected(on)
@@ -570,6 +572,7 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
         .child(symbolic(icon, 32.0, Color::WHITE))
         .child(shell::line(label, shell::small(400.0)).a11y_hidden())
         .on_press(move |t: &mut Tool| t.mode(mode));
+    let e = shell::outlined_if(on, e);
     match missing {
         true => e.opacity(0.5).disabled(true).preserve_focus_on_press(true),
         false => e,
@@ -578,26 +581,28 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
 
 fn panel(t: &Tool) -> El {
     let types = Mode::all().map(|mode| type_button(t, mode));
-    let small = |key: &str, label: &str, icon: &str, on: bool| {
+    let small = |key: &str, label: &str, icon: &str, on: bool, can: bool| {
         let color = if on {
             Color::srgb(0x2e2e33)
         } else {
             Color::WHITE
         };
-        button(key, label)
+        let e = button(key, label)
             .a11y_selected(on)
             .size(40.0, 28.0)
             .radius(14.0)
             .fill(Color::WHITE.alpha(if on { 1.0 } else { 0.0 }))
-            .child(symbolic(icon, 16.0, color))
+            .child(symbolic(icon, 16.0, color));
+        if can { shell::outlined(e) } else { e }
     };
-    let dark = Color::srgb(0x2e2e33);
+    let dark = Color::srgb(shell::pick(0x2e2e33, 0x000000));
     let (records, recording) = (t.session.shot.records, t.look.record);
     let camera = small(
         "record",
         &tr("Record Screen"),
         "camera-web-symbolic",
         recording,
+        records,
     );
     let camera = match records {
         true => camera.on_press(|t: &mut Tool| t.record(true)),
@@ -612,10 +617,17 @@ fn panel(t: &Tool) -> El {
         .radius(17.0)
         .fill(shell::tint(0.1))
         .child(
-            small("photo", "Screenshot", "camera-photo-symbolic", !recording)
-                .on_press(|t: &mut Tool| t.record(false)),
+            small(
+                "photo",
+                "Screenshot",
+                "camera-photo-symbolic",
+                !recording,
+                true,
+            )
+            .on_press(|t: &mut Tool| t.record(false)),
         )
         .child(camera);
+    let kinds = shell::outlined(kinds);
     let fill = if recording {
         Color::srgb(RECORD)
     } else {
@@ -642,6 +654,7 @@ fn panel(t: &Tool) -> El {
             Color::WHITE,
         ))
         .on_press(|t: &mut Tool| t.pointer());
+    let pointer = shell::outlined_if(t.look.pointer, pointer);
     let side = |part: El| row().grow(1.0).w(0.0).items_center().child(part);
     let end = row()
         .grow(1.0)
@@ -668,7 +681,7 @@ fn panel(t: &Tool) -> El {
         .gap(12.0)
         .radius(32.0)
         .fill(dark)
-        .border(1.0, shell::tint(0.02))
+        .border(shell::pick(1.0, 2.0), shell::tint(shell::pick(0.02, 0.4)))
         .child(row().gap(12.0).children(types))
         .child(bottom);
     // Over the picture of the screen, which this window draws itself.
@@ -698,7 +711,10 @@ fn window(look: &Look, open: &Frozen, i: usize) -> El {
         "" => &tr("Window"),
         title => title,
     };
-    let border = if on { accent } else { accent.alpha(0.0) };
+    let border = match on {
+        true => accent,
+        false => shell::pick(accent.alpha(0.0), shell::tint(0.4)),
+    };
     let mut frame = button(&format!("shot-window-{i}"), title)
         .a11y_selected(on)
         .absolute(
@@ -779,6 +795,10 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
             Color::srgb(0xfafafb),
         ))
         .on_press(|t: &mut Tool| t.ask(Shot::Close));
+    let close = match shell::look().high_contrast {
+        true => close.border(2.0, shell::tint(0.4)),
+        false => close,
+    };
     el().key("screenshot")
         .role("dialog")
         .label(tr_or("Screen Capture", "Screenshot"))

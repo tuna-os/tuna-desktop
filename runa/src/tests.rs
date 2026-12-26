@@ -225,6 +225,8 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         month: 0,
         day: None,
         open_groups: Default::default(),
+        open_notices: Default::default(),
+        heights: Default::default(),
         unfolded: None,
         editing: false,
         tray: None,
@@ -287,7 +289,7 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
 fn search() -> Surface<Search> {
     let make = |session, cmds| {
         let mut search = Search::new(cmds, Keys::default());
-        search.set(session);
+        _ = search.set(session);
         search
     };
     let mut search = Surface::new(make, overview::search, (980.0, 240.0), session());
@@ -444,6 +446,37 @@ fn clearing_the_search_keeps_the_caret() {
     assert_eq!(search.press(Key::Text("t".into())), finds("t"));
 }
 
+/// What was found fades in and out, but doesn't fade again with each key.
+#[test]
+fn what_is_found_fades() {
+    let mut search = search();
+    let found = |search: &Surface<Search>| {
+        let mut all = search.runtime.elements().into_iter();
+        let part = all.find(|e| e.key.as_deref() == Some("found"));
+        part.map(|e| e.opacity)
+    };
+    let half = |search: &mut Surface<Search>, key| {
+        search.runtime.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        search.runtime.frame(0.0);
+        search.runtime.frame(0.08);
+    };
+    half(&mut search, Key::Text("c".into()));
+    let coming = found(&search).expect("it is on its way");
+    assert!((0.1..0.9).contains(&coming), "{coming}");
+    search.settle();
+    assert_eq!(found(&search), Some(1.0));
+    half(&mut search, Key::Text("a".into()));
+    assert_eq!(found(&search), Some(1.0));
+    half(&mut search, Key::Escape);
+    let going = found(&search).expect("it is on its way out");
+    assert!((0.1..0.9).contains(&going), "{going}");
+    search.settle();
+    assert_eq!(found(&search), None);
+}
+
 #[test]
 fn escape_leaves_one_level_at_a_time() {
     let mut search = search();
@@ -557,9 +590,50 @@ fn a_hovered_preview_can_be_closed() {
     let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
     // The middle of the button is the corner of the window.
     assert_eq!(chrome.runtime.find("close-2"), Some((800.0, 100.0)));
-    assert!(chrome.runtime.find("close-1").is_none());
+    // That of the other one can't be pressed.
+    let overlay = |chrome: &Surface<Previews>, key: &str| {
+        let part = chrome.runtime.elements().into_iter();
+        let mut part = part.filter(|e| e.key.as_deref() == Some(key));
+        part.next().expect("it is there").opacity
+    };
+    assert_eq!(overlay(&chrome, "close-1"), 0.0);
+    assert!(chrome.runtime.try_click("close-1").is_err() || chrome.commands().is_empty());
     assert!(chrome.read().contains("Two"));
     assert_eq!(chrome.click("close-2"), [Cmd::CloseWindow(2)]);
+    // The pointer goes to the other one: they fade both ways, and go with their windows.
+    let mut next = (*chrome.runtime.state.session).clone();
+    next.hovered = Some(1);
+    next.previews = vec![
+        tuna_shell_control::PreviewInfo {
+            height: 206,
+            width: 310,
+            x: 95,
+            y: 97,
+            window: 1,
+        },
+        tuna_shell_control::PreviewInfo {
+            height: 194,
+            width: 290,
+            x: 505,
+            y: 103,
+            window: 2,
+        },
+    ];
+    chrome.runtime.update(move |p, tx| {
+        p.session = Arc::new(next);
+        tx.animated();
+    });
+    chrome.runtime.frame(0.0);
+    chrome.runtime.frame(0.1);
+    for key in ["close-1", "close-2", "caption-1", "caption-2"] {
+        let seen = overlay(&chrome, key);
+        assert!((0.1..0.9).contains(&seen), "{key}: {seen}");
+    }
+    chrome.runtime.frame(0.11);
+    assert!(!chrome.runtime.frame(0.03), "something is still drawn");
+    assert_eq!(overlay(&chrome, "close-2"), 0.0);
+    assert_eq!(chrome.runtime.find("close-1"), Some((405.0, 97.0)));
+    assert_eq!(overlay(&chrome, "close-1"), 1.0);
 }
 
 #[test]

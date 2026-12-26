@@ -162,7 +162,7 @@ fn a_program_can_empty_the_search() {
     });
     search
         .runtime
-        .update(move |s: &mut Search, _| s.set(cleared));
+        .update(move |s: &mut Search, _| _ = s.set(cleared));
     search.settle();
     // What other programs look for ends with it.
     let stop = Cmd::Launcher(Do::Find(String::new()));

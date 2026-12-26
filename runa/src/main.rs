@@ -59,6 +59,7 @@ mod shared {
     pub mod launcher_entries;
     pub mod layout_mode;
     pub mod layout_tour;
+    pub mod live_settings;
     pub mod location;
     pub mod lock_curtain_rules;
     pub mod logic;
@@ -128,15 +129,15 @@ use shared::{
     consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
     hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
     kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, layout_tour,
-    location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
-    monitor_switch_rules, mount_handler, mount_rules, mpris, network_secrets, pad_diagram,
-    pad_osd_dbus, polkit_requests, printers, privacy, privacy_enforcer, privacy_portal, providers,
-    quick_layout, remote_access_rules, removable_media, rfkill, run_completion,
-    screencast_recorder, screensaver, screenshot_rules, screenshot_screens, screenshot_selection,
-    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
-    strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt,
-    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
-    welcome_rules, wellbeing, window_attention, workspace_names, wwan,
+    live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
+    malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, network_secrets,
+    pad_diagram, pad_osd_dbus, polkit_requests, printers, privacy, privacy_enforcer,
+    privacy_portal, providers, quick_layout, remote_access_rules, removable_media, rfkill,
+    run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
+    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
+    sound_feedback, store, strip_focus_mode, strip_minimap_layout, strip_position, strip_view,
+    switcheroo, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
+    welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names, wwan,
 };
 mod a11y;
 #[cfg(test)]

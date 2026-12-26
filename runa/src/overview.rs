@@ -7,6 +7,7 @@ use std::sync::Arc;
 use adw::icon::symbolic;
 use adw::shell::{self, Mark};
 use rune::*;
+use tuna_shell_control::{preview_hover_growth_of_grown, preview_hover_travel};
 
 use crate::app_menu::Side;
 use crate::dash::{self, Names};
@@ -71,6 +72,8 @@ pub struct Search {
     pub keys: Keys,
     /// The result that Enter opens: an app, or behind the apps what programs found.
     selected: usize,
+    /// There is text to look for.
+    looks: bool,
     /// False before it comes in when the session starts.
     pub here: bool,
 }
@@ -83,16 +86,21 @@ impl Search {
             keys,
             edit: TextEdit::default(),
             selected: 0,
+            looks: false,
             here: true,
         }
     }
 
-    pub fn set(&mut self, session: Arc<Session>) {
+    /// Whether what was found goes away with it.
+    pub fn set(&mut self, session: Arc<Session>) -> bool {
         let reset = self.session.search_clears != session.search_clears;
-        if reset || (self.session.overview && !session.overview) {
-            self.clear();
-        }
+        let closed = self.session.overview && !session.overview;
         self.session = session;
+        if !(reset || closed) || self.edit.text.is_empty() {
+            return false;
+        }
+        self.edit = TextEdit::default();
+        self.changed()
     }
 
     /// Puts the caret in the entry. For every time the overview opens.
@@ -104,28 +112,38 @@ impl Search {
     pub fn enter(&mut self, at: At, tx: &mut Tx) {
         if let At::Typing(text) = at {
             self.edit = TextEdit::new(format!("{}{text}", self.edit.text));
-            self.edited();
+            self.edited(tx);
         }
         self.focus(tx);
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self, tx: &mut Tx) {
         if !self.edit.text.is_empty() {
             self.edit = TextEdit::default();
-            self.edited();
+            self.edited(tx);
         }
     }
 
-    fn edited(&mut self) {
-        self.selected = 0;
-        let text = self.edit.text.trim();
-        self.cmds.send(Cmd::Searching(!text.is_empty()));
-        self.cmds.send(Cmd::Launcher(Do::Find(text.to_owned())));
+    /// What was found fades in and out: that doesn't wait for the next key.
+    fn edited(&mut self, tx: &mut Tx) {
+        if self.changed() {
+            tx.animated();
+        }
     }
 
-    fn escape(&mut self) {
+    /// Whether a search has begun or ended with it.
+    fn changed(&mut self) -> bool {
+        self.selected = 0;
+        let text = self.edit.text.trim();
+        let looks = !text.is_empty();
+        self.cmds.send(Cmd::Searching(looks));
+        self.cmds.send(Cmd::Launcher(Do::Find(text.to_owned())));
+        std::mem::replace(&mut self.looks, looks) != looks
+    }
+
+    fn escape(&mut self, tx: &mut Tx) {
         if !self.edit.text.is_empty() {
-            self.clear();
+            self.clear(tx);
         } else if self.session.app_grid {
             self.cmds.send(Cmd::AppGrid(false));
         } else {
@@ -195,7 +213,7 @@ impl Search {
 fn search_key(s: &mut Search, key: &KeyEvent, tx: &mut Tx) -> bool {
     match key.key {
         Key::Escape => {
-            s.escape();
+            s.escape(tx);
             // Rune takes the caret out of a field on Escape.
             s.focus(tx);
         }
@@ -215,6 +233,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     shell::focus_ring(cx);
     let typed = !s.edit.text.trim().is_empty();
     let color = shell::search_color(typed);
+    let hint = match shell::glass().overview {
+        Some(_) => color,
+        None => color.alpha(0.5),
+    };
     let entry = shell::search_entry(typed)
         .w(370.0)
         .mt(12.0)
@@ -229,9 +251,9 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                 .color(color)
                 // It waits for text out of sight.
                 .caret_color(if typed { color } else { Color::TRANSPARENT })
-                .placeholder(tr("Type to search"), color.alpha(0.5))
+                .placeholder(tr("Type to search"), hint)
                 .on_edit(|s: &mut Search| &mut s.edit)
-                .on_input_change(|s: &mut Search, _| s.edited())
+                .on_input_change(|s: &mut Search, tx| s.edited(tx))
                 .on_submit(|s: &mut Search, tx: &mut Tx| s.open_selected(tx))
                 .on_key_preview(|s: &mut Search, key, tx| search_key(s, key, tx)),
         );
@@ -243,20 +265,25 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         false,
     );
     let page = direction::read(col().w_full().h_full().items_center());
-    if !typed {
-        return page.child(entry);
-    }
     let clear = el()
         .key("clear-search")
         .role("button")
         .label("Clear search")
         .mr(6.0)
         .on_press(|s: &mut Search, tx: &mut Tx| {
-            s.clear();
+            s.clear(tx);
             s.focus(tx);
         })
         .child(symbolic("edit-clear-symbolic", 16.0, color));
-    let page = page.child(entry.child(clear));
+    let height = cx.window_size().1;
+    let found = typed.then(|| shell::results_fading(found(s, height)));
+    page.child(entry.children(typed.then_some(clear)))
+        .children(found)
+}
+
+/// The best apps, and what programs found, on a surface this high.
+fn found(s: &Search, height: f32) -> El {
+    let page = col().key("found").w_full().items_center();
     let found = s.session.search(&s.edit.text, RESULTS);
     let others = !s.session.launcher.results.is_empty();
     if found.is_empty() && !others {
@@ -290,11 +317,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     } else {
         entry_height()
     };
-    let room = cx.window_size().1 - above;
     page.child(results::view(
         &s.session,
         s.selected.checked_sub(apps),
-        room,
+        height - above,
     ))
 }
 
@@ -376,11 +402,26 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
         let Some(window) = s.window(preview.window) else {
             continue;
         };
-        let at = [preview.x, preview.y, preview.width, preview.height].map(|v| v as f32);
-        let app = window.app.as_deref().and_then(|a| s.app(a));
-        let (x, y) = shell::window_icon_at(at);
-        page = page.child(shell::app_icon(s.icon(app), shell::WINDOW_ICON).absolute(x, y));
+        let [x, y, w, h] = [preview.x, preview.y, preview.width, preview.height];
         let id = window.id;
+        let grown = s.hovered == Some(id);
+        let on = grown || p.focused == Some(id);
+        // The compositor says where it is once it has grown. What is on it is placed where it
+        // rests, and goes with it.
+        let (gx, gy) = match grown {
+            true => preview_hover_growth_of_grown(w, h),
+            false => (0, 0),
+        };
+        let rest = [x + gx, y + gy, w - 2 * gx, h - 2 * gy];
+        let (across, down) = preview_hover_travel(rest[2], rest[3], 1.0);
+        let (across, down) = (across as f32, down as f32);
+        let at = [x, y, w, h].map(|v| v as f32);
+        let rest = rest.map(|v| v as f32);
+        let app = window.app.as_deref().and_then(|a| s.app(a));
+        let (x, y) = shell::window_icon_at(rest);
+        let icon = shell::app_icon(s.icon(app), shell::WINDOW_ICON).key(format!("icon-{id}"));
+        let icon = shell::preview_growing(icon.absolute(x, y), [0.0, down], grown);
+        page = page.child(icon);
         let named = app.map_or(window.title.as_str(), |a| match window.title.is_empty() {
             true => &a.name,
             false => &window.title,
@@ -393,28 +434,30 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
             .focusable(true)
             .size(at[2], at[3])
             .radius(12.0)
+            .frame_motion(Anim::INSTANT)
             .on_press(move |p: &mut Previews| p.cmds.send(Cmd::Launcher(Do::Raise(id))));
         page = page.child(target.absolute(at[0], at[1]));
-        if s.hovered != Some(id) && p.focused != Some(id) {
-            continue;
-        }
         // Centred under the icon, as far as the screen goes.
         let room = 2.0 * (x + shell::WINDOW_ICON / 2.0).min(width - x - shell::WINDOW_ICON / 2.0);
         let caption = row()
+            .key(format!("caption-{id}"))
             .w(room)
             .justify_center()
             .child(shell::window_caption(&window.title).max_w(room - 24.0));
         let left = x + (shell::WINDOW_ICON - room) / 2.0;
-        let caption = caption.key(format!("caption-{id}"));
-        page = page.child(shell::fading_in(
-            caption.absolute(left, y + shell::WINDOW_ICON + 6.0),
-        ));
+        let caption = caption.absolute(left, y + shell::WINDOW_ICON + 6.0);
+        page = page.child(shell::preview_overlay(caption, [0.0, down], grown, on));
 
-        let (x, y, ..) = preview.close_button();
-        let close = shell::window_close(&format!("close-{id}"), "Close window")
-            .on_press(move |p: &mut Previews| p.cmds.send(Cmd::CloseWindow(id)))
-            .hit();
-        page = page.child(shell::fading_in(close.absolute(x as f32, y as f32)));
+        let half = shell::WINDOW_CLOSE / 2.0;
+        let mut close = shell::window_close(&format!("close-{id}"), "Close window");
+        if on {
+            let press = move |p: &mut Previews| p.cmds.send(Cmd::CloseWindow(id));
+            close = close.on_press(press).hit();
+        } else {
+            close = close.focusable(false);
+        }
+        let close = close.absolute(rest[0] + rest[2] - half, rest[1] - half);
+        page = page.child(shell::preview_overlay(close, [across, -down], grown, on));
     }
     page
 }
@@ -557,7 +600,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     }
     if l.show_apps {
         let shown = s.app_grid;
-        let color = shell::search_color(true);
+        let color = shell::dash_text();
         let picture = symbolic("view-app-grid-symbolic", look.icon, color);
         let unpin = d.over == Some(Target::Unpin);
         let label = &if unpin { tr("Unpin") } else { tr("Show Apps") };
