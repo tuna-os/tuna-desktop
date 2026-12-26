@@ -30,7 +30,7 @@ jobs:
     container: archlinux:latest # zizmor: ignore[unpinned-images] the image is of the current Arch too
     timeout-minutes: 90
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rustup python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra seatd libinput mesa libxkbcommon libxkbcommon-x11 systemd-libs pam vulkan-icd-loader colord gnome-color-manager gnome-settings-daemon gnome-session librsvg glycin sound-theme-freedesktop adwaita-fonts xdg-dbus-proxy
+      - run: pacman -Syu --noconfirm --needed base-devel git rustup python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra seatd libinput mesa libxkbcommon libxkbcommon-x11 systemd-libs pam vulkan-icd-loader colord gnome-color-manager gnome-settings-daemon gnome-session librsvg glycin sound-theme-freedesktop adwaita-fonts xdg-dbus-proxy gst-plugins-base gst-plugins-good gst-plugin-pipewire
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
