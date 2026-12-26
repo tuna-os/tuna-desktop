@@ -33,7 +33,14 @@ fn main() -> glib::ExitCode {
         view.window.present();
         glib::spawn_future_local(async move {
             let connect = zbus::Connection::session();
-            client::run(connect, presses, move |screen| view.show(screen)).await;
+            let drawn = view.clone();
+            client::run(
+                connect,
+                presses,
+                move |screen| view.show(screen),
+                move |picture| drawn.paint(picture),
+            )
+            .await;
         });
     });
     app.run()

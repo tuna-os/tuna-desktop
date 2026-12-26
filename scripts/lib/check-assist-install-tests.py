@@ -78,14 +78,18 @@ class CheckAssistInstall(unittest.TestCase):
         (self.root / APP).symlink_to(self.root / 'usr/libexec/real')
         self.refused('tuna-assist-app is not a regular file')
 
-    def test_the_host_apps_desktop_file_runs_it_and_stays_hidden(self):
+    def test_the_apps_desktop_file_runs_it_and_is_shown(self):
         saved = (self.root / DESKTOP).read_text()
-        for old, new in (('Exec=tuna-assist-app', 'Exec=sh'), ('NoDisplay=true', ''),
-                         ('NoDisplay=true', 'NoDisplay=false'), ('Type=Application', 'Type=Link')):
+        for old, new in (('Exec=tuna-assist-app', 'Exec=sh'), ('Type=Application', 'Type=Link')):
             with self.subTest(new=new):
                 self.assertIn(old, saved)
                 (self.root / DESKTOP).write_text(saved.replace(old, new))
                 self.refused('org.tunaos.AssistApp.desktop must set')
+        for hidden in ('NoDisplay=true', 'NoDisplay=false', 'Hidden=true', 'OnlyShowIn=Tuna;'):
+            with self.subTest(hidden=hidden):
+                (self.root / DESKTOP).write_text(saved + hidden + '\n')
+                self.refused('must not hide the app from the app grid')
+        (self.root / DESKTOP).write_text(saved)
         (self.root / DESKTOP).unlink()
         self.refused('org.tunaos.AssistApp.desktop is missing')
 

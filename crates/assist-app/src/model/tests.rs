@@ -221,3 +221,239 @@ fn the_code_is_not_in_debug_output() {
         "{shown}"
     );
 }
+
+fn host(id: &str, label: &str, contested: bool) -> Host {
+    Host {
+        id: id.into(),
+        label: label.into(),
+        contested,
+    }
+}
+
+fn pipe() -> OwnedFd {
+    std::fs::File::open("/dev/null").unwrap().into()
+}
+
+fn helper_ended(reason: &str) -> Signal {
+    Signal::SessionEnded {
+        side: "helper".into(),
+        reason: reason.into(),
+    }
+}
+
+fn connect(id: &str, code: &str) -> Press {
+    Press::Connect {
+        id: id.into(),
+        code: Code::new(code.into()),
+    }
+}
+
+/// Browsing, with a pipe and two hosts, one of them contested.
+fn browsing() -> Model {
+    let mut model = Model::default();
+    assert_eq!(model.press(Press::Help), Some(Call::StartBrowsing));
+    assert_eq!(*model.screen(), Screen::Searching);
+    assert_eq!(
+        model.replied(Call::StartBrowsing, Reply::Done),
+        Some(Call::OpenFrames)
+    );
+    assert_eq!(
+        model.replied(Call::OpenFrames, Reply::Frames(pipe())),
+        Some(Call::ListHosts)
+    );
+    let hosts = vec![
+        host("aa", "amber-otter", false),
+        host("bb", "calm-heron", true),
+    ];
+    assert_eq!(model.replied(Call::ListHosts, Reply::Hosts(hosts)), None);
+    model
+}
+
+fn paired() -> Model {
+    let mut model = browsing();
+    let call = model.press(connect("aa", "ABCDE-FGHJK"));
+    assert!(matches!(call, Some(Call::Pair { .. })));
+    assert_eq!(*model.screen(), Screen::Pairing);
+    let reply = Reply::Paired {
+        peer_key: KEY.into(),
+        user_id: "@sam:example.org".into(),
+    };
+    assert_eq!(model.replied(call.unwrap(), reply), None);
+    model
+}
+
+#[test]
+fn the_helper_opens_the_pipe_before_listing_and_never_picks_a_host() {
+    let model = browsing();
+    let Screen::Browsing { hosts, note } = model.screen() else {
+        panic!("{:?}", model.screen());
+    };
+    assert_eq!(hosts.len(), 2);
+    assert!(hosts[1].contested && !hosts[0].contested);
+    assert_eq!(*note, None);
+    // Nothing is pressed for the person: no call is waiting.
+    let mut model = model;
+    assert_eq!(model.press(connect("zz", "ABCDE-FGHJK")), None);
+    assert_eq!(model.press(connect("aa", "")), None);
+    assert!(matches!(model.screen(), Screen::Browsing { .. }));
+}
+
+#[test]
+fn hosts_changed_updates_the_list_and_a_pair_uses_the_chosen_host_and_code() {
+    let mut model = browsing();
+    let hosts = vec![host("cc", "quiet-fox", false)];
+    assert_eq!(model.signalled(Signal::HostsChanged(hosts.clone())), None);
+    assert_eq!(*model.screen(), Screen::Browsing { hosts, note: None });
+    // The host that went away cannot be paired with.
+    assert_eq!(model.press(connect("aa", "ABCDE-FGHJK")), None);
+    let call = model.press(connect("cc", "ABCDE-FGHJK"));
+    assert_eq!(
+        call,
+        Some(Call::Pair {
+            id: "cc".into(),
+            code: Code::new("ABCDE-FGHJK".into())
+        })
+    );
+}
+
+#[test]
+fn the_code_stays_out_of_debug_output_in_every_helper_type() {
+    let press = connect("aa", "ABCDE-FGHJK");
+    let call = Call::Pair {
+        id: "aa".into(),
+        code: Code::new("ABCDE-FGHJK".into()),
+    };
+    let mut model = browsing();
+    model.press(press.clone());
+    let shown = format!("{press:?} {call:?} {model:?} {:?}", model.screen());
+    assert!(
+        !shown.contains("ABCDE") && !shown.contains("FGHJK"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both() {
+    let mut model = paired();
+    assert_eq!(
+        *model.screen(),
+        Screen::Viewing(Helper::Verified("@sam:example.org".into()))
+    );
+    assert!(model.take_frames().is_some());
+    assert!(model.take_frames().is_none());
+
+    let mut model = browsing();
+    let call = model.press(connect("aa", "ABCDE-FGHJK")).unwrap();
+    let failed = Reply::Error("org.tunaos.Assist1.Error.InvalidCode".into());
+    assert_eq!(model.replied(call, failed), None);
+    let Screen::Browsing { hosts, note } = model.screen().clone() else {
+        panic!("{:?}", model.screen());
+    };
+    assert_eq!((hosts.len(), note), (2, Some(BAD_CODE)));
+    // The pipe is reused by the next pairing.
+    assert!(matches!(
+        model.press(connect("aa", "ABCDE-FGHJK")),
+        Some(Call::Pair { .. })
+    ));
+}
+
+#[test]
+fn a_session_that_ended_before_pair_returned_is_never_viewed() {
+    let mut model = browsing();
+    let call = model.press(connect("aa", "ABCDE-FGHJK")).unwrap();
+    assert_eq!(model.signalled(helper_ended("ended-by-peer")), None);
+    let reply = Reply::Paired {
+        peer_key: KEY.into(),
+        user_id: String::new(),
+    };
+    assert_eq!(model.replied(call, reply), Some(Call::StopBrowsing));
+    assert_eq!(*model.screen(), Screen::Leaving(ending("ended-by-peer")));
+    assert!(model.take_frames().is_none());
+    assert_eq!(model.replied(Call::StopBrowsing, Reply::Done), None);
+    assert_eq!(*model.screen(), Screen::Over(ending("ended-by-peer")));
+}
+
+#[test]
+fn a_session_that_ends_while_viewed_stops_the_search_and_says_why() {
+    let mut model = paired();
+    model.take_frames();
+    assert_eq!(
+        model.signalled(helper_ended("lost")),
+        Some(Call::StopBrowsing)
+    );
+    assert_eq!(*model.screen(), Screen::Leaving(ending("lost")));
+    assert_eq!(model.replied(Call::StopBrowsing, Reply::Done), None);
+    assert_eq!(*model.screen(), Screen::Over(ending("lost")));
+    // The host's side of an earlier invitation says nothing to the helper.
+    let mut model = paired();
+    assert_eq!(model.signalled(ended("lost")), None);
+    assert!(matches!(model.screen(), Screen::Viewing(_)));
+}
+
+#[test]
+fn end_calls_end_and_then_stops_the_search() {
+    let mut model = paired();
+    assert_eq!(model.press(Press::End), Some(Call::End));
+    assert_eq!(
+        model.replied(Call::End, Reply::Done),
+        Some(Call::StopBrowsing)
+    );
+    assert!(matches!(model.screen(), Screen::Leaving(_)));
+    model.replied(Call::StopBrowsing, Reply::Done);
+    assert_eq!(*model.screen(), Screen::Over(ending("ended")));
+}
+
+#[test]
+fn cancel_while_browsing_or_pairing_stops_the_search_and_drops_the_pipe() {
+    let mut model = browsing();
+    assert_eq!(model.press(Press::Cancel), Some(Call::StopBrowsing));
+    model.replied(Call::StopBrowsing, Reply::Done);
+    assert_eq!(*model.screen(), Screen::Over(STOPPED));
+    // A new search needs a new pipe.
+    assert_eq!(model.press(Press::Help), Some(Call::StartBrowsing));
+
+    let mut model = browsing();
+    let call = model.press(connect("aa", "ABCDE-FGHJK")).unwrap();
+    assert_eq!(model.press(Press::Cancel), Some(Call::StopBrowsing));
+    // `Pair` returns after the search was stopped: nothing is viewed.
+    let reply = Reply::Paired {
+        peer_key: KEY.into(),
+        user_id: String::new(),
+    };
+    assert_eq!(model.replied(call, reply), None);
+    assert!(matches!(model.screen(), Screen::Leaving(_)));
+    assert!(model.take_frames().is_none());
+}
+
+#[test]
+fn the_decoder_ending_or_the_service_leaving_ends_the_view() {
+    let mut model = paired();
+    assert_eq!(model.viewer_ended(true), Some(Call::StopBrowsing));
+    assert_eq!(*model.screen(), Screen::Leaving(VIDEO_FAILED));
+    assert_eq!(model.viewer_ended(false), None);
+
+    let mut model = paired();
+    model.lost();
+    assert_eq!(*model.screen(), Screen::Over(LOST));
+    assert!(model.take_frames().is_none());
+}
+
+#[test]
+fn each_failure_to_start_looking_is_said_and_a_failed_pipe_stops_the_search() {
+    let mut model = Model::default();
+    model.press(Press::Help);
+    let busy = Reply::Error("org.tunaos.Assist1.Error.Busy".into());
+    assert_eq!(model.replied(Call::StartBrowsing, busy), None);
+    assert_eq!(*model.screen(), Screen::Over(BUSY));
+
+    let mut model = Model::default();
+    model.press(Press::Help);
+    model.replied(Call::StartBrowsing, Reply::Done);
+    let failed = Reply::Error("org.tunaos.Assist1.Error.Failed".into());
+    assert_eq!(
+        model.replied(Call::OpenFrames, failed),
+        Some(Call::StopBrowsing)
+    );
+    model.replied(Call::StopBrowsing, Reply::Done);
+    assert_eq!(*model.screen(), Screen::Over(FAILED));
+}

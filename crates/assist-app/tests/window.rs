@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use tuna_assist_app::model::{Helper, Press, Screen};
+use tuna_assist_app::decoder::Picture;
+use tuna_assist_app::model::{Code, Helper, Host, Press, Screen};
 use tuna_assist_app::ui::View;
 
 fn widgets(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
@@ -129,4 +130,129 @@ fn only_an_explicit_press_of_view_only_allows() {
         let marked = found.iter().any(|w| w.widget_name() == "Verified mark");
         assert!(!marked, "an unverified helper has no mark");
     }
+}
+
+fn named<T: IsA<gtk4::Widget>>(view: &View, name: &str) -> Vec<T> {
+    widgets(view.window.upcast_ref())
+        .into_iter()
+        .filter(|widget| widget.widget_name() == name)
+        .filter_map(|widget| widget.downcast().ok())
+        .collect()
+}
+
+fn host(id: &str, label: &str, contested: bool) -> Host {
+    Host {
+        id: id.into(),
+        label: label.into(),
+        contested,
+    }
+}
+
+#[test]
+fn the_helper_chooses_a_host_and_types_a_code_before_connecting() {
+    if std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none() {
+        return;
+    }
+    libadwaita::init().expect("a display");
+    let (press, presses) = async_channel::unbounded();
+    let view = View::new(press);
+    view.window.present();
+
+    view.show(&Screen::Start);
+    settle();
+    button(&view, "Help someone").emit_clicked();
+    assert_eq!(presses.try_recv(), Ok(Press::Help));
+
+    let hosts = vec![
+        host("aa", "amber-otter", false),
+        host("bb", "calm-heron", true),
+    ];
+    view.show(&Screen::Browsing {
+        hosts: hosts.clone(),
+        note: None,
+    });
+    settle();
+    let choices: Vec<gtk4::CheckButton> = named(&view, "Host");
+    assert_eq!(choices.len(), 2);
+    assert!(
+        choices.iter().all(|choice| !choice.is_active()),
+        "a host was chosen"
+    );
+    let warnings: Vec<gtk4::Label> = named(&view, "Contested warning");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].label().starts_with("Warning"));
+    let connect = button(&view, "Connect");
+    assert!(!connect.is_sensitive());
+
+    let entry = named::<gtk4::Entry>(&view, "Code").remove(0);
+    entry.set_text("ABCDE-FGHJK");
+    assert!(!connect.is_sensitive(), "no host is chosen");
+    choices[1].set_active(true);
+    assert!(connect.is_sensitive());
+
+    // A host that arrives keeps the choice and the typed code, and the entry
+    // is not rebuilt.
+    let mut more = hosts.clone();
+    more.push(host("cc", "quiet-fox", false));
+    view.show(&Screen::Browsing {
+        hosts: more,
+        note: None,
+    });
+    settle();
+    assert_eq!(named::<gtk4::CheckButton>(&view, "Host").len(), 3);
+    assert_eq!(named::<gtk4::Entry>(&view, "Code").remove(0), entry);
+    assert_eq!(entry.text(), "ABCDE-FGHJK");
+    assert!(button(&view, "Connect").is_sensitive());
+
+    button(&view, "Connect").emit_clicked();
+    assert_eq!(
+        presses.try_recv(),
+        Ok(Press::Connect {
+            id: "bb".into(),
+            code: Code::new("ABCDE-FGHJK".into())
+        })
+    );
+    assert!(entry.text().is_empty());
+
+    // The chosen host went away: nothing is chosen.
+    view.show(&Screen::Browsing {
+        hosts: vec![host("aa", "amber-otter", false)],
+        note: None,
+    });
+    settle();
+    assert!(!button(&view, "Connect").is_sensitive());
+    button(&view, "Cancel").emit_clicked();
+    assert_eq!(presses.try_recv(), Ok(Press::Cancel));
+}
+
+#[test]
+fn the_picture_is_drawn_and_cleared_with_the_screen() {
+    if std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none() {
+        return;
+    }
+    libadwaita::init().expect("a display");
+    let (press, presses) = async_channel::unbounded();
+    let view = View::new(press);
+    view.window.present();
+    view.show(&Screen::Viewing(Helper::Key("0011".into())));
+    settle();
+    let picture = named::<gtk4::Picture>(&view, "Remote screen").remove(0);
+    assert!(picture.paintable().is_none());
+
+    view.paint(Some(Picture {
+        width: 2,
+        height: 1,
+        stride: 8,
+        data: vec![255, 0, 0, 255, 0, 255, 0, 255],
+    }));
+    let drawn = picture.paintable().expect("a paintable");
+    assert_eq!((drawn.intrinsic_width(), drawn.intrinsic_height()), (2, 1));
+    assert_eq!(picture.content_fit(), gtk4::ContentFit::Contain);
+
+    button(&view, "End").emit_clicked();
+    assert_eq!(presses.try_recv(), Ok(Press::End));
+
+    // Any other screen shows no picture, even if the client did not clear it.
+    view.show(&Screen::Over("The other person ended the help session."));
+    assert!(picture.paintable().is_none());
 }

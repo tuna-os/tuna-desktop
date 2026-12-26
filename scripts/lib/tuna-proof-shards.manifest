@@ -16,6 +16,7 @@ gtk-shell	app-menu/assertions.txt	G-SHELL-CAIRO
 gtk-shell	app-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	app-menu/assertions.txt	G-UPDATES
 gtk-shell	assist-host-app/assertions.txt	G-ASSIST-HOST-APP
+gtk-shell	assist-viewer/assertions.txt	G-ASSIST-VIEWER
 gtk-shell	assertions.txt	A11Y-GOLDEN
 gtk-shell	assertions.txt	A11Y-PANEL
 gtk-shell	assertions.txt	A11Y-QS

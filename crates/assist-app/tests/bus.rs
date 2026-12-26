@@ -1,15 +1,20 @@
 //! The app's client on a private bus, against a stand-in
 //! `org.tunaos.Assist1` that records what it is asked.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use futures_lite::future;
+use gst::prelude::*;
+use gstreamer as gst;
+use gstreamer_app as gst_app;
 use tuna_assist_app::client;
-use tuna_assist_app::model::{self, Press, Screen};
+use tuna_assist_app::decoder::Picture;
+use tuna_assist_app::model::{self, Code, Press, Screen};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
@@ -32,6 +37,14 @@ struct Stand {
     no_account: bool,
     /// Sends an earlier invitation's signals before answering the next.
     stale: bool,
+    /// What `ListHosts` gives.
+    hosts: Vec<(String, String, bool)>,
+    /// The write end of the pipe that `OpenFrames` gave.
+    frames: Arc<Mutex<Option<std::fs::File>>>,
+    /// What `Pair` was asked for.
+    pairs: Arc<Mutex<Vec<(String, String)>>>,
+    /// Says the session ended before `Pair` returns.
+    end_before_pair: bool,
 }
 
 impl Stand {
@@ -78,6 +91,43 @@ impl Stand {
 
     fn end(&self, #[zbus(header)] header: Header<'_>) {
         self.record("End", &header);
+    }
+
+    fn start_browsing(&self, #[zbus(header)] header: Header<'_>) {
+        self.record("StartBrowsing", &header);
+    }
+
+    fn stop_browsing(&self, #[zbus(header)] header: Header<'_>) {
+        self.record("StopBrowsing", &header);
+    }
+
+    fn list_hosts(&self, #[zbus(header)] header: Header<'_>) -> Vec<(String, String, bool)> {
+        self.record("ListHosts", &header);
+        self.hosts.clone()
+    }
+
+    fn open_frames(&self, #[zbus(header)] header: Header<'_>) -> zbus::fdo::Result<zbus::OwnedFd> {
+        self.record("OpenFrames", &header);
+        let (read, write) =
+            std::io::pipe().map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+        *self.frames.lock().unwrap() = Some(std::fs::File::from(OwnedFd::from(write)));
+        Ok(OwnedFd::from(read).into())
+    }
+
+    async fn pair(
+        &self,
+        id: String,
+        code: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> (String, String) {
+        self.record("Pair", &header);
+        self.pairs.lock().unwrap().push((id, code));
+        if self.end_before_pair {
+            let to = header.sender().unwrap().as_str();
+            signal(connection, to, "SessionEnded", &("helper", "ended-by-peer")).await;
+        }
+        (KEY.into(), "@sam:example.org".into())
     }
 }
 
@@ -133,6 +183,8 @@ impl Drop for Bus {
 struct App {
     press: Sender<Press>,
     screens: Receiver<Screen>,
+    /// What the window is told to draw: a picture, or `None` to clear it.
+    pictures: Receiver<Option<Picture>>,
     stand: Stand,
     service: zbus::Connection,
     /// The app's unique name.
@@ -161,15 +213,24 @@ impl App {
         let name = connection.unique_name().unwrap().to_string();
         let (press, presses) = async_channel::unbounded();
         let (show, screens) = async_channel::unbounded();
+        let (paint, pictures) = async_channel::unbounded();
         std::thread::spawn(move || {
             let connect = std::future::ready(Ok(connection));
-            async_io::block_on(client::run(connect, presses, move |screen| {
-                let _ = show.try_send(screen.clone());
-            }))
+            async_io::block_on(client::run(
+                connect,
+                presses,
+                move |screen| {
+                    let _ = show.try_send(screen.clone());
+                },
+                move |picture| {
+                    let _ = paint.try_send(picture);
+                },
+            ))
         });
         let app = Self {
             press,
             screens,
+            pictures,
             stand,
             service,
             name,
@@ -326,10 +387,220 @@ fn a_bus_that_goes_away_leaves_no_button_that_does_nothing() {
         let (_press, presses) = async_channel::unbounded();
         let mut shown = Vec::new();
         let connect = std::future::ready(Err(zbus::Error::Unsupported));
-        within(client::run(connect, presses, |screen| {
-            shown.push(screen.clone())
-        }))
+        within(client::run(
+            connect,
+            presses,
+            |screen| shown.push(screen.clone()),
+            |_| {},
+        ))
         .await;
         assert_eq!(shown, [Screen::Closed]);
+    });
+}
+
+const HOST: (&str, &str, bool) = ("aa", "amber-otter", false);
+const CONTESTED: (&str, &str, bool) = ("bb", "calm-heron", true);
+const CODE: &str = "ABCDE-FGHJK";
+
+fn host((id, label, contested): (&str, &str, bool)) -> (String, String, bool) {
+    (id.into(), label.into(), contested)
+}
+
+/// `count` frames that `vp8enc` makes of a test picture, as the pipe has them.
+fn encoded(count: u32) -> Vec<u8> {
+    gst::init().unwrap();
+    let pipeline = gst::parse::launch(&format!(
+        "videotestsrc num-buffers={count} pattern=ball ! \
+         video/x-raw,format=I420,width=64,height=48,framerate=30/1 ! \
+         vp8enc deadline=1 lag-in-frames=0 cpu-used=8 ! appsink name=out sync=false"
+    ))
+    .unwrap()
+    .downcast::<gst::Pipeline>()
+    .unwrap();
+    let out: gst_app::AppSink = pipeline.by_name("out").unwrap().downcast().unwrap();
+    pipeline.set_state(gst::State::Playing).unwrap();
+    let mut wire = Vec::new();
+    for _ in 0..count {
+        let sample = out
+            .try_pull_sample(gst::ClockTime::from_seconds(20))
+            .expect("an encoded frame");
+        let frame = sample.buffer().unwrap().map_readable().unwrap();
+        wire.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&frame);
+    }
+    pipeline.set_state(gst::State::Null).unwrap();
+    wire
+}
+
+impl App {
+    /// Searches, with the hosts of the stand-in, and returns those shown.
+    async fn browse(&self) -> Vec<model::Host> {
+        self.press(Press::Help).await;
+        assert_eq!(self.screen().await, Screen::Searching);
+        let Screen::Browsing { hosts, note } = self.screen().await else {
+            panic!("no hosts are shown");
+        };
+        assert_eq!(note, None);
+        hosts
+    }
+
+    /// Pairs with `HOST` and waits for the viewer.
+    async fn view(&self) {
+        self.browse().await;
+        self.connect("aa").await;
+        assert_eq!(self.screen().await, Screen::Pairing);
+        assert!(matches!(self.screen().await, Screen::Viewing(_)));
+    }
+
+    async fn connect(&self, id: &str) {
+        let press = Press::Connect {
+            id: id.into(),
+            code: Code::new(CODE.into()),
+        };
+        self.press(press).await;
+    }
+
+    async fn picture(&self) -> Option<Picture> {
+        within(self.pictures.recv()).await.unwrap()
+    }
+
+    /// Waits for the window to be told to clear the picture.
+    async fn cleared(&self) {
+        while self.picture().await.is_some() {}
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut frames = self.stand.frames.lock().unwrap();
+        frames.as_mut().expect("a pipe").write_all(bytes).unwrap();
+    }
+}
+
+fn helper_stand() -> Stand {
+    Stand {
+        hosts: vec![host(HOST), host(CONTESTED)],
+        ..Stand::default()
+    }
+}
+
+#[test]
+fn the_helper_lists_hosts_from_one_connection_and_picks_none() {
+    async_io::block_on(async {
+        let app = App::start(helper_stand()).await;
+        let hosts = app.browse().await;
+        assert_eq!(hosts.len(), 2);
+        assert!(!hosts[0].contested && hosts[1].contested);
+        // The pipe comes before the list, and before any pairing.
+        assert_eq!(
+            app.stand.methods(),
+            ["StartBrowsing", "OpenFrames", "ListHosts"]
+        );
+        async_io::Timer::after(Duration::from_millis(300)).await;
+        assert_eq!(app.stand.methods().len(), 3);
+
+        let changed = vec![host(CONTESTED), host(("cc", "quiet-fox", false))];
+        signal(&app.service, &app.name, "HostsChanged", &changed).await;
+        let Screen::Browsing { hosts, .. } = app.screen().await else {
+            panic!("no hosts are shown");
+        };
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[1].label, "quiet-fox");
+
+        app.press(Press::Cancel).await;
+        app.over(model::STOPPED).await;
+        assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
+        let calls = app.stand.calls.lock().unwrap();
+        assert!(calls.iter().all(|(_, sender)| *sender == app.name));
+    });
+}
+
+#[test]
+fn the_pipes_frames_are_decoded_shown_and_cleared_when_the_session_is_ended() {
+    async_io::block_on(async {
+        let app = App::start(helper_stand()).await;
+        app.view().await;
+        assert_eq!(
+            *app.stand.pairs.lock().unwrap(),
+            [("aa".to_string(), CODE.to_string())]
+        );
+        app.write(&encoded(3));
+        let picture = app.picture().await.expect("a picture");
+        assert_eq!((picture.width, picture.height), (64, 48));
+        assert_eq!(picture.data.len(), 64 * 48 * 4);
+
+        app.press(Press::End).await;
+        app.over(model::ending("ended")).await;
+        app.cleared().await;
+        assert_eq!(
+            app.stand.methods(),
+            [
+                "StartBrowsing",
+                "OpenFrames",
+                "ListHosts",
+                "Pair",
+                "End",
+                "StopBrowsing"
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_session_that_ended_before_pair_returned_is_never_shown() {
+    async_io::block_on(async {
+        let mut stand = helper_stand();
+        stand.end_before_pair = true;
+        let app = App::start(stand).await;
+        app.browse().await;
+        app.connect("aa").await;
+        assert_eq!(app.screen().await, Screen::Pairing);
+        loop {
+            match app.screen().await {
+                Screen::Over(why) => {
+                    assert_eq!(why, model::ending("ended-by-peer"));
+                    break;
+                }
+                Screen::Viewing(_) => panic!("the ended session was shown"),
+                _ => {}
+            }
+        }
+        assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
+        assert!(app.pictures.is_empty());
+    });
+}
+
+#[test]
+fn a_session_that_ends_in_the_service_clears_the_picture() {
+    async_io::block_on(async {
+        let app = App::start(helper_stand()).await;
+        app.view().await;
+        app.write(&encoded(2));
+        app.picture().await.expect("a picture");
+        let body = ("helper", "lost");
+        signal(&app.service, &app.name, "SessionEnded", &body).await;
+        app.over(model::ending("lost")).await;
+        app.cleared().await;
+
+        let app = App::start(helper_stand()).await;
+        app.view().await;
+        app.write(&encoded(2));
+        app.picture().await.expect("a picture");
+        app.service.release_name(NAME).await.unwrap();
+        app.over(model::LOST).await;
+        app.cleared().await;
+    });
+}
+
+#[test]
+fn a_frame_that_is_refused_clears_the_picture_and_says_so() {
+    async_io::block_on(async {
+        let app = App::start(helper_stand()).await;
+        app.view().await;
+        app.write(&encoded(2));
+        app.picture().await.expect("a picture");
+        // A frame of no bytes.
+        app.write(&0u32.to_be_bytes());
+        app.over(model::VIDEO_FAILED).await;
+        app.cleared().await;
+        assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
     });
 }

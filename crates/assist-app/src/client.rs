@@ -6,6 +6,7 @@
 //! earlier one's late signal from this one's.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -16,7 +17,8 @@ use zbus::names::OwnedUniqueName;
 use zbus::{Connection, MatchRule, MessageStream};
 use zeroize::Zeroizing;
 
-use crate::model::{Call, Model, Press, Reply, Screen, Signal};
+use crate::decoder::{Decoder, Picture};
+use crate::model::{Call, Host, Model, Press, Reply, Screen, Signal};
 
 const NAME: &str = "org.tunaos.Assist1";
 const PATH: &str = "/org/tunaos/Assist1";
@@ -25,6 +27,8 @@ const BUS: &str = "org.freedesktop.DBus";
 enum Next {
     Press(Option<Press>),
     Message(Option<zbus::Result<Message>>),
+    /// A decoded picture, or `None` once the decoder has ended.
+    Picture(Option<Picture>),
 }
 
 #[derive(Default)]
@@ -35,6 +39,8 @@ struct Client {
     /// The connection that answered the latest `StartInvitation`. Signals are
     /// taken from it alone.
     service: Option<OwnedUniqueName>,
+    /// The decoder of the helper's session, and where its pictures come from.
+    viewer: Option<(Decoder, Receiver<Picture>)>,
 }
 
 impl Client {
@@ -45,16 +51,24 @@ impl Client {
             Call::Allow => "Allow",
             Call::Refuse => "Refuse",
             Call::End => "End",
+            Call::StartBrowsing => "StartBrowsing",
+            Call::StopBrowsing => "StopBrowsing",
+            Call::ListHosts => "ListHosts",
+            Call::OpenFrames => "OpenFrames",
+            Call::Pair { .. } => "Pair",
         };
-        if call == Call::StartInvitation {
+        if matches!(call, Call::StartInvitation | Call::StartBrowsing) {
             self.calls.clear();
             self.service = None;
         }
         let sent = async {
-            let message = Message::method_call(PATH, method)
+            let builder = Message::method_call(PATH, method)
                 .destination(NAME)
-                .interface(NAME)
-                .build(&())?;
+                .interface(NAME);
+            let message = match &call {
+                Call::Pair { id, code } => builder.build(&(id.as_str(), code.as_str()))?,
+                _ => builder.build(&())?,
+            };
             connection.send(&message).await?;
             zbus::Result::Ok(message.primary_header().serial_num())
         };
@@ -73,19 +87,40 @@ impl Client {
         match header.message_type() {
             Type::MethodReturn | Type::Error => {
                 let call = self.calls.remove(&header.reply_serial()?)?;
+                let body = message.body();
                 let reply = match header.error_name() {
                     Some(name) => Reply::Error(name.to_string()),
-                    None if call == Call::StartInvitation => {
-                        self.service = header.sender().map(|name| name.to_owned().into());
-                        match message.body().deserialize::<(String, String)>() {
-                            Ok((code, label)) => Reply::Invitation {
-                                code: Zeroizing::new(code),
-                                label,
-                            },
-                            Err(_) => Reply::Error(String::new()),
+                    None => match call {
+                        Call::StartInvitation => {
+                            self.service = header.sender().map(|name| name.to_owned().into());
+                            match body.deserialize::<(String, String)>() {
+                                Ok((code, label)) => Reply::Invitation {
+                                    code: Zeroizing::new(code),
+                                    label,
+                                },
+                                Err(_) => Reply::Error(String::new()),
+                            }
                         }
-                    }
-                    None => Reply::Done,
+                        Call::StartBrowsing => {
+                            self.service = header.sender().map(|name| name.to_owned().into());
+                            Reply::Done
+                        }
+                        Call::ListHosts => {
+                            match body.deserialize::<Vec<(String, String, bool)>>() {
+                                Ok(hosts) => Reply::Hosts(hosts_of(hosts)),
+                                Err(_) => Reply::Error(String::new()),
+                            }
+                        }
+                        Call::OpenFrames => match body.deserialize::<zbus::OwnedFd>() {
+                            Ok(frames) => Reply::Frames(frames.into()),
+                            Err(_) => Reply::Error(String::new()),
+                        },
+                        Call::Pair { .. } => match body.deserialize::<(String, String)>() {
+                            Ok((peer_key, user_id)) => Reply::Paired { peer_key, user_id },
+                            Err(_) => Reply::Error(String::new()),
+                        },
+                        _ => Reply::Done,
+                    },
                 };
                 self.model.replied(call, reply)
             }
@@ -121,6 +156,10 @@ impl Client {
                         let (side, reason) = body.deserialize().ok()?;
                         Signal::SessionEnded { side, reason }
                     }
+                    "HostsChanged" => {
+                        let hosts = body.deserialize::<Vec<(String, String, bool)>>().ok()?;
+                        Signal::HostsChanged(hosts_of(hosts))
+                    }
                     _ => return None,
                 };
                 self.model.signalled(signal)
@@ -130,18 +169,75 @@ impl Client {
     }
 }
 
+fn hosts_of(hosts: Vec<(String, String, bool)>) -> Vec<Host> {
+    hosts
+        .into_iter()
+        .map(|(id, label, contested)| Host {
+            id,
+            label,
+            contested,
+        })
+        .collect()
+}
+
+impl Client {
+    /// Starts the decoder when the helper's session begins, and drops it,
+    /// clearing the picture, as soon as the screen is anything else.
+    fn follow(&mut self, paint: &mut impl FnMut(Option<Picture>)) -> Option<Call> {
+        if !matches!(self.model.screen(), Screen::Viewing(_)) {
+            if self.viewer.take().is_some() {
+                paint(None);
+            }
+            return None;
+        }
+        if self.viewer.is_some() {
+            return None;
+        }
+        let frames = self.model.take_frames()?;
+        match Decoder::start(File::from(frames)) {
+            Ok(decoder) => {
+                let pictures = decoder.pictures();
+                self.viewer = Some((decoder, pictures));
+                None
+            }
+            Err(error) => {
+                eprintln!("tuna-assist-app: {error}");
+                self.model.viewer_ended(true)
+            }
+        }
+    }
+
+    /// The decoder ended: it is dropped, and the picture cleared, before the
+    /// person is told.
+    fn decoded(&mut self, paint: &mut impl FnMut(Option<Picture>)) -> Option<Call> {
+        let (decoder, _) = self.viewer.take()?;
+        let failed = matches!(decoder.outcome(), Some(Err(_)));
+        if let Some(Err(error)) = decoder.outcome() {
+            eprintln!("tuna-assist-app: {error}");
+        }
+        drop(decoder);
+        paint(None);
+        self.model.viewer_ended(failed)
+    }
+}
+
 /// Runs the app's side of `org.tunaos.Assist1` on the connection that
 /// `connect` makes: takes `presses`, and gives `show` each new screen. Returns
 /// when `presses` closes, or when the bus can no longer be used: nothing reads
 /// `presses` after that, so the last screen shown is [`Screen::Closed`], which
 /// has no button. Dropping the connection ends the invitation or session.
+///
+/// `paint` gets each picture of the helper's session, and `None` when there is
+/// no session to show any more.
 pub async fn run(
     connect: impl Future<Output = zbus::Result<Connection>>,
     presses: Receiver<Press>,
     mut show: impl FnMut(&Screen),
+    mut paint: impl FnMut(Option<Picture>),
 ) {
-    if let Err(error) = converse(connect, presses, &mut show).await {
+    if let Err(error) = converse(connect, presses, &mut show, &mut paint).await {
         eprintln!("tuna-assist-app: {error}");
+        paint(None);
         show(&Screen::Closed);
     }
 }
@@ -150,6 +246,7 @@ async fn converse(
     connect: impl Future<Output = zbus::Result<Connection>>,
     presses: Receiver<Press>,
     show: &mut impl FnMut(&Screen),
+    paint: &mut impl FnMut(Option<Picture>),
 ) -> zbus::Result<()> {
     let connection = connect.await?;
     // Both before the first call, so that nothing the service says is missed:
@@ -175,13 +272,30 @@ async fn converse(
     let mut shown = Screen::Start;
     show(&shown);
     loop {
-        let next = future::or(async { Next::Press(presses.recv().await.ok()) }, async {
-            Next::Message(messages.next().await)
-        })
+        let pictures = client.viewer.as_ref().map(|(_, pictures)| pictures.clone());
+        let next = future::or(
+            future::or(async { Next::Press(presses.recv().await.ok()) }, async {
+                Next::Message(messages.next().await)
+            }),
+            async {
+                match pictures {
+                    Some(pictures) => Next::Picture(pictures.recv().await.ok()),
+                    None => future::pending().await,
+                }
+            },
+        )
         .await;
         let call = match next {
             Next::Press(Some(press)) => client.model.press(press),
-            Next::Press(None) => return Ok(()),
+            Next::Press(None) => {
+                paint(None);
+                return Ok(());
+            }
+            Next::Picture(Some(picture)) => {
+                paint(Some(picture));
+                None
+            }
+            Next::Picture(None) => client.decoded(paint),
             Next::Message(Some(Ok(message))) => client.receive(&message),
             Next::Message(Some(Err(error))) => return Err(error),
             Next::Message(None) => {
@@ -189,6 +303,9 @@ async fn converse(
             }
         };
         if let Some(call) = call {
+            client.call(&connection, call).await;
+        }
+        if let Some(call) = client.follow(paint) {
             client.call(&connection, call).await;
         }
         if *client.model.screen() != shown {
