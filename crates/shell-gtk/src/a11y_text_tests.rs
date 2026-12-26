@@ -498,7 +498,32 @@ fn fits(surface: &Surface, failures: &mut Vec<String>) {
 struct Text {
     text: String,
     height: i32,
+    lines: i32,
     ellipsized: bool,
+}
+
+/// Whether the text itself is larger: each line is taller. A wrapped
+/// label's whole height can stay the same, when a wider card gives the
+/// larger text fewer lines (#3336).
+fn grew(old: &Text, new: &Text) -> bool {
+    // Height per line, without dividing.
+    i64::from(new.height) * i64::from(old.lines) > i64::from(old.height) * i64::from(new.lines)
+}
+
+#[test]
+fn text_that_rewraps_into_fewer_lines_has_grown() {
+    let text = |height, lines| Text {
+        text: "Photograph Library and Video Editor 0".to_owned(),
+        height,
+        lines,
+        ellipsized: false,
+    };
+    // Three 18px lines, then two 27px ones.
+    assert!(grew(&text(54, 3), &text(54, 2)));
+    // The same size of text, wrapped anew or not.
+    assert!(!grew(&text(54, 3), &text(54, 3)));
+    assert!(!grew(&text(54, 3), &text(36, 2)));
+    assert!(!grew(&text(36, 2), &text(54, 3)));
 }
 
 /// Whether `widget` lies inside `container`, sideways and (with `both`)
@@ -575,10 +600,34 @@ fn measure(surface: &Surface, scale: f64, failures: &mut Vec<String>) -> Vec<Tex
         texts.push(Text {
             text,
             height,
+            lines: layout.line_count(),
             ellipsized: layout.is_ellipsized(),
         });
     }
     texts
+}
+
+/// [`grew`] says no on real widgets whose text ignores the scale: a label
+/// with a size in pixels, however it wraps.
+fn fixed_size_text_does_not_grow() {
+    let label = gtk::Label::new(Some("Photograph Library and Video Editor 0"));
+    label.set_wrap(true);
+    label.set_max_width_chars(12);
+    let size = gtk::pango::AttrSize::new_size_absolute(14 * gtk::pango::SCALE);
+    let attributes = gtk::pango::AttrList::new();
+    attributes.insert(size);
+    label.set_attributes(Some(&attributes));
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&label));
+    set_scale(1.0);
+    let surface = menu("fixed-size text", &popover, Vec::new());
+    let mut failures = Vec::new();
+    let before = measure(&surface, 1.0, &mut failures);
+    set_scale(1.5);
+    let large = measure(&surface, 1.5, &mut failures);
+    set_scale(1.0);
+    close(surface);
+    assert!(!grew(&before[0], &large[0]), "{before:?} then {large:?}");
 }
 
 #[test]
@@ -588,6 +637,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
     }
     let app = app("org.tuna.TextScaleProof");
     within_in_a_menu();
+    fixed_size_text_does_not_grow();
     let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
         &|| end_session(&app, 2),
@@ -631,9 +681,9 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         eprintln!("text scale {}: {shown:?}", surface.name);
         for old in &before {
             match large.iter().find(|new| new.text == old.text) {
-                Some(new) if new.height <= old.height => failures.push(format!(
-                    "{}: {:?} stays {}px high at text 1.5",
-                    surface.name, old.text, new.height
+                Some(new) if !grew(old, new) => failures.push(format!(
+                    "{}: {:?} stays {}px in {} lines at text 1.5, from {}px in {}",
+                    surface.name, old.text, new.height, new.lines, old.height, old.lines
                 )),
                 Some(new) if new.ellipsized && !old.ellipsized => failures.push(format!(
                     "{}: {:?} is cut to an ellipsis at text 1.5",
