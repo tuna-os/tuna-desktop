@@ -2204,12 +2204,16 @@ mod tests {
         );
         let (on, off) = (Some((x, y)), Some((x, y + 1000.0)));
         // The controller only takes these arguments off a real event.
+        let screen = dialog.screen.clone();
         let confirming = Confirming {
             press: Press::default(),
             clock: Clock {
                 now: Box::new(|| (Instant::now(), stamp(5000))),
                 key_time: Box::new(|_| 0),
-                screen: Box::new(|| Some(768)),
+                screen: Box::new({
+                    let screen = screen.clone();
+                    move || Some(screen.get())
+                }),
             },
             on_answer: Rc::new({
                 let answers = dialog.answers.clone();
@@ -2240,6 +2244,11 @@ mod tests {
             click(ButtonPress, ButtonRelease, true, stamp(2500), on),
             NONE
         );
+        screen.set(200);
+        assert_eq!(click(ButtonPress, ButtonRelease, true, now, on), NONE);
+        assert_eq!(click(TouchBegin, TouchEnd, true, now, on), NONE);
+        screen.set(768);
+        assert_eq!(click(ButtonPress, ButtonRelease, true, now, on), [true]);
         for broken in [TouchCancel, GrabBroken] {
             confirming.pointer(TouchBegin, true, now, on);
             confirming.pointer(broken, true, now, on);

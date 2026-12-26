@@ -2303,7 +2303,8 @@ against the service) is not met.**
 real Flatpak sandbox; the RemoteDesktop portal and libei; the clipboard on the
 Tuna compositor; monitors plugged in while a dialog is open; GTK,
 gtk4-layer-shell and Smithay themselves. What the compositor leaves out is tested
-through its state and stacking order, not by comparing drawn pixels.
+by the stacking order, by which pointer a frame chooses and by the elements the
+drag icon and switcher renderers return, not by comparing drawn pixels.
 
 No finding: the caller check refuses on every missing fact; `Cancel` and
 `ShowLink` work only for the connection concerned; an unknown lock or session
@@ -2315,9 +2316,9 @@ a log; and no action, bus member, control command, variable or option confirms.
 
 | # | Finding | Disposition |
 | --- | --- | --- |
-| 1 | The documented limit (a surface that takes no focus does not restart the delay) was open to ordinary and sandboxed clients: a drag icon, and a cursor surface while a button is held, are of any size and drawn over every layer surface | Fixed in the compositor: neither is drawn over a share prompt (`layer.rs`, `drawn_dnd_icon`, `drawn_cursor_image`) |
+| 1 | The documented limit (a surface that takes no focus does not restart the delay) was open to ordinary and sandboxed clients: a drag icon, and a cursor surface while a button is held, are of any size and drawn over every layer surface | Fixed in the compositor: neither is drawn over a share prompt (`layer.rs`, `drawn_dnd_icon`, `drawn_cursor_image`), for the pointer and a tablet tool's cursor |
 | 2 | A notification banner, whose text any app chooses, or the OSD, mapped after the dialog, was drawn over it | Fixed: only a surface that takes the keyboard goes above (`layer_layout`) |
-| 3 | The switcher's window images, if it was open, are drawn over every layer | Fixed: not drawn while a share prompt is up. No test: they exist only in the renderer |
+| 3 | The switcher's window images, if it was open, are drawn over every layer | Fixed: not drawn while a share prompt is up (`a_share_prompt_leaves_out_the_switchers_window_images`) |
 | 4 | Whether the card fits was checked only when it was built, so a press could confirm after the screen shrank and pushed lines out of view | Fixed: checked again at the press |
 | 5 | Owed tests were missing for long names that fit, for focus lost by the real widgets, and for an `exe` link that reads as the installed path | Added |
 | 6 | Blanking the screen without locking it does not restart the delay | Accepted limit: it takes a press on a button the person cannot see, within the dialog's 2 minutes |
@@ -2351,6 +2352,6 @@ A native program of the same user can still cover or forge the dialog
 | What it shows, focus, Escape, timeout | Widgets |
 | Long names leave every field and both buttons visible | Widgets |
 | The delay: only on screen with focus, again after focus is lost, not for an earlier press | `share_prompt_delay_counts_only_on_screen_with_focus`, `share_prompter_press_counts_only_if_it_began_after_the_delay`, `share_prompter_dates_a_press_by_its_event`, widgets |
-| Again after the dialog was covered | `only_what_takes_the_keyboard_covers_the_share_prompt`, `a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor` (`crates/compositor`), widgets (focus) |
+| Again after the dialog was covered | `only_what_takes_the_keyboard_covers_the_share_prompt`, `a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor`, `a_share_prompt_leaves_out_the_drag_icon`, `a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor`, `a_share_prompt_leaves_out_the_switchers_window_images` (`crates/compositor`), widgets (focus) |
 | No exported action presses the button | Widgets; `G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` for accessibility and XTEST |
 | A headless compositor does not take the name | `nested_headless_and_greeter_compositors_do_not_take_the_name` |

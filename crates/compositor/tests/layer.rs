@@ -794,8 +794,9 @@ fn attach_overlay(
 /// notices.
 #[test]
 fn only_what_takes_the_keyboard_covers_the_share_prompt() {
+    use tuna_compositor::layer::exclusive_keyboard_layer;
     use tuna_compositor::layer::pointer_focus_namespace;
-    use tuna_shell_control::{BANNER_NAMESPACE, SHARE_PROMPT_NAMESPACE};
+    use tuna_shell_control::{GTK_BANNERS_NAMESPACE, SHARE_PROMPT_NAMESPACE};
 
     let mut comp = TestCompositor::new();
     comp.state.set_output_size(1280, 800);
@@ -814,9 +815,12 @@ fn only_what_takes_the_keyboard_covers_the_share_prompt() {
 
     attach(&mut comp, "tuna-run-dialog", ClientKeyboard::Exclusive);
     attach(&mut comp, SHARE_PROMPT_NAMESPACE, ClientKeyboard::Exclusive);
-    attach(&mut comp, BANNER_NAMESPACE, ClientKeyboard::OnDemand);
+    let prompt = exclusive_keyboard_layer(&comp.state);
+    // A banner asks for the keyboard while hovered, focused or replied to.
+    attach(&mut comp, GTK_BANNERS_NAMESPACE, ClientKeyboard::Exclusive);
     attach(&mut comp, "tuna-osd", ClientKeyboard::None);
     assert_eq!(on_top(&mut comp).as_deref(), Some(SHARE_PROMPT_NAMESPACE));
+    assert_eq!(exclusive_keyboard_layer(&comp.state), prompt);
 
     attach(&mut comp, "tuna-polkit", ClientKeyboard::Exclusive);
     assert_eq!(on_top(&mut comp).as_deref(), Some("tuna-polkit"));

@@ -190,6 +190,7 @@ CODE_OWNED = [
     ("crates/compositor/tests/shell_identity_runtime.rs", ["desktop-proofs"]),
     # G-CLOUDDRIVE-SHARE-PROMPT-COVER (#3175): what the compositor draws over
     # the share confirmation; runtime.rs and data_device.rs are routed below.
+    ("crates/compositor/src/runtime_surface_order_tests.rs", ["desktop-proofs"]),
     ("crates/compositor/src/layer.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/layer.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
