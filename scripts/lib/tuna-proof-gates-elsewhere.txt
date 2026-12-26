@@ -1,0 +1,87 @@
+# Gates the proofs name that no gtk-shell or journey artifact holds, read by
+# `scripts/lib/tuna-proof-shards.py names`. Every other gate they name needs a
+# line in tuna-proof-shards.manifest.
+# One entry per line: a gate, or a script (or a glob, with a "/") whose gates
+# all go elsewhere.
+
+# Proofs of other lanes, captures and hardware runs.
+scripts/ci-hdr-vkms-guest
+scripts/gtk-atspi-root-proof
+scripts/lib/colour_vm.py
+scripts/lib/drm_*
+scripts/lib/tuna-axis-probe.c
+scripts/lib/tuna-assist-consent-proof.py
+scripts/lib/tuna-blur-parity.py
+scripts/lib/tuna-datetime-proof.py
+scripts/lib/tuna-shell-blur.py
+scripts/lib/tuna-uinput-scroll.py
+scripts/lib/vm_*
+scripts/tuna-accounts-flatpak-proof
+scripts/tuna-accounts-portal-proof
+scripts/tuna-agent-proof
+scripts/tuna-blur-parity
+scripts/tuna-dock-monitors-proof
+scripts/tuna-drm-dual
+scripts/tuna-drm-smoke
+scripts/tuna-extension-memory-proof
+scripts/tuna-grid-cancel-comparison
+scripts/tuna-identity-live-proof
+scripts/tuna-idle-wakeups-proof
+scripts/tuna-minimize-proof
+scripts/tuna-orca-speech-proof
+scripts/tuna-overview-swipe-stack-proof
+scripts/tuna-prompt-entries-proof
+scripts/tuna-scroll-parity-proof
+scripts/tuna-toplevel-drag-proof
+scripts/tuna-vm-lane
+# Its cases are lettered; tuna-proof-gate-names-tests.py maps them to its gates.
+scripts/tuna-lock-auth-proof
+
+# Names only a failure or a skip reports.
+G-CAPTURE-GRANT
+G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION
+G-EXTENSION-SCREENSHOTS
+G-GSD-MEDIA-KEYS
+G-NOPANIC
+G-SCREENCAST
+G-SWIPE-INPUT
+S-NOPANIC
+# Passed only by modes or comparisons the shards do not run.
+G-EXT-SYNCTHING
+G-GREETER-ORCA
+G-GRID-DRAG-OLD-NEG
+G-INITIAL-SETUP-ORCA
+G-TAILSCALE-MENU
+# Passed by journey-package into its identity-deb artifact.
+G-ASSIST-INSTALL
+G-CLOUDDRIVE-DEB
+G-CLOUDDRIVE-FILES-DEB
+G-IDENTITY-DEB
+# tuna-color-capture-proof's DRM backend, which runs in colour-native.
+D-COLOR-HDR-CAPTURE
+D-COLOR-HDR-HOTPLUG
+D-COLOR-HDR-NIGHT-LIGHT
+D-COLOR-HDR-REJECT
+D-COLOR-HDR-RESTART
+D-SDR-SCANOUT
+# Not written to an assertions file, or only mentioned: a test's marker the
+# step reads, prose, a portal client's message and desktop-proofs' gate.
+COUNTDOWN-OSD
+G-FILECHOOSER-MULTIPLE-APPS
+G-ORCA-SPEECH-DIALOG
+G-SCROLL-DND-EDGE
+# Scripts the proof jobs run, but not into the merged artifacts: the README
+# walkthrough's overview-demo, the wellbeing bundle in RUNNER_TEMP and a test
+# marker that leaves a receipt.
+C-DESKTOP
+C-LAUNCH
+C-LOCK
+C-OVERVIEW
+C-README-WINDOWS
+C-SCROLL
+C-SEED
+C-WAKE
+MEDIA-COMPLETION
+WB-RENDER
+# Not a gate: a word the pattern matches in a comment.
+AT-SPI

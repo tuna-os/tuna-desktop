@@ -813,7 +813,6 @@
       <default>[
         '&lt;Super&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Control&gt;Left',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
         '&lt;Super&gt;&lt;Shift&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;comma',
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma'
@@ -824,7 +823,6 @@
       <default>[
         '&lt;Super&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Control&gt;Right',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
         '&lt;Super&gt;&lt;Shift&gt;period',
         '&lt;Super&gt;&lt;Control&gt;period',
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period'
@@ -838,6 +836,22 @@
     <key name="move-column-to-last" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;End']</default>
       <summary>Move the column to the last place</summary>
+    </key>
+    <key name="move-column-to-monitor-left" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left']</default>
+      <summary>Move the column to the monitor to the left</summary>
+    </key>
+    <key name="move-column-to-monitor-right" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right']</default>
+      <summary>Move the column to the monitor to the right</summary>
+    </key>
+    <key name="move-column-to-monitor-up" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Up']</default>
+      <summary>Move the column to the monitor above</summary>
+    </key>
+    <key name="move-column-to-monitor-down" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Down']</default>
+      <summary>Move the column to the monitor below</summary>
     </key>
     <key name="move-column-to-workspace-up" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;Page_Up']</default>
@@ -859,7 +873,6 @@
       <default>[
         '&lt;Super&gt;&lt;Shift&gt;Up',
         '&lt;Super&gt;&lt;Control&gt;Up',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Up',
         '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Up',
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Up'
       ]</default>
@@ -873,7 +886,6 @@
       <default>[
         '&lt;Super&gt;&lt;Shift&gt;Down',
         '&lt;Super&gt;&lt;Control&gt;Down',
-        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Down',
         '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Down',
         '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Down'
       ]</default>

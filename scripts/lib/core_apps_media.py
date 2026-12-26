@@ -118,8 +118,12 @@ def _write_entry(d, actor, value):
 def _monitor(d, actor, label, playing):
     result = d.guest("media", "monitor", app=actor["id"], pid=actor["pid"],
                      start_ticks=actor["start_ticks"], label=label)
-    _require(result["matches_tones"] if playing else result["silence"],
-             "native decoded output failed independent monitor payload: " + repr(result))
+    if not (result["matches_tones"] if playing else result["silence"]):
+        # The measurement goes first: CI annotations cut the message short.
+        expected = "tones" if playing else "silence"
+        raise RuntimeError(f"monitor {label} expected {expected}, rms={result.get('rms')!r} "
+                           f"tones={result.get('tone_amplitudes')!r}; native decoded output failed "
+                           f"independent monitor payload: {result!r}")
     if playing:
         _require(len(result["active_sink_inputs"]) == 1,
                  "principal playback has no unique PID-bound output stream")
@@ -542,7 +546,17 @@ def _showtime(d, fixtures):
     expected_resume = [None]
     def position(current):
         return d.guest("media", "showtime-position", pid=current["pid"], start_ticks=current["start_ticks"])
+    def rewind(current, label):
+        # Back to at most 1:40 of the 3:00 fixture.
+        for step in range(20):
+            if position(current)["position_us"] <= 100_000_000:
+                break
+            _seek(d, current, lambda: position(current), label + str(step), "Go Back 10 Seconds", -1)
     def probe(current, phase):
+        # Every probe's presses and captures need clip left: in runs 51920681093,
+        # 51919576076 and 51909605761 one reached 2:56 or later, and the clip
+        # ran out under it.
+        rewind(current, "showtime-" + phase + "-rewind-")
         ended = None
         if not _contains(d.tree(current), "Pause"):
             # The 3:00 fixture can run out while the crosscut locks the
@@ -564,11 +578,7 @@ def _showtime(d, fixtures):
             # checkpoint is first brought back to at most 1:40: run 46285973263
             # paused at 2:53, and the restarted window, resumed there, reached
             # the end of the 3:00 fixture during its own probe (silent monitor).
-            for step in range(20):
-                if position(current)["position_us"] <= 100_000_000:
-                    break
-                _seek(d, current, lambda: position(current), "showtime-native-seek-back-" + str(step),
-                      "Go Back 10 Seconds", -1)
+            rewind(current, "showtime-native-seek-back-")
             for step in range(7):
                 if position(current)["position_us"] >= 70_000_000:
                     break
