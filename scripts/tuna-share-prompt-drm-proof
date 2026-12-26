@@ -10,11 +10,13 @@
 #       pass the unchanged executable checks; the compositor runs on its DRM
 #       backend and declares the shell's prompter itself. A uinput keyboard,
 #       read by libinput, answers the dialog: Tab to the confirming button and
-#       Return, after the 1 second delay, is a yes, so the caller gets
-#       NoConfirmation ("share changes cannot be sent yet") and not Declined,
-#       which Escape gives. The server is read after each yes and receives no
-#       POST, PUT or DELETE. Sending is off, so ShowLink and Warn, which are
-#       only called with it on, are not shown here.
+#       Return, after the 1 second delay, is a yes. The caller gets success,
+#       and the server, which answers as Nextcloud does, receives exactly one
+#       POST with only the confirmed file, share type, recipient and
+#       permissions for RequestShare of a person, and exactly one DELETE of
+#       that share for RequestShareRemoval of the public link, each read back.
+#       Escape gives Declined and sends nothing. A pointer or touch yes, and
+#       ShowLink and Warn, are not shown here.
 #
 # The account is the tests' GOA stand-in on their loopback server
 # (crates/clouddrive/examples/share-prompt-server.rs) and logind is a stand-in
@@ -29,7 +31,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --assertions) ASSERTIONS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
         *) echo "tuna-share-prompt-drm-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -158,12 +160,14 @@ answered() {
     ! kill -0 "$SP_CALL_PID"
 }
 
-# confirm_yes NAME READ...: Tab to the confirming button, Return after the
-# delay. The caller gets what a confirmed, unchanged request gets with sending
-# off, and the server has had each GET of a READ since the yes.
+# confirm_yes NAME CHANGE READ...: Tab to the confirming button, Return after
+# the delay. The caller gets success, the server has had exactly the one CHANGE
+# ("METHOD TARGET BODY") since the yes, and each GET of a READ.
 confirm_yes() {
     request="$1"
-    shift
+    change="$2"
+    shift 2
+    sent="$(wc -l <"$CHANGES")"
     shown "$request"
     key tab
     wait_for 10 focused "$request" share || fail "$GATE" "Tab did not focus the confirming button ($request)"
@@ -175,8 +179,10 @@ confirm_yes() {
     wait_for 30 answered || fail "$GATE" "Return did not answer $request"
     wait "$SP_CALL_PID" 2>/dev/null || true
     SP_CALL_PID=""
-    grep -Fq 'org.tuna.CloudDrive.Error.NoConfirmation: share changes cannot be sent yet' "$SP_REPLY" ||
-        fail "$GATE" "a yes to $request did not end as a confirmed request with sending off: $(cat "$SP_REPLY")"
+    [ "$(cat "$SP_REPLY")" = "()" ] ||
+        fail "$GATE" "a yes to $request did not end in success: $(cat "$SP_REPLY")"
+    wait_for 10 sp_changes_are "$CHANGES" "$sent" "$change" ||
+        fail "$GATE" "the server did not get exactly the one change of $request: $(tail -n +"$((sent + 1))" "$CHANGES")"
     for target in "$@"; do
         tail -n +"$((seen + 1))" "$REQUESTS" | grep -q "^GET .*$target" ||
             fail "$GATE" "no read of $target after the yes to $request: $(tail -n +"$((seen + 1))" "$REQUESTS")"
@@ -257,7 +263,9 @@ AT_SPI_BUS_ADDRESS="$(a11y_address | sed -n "s/^('\(.*\)',)$/\1/p")"
 export AT_SPI_BUS_ADDRESS
 
 REQUESTS="$ARTIFACTS/share-prompt-server-requests.log"
+CHANGES="$REQUESTS.changes"
 : >"$REQUESTS"
+: >"$CHANGES"
 : >"$ARTIFACTS/share-prompt-service.log"
 "$BIN/examples/share-prompt-server" "$REQUESTS" >"$ARTIFACTS/share-prompt-server.log" 2>&1 &
 SP_SERVER_PID=$!
@@ -294,22 +302,26 @@ if state '.overview_open' >/dev/null 2>&1; then
     wait_for 15 state '.overview_open | not' || fail "$GATE" "the overview did not close"
 fi
 
+SHARES_URL=/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares
 PERSON='plan.odt
 Sam Person
 sam7
 can view'
 sp_request person Share "$PERSON" RequestShare person sam7 view
-confirm_yes person /apps/files_sharing/api/v1/sharees /apps/files_sharing/api/v1/shares
+confirm_yes person "POST $SHARES_URL path=plan.odt&shareType=0&shareWith=sam7&permissions=1" /apps/files_sharing/api/v1/sharees /apps/files_sharing/api/v1/shares
 
 # Past the pause after a dialog, the shell's and, restarted, the service's.
 sleep 11
-# The control: a no, from the same keyboard, is told apart.
+# The control: a no, from the same keyboard, is told apart and sends nothing.
+sent="$(wc -l <"$CHANGES")"
 sp_request escape Share "$PERSON" RequestShare person sam7 view
 shown escape
 key esc
 sp_declined "Escape from the uinput keyboard"
 SP_CALL_PID=""
 gone escape
+sleep 1
+sp_changes_are "$CHANGES" "$sent" || fail "$GATE" "the server got a change after Escape: $(tail -n +"$((sent + 1))" "$CHANGES")"
 
 sleep 11
 sp_request removal "Remove Access" 'plan.odt
@@ -319,10 +331,12 @@ Alice
 alice-id
 This share ends.' \
     RequestShareRemoval "'8'"
-confirm_yes removal /apps/files_sharing/api/v1/shares
+confirm_yes removal "DELETE $SHARES_URL/8" /apps/files_sharing/api/v1/shares
 
-! grep -E '^(POST|PUT|DELETE) ' "$REQUESTS" || fail "$GATE" "the service sent a change to the server"
+[ "$(grep -c '^POST ' "$CHANGES")" = 1 ] && [ "$(grep -c '^DELETE ' "$CHANGES")" = 1 ] &&
+    [ "$(wc -l <"$CHANGES")" = 2 ] ||
+    fail "$GATE" "the server did not get exactly one POST and one DELETE: $(cat "$CHANGES")"
 kill -0 "$COMP_PID" 2>/dev/null || fail "$GATE" "the compositor exited"
 if grep -q panicked "$LOG" "$ARTIFACTS/share-prompt-service.log"; then fail "$GATE" "something panicked"; fi
 
-pass "$GATE" "(DRM session on vkms, real compositor, stand-in server and logind) root-owned copies of the built tuna-compositor, tuna-shell-gtk and tuna-clouddrive pass the unchanged executable checks; with a uinput keyboard, Tab and Return on the real dialog of RequestShare for a person and of RequestShareRemoval of a public link are a yes: the caller gets NoConfirmation because sending is off, not Declined, which Escape gives; the server is read after each yes and receives no POST, PUT or DELETE. Not shown: a pointer or touch yes, ShowLink and Warn; sending is off"
+pass "$GATE" "(DRM session on vkms, real compositor, stand-in server and logind) root-owned copies of the built tuna-compositor, tuna-shell-gtk and tuna-clouddrive pass the unchanged executable checks; with a uinput keyboard, Tab and Return on the real dialog of RequestShare for a person and of RequestShareRemoval of a public link are a yes: the caller gets success; the server receives exactly one POST with only the confirmed file, share type, recipient and permissions for the person, and exactly one DELETE of the share for the public link, each read back, and nothing after Escape, which gives Declined. Not shown: a pointer or touch yes, ShowLink and Warn"

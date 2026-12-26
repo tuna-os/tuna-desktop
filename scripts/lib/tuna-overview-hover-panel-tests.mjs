@@ -158,7 +158,8 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
                 assert.equal(windows.length, 0, 'more than one test window');
                 windows.push({});
                 created.push([width, height]);
-                openPreview(width > height ? [400, 200, 400, 300] : [500, 100, 180, 280]);
+                openPreview(width === height ? [450, 150, 300, 300]
+                    : width > height ? [400, 200, 400, 300] : [500, 100, 180, 280]);
             },
             waitTestWindows: async () => {},
             destroyTestWindows: async () => {
@@ -226,16 +227,20 @@ await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview hover panel done');
 const directions = fake.saved().directions;
 assert.deepEqual(directions.map(d => d.name),
-    ['hover-enter', 'hover-leave', 'hover-enter-portrait', 'hover-leave-portrait']);
-const [enter, leave, portraitEnter, portraitLeave] = directions;
+    ['hover-enter', 'hover-leave', 'hover-enter-portrait', 'hover-leave-portrait',
+        'hover-enter-square', 'hover-leave-square']);
+const [enter, leave, portraitEnter, portraitLeave, squareEnter, squareLeave] = directions;
 // One window at a time, replaced with the overview closed and nothing hovered.
-assert.deepEqual(fake.created, [[640, 480], [360, 560]]);
-assert.deepEqual(fake.destroyed, [{overview: false, pointer: [20, 700], overlay: [false, false]}]);
+assert.deepEqual(fake.created, [[640, 480], [360, 560], [480, 480]]);
+const resting = {overview: false, pointer: [20, 700], overlay: [false, false]};
+assert.deepEqual(fake.destroyed, [resting, resting]);
 assert.deepEqual(directions.map(d => d.preview_size),
-    [[400, 300], [400, 300], [180, 280], [180, 280]]);
+    [[400, 300], [400, 300], [180, 280], [180, 280], [300, 300], [300, 300]]);
 assert.deepEqual(portraitEnter.samples[0].window.rect, [500, 100, 180, 280]);
 assert.deepEqual([portraitEnter.settled.title.visible, portraitLeave.settled.title.visible], [true, false]);
-assert.equal(new Set(directions.flatMap(d => [...d.samples, d.settled].map(s => s.png))).size, 28);
+assert.deepEqual(squareEnter.samples[0].window.rect, [450, 150, 300, 300]);
+assert.deepEqual([squareEnter.settled.title.visible, squareLeave.settled.title.visible], [true, false]);
+assert.equal(new Set(directions.flatMap(d => [...d.samples, d.settled].map(s => s.png))).size, 42);
 const transition = (part, property) => (
     {part, target: 'FakeActor', property, duration_ms: 200, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0});
 assert.deepEqual(enter.transitions, [transition('title', 'opacity'), transition('close_button', 'opacity'),
@@ -249,14 +254,15 @@ assert.deepEqual([enter.settled.title.visible, leave.settled.title.visible], [tr
 // Each move is a 1 px nudge and then the target.
 assert.deepEqual(fake.motions,
     [[21, 701], [20, 700], [601, 351], [600, 350], [21, 701], [20, 700],
-        [21, 701], [20, 700], [591, 241], [590, 240], [21, 701], [20, 700]]);
-assert.deepEqual(directions.map(d => d.input), ['pointer', 'pointer', 'pointer', 'pointer']);
+        [21, 701], [20, 700], [591, 241], [590, 240], [21, 701], [20, 700],
+        [21, 701], [20, 700], [601, 301], [600, 300], [21, 701], [20, 700]]);
+assert.deepEqual(directions.map(d => d.input), Array(6).fill('pointer'));
 
 // A preview that ignores the pointer is hovered by its own methods.
 const ignored = load({hovers: false});
 await ignored.script.run();
 assert.equal(ignored.stdout.at(-1), 'GREF overview hover panel done');
 const signalled = ignored.saved().directions;
-assert.deepEqual(signalled.map(d => d.input), ['signal', 'signal', 'signal', 'signal']);
+assert.deepEqual(signalled.map(d => d.input), Array(6).fill('signal'));
 assert.deepEqual(signalled.map(d => d.transitions), directions.map(d => d.transitions));
 assert.deepEqual(signalled.map(d => d.samples), directions.map(d => d.samples));
