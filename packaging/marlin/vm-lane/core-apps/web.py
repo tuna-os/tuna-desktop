@@ -806,7 +806,11 @@ def _help_content(context):
         document = ET.fromstring(path.read_bytes())
         title = document.find("m:title", ns)
         require(title is not None, f"installed Mallard page lacks title: {path}")
-        paragraphs = [" ".join("".join(p.itertext()).split()) for p in document.findall(".//m:p", ns)]
+        # Yelp draws neither page info nor editorial comments.
+        hidden = {p for block in ("info", "comment") for outer in document.findall(".//m:" + block, ns)
+                  for p in outer.findall(".//m:p", ns)}
+        paragraphs = [" ".join("".join(p.itertext()).split())
+                      for p in document.findall(".//m:p", ns) if p not in hidden]
         selected.append({"path": str(path), "id": document.get("id"), "title": "".join(title.itertext()),
                          "paragraphs": paragraphs, "sha256": digest(path.read_bytes())})
     return {"pages": selected, "package": context.command(["pacman", "-Qo", str(base / "index.page")]).stdout.strip()}

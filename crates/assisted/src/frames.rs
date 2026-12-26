@@ -3,7 +3,7 @@
 //! length, then that many bytes of one encoded frame.
 //!
 //! Nothing here captures or encodes: a frame is whatever bytes the host's
-//! user gives a [`FrameSender`].
+//! user, such as an [`Encoder`](crate::Encoder), gives a [`FrameSender`].
 
 use std::future::pending;
 
@@ -37,6 +37,39 @@ impl FrameSender {
             return None;
         }
         self.queue.try_reserve().ok().map(FrameSlot)
+    }
+
+    /// [`reserve`](Self::reserve), as a place that can be kept while the
+    /// encoder works on its frame.
+    pub(crate) fn reserve_owned(&self) -> Option<OwnedFrameSlot> {
+        if over(&self.stopped, &self.connection) {
+            return None;
+        }
+        self.queue
+            .clone()
+            .try_reserve_owned()
+            .ok()
+            .map(OwnedFrameSlot)
+    }
+
+    /// Returns once the session is over.
+    pub(crate) async fn ended(&self) {
+        let mut stopped = self.stopped.clone();
+        tokio::select! {
+            _ = stopped.wait_for(|stop| *stop) => {}
+            _ = self.connection.closed() => {}
+        }
+    }
+}
+
+/// The one waiting place, borrowing nothing.
+#[derive(Debug)]
+pub(crate) struct OwnedFrameSlot(mpsc::OwnedPermit<Vec<u8>>);
+
+impl OwnedFrameSlot {
+    /// Queues `frame`, which the caller has held to [`MAX_FRAME_LEN`].
+    pub(crate) fn send(self, frame: Vec<u8>) {
+        self.0.send(frame);
     }
 }
 
