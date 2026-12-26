@@ -15,16 +15,17 @@
 //! Night Light and Dark Style are plain GSettings keys and live with
 //! the grid in `main.rs`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
+pub use crate::bus_names::{bus_watch_name, watch_name, WatchBus};
 use crate::logic;
+use crate::privacy_enforcer::Enforcer;
 
 /// Bound on every D-Bus round trip (ms).
 const CALL_TIMEOUT_MS: i32 = 2000;
@@ -200,108 +201,6 @@ impl Remote {
     }
 }
 
-pub use tuna_shell_agents::watch_name;
-
-/// A connection to the session bus that nothing else in this program uses. The bus lets a sandboxed
-/// app call every object behind a name it may talk to, whichever name the object is for, so what
-/// asks for passwords stays away from the names that apps are given.
-pub fn private_session_bus() -> Result<gio::DBusConnection, glib::Error> {
-    let none = gio::Cancellable::NONE;
-    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, none)?;
-    let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
-    gio::DBusConnection::for_address_sync(&address, flags, None, none)
-}
-
-/// `g_bus_own_name_on_connection`, which gives the name up before the connection closes: GLib then
-/// calls the lost handler with a NULL connection, which gio unwraps.
-pub fn own_name(
-    conn: &gio::DBusConnection,
-    name: &str,
-    flags: gio::BusNameOwnerFlags,
-    acquired: impl Fn() + 'static,
-    lost: impl Fn() + 'static,
-) {
-    let owner = Arc::new(Mutex::new(None));
-    let closing = owner.clone();
-    conn.connect_closed(move |_, _, _| {
-        if let Some(id) = closing.lock().ok().and_then(|mut id| id.take()) {
-            gio::bus_unown_name(id);
-        }
-    });
-    let id = gio::bus_own_name_on_connection(
-        conn,
-        name,
-        flags,
-        move |_, _| acquired(),
-        move |_, _| lost(),
-    );
-    if let Ok(mut owner) = owner.lock() {
-        *owner = Some(id);
-    };
-}
-
-/// Where [`bus_watch_name`] watches: a bus GLib connects to, or a
-/// connection the caller made.
-pub enum WatchBus<'a> {
-    Type(gio::BusType),
-    Connection(&'a gio::DBusConnection),
-}
-
-/// A `g_bus_watch_name` watch. Dropping it keeps watching; only
-/// [`NameWatch::unwatch`] stops.
-pub struct NameWatch(u32);
-
-impl NameWatch {
-    pub fn unwatch(self) {
-        unsafe { gio::ffi::g_bus_unwatch_name(self.0) }
-    }
-}
-
-/// `g_bus_watch_name`: `appeared` when `name` gains an owner, `vanished`
-/// when it has none. GLib calls the vanished handler with a NULL
-/// connection once the bus connection closes (session end) or could not
-/// be made, which `gio::bus_watch_name` unwraps and panics on; these
-/// handlers take no connection.
-pub fn bus_watch_name(
-    bus: WatchBus,
-    name: &str,
-    flags: gio::BusNameWatcherFlags,
-    appeared: impl Fn() + 'static,
-    vanished: impl Fn() + 'static,
-) -> NameWatch {
-    use glib::translate::{IntoGlib, ToGlibPtr};
-    let appeared = glib::Closure::new_local(move |_| {
-        appeared();
-        None
-    });
-    let vanished = glib::Closure::new_local(move |_| {
-        vanished();
-        None
-    });
-    let id = unsafe {
-        match bus {
-            WatchBus::Type(bus_type) => gio::ffi::g_bus_watch_name_with_closures(
-                bus_type.into_glib(),
-                name.to_glib_none().0,
-                flags.into_glib(),
-                appeared.to_glib_none().0,
-                vanished.to_glib_none().0,
-            ),
-            WatchBus::Connection(connection) => {
-                gio::ffi::g_bus_watch_name_on_connection_with_closures(
-                    connection.to_glib_none().0,
-                    name.to_glib_none().0,
-                    flags.into_glib(),
-                    appeared.to_glib_none().0,
-                    vanished.to_glib_none().0,
-                )
-            }
-        }
-    };
-    NameWatch(id)
-}
-
 fn dict_bool(d: &glib::VariantDict, key: &str) -> Option<bool> {
     d.lookup_value(key, None).and_then(|v| v.get::<bool>())
 }
@@ -353,7 +252,7 @@ pub struct Widgets {
     pub bluetooth: Tile,
     /// The mobile-broadband tile and its modem menu.
     pub wwan: Tile,
-    pub wwan_menu: Rc<crate::wwan::WwanMenu>,
+    pub wwan_menu: Rc<crate::wwan_menu::WwanMenu>,
     /// The location agent: the GeoClue2 agent behind the panel's
     /// in-use indicator (the switch lives in Settings).
     pub location_agent: Rc<tuna_shell_agents::location::LocationAgent>,
@@ -1140,12 +1039,8 @@ struct AudioUi {
     sound: Option<gio::Settings>,
     /// Hidden and renamed outputs (`org.tuna.shell.audio-devices`).
     devices: Option<gio::Settings>,
-    privacy: Option<gio::Settings>,
-    enforcer: RefCell<crate::privacy::Tracker>,
-    last_actions: RefCell<Vec<crate::privacy::Action>>,
-    last_unclassified_video_sources: RefCell<Vec<u64>>,
-    queue: RefCell<crate::privacy::ActionQueue>,
-    drain_pending: Cell<bool>,
+    /// Set once this exists, as it reads `state`.
+    privacy: OnceCell<Rc<Enforcer>>,
     output_feedback: RefCell<logic::VolumeFeedback>,
     mic_feedback: RefCell<logic::VolumeFeedback>,
 }
@@ -1209,45 +1104,6 @@ fn when_created(
         glib::MainContext::ref_thread_default().spawn_local(async move { fire(&monitor) });
     }
     Some(monitor)
-}
-
-/// Dispatch budget per enforcement tick. Graphs are small; on a
-/// pathological one the remainder stays queued and drains on later
-/// ticks instead of being dropped.
-const MAX_PRIVACY_ACTIONS: usize = 64;
-
-/// The privacy kill-switches, when the schema is installed. Missing
-/// schemas (or keys) read as no settings object, and enforcement
-/// then plans nothing — like an unreachable service.
-fn privacy_settings() -> Option<gio::Settings> {
-    let source = gio::SettingsSchemaSource::default()?;
-    source.lookup("org.gnome.desktop.privacy", true)?;
-    Some(gio::Settings::new("org.gnome.desktop.privacy"))
-}
-
-/// One kill-switch without a critical log when an older schema
-/// lacks the key.
-fn privacy_bool(settings: &gio::Settings, key: &str) -> bool {
-    if settings
-        .settings_schema()
-        .is_none_or(|schema| !schema.has_key(key))
-    {
-        return false;
-    }
-    settings.boolean(key)
-}
-
-/// Current kill-switch policy (all-allowed without settings).
-fn privacy_policy(settings: Option<&gio::Settings>) -> tuna_shell_host::settings::PrivacyPolicy {
-    use tuna_shell_host::settings::PrivacyPolicy;
-    let Some(settings) = settings else {
-        return PrivacyPolicy::default();
-    };
-    PrivacyPolicy {
-        camera_disabled: privacy_bool(settings, "disable-camera"),
-        microphone_disabled: privacy_bool(settings, "disable-microphone"),
-        sound_output_disabled: privacy_bool(settings, "disable-sound-output"),
-    }
 }
 
 impl AudioUi {
@@ -1536,96 +1392,6 @@ impl AudioUi {
         }
     }
 
-    /// Enforce the privacy kill-switches against the latest graph:
-    /// mute what the policy requires, cut apps off the camera, and
-    /// unmute on explicit restore. Runs on every graph event and on
-    /// every settings change, so a bypass attempt (or a respawning
-    /// node) is answered within one event. Each tick dispatches at
-    /// most [`MAX_PRIVACY_ACTIONS`] steps through the bounded async
-    /// helpers; the rest stays queued and drains on later ticks, and
-    /// failed steps schedule a retry — the tracker retains restore
-    /// ownership until the graph observes the unmute, so deferred or
-    /// failed work is never forgotten. Only a changed step set is
-    /// logged, so a steady state stays silent.
-    fn enforce_privacy(self: &Rc<Self>) {
-        let policy = privacy_policy(self.privacy.as_ref());
-        let scan = self.state.borrow().privacy_scan(&policy);
-        if !scan.authoritative || scan.cookie.is_none() {
-            // A retry cleared the cache or its initial dump is incomplete.
-            // Preserve both restore ownership and queued intent until the
-            // restarted monitor publishes a complete graph baseline.
-            return;
-        }
-        if scan.unclassified_video_sources != *self.last_unclassified_video_sources.borrow() {
-            if !scan.unclassified_video_sources.is_empty() {
-                eprintln!("tuna-shell-gtk: camera policy left unclassified video sources intact: {:?}; provider provenance unavailable", scan.unclassified_video_sources);
-            }
-            *self.last_unclassified_video_sources.borrow_mut() =
-                scan.unclassified_video_sources.clone();
-        }
-        let planned = self.enforcer.borrow_mut().plan(&scan);
-        if planned != *self.last_actions.borrow() {
-            if !planned.is_empty() {
-                eprintln!("tuna-shell-gtk: privacy enforcement {planned:?}");
-            }
-            *self.last_actions.borrow_mut() = planned.clone();
-        }
-        let batch = {
-            let mut queue = self.queue.borrow_mut();
-            queue.offer(planned);
-            queue.take(MAX_PRIVACY_ACTIONS)
-        };
-        let cookie = scan.cookie.expect("validated Core cookie");
-        for action in batch {
-            self.enforcer.borrow_mut().dispatched(&action);
-            let Some(serial) = scan.serials.get(&action.node()).copied() else {
-                self.queue.borrow_mut().report(&action, false);
-                continue;
-            };
-            let weak = Rc::downgrade(self);
-            crate::privacy::run_async(action, cookie, serial, move |ok| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.enforcer
-                        .borrow_mut()
-                        .completed_for(&action, Some(cookie), serial, ok);
-                    let current = ui
-                        .state
-                        .borrow()
-                        .privacy_scan(&privacy_policy(ui.privacy.as_ref()));
-                    let replaced = crate::privacy::completion_needs_replan(
-                        &current,
-                        action.node(),
-                        cookie,
-                        serial,
-                    );
-                    if ui.queue.borrow_mut().report(&action, ok) || replaced {
-                        ui.schedule_drain();
-                    }
-                }
-            });
-        }
-        if !self.queue.borrow().is_empty() {
-            self.schedule_drain();
-        }
-    }
-
-    /// Run enforcement again shortly, coalesced: at most one drain
-    /// tick is ever pending, and it re-plans from the live graph, so
-    /// queued work drains without depending on future graph events.
-    fn schedule_drain(self: &Rc<Self>) {
-        if self.drain_pending.get() {
-            return;
-        }
-        self.drain_pending.set(true);
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.drain_pending.set(false);
-                ui.enforce_privacy();
-            }
-        });
-    }
-
     fn retry(self: &Rc<Self>) {
         if let Some(process) = self.process.borrow_mut().take() {
             process.force_exit();
@@ -1721,7 +1487,9 @@ impl AudioUi {
                     Ok(true) => {
                         let snapshot = ui.state.borrow().snapshot();
                         ui.update(snapshot);
-                        ui.enforce_privacy();
+                        if let Some(privacy) = ui.privacy.get() {
+                            privacy.enforce();
+                        }
                     }
                     Ok(false) => {}
                     Err(e) => {
@@ -1877,21 +1645,17 @@ fn audio(w: &Rc<Widgets>) {
                 "migrated",
             ],
         ),
-        privacy: privacy_settings(),
-        enforcer: RefCell::default(),
-        last_actions: RefCell::default(),
-        last_unclassified_video_sources: RefCell::default(),
-        queue: RefCell::default(),
-        drain_pending: Cell::new(false),
+        privacy: OnceCell::new(),
         output_feedback: RefCell::default(),
         mic_feedback: RefCell::default(),
     });
-    if let Some(privacy) = ui.privacy.as_ref() {
+    {
         let weak = Rc::downgrade(&ui);
-        privacy.connect_changed(None::<&str>, move |_, _| {
-            if let Some(ui) = weak.upgrade() {
-                ui.enforce_privacy();
-            }
+        ui.privacy.get_or_init(|| {
+            Enforcer::start(None, move |policy| match weak.upgrade() {
+                Some(ui) => ui.state.borrow().privacy_scan(policy),
+                None => Default::default(),
+            })
         });
     }
     if let Some(devices) = ui.devices.as_ref() {

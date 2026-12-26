@@ -34,6 +34,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
+| The proof of concept on Rune (Runa Tuna) | [rfc/0001-runa-tuna.md](rfc/0001-runa-tuna.md), [spec/runa/](spec/runa/README.md), [../runa/README.md](../runa/README.md) |
 | Why something was decided | [adr/README.md](adr/README.md) |
 | Session logs and diagnostics | [session-operations.md](session-operations.md), [troubleshooting.md](troubleshooting.md) |
 
@@ -345,13 +346,13 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Accepted as the design; the first version is on the Runa branch only. In the
+  Accepted as the design; the first version is in `runa/`, not the default shell. In the
   owner's security review all five dialogs stay; real login sessions and real
   credentials are not approved.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
-  stays locked if Rune cannot draw. Accepted; the owner
-  reports that its security review passed.
+  stays locked if Rune cannot draw. Accepted; an agent
+  reviewed it for security, and what it found is fixed.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
@@ -362,6 +363,8 @@ format. Architecture decisions are recorded there, not in other documents.
   portal, and frames over the paired connection. Accepted on the maintainer's
   behalf; steps 1 to 3, 4a, 4b-i and 4b-ii are built. The granted
   screen is sent to the paired helper; there is no viewer yet.
+- [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
+  shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
 Design proposals, not yet decisions:
 

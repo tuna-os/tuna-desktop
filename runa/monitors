@@ -1,0 +1,110 @@
+#!/bin/bash
+# runa/monitors RUNA LOCK_SAYS: what does the shell do when a monitor is unplugged and plugged in?
+#
+# Under sway with two headless monitors, as the harness's own session has one. Tuna's compositor
+# isn't in this: LOCK_SAYS (cargo build --example lock-says) tells Runa which monitor the on-screen
+# display is for. Needs sway, grim, dbus and python3-pil. Takes half a minute.
+set -u
+[ $# = 2 ] || { sed -n '2p' "$0" | cut -c3-; exit 2; }
+runa=$(realpath "$1") says=$(realpath "$2") dir=$(mktemp -d)
+export XDG_RUNTIME_DIR=$dir/run WAYLAND_DISPLAY=wayland-1 TUNA_CONTROL_SOCKET=$dir/control
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cat >"$dir/config" <<'EOF'
+output HEADLESS-1 resolution 1280x800 position 0,0
+output HEADLESS-2 resolution 1600x900 position 1280,0
+output * bg #003a87 solid_color
+EOF
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    setsid sway -c "$dir/config" >"$dir/sway.log" 2>&1 &
+sway=$!
+mkfifo "$dir/says"
+"$says" "$TUNA_CONTROL_SOCKET" <"$dir/says" >"$dir/says.log" 2>&1 &
+compositor=$!
+exec 5>"$dir/says"
+runa_pid=
+stop() {
+    [ -n "$runa_pid" ] && kill -- "-$runa_pid" 2>/dev/null
+    kill "$compositor" 2>/dev/null
+    kill -- "-$sway" 2>/dev/null
+    [ -z "${KEEP:-}" ] || cp -r "$dir"/*.png "$dir"/*.log "$KEEP"
+    wait "$runa_pid" "$sway" 2>/dev/null
+    fusermount -u "$XDG_RUNTIME_DIR/doc" 2>/dev/null
+    rm -rf "$dir"
+}
+trap stop EXIT
+for _ in {1..50}; do
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc* 2>/dev/null) && [ -S "$TUNA_CONTROL_SOCKET" ] && break
+    sleep 0.1
+done
+export SWAYSOCK
+# Later than the first: some versions of sway tell of two at once in the other order.
+swaymsg create_output >/dev/null
+setsid dbus-run-session -- "$runa" >"$dir/runa.log" 2>&1 &
+runa_pid=$!
+
+failed=0
+# has PART NUMBER: monitor NUMBER shows the bar, or the on-screen display. There the desktop has the
+# background's one colour otherwise.
+has() {
+    timeout 4 grim -o "HEADLESS-$2" "$dir/$2.png" 2>/dev/null &&
+        python3 - "$dir/$2.png" "$1" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+width, height = image.size
+BAR = (600, 4)
+if sys.argv[2] == "bar":
+    sys.exit(image.getpixel(BAR) != (0, 0, 0))
+part = image.crop((width // 2 - 60, height - 260, width // 2 + 60, height - 100))
+sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87))) < 1000)
+EOF
+}
+hasnt() { ! has "$@"; }
+check() {
+    local what=$1
+    shift
+    for _ in {1..12}; do
+        "$@" && { echo "ok: $what"; return; }
+        sleep 0.4
+    done
+    echo "FAIL: $what"
+    failed=1
+}
+monitor() { swaymsg "output HEADLESS-$1 $2" >/dev/null; }
+osd() { echo "osd HEADLESS-$1" >&5; }
+
+check "the bar is on the first monitor" has bar 1
+check "and on no other" hasnt bar 2
+osd 2
+check "the display on the second monitor is there" has osd 2
+hasnt osd 1 || { echo "FAIL: it is on the first one too"; failed=1; }
+check "it goes again" hasnt osd 2
+osd 1
+check "the next one is on the first" has osd 1
+hasnt osd 2 || { echo "FAIL: it is on the second one too"; failed=1; }
+sleep 2
+
+monitor 1 disable
+check "the bar moves when its monitor is unplugged" has bar 2
+osd 1
+check "what is for the monitor that is gone shows on the other" has osd 2
+sleep 2
+monitor 1 enable
+sleep 1
+osd 1
+check "once it is back, that is on it" has osd 1
+sleep 2
+monitor 2 disable
+check "the bar goes back when the other one is unplugged" has bar 1
+monitor 2 enable
+sleep 1
+osd 2
+check "the second is used again too" has osd 2
+
+monitor 1 disable
+monitor 2 disable
+sleep 1
+monitor 1 enable
+check "the bar is there after all were unplugged" has bar 1
+kill -0 "$runa_pid" 2>/dev/null || { echo "FAIL: Runa has ended"; failed=1; }
+exit $failed

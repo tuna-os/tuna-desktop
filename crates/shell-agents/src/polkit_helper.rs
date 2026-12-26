@@ -200,8 +200,8 @@ impl HelperSession {
                 gio::Cancellable::NONE,
             ) {
                 Ok(c) => conn = Some(c),
-                Err(e) => eprintln!(
-                    "tuna-shell-gtk: polkit helper socket {}: {e}; falling back to the setuid helper",
+                Err(e) => log!(
+                    "polkit helper socket {}: {e}; falling back to the setuid helper",
                     path.display()
                 ),
             }

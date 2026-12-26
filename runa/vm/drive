@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""Uses Runa on an installed system, with the real services where runa/locks, runa/prompts and
+runa/parent have stand-ins (#3197): GDM, PAM, logind, polkit, AccountsService, malcontent, Orca,
+Flatpak and GeoClue. Only the fingerprint reader and the lid are not real ones.
+
+Usage: runa/vm/drive DISK OUT
+
+DISK is a raw disk with the image of runa/vm/Containerfile. QEMU never writes to it. The accounts
+are the image's own fixtures, with random passwords that no log may have. Needs KVM. A step that
+fails doesn't end the run; the exit status is 1 when one did.
+"""
+import base64
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+from PIL import Image
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.dont_write_bytecode = True
+
+
+def script(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(ROOT / "scripts" / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+lane = script("tuna-vm-lane")
+USER, PARENT = "tuna-test", "tuna-parent"
+disk, out = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+right, wrong, parent = (secrets.token_hex(6) for _ in range(3))
+results = []
+
+
+class Failed(Exception):
+    pass
+
+
+def until(what, true, timeout=20, every=0.5):
+    end = time.monotonic() + timeout
+    while True:
+        value = true()
+        if value:
+            return value
+        if time.monotonic() > end:
+            raise Failed(f"not within {timeout} s: {what}")
+        time.sleep(every)
+
+
+def holds(what, true, seconds=3):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if not true():
+            raise Failed(f"does not hold: {what}")
+        time.sleep(0.3)
+
+
+class Guest:
+    def __init__(self, path):
+        self.path, self.agent = path, None
+
+    def connect(self):
+        self.agent = lane.guest_agent.GuestAgent(self.path)
+
+    def run(self, *argv, typed="", timeout=60, check=True):
+        """Runs a program as root. Passwords go in `typed`: qemu-ga logs the arguments."""
+        end = time.monotonic() + timeout
+        if self.agent is None or self.agent.poisoned:
+            self.connect()
+        pid = self.agent.command("guest-exec", path=argv[0], arg=list(argv[1:]),
+                                 **{"input-data": base64.b64encode(typed.encode()).decode(),
+                                    "capture-output": True})["pid"]
+        while not (status := self.agent.command("guest-exec-status", pid=pid))["exited"]:
+            if time.monotonic() > end:
+                raise Failed(f"did not end within {timeout} s: {' '.join(argv)[:200]}")
+            time.sleep(0.1)
+        said, wrong_said = (base64.b64decode(status.get(key, "")).decode(errors="replace")
+                            for key in ("out-data", "err-data"))
+        if check and status.get("exitcode") != 0:
+            raise Failed(f"{' '.join(argv)[:200]}: {status.get('exitcode')}: {(said + wrong_said).strip()[-600:]}")
+        return said
+
+    def sh(self, line, **more):
+        return self.run("/bin/bash", "-c", line, **more)
+
+    def user(self, line, **more):
+        """Runs a line in the session of the test account."""
+        return self.run("/usr/bin/runuser", "-u", USER, "--", "/usr/bin/env", f"XDG_RUNTIME_DIR=/run/user/{self.uid}",
+                        f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{self.uid}/bus", "/bin/bash", "-c", line, **more)
+
+    def start(self, unit, line):
+        self.user(f"systemctl --user stop {unit} 2>/dev/null; systemctl --user reset-failed {unit} 2>/dev/null; "
+                  f"systemd-run --user --quiet --collect --unit={unit} /bin/bash -c '{line}'")
+
+    def words(self):
+        return self.user("/usr/libexec/runa-vm words", timeout=60, check=False)
+
+    def shows(self, *texts):
+        said = self.words()
+        return all(text in said for text in texts)
+
+    def locked(self):
+        return json.loads(self.sh(f"cat /run/user/{self.uid}/tuna-vm-state.json"))["locked"]
+
+    def press(self, name):
+        until(f"a control is called {name}", lambda: "pressed True" in
+              self.user(f"/usr/libexec/runa-vm press '{name}'", check=False))
+
+
+def picture(name, head=0):
+    path = str(out / f"{name}.ppm")
+    more = {"device": "tuna-gpu", "head": head} if head else {}
+    qmp.cmd("screendump", filename=path, format="ppm", **more)
+    image = Image.open(path).convert("RGB")
+    image.save(out / f"{name}.png")
+    os.remove(path)
+    return image
+
+
+def red(image):
+    """Whether the app behind the lock can be seen, in more than one pixel in a thousand."""
+    count = sum(n for n, (r, g, b) in image.getcolors(1 << 24) if r > 200 and g < 60 and b < 60)
+    return count * 1000 > image.width * image.height
+
+
+def drawn(image):
+    return len(image.getcolors(1 << 24)) > 200
+
+
+def lock():
+    qmp.keys("meta_l", "l")
+    until("Super+L locks", guest.locked)
+
+
+def question():
+    """Takes the clock away, if it is there."""
+    def asked():
+        if guest.shows("password text"):
+            return True
+        qmp.click(lane.WIDTH // 2, lane.HEIGHT // 3)
+        time.sleep(1)
+        return False
+    until("the lock screen asks for the password", asked, 40)
+
+
+def unlock(password=None):
+    question()
+    time.sleep(1)
+    qmp.type_text(password or right)
+    qmp.keys("ret")
+    until("the password unlocks", lambda: not guest.locked(), 25)
+
+
+def log_picture(name):
+    small = io.BytesIO()
+    image = Image.open(out / f"{name}.png")
+    image.resize((image.width // 2, image.height // 2)).save(small, "JPEG", quality=55)
+    print(f"PICTURE {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
+
+
+def show(name):
+    """What there is to see of a failure, in the log too: that is all some who look into it can get."""
+    said = guest.words()
+    (out / f"failed-{name}.txt").write_text(said, encoding="utf-8")
+    print("   a screen reader gets:", *[" | ".join(line.split("\t")) for line in said.splitlines()[-60:]], sep="\n   ")
+    print(guest.sh("journalctl -b --no-pager -o short-monotonic | grep -vE 'audit|virtio_gpu' | tail -60 | cut -c1-300"))
+    log_picture(f"failed-{name}")
+
+
+def step(name, does):
+    began = time.monotonic()
+    print(f"== {name}", flush=True)
+    try:
+        said = does() or ""
+        ok = True
+    except Exception as error:  # one step's failure is one line of the result
+        ok, said = False, f"{type(error).__name__}: {error}"
+        traceback.print_exc()
+    try:
+        picture(("ok-" if ok else "failed-") + name)
+        if not ok:
+            show(name)
+            guest.sh("systemctl stop 'runa-vm-*'; true")
+            guest.user("systemctl --user stop 'runa-vm-*'", check=False)
+            qmp.keys("esc")
+            if guest.locked():
+                unlock()
+    except Exception as error:
+        print(f"   after it: {error}", flush=True)
+    results.append({"step": name, "ok": ok, "said": said, "seconds": round(time.monotonic() - began)})
+    print(f"{'ok' if ok else 'FAIL'}: {name}: {said}", flush=True)
+    return ok
+
+
+def accessible():
+    guest.user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")
+
+
+def login():
+    until("the guest agent answers", lambda: attempt(guest.connect), 240, 2)
+    guest.uid = guest.sh(f"id -u {USER}").strip()
+    guest.run("/usr/bin/chpasswd", typed=f"{USER}:{right}\n")
+    until("GDM's login screen", lambda: "greeter" in guest.sh(
+        "for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
+        "loginctl show-session $s -p Class --value; done"), 120, 1)
+    until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
+    time.sleep(5)
+    enter(first=True)
+    until("programs tell a screen reader what they show", lambda: attempt_step(accessible), 30, 1)
+    until("Runa draws the desktop", lambda: guest.shows("Activities"), 90, 2)
+    guest.user("gsettings set org.gnome.shell welcome-dialog-last-shown-version 999; "
+               "gsettings set org.gnome.desktop.session idle-delay 0")
+    qmp.keys("esc")
+    kind = guest.sh(f"loginctl show-user {USER} -p Display --value | "
+                    "xargs loginctl show-session -p Type -p Class -p Service -p Desktop")
+    return kind.replace("\n", " ") + guest.sh("pacman -Q gdm | tr '\\n' ' '; pgrep -a runa-tuna | head -1").strip()
+
+
+def attempt(does):
+    try:
+        does()
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def enter(first=False):
+    """Logs in at GDM, whose list has the test account only."""
+    for keys in (["ret"], ["tab", "ret"]):
+        qmp.keys("esc")
+        time.sleep(2)
+        for key in keys:
+            qmp.keys(key)
+            time.sleep(1)
+        time.sleep(2)
+        qmp.type_text(right)
+        qmp.keys("ret")
+        try:
+            if first:
+                until("GDM starts Runa", lambda: guest.sh("pgrep -x runa-tuna; true").strip(), 60, 1)
+            else:
+                until("GDM unlocks the session", lambda: not guest.locked(), 30, 1)
+            return
+        except Failed as error:
+            last = error
+    raise last
+
+
+def app(size="full"):
+    guest.start("runa-vm-app", f"exec /usr/libexec/runa-vm app /run/user/{guest.uid}/typed {size}")
+    time.sleep(2)
+    until("the red app covers the screen", lambda: red(picture("app")), 30, 1)
+
+
+def typed():
+    return guest.sh(f"cat /run/user/{guest.uid}/typed 2>/dev/null; true")
+
+
+def password():
+    app()
+    lock()
+    until("nothing of the app shows", lambda: not red(picture("locked")), 10, 0.3)
+    question()
+    qmp.type_text(wrong)
+    time.sleep(1)
+    said = guest.words()
+    if wrong in said:
+        raise Failed("a screen reader can read what is typed")
+    qmp.keys("ret")
+    until("PAM refuses a wrong password", lambda: guest.shows("didn"), 20)
+    holds("the session stays locked", guest.locked)
+    unlock()
+    until("the app is back", lambda: red(picture("unlocked")), 10)
+    if wrong in typed() or right in typed():
+        raise Failed("the app got what was typed on the lock screen")
+    return "a wrong one refused, the right one taken by GDM's own worker"
+
+
+def no_app_while(asleep, wake):
+    """Suspends an unlocked session, wakes it, and looks at each picture from then on."""
+    if guest.locked():
+        raise Failed("it was locked before")
+    asleep()
+    until("the machine sleeps", lambda: qmp.cmd("query-status")["status"] == "suspended", 40, 0.1)
+    wake()
+    seen, end, n = [], time.monotonic() + 5, 0
+    while time.monotonic() < end:
+        image = picture("resume")
+        n += 1
+        if red(image):
+            image.save(out / "resume-shows-the-app.png")
+            seen.append(n)
+        time.sleep(0.05)
+    guest.agent.reopen_after_wake(timeout=30, attempt=2)
+    if seen:
+        raise Failed(f"the app could be seen in {len(seen)} of {n} pictures after waking")
+    if not guest.locked():
+        raise Failed("it woke unlocked")
+    until("the lock screen is drawn", lambda: drawn(picture("woken")), 20)
+    unlock()
+    until("the app is back", lambda: red(picture("unlocked")), 15)
+    return f"locked, and nothing of the app in {n} pictures after waking"
+
+
+def suspend_by_menu():
+    app("max")
+    guest.press("System")
+    guest.press("Power Off Menu")
+    until("the menu has Suspend", lambda: guest.shows("Suspend"))
+    guest.start("runa-vm-suspend", "sleep 1; /usr/libexec/runa-vm press Suspend")
+    return no_app_while(lambda: None, lambda: qmp.cmd("system_wakeup"))
+
+
+def menu_over_full_screen():
+    """The bar is under the app then: a menu of it would open unseen and take the keys."""
+    typed = f"/run/user/{guest.uid}/typed"
+    guest.sh(f"rm -f {typed}")
+    app()
+    for keys in ("s", "v"):
+        qmp.keys("meta_l", keys)
+        time.sleep(2)
+        said = guest.words()
+        if "Power Off Menu" in said or "Previous month" in said:
+            raise Failed(f"Super+{keys} opens a menu under a full-screen app")
+        qmp.type_text("x")
+    until("the app gets what is typed", lambda: guest.sh(f"cat {typed}", check=False).count("x") == 2, 5)
+    app("max")
+    first = guest.user("/usr/libexec/runa-vm press System 'Power Off Menu'", check=False)
+    picture("menu-after-press")
+    if "'Power Off Menu'" not in first:
+        log_picture("menu-after-press")
+        raise Failed(f"without it, a press on System: {first}")
+    qmp.keys("esc")
+    until("Escape closes the menu", lambda: not guest.shows("Quick Settings"), 6)
+    return "none opens under it and the app gets the keys; afterwards the first press opens it"
+
+
+def suspend_by_lid():
+    guest.sh("modprobe uinput; mkfifo -m 600 /run/runa-vm-lid; systemd-run --quiet --unit=runa-vm-lid /bin/bash -c "
+             "'exec 3<>/run/runa-vm-lid; exec /usr/libexec/runa-vm lid <&3'")
+    until("logind has the lid", lambda:
+          "b false" in guest.sh("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
+                                "org.freedesktop.login1.Manager LidClosed"))
+    app()
+    time.sleep(35)  # logind doesn't heed the lid for 30 seconds after waking
+
+    def close():
+        guest.sh("(sleep 1; echo close >/run/runa-vm-lid) >/dev/null 2>&1 &")
+
+    said = no_app_while(close, lambda: qmp.cmd("system_wakeup"))
+    guest.sh("echo open >/run/runa-vm-lid")
+    return said
+
+
+def head(number, width, height):
+    subprocess.run(["gdbus", "call", "--address", bus, "--dest", "org.qemu", "--object-path",
+                    f"/org/qemu/Display1/Console_{number}", "--method", "org.qemu.Display1.Console.SetUIInfo",
+                    str(width // 4), str(height // 4), "0", "0", str(width), str(height)],
+                   check=True, timeout=10, stdout=subprocess.DEVNULL)
+
+
+def displays():
+    return guest.user("/usr/libexec/runa-vm displays show 1")
+
+
+def awake():
+    """A locked session switches its monitors off after a while."""
+    qmp.keys("shift")
+    time.sleep(2)
+
+
+def monitors():
+    try:
+        return monitors_while_locked()
+    finally:
+        head(1, 0, 0)
+        time.sleep(2)
+        guest.user("/usr/libexec/runa-vm displays 0 1")
+
+
+def monitors_while_locked():
+    app()
+    lock()
+    said = []
+    head(1, 1280, 720)
+    until("the second monitor is there", lambda: displays().count("(") > 1, 20)
+    until("the lock screen covers it", lambda: drawn(picture("second", 1)) and not red(picture("second", 1)), 20)
+    said.append("plugged in")
+    for turn, scale in ((1, 1), (0, 1.25), (0, 1)):
+        now = guest.user(f"/usr/libexec/runa-vm displays {turn} {scale}").strip()
+        time.sleep(2)
+        awake()
+        for number in (0, 1):
+            image = picture(f"turned-{turn}-{scale}-{number}", number)
+            if red(image) or not drawn(image):
+                raise Failed(f"monitor {number} is not covered with {now}")
+        if not guest.locked():
+            raise Failed(f"unlocked by {now}")
+        said.append(now)
+    head(1, 0, 0)
+    until("the second monitor is gone", lambda: displays().count("[") == 2 and displays().count("(") == 1, 20)
+    holds("the session stays locked", guest.locked)
+    unlock()
+    return "; ".join(said)
+
+
+def polkit():
+    result = f"/run/user/{guest.uid}/pkexec"
+
+    def ask():
+        guest.sh(f"rm -f {result}")
+        guest.start("runa-vm-pkexec", f"pkexec /usr/bin/id -u >{result}.part 2>&1; echo $? >>{result}.part; "
+                    f"mv {result}.part {result}")
+        until("Runa asks for the password", lambda: guest.shows("password text"), 30)
+        time.sleep(1)
+
+    def answer():
+        return guest.sh(f"cat {result} 2>/dev/null; true").split()
+    ask()
+    qmp.type_text(wrong)
+    qmp.keys("ret")
+    until("polkit refuses a wrong password", lambda: guest.shows("didn"), 20)
+    if answer():
+        raise Failed(f"pkexec went on: {answer()}")
+    time.sleep(1)
+    picture("polkit")
+    qmp.type_text(right)
+    qmp.keys("ret")
+    until("pkexec runs as root", lambda: answer() == ["0", "0"], 30)
+    ask()
+    qmp.keys("esc")
+    until("Escape says no", lambda: answer() and answer()[-1] != "0", 20)
+    return "a wrong one refused, the right one taken, Escape says no"
+
+
+def orca():
+    guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true")
+    try:
+        until("Orca runs", lambda: "org.gnome.Orca1.Service" in guest.user("busctl --user list --no-legend"), 60, 1)
+        time.sleep(5)
+        log = f"/run/user/{guest.uid}/orca-said"
+        said = guest.user(f"busctl --user call org.gnome.Orca1.Service /org/gnome/Orca1/Service/SpeechPresenter "
+                          "org.gnome.Orca1.SpeechPresenter SetLogFileForTesting ss "
+                          f"\"$(cat /run/user/{guest.uid}/tuna-vm-orca-token)\" {log}")
+        if "b true" not in said:
+            raise Failed(f"Orca writes down nothing: {said}")
+
+        def heard():
+            return guest.sh(f"cat {log} 2>/dev/null; true")
+        lock()
+        question()
+        until("Orca reads the question", lambda: "assword" in heard(), 20)
+        qmp.type_text(wrong)
+        time.sleep(2)
+        qmp.keys("ret")
+        until("Orca reads that it was wrong", lambda: "didn" in heard(), 20)
+        unlock()
+        time.sleep(1)
+        everything = heard()
+        (out / "orca.jsonl").write_text(everything, encoding="utf-8")
+        spoken = [json.dumps(json.loads(line)) for line in everything.splitlines()]
+        alone = [line for line in spoken if any(f'"{c}"' in line for c in set(right + wrong))]
+        if right in everything or wrong in everything or alone:
+            raise Failed(f"Orca said what was typed: {len(alone)} letters")
+        return f"{len(spoken)} things said, nothing of what was typed"
+    finally:
+        guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false")
+        time.sleep(2)
+        accessible()  # it goes with Orca
+        # Of a bar under a full-screen window there is only the frame.
+        until("Runa can be read again", lambda: guest.shows("Top Bar"), 20, 1)
+
+
+def fingerprint():
+    guest.sh("systemctl mask --runtime --now fprintd.service; systemd-run --quiet --unit=runa-vm-finger "
+             "/usr/libexec/tuna-fprintd-mock --system-bus --control /run/runa-vm-finger --log /run/runa-vm-finger.log "
+             f"--user {USER}")
+
+    def finger(member, *args):
+        line = json.dumps({"member": member, "args": args})
+        return json.loads(guest.run("/usr/bin/python3", "-c", "import socket, sys\n"
+                                    "s = socket.socket(socket.AF_UNIX); s.connect('/run/runa-vm-finger')\n"
+                                    "s.sendall(sys.argv[1].encode() + b'\\n'); print(s.makefile().readline())", line))
+
+    def waits():
+        state = finger("State").get("state", {})
+        return state.get("claimed") and state.get("action") == "verify" and not state.get("verify_done")
+    try:
+        until("the reader is there", lambda: attempt_step(lambda: finger("State")), 20)
+        lock()
+        question()
+        until("GDM's worker waits for a finger", waits, 30)
+        finger("Press", "verify-no-match", True)
+        holds("another finger leaves the session locked", guest.locked)
+        until("it waits for the next one", waits, 20)
+        finger("Press", "verify-match", True)
+        until("the finger unlocks", lambda: not guest.locked(), 20)
+        return "another finger refused, the right one taken, by GDM and pam_fprintd"
+    finally:
+        guest.sh("systemctl stop runa-vm-finger.service; systemctl unmask --runtime fprintd.service")
+
+
+def attempt_step(does):
+    try:
+        does()
+        return True
+    except Failed:
+        return False
+
+
+def switch_user():
+    # The button is there with more than one account only.
+    guest.sh("useradd -m zz-other && busctl call org.freedesktop.Accounts /org/freedesktop/Accounts "
+             "org.freedesktop.Accounts CacheUser s zz-other")
+    app()
+    lock()
+    question()
+    guest.press("Log in as another user")
+    active = "loginctl show-seat seat0 -p ActiveSession --value | xargs loginctl show-session -p Class --value"
+    until("GDM's login screen", lambda: "greeter" in guest.sh(active, check=False), 60, 1)
+    time.sleep(8)
+    if red(picture("switched")):
+        raise Failed("the app can be seen on the login screen")
+    if not guest.locked():
+        raise Failed("the session left behind is unlocked")
+    before = guest.sh("pgrep -x runa-tuna").split()
+    enter()
+    until("back in the session", lambda: "user" in guest.sh(active, check=False), 20)
+    if guest.sh("pgrep -x runa-tuna").split() != before:
+        raise Failed("it is another session")
+    return "to GDM and back into the same session"
+
+
+def flatpak():
+    guest.sh("flatpak --system remote-add --if-not-exists --no-gpg-verify runa-vm "
+             "file:///usr/share/tuna-vm/flatpak-repo && "
+             "flatpak --system install -y --noninteractive runa-vm org.tuna.VmLocation", timeout=300)
+    guest.user("gsettings set org.gnome.system.location enabled true")
+    result = f"/run/user/{guest.uid}/location"
+
+    asked = set()
+
+    def ask(button):
+        guest.sh(f"rm -f {result}")
+        guest.user("busctl --user call org.freedesktop.impl.portal.PermissionStore "
+                   "/org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore "
+                   "Delete ss location location", check=False)
+        guest.start("runa-vm-location", f"flatpak run org.tuna.VmLocation >{result} 2>&1")
+        try:
+            until("Runa asks for the location", lambda: guest.shows("access your location", button), 40)
+        except Failed as error:
+            print(guest.user("/usr/libexec/runa-vm apps VmLocation; ls -lL /var/lib/flatpak/exports/share/applications; "
+                             "cat /var/lib/flatpak/exports/share/applications/org.tuna.VmLocation.desktop; "
+                             "busctl --user call org.freedesktop.impl.portal.PermissionStore "
+                             "/org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore "
+                             "Lookup ss location location 2>&1", check=False), flush=True)
+            raise Failed(f"{error}; the app: {guest.sh(f'cat {result}', check=False)!r}; "
+                         + guest.sh("flatpak list; journalctl -b --no-pager -u geoclue | tail -8", check=False)) from None
+        asked.update(line.split("\t")[1] for line in guest.words().splitlines() if "access your location" in line)
+        picture(f"location-{button}")
+        guest.press(button)
+        return until("the app hears", lambda: guest.sh(f"cat {result}").strip(), 30)
+    denied, allowed = ask("Deny"), ask("Allow")
+    if "Agent rejected" not in denied or allowed != "allowed" or not any("Runa location test" in a for a in asked):
+        log_picture("location-Allow")
+        raise Failed(f"{asked}; Deny: {denied}; Allow: {allowed}")
+    return f"{asked}: Deny refuses it, Allow gives it"
+
+
+def screen_time():
+    """A child's account whose time ends in a minute, and a parent who gives more."""
+    guest.sh(f"useradd -m -G wheel {PARENT}; gpasswd -d {USER} wheel; "
+             f"busctl call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts "
+             f"CacheUser s {PARENT}")
+    guest.run("/usr/bin/chpasswd", typed=f"{PARENT}:{parent}\n")
+    app()
+    set_limit = ("busctl set-property org.freedesktop.Accounts /org/freedesktop/Accounts/User{uid} "
+                 "com.endlessm.ParentalControls.SessionLimits ")
+    now = int(guest.sh("date +%s -d \"1970-01-01 $(date +%T) UTC\""))
+    guest.sh(f"p='{set_limit.format(uid=guest.uid)}'; $p DailySchedule '(uu)' 0 {now + 60} && $p LimitType u 1")
+    until("the time is up and the session locks", guest.locked, 180, 1)
+    awake()
+
+    def shield():
+        qmp.click(lane.WIDTH // 2, lane.HEIGHT // 3)
+        return guest.shows("Screen Time Limit Reached")
+    until("the shield says so", shield, 20, 2)
+    qmp.type_text(right)
+    qmp.keys("ret")
+    holds("the child's password does nothing", guest.locked, 6)
+    guest.press("Ignore")
+    until("a parent is asked", lambda: guest.shows("password text"), 40)
+    picture("parent")
+    qmp.type_text(right)
+    qmp.keys("ret")
+    until("the child's password is not the parent's", lambda: guest.shows("didn"), 20)
+    holds("the session stays locked", guest.locked)
+    qmp.type_text(parent)
+    qmp.keys("ret")
+    until("the parent's ends the limit", lambda: not guest.shows("Screen Time Limit Reached"), 40)
+    holds("which unlocks nothing", guest.locked)
+    unlock()
+    return "locked by malcontent's own limit, and more time given through polkit"
+
+
+def crashed():
+    lock()
+    old = guest.sh("pgrep -x runa-tuna").split()
+    guest.sh("pkill -KILL -x runa-tuna")
+    holds("the session stays locked", guest.locked)
+    until("Runa is back", lambda: guest.sh("pgrep -x runa-tuna; true").split() not in ([], old), 30)
+    unlock()
+    return "killed while locked: locked, back, and unlocked with the password"
+
+
+def logs():
+    guest.sh("journalctl -b --no-pager -o export >/run/runa-vm-journal; cat /proc/[0-9]*/cmdline >>/run/runa-vm-journal; true")
+    found = guest.run("/bin/bash", "-c", "grep -acFf /dev/stdin /run/runa-vm-journal; true",
+                      typed="\n".join((right, wrong, parent)))
+    if found.strip() != "0":
+        raise Failed(f"a password is in {found.strip()} lines of the journal")
+    (out / "journal.txt").write_text(guest.sh("journalctl -b --no-pager | tail -c 3000000", timeout=120), encoding="utf-8")
+    return "no password in the journal, nor in any program's arguments"
+
+
+STEPS = (password, polkit, crashed, menu_over_full_screen, suspend_by_menu, suspend_by_lid, monitors, orca, fingerprint, switch_user,
+         flatpak, screen_time, logs)
+scratch = tempfile.mkdtemp(prefix="runa-vm-")
+bus = f"unix:path={scratch}/bus"
+daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address={bus}"])
+until("the bus for QEMU's display", lambda: os.path.exists(f"{scratch}/bus"), 10, 0.1)
+vm, qmp_path, _, _, agent_path = lane.boot(disk, str(out), scratch, 0, True, guest_agent=True, display_bus=bus)
+try:
+    qmp = lane.baseline.Qmp(qmp_path)
+    guest = Guest(agent_path)
+    if step("login", login):
+        for does in STEPS:
+            step(does.__name__, does)
+    elif guest.agent:
+        (out / "journal.txt").write_text(guest.sh("journalctl -b --no-pager | tail -c 3000000"), encoding="utf-8")
+finally:
+    vm.kill()
+    daemon.kill()
+    (out / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+print("\n".join(f"{'ok  ' if r['ok'] else 'FAIL'} {r['step']}: {r['said']}" for r in results))
+sys.exit(not results or any(not r["ok"] for r in results))

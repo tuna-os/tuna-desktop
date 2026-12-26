@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Types in a headless session with an input method in use: it composes in ordinary fields, among
+# them the overview's search and an app's, and gets no password.
+#
+# Usage: runa/methods GTK_BIN_DIR RUNA_BINARY
+#
+# The input method is the stand-in of the GTK shell's proofs, which here composes into every
+# field, whatever the field is for. Needs ibus, its bindings for Python and libpam-wrapper, and
+# tuna-ibus-bridge in GTK_BIN_DIR.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+lib=$root/scripts/lib
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/methods needs libpam-wrapper" >&2; exit 2; }
+bridge=$(realpath "$1")/tuna-ibus-bridge
+[ -x "$bridge" ] || { echo "runa/methods needs $bridge" >&2; exit 2; }
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi; gi.require_version("IBus", "1.0")' 2>/dev/null && break
+done
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+# "ni" is what the stand-in has candidates for. With the German layout y and z change places.
+right=nixynihao$RANDOM
+echo "$(id -un):$right:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-methods-$$
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+engine=
+end() {
+    [ -z "$engine" ] || kill "$engine" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$work"/*.log >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+locked() { agent status | grep -qF "\"locked\": $1"; }
+heard() { grep -qE -- "$2" "$work/$1.log"; }
+# One key at a time, by where it is on the keyboard.
+keys() { local i; for ((i = 0; i < ${#1}; i++)); do agent key "${1:i:1}" >/dev/null; done; }
+got() { grep -c ' key$' "$work/engine.log" || true; }
+# composes WHEN: in an ordinary field the input method gets the keys and shows its candidates.
+composes() {
+    agent key alt+F2 >/dev/null
+    check "$1, there is an ordinary field" shows 'Run a Command'
+    keys ni
+    check "$1, the input method shows candidates there" shows '尼'
+    agent key BackSpace >/dev/null
+    agent key BackSpace >/dev/null
+    agent key Escape >/dev/null
+    check "$1, that field is gone" hides 'Run a Command'
+    before=$(got)
+    [ "$before" -gt 0 ] || fail "the input method got those keys"
+}
+# The engine IBus uses: "tuna-test" is the stand-in, "xkb:..." passes keys on.
+uses() { agent run ibus engine | grep -qx -- "$1"; }
+passes_on() { agent run ibus engine | grep -q '^xkb:'; }
+# not_composed WHERE: since then it got none.
+not_composed() {
+    check "the input method isn't in use $1" passes_on
+    hides '尼' || fail "no candidates show $1"
+    [ "$(got)" = "$before" ] || fail "the input method gets no key $1"
+    echo "ok: the input method gets no key and shows nothing $1"
+}
+
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+    TUNA_IBUS_BRIDGE_BIN=$bridge agent start --bin-dir "$work/bin" >/dev/null 2>&1
+check "the bar has its buttons" shows 'button "Activities"'
+schema=org.gnome.desktop.input-sources
+# lock_asks: locks, and waits until something can be typed.
+lock_asks() {
+    agent key super+l >/dev/null
+    check "the session locks" locked true
+    check "the lock screen is there" shows 'Click or press a key'
+    sleep 1
+}
+# Before there is an input method. Beside one, a layout chosen on the lock screen doesn't always
+# reach the keys, with or without Runa: they go through the bridge, which may still have the last.
+agent run gsettings set $schema sources "[('xkb', 'us'), ('xkb', 'de')]"
+check "there is a menu of the sources" shows 'menu "Keyboard"'
+lock_asks
+agent key super+space >/dev/null
+sleep 0.5
+keys "${right//y/z}"
+agent key Return >/dev/null
+check "the next layout, German, types the password" locked false
+# So that the first one is in use again.
+agent run gsettings set $schema sources "[('xkb', 'us')]"
+
+agent run env TUNA_TEST_ENGINE_EVERY_FIELD=1 "$python" "$lib/tuna-ibus-test-engine.py" \
+    >"$work/engine.log" 2>&1 &
+engine=$!
+check "there is an input method" heard engine ready
+sources="[('xkb', 'us'), ('xkb', 'de'), ('ibus', 'tuna-test')]"
+agent run gsettings set $schema sources "$sources"
+agent click menu:Keyboard >/dev/null
+check "the input method is in it" shows 'radio menu item "Tuna Desktop Test"'
+agent click "radio menu item:Tuna Desktop Test" >/dev/null
+sleep 1
+composes "to begin with"
+
+keyring() {
+    agent run "$python" "$lib/tuna-keyring-prompter-probe.py" "$work/$1.log" password \
+        >"$work/$1-client.log" 2>&1 &
+    check "a keyring asks" shows "Unlock Login keyring"
+}
+keyring first
+keys nixy
+sleep 0.5
+not_composed "in a password's field"
+agent key Return >/dev/null
+check "the keyring gets what was typed" heard first '^secret nixy$'
+composes "after a password"
+
+lock_asks
+keys "$right"
+check "the lock screen asks" shows 'password text "Password"'
+not_composed "on the lock screen"
+agent key Return >/dev/null
+check "the password unlocks" locked false
+composes "after the lock"
+
+# In an app, also with the on-screen keyboard.
+cat >"$work/app.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Password")
+def start(app):
+    entry = Gtk.PasswordEntry()
+    entry.connect("changed", lambda e: open(sys.argv[1], "w").write(e.get_text()))
+    window = Gtk.ApplicationWindow(application=app, title="Password app", child=entry)
+    window.present()
+app.connect("activate", start)
+app.run([])
+EOF
+agent open "$python" "$work/app.py" "$work/typed" >/dev/null
+sleep 1
+keys nixy
+not_composed "in an app's password field"
+check "the app gets what was typed" grep -qx nixy "$work/typed"
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+# From GTK 4.22 on, an app asks for the keyboard when its field is clicked. The field is the lower part
+# of the window.
+agent click "$(agent status | "$python" -c '
+import json, sys
+x, y, w, h = next(w["rect"] for w in json.load(sys.stdin)["windows"] if w["focused"])
+print(f"{x + w // 2},{y + h - 14}")')" >/dev/null
+check "the on-screen keyboard shows" shows 'button "n"'
+for key in n i; do agent click "button:$key" >/dev/null; done
+check "it types there too" grep -qx nixyni "$work/typed"
+not_composed "from the on-screen keyboard"
+agent key alt+F4 >/dev/null
+agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+composes "after the app"
+check "the input method is in use again" uses tuna-test
+
+# Pinyin, in the overview's search and in an app. The space takes the first candidate, 你.
+agent key super >/dev/null
+check "the overview has a search field" shows 'text box "Search"'
+sleep 1
+keys ni
+check "the input method shows candidates in the overview" shows '尼'
+agent key space >/dev/null
+searches() { agent snapshot | grep -qE -- "text box \"Search\".*: \"$1\""; }
+check "what it composed is searched for" searches 你
+agent key Escape >/dev/null
+agent key Escape >/dev/null
+check "the overview is gone" hides 'text box "Search"'
+
+cat >"$work/plain.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Composed")
+def start(app):
+    entry = Gtk.Entry()
+    entry.connect("changed", lambda e: open(sys.argv[1], "w").write(e.get_text()))
+    window = Gtk.ApplicationWindow(application=app, title="Plain app", child=entry)
+    window.present()
+app.connect("activate", start)
+app.run([])
+EOF
+agent open "$python" "$work/plain.py" "$work/composed" >/dev/null
+check "an app with an ordinary field opens" shows '"Plain app"'
+sleep 1
+keys ni
+check "the input method shows candidates in the app" shows '尼'
+agent key space >/dev/null
+check "the app gets what it composed" grep -qx 你 "$work/composed"
+agent key alt+F4 >/dev/null
+check "that app is gone" hides '"Plain app"'

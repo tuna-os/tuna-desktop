@@ -248,6 +248,7 @@ class Controls(unittest.TestCase):
         self.assertIn('menu.activate(&token)', gtk)
         self.assertIn('token.epoch != self.epoch', host)
         self.assertIn('trusted_sender(self.peer.borrow().as_ref(), sender)', gtk)
+        self.assertIn('Peer::bind(conn)', gtk)
         self.assertRegex(gtk, r'conn\s*\.stream\(\)')
         self.assertIn('credentials.unix_user()', gtk)
         self.assertIn('same_file(&self.expected, &actual)', gtk)
@@ -286,7 +287,7 @@ class Controls(unittest.TestCase):
         # ibus-daemon reads PropertyActivate as (&su); an (si) body reaches
         # the engine as a NULL key (journey 38726161191).
         host = (ROOT / "crates/ibus/src/ibus_properties.rs").read_text()
-        panel = (ROOT / "crates/shell-gtk/src/ibus_panel.rs").read_text()
+        panel = (ROOT / "crates/shell-gtk/src/ibus_lookup.rs").read_text()
         self.assertIn('pub fn activate(&mut self, token: &Token) -> Vec<(String, u32)>', host)
         self.assertIn('<signal name="PropertyActivate"><arg type="s"/><arg type="u"/></signal>', panel)
 

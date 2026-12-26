@@ -7,7 +7,8 @@ Serves, on the bus at $DBUS_SYSTEM_BUS_ADDRESS (a private bus the proof
 starts), just enough of each daemon behind GNOME 51's quick settings:
 
 - NetworkManager: WirelessEnabled (rw), WwanEnabled (rw, writes
-  timestamped to $TUNA_STUB_NM_LOG), Connectivity (full) and
+  timestamped to $TUNA_STUB_NM_LOG), Connectivity (full, or the number in
+  $TUNA_STUB_CONNECTIVITY: 2 is behind a login page), ConnectivityCheckUri and
   PrimaryConnection, GetDevices with one ethernet, one wifi and one
   modem device (wwan0, up on its ExampleTel gsm profile with APN
   internet.example; org.tuna.Proof.Network.WwanPresent toggles it).
@@ -92,6 +93,7 @@ XML = """
     <property name="WwanEnabled" type="b" access="readwrite"/>
     <property name="NetworkingEnabled" type="b" access="read"/>
     <property name="Connectivity" type="u" access="read"/>
+    <property name="ConnectivityCheckUri" type="s" access="read"/>
     <property name="PrimaryConnection" type="o" access="read"/>
   </interface>
   <interface name="org.tuna.Proof.Network">
@@ -102,6 +104,7 @@ XML = """
   </interface>
   <interface name="org.freedesktop.NetworkManager.Connection.Active">
     <property name="Connection" type="o" access="read"/>
+    <property name="Id" type="s" access="read"/>
     <property name="State" type="u" access="read"/>
   </interface>
   <interface name="org.freedesktop.NetworkManager.AgentManager">
@@ -300,7 +303,8 @@ state = {
         "WirelessEnabled": GLib.Variant("b", True),
         "WwanEnabled": GLib.Variant("b", True),
         "NetworkingEnabled": GLib.Variant("b", True),
-        "Connectivity": GLib.Variant("u", 4),
+        "Connectivity": GLib.Variant("u", int(os.environ.get("TUNA_STUB_CONNECTIVITY", "4"))),
+        "ConnectivityCheckUri": GLib.Variant("s", "http://check.example/"),
         "PrimaryConnection": GLib.Variant("o", WIRED_ACTIVE)},
     (DEV_WWAN, "org.freedesktop.NetworkManager.Device"): {
         "DeviceType": GLib.Variant("u", 8), "Interface": GLib.Variant("s", "wwan0"), "State": GLib.Variant("u", 100),
@@ -314,7 +318,8 @@ state = {
         "OperatorCode": GLib.Variant("s", "310260"),
         "Apn": GLib.Variant("s", "internet.example")},
     (WWAN_ACTIVE, "org.freedesktop.NetworkManager.Connection.Active"): {
-        "Connection": GLib.Variant("o", WWAN_CONN), "State": GLib.Variant("u", 2)},
+        "Connection": GLib.Variant("o", WWAN_CONN), "Id": GLib.Variant("s", "ExampleTel"),
+        "State": GLib.Variant("u", 2)},
     (DEV_ETH, "org.freedesktop.NetworkManager.Device"): {
         "DeviceType": GLib.Variant("u", 1), "Interface": GLib.Variant("s", "enp1s0"), "State": GLib.Variant("u", 100),
         "Udi": GLib.Variant("s", "/sys/devices/pci0000:00/enp1s0"),
@@ -325,7 +330,8 @@ state = {
         "Udi": GLib.Variant("s", "/sys/devices/pci0000:00/enp2s0"),
         "AvailableConnections": GLib.Variant("ao", []), "ActiveConnection": GLib.Variant("o", "/")},
     (WIRED_ACTIVE, "org.freedesktop.NetworkManager.Connection.Active"): {
-        "Connection": GLib.Variant("o", WIRED_CONN), "State": GLib.Variant("u", 2)},
+        "Connection": GLib.Variant("o", WIRED_CONN), "Id": GLib.Variant("s", "Wired connection 1"),
+        "State": GLib.Variant("u", 2)},
     (DEV_WIFI, "org.freedesktop.NetworkManager.Device"): {
         "DeviceType": GLib.Variant("u", 2), "Interface": GLib.Variant("s", "wlp1s0"), "State": GLib.Variant("u", 30),
         "Udi": GLib.Variant("s", "/sys/devices/pci0000:00/wlp1s0"),

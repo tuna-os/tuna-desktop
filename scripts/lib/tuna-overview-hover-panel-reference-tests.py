@@ -17,18 +17,19 @@ IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-HOVER-PANEL-REFERENCE ", "OVERVIEW-HOVER-PANEL-RAW "
 TITLE = "GNOME 51 overview hover"
 TIMES = [0, 50, 100, 150, 200, 250]
+NAMES = ["hover-enter", "hover-leave", "hover-enter-portrait", "hover-leave-portrait"]
 
 
 def synthetic_capture():
     """Made-up linear motion."""
-    def direction(name, start, end):
+    def direction(name, start, end, width=300, height=200):
         def at(progress):
             alpha = start + (end - start) * progress
             scale = 1 + alpha / 2550
 
             def actor(opacity, size):
                 return {"visible": alpha > 0, "opacity": opacity, "paint_opacity": opacity,
-                        "scale": [size, size], "rect": [100.123456, 200.123456, 300 * size, 200 * size]}
+                        "scale": [size, size], "rect": [100.123456, 200.123456, width * size, height * size]}
 
             return {"window": actor(255, scale) | {"visible": True},
                     "title": actor(alpha, 1), "close_button": actor(alpha, 1)}
@@ -36,6 +37,7 @@ def synthetic_capture():
         return {
             "name": name,
             "input": "pointer",
+            "preview_size": [width, height],
             "transitions": [{"part": "title", "target": "Synthetic", "property": "opacity",
                              "duration_ms": 123, "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}],
             "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **at(t / TIMES[-1])} for t in TIMES],
@@ -43,7 +45,9 @@ def synthetic_capture():
         }
 
     return {"gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800",
-            "directions": [direction("hover-enter", 0, 255), direction("hover-leave", 255, 0)]}
+            "directions": [direction("hover-enter", 0, 255), direction("hover-leave", 255, 0),
+                           direction("hover-enter-portrait", 0, 255, 200, 300),
+                           direction("hover-leave-portrait", 255, 0, 200, 300)]}
 
 
 class OverviewHoverPanelReference(unittest.TestCase):
@@ -98,8 +102,10 @@ class OverviewHoverPanelReference(unittest.TestCase):
         gnome = reference["gnome"]
         self.assertEqual(gnome["image"][:2], ["image", "sha256:synthetic"])
         self.assertRegex(gnome["overview_hover_panel_js_sha256"], "^[0-9a-f]{64}$")
-        enter, leave = reference["directions"]
-        self.assertEqual((enter["name"], leave["name"]), ("hover-enter", "hover-leave"))
+        self.assertEqual([d["name"] for d in reference["directions"]], NAMES)
+        self.assertEqual([d["preview_size"] for d in reference["directions"]],
+                         [[300, 200], [300, 200], [200, 300], [200, 300]])
+        enter, leave = reference["directions"][:2]
         self.assertEqual(enter["transitions"], synthetic_capture()["directions"][0]["transitions"])
         self.assertEqual(enter["t_ms"], TIMES)
         self.assertEqual(enter["title"]["opacity"], [0, 51, 102, 153, 204, 255])
@@ -112,7 +118,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
         self.assertEqual(json.loads(fenced), reference)
         (title, identity), *rest = self.notices(done)
         self.assertEqual([title, *(t for t, _ in rest)],
-                         [TITLE, f"{TITLE}: hover-enter", f"{TITLE}: hover-leave"])
+                         [TITLE, *(f"{TITLE}: {name}" for name in NAMES)])
         self.assertEqual(json.loads(identity) | {"directions": [json.loads(t) for _, t in rest]}, reference)
 
     def test_each_direction_keeps_how_it_was_triggered(self):
@@ -120,7 +126,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
         capture["directions"][1]["input"] = "signal"
         done, reference = self.distil(capture)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([d["input"] for d in reference["directions"]], ["pointer", "signal"])
+        self.assertEqual([d["input"] for d in reference["directions"]], ["pointer", "signal", "pointer", "pointer"])
 
     def test_without_publish_only_the_file_is_written(self):
         done, reference = self.distil(synthetic_capture(), actions=True)
@@ -133,8 +139,25 @@ class OverviewHoverPanelReference(unittest.TestCase):
         def still(part, field, value):
             return lambda d: [s[part].update({field: value}) for s in d[0]["samples"]]
 
+        def landscape(records):
+            for record in records:
+                record["window"]["rect"] = [100, 200, 300, 200]
+
         for message, change in (
                 ("directions are", lambda d: d.pop()),
+                ("directions are", lambda d: d.pop(2)),
+                ("directions are", lambda d: d.__delitem__(slice(2, None))),
+                ("hover-enter-portrait: the resting window is not taller than wide",
+                 lambda d: landscape(d[2]["samples"])),
+                ("hover-leave-portrait: the resting window is not taller than wide",
+                 lambda d: landscape([d[3]["settled"]])),
+                ("hover-leave-portrait: the resting window is not taller than wide",
+                 lambda d: d[3]["settled"]["window"].update(rect=[100, 200, 300, 300])),
+                ("hover-enter-portrait: settled with the overlay hidden",
+                 lambda d: d[2]["settled"]["title"].update(visible=False)),
+                ("hover-leave-portrait: settled with the overlay shown",
+                 lambda d: d[3]["settled"]["title"].update(visible=True)),
+                ("hover-enter: missing preview_size", lambda d: d[0].pop("preview_size")),
                 ("hover-enter: missing input", lambda d: d[0].pop("input")),
                 ("hover-leave: unknown input", lambda d: d[1].update(input="guess")),
                 ("hover-enter: GNOME ran no transition", lambda d: d[0]["transitions"].clear()),
@@ -177,7 +200,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
                 del capture[field]
                 self.assert_rejected(capture, f"capture is missing {field}")
         self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
-        for frame in ("hover-enter-100.png", "hover-leave-settled.png"):
+        for frame in ("hover-enter-100.png", "hover-leave-settled.png", "hover-leave-portrait-50.png"):
             with self.subTest(frame=frame):
                 self.assert_rejected(synthetic_capture(), f"frame {frame} is missing", missing=frame)
 

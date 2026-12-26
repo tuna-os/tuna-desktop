@@ -1,0 +1,4 @@
+frame: Top Bar
+toggle button: Activities
+menu: Date and Time
+menu: System

@@ -1,0 +1,19 @@
+frame: Top Bar
+toggle button: Activities
+menu: Date and Time
+menu: System
+frame: Search
+entry: Search
+frame: Dash
+push button: Files
+push button: Text Editor
+push button: Calculator
+push button: tuna-test-beta
+push button: tuna-test-gamma
+push button: tuna-test-alpha
+toggle button: Show Apps
+frame: Window Previews
+push button: Beta
+push button: Gamma
+push button: Alpha
+push button: Close window
