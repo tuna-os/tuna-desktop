@@ -922,6 +922,28 @@ impl ExpandLook {
     }
 }
 
+/// Give a banner's action buttons equal widths, unless that would widen
+/// the card: a homogeneous row asks for its widest button once per button.
+/// The room there is, is known once the row is laid out.
+fn share_equally_when_they_fit(row: &gtk::Box) {
+    row.connect_map(|row| {
+        row.add_tick_callback(|row, _| {
+            if row.width() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            let (mut widest, mut count) = (0, 0);
+            let mut child = row.first_child();
+            while let Some(button) = child {
+                widest = widest.max(button.measure(gtk::Orientation::Horizontal, -1).1);
+                count += 1;
+                child = button.next_sibling();
+            }
+            row.set_homogeneous(count * widest + (count - 1) * row.spacing() <= row.width());
+            glib::ControlFlow::Break
+        });
+    });
+}
+
 /// Make `card` GNOME's collapsible `Message`: a one-line title and body,
 /// no `actions`, until expanded (the body up to six lines, the actions
 /// below). Returns the header's expand button, for the caller to connect,
@@ -2450,7 +2472,7 @@ impl NotifyUi {
         let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            row.set_homogeneous(true);
+            share_equally_when_they_fit(&row);
             let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
             area.add_css_class("message-actions");
             area.append(&row);
@@ -2462,6 +2484,7 @@ impl NotifyUi {
                             label => label,
                         };
                         let button = gtk::Button::with_label(label);
+                        button.set_hexpand(true);
                         let me = Rc::downgrade(self);
                         button.connect_clicked(move |_| {
                             if let Some(me) = me.upgrade() {
@@ -2479,6 +2502,7 @@ impl NotifyUi {
                     continue;
                 }
                 let button = gtk::Button::with_label(&action.label);
+                button.set_hexpand(true);
                 let (me, id, key) = (self.clone(), n.id, action.id.clone());
                 button.connect_clicked(move |_| {
                     if me.press(id, &key) {
@@ -4987,7 +5011,25 @@ mod gtk_action_lifecycle_tests {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         ui.set_banner_blocked(false);
-        for labels in [&["Reply"][..], &["Open", "Snooze"][..]] {
+        // The first two fit in equal shares. The long labels do not: those
+        // buttons take what they need and the card stays as wide.
+        let mut width = None;
+        for (labels, equal) in [
+            (&["Reply"][..], true),
+            (&["Open", "Snooze"][..], true),
+            (
+                &["Open", "Mark as read", "Remind me again tomorrow"][..],
+                false,
+            ),
+            (
+                &["Yes", "No", "Remind me again tomorrow morning"][..],
+                false,
+            ),
+            (
+                &["Reply", "Mark as read", "Mute conversation", "Archive"][..],
+                false,
+            ),
+        ] {
             settle(ui);
             let id = center
                 .lock()
@@ -5023,6 +5065,11 @@ mod gtk_action_lifecycle_tests {
 
             let bounds = |w: &gtk::Widget| w.compute_bounds(&ui.banner_box).expect("laid out");
             let card = bounds(&banner);
+            assert_eq!(
+                card.width(),
+                *width.get_or_insert(card.width()),
+                "{labels:?}"
+            );
             let buttons: Vec<_> = labels
                 .iter()
                 .map(|label| bounds(button(&ui.banner_box, label).upcast_ref()))
@@ -5041,7 +5088,9 @@ mod gtk_action_lifecycle_tests {
             );
             for b in &buttons {
                 assert_eq!(b.height(), 31.0, "{labels:?}");
-                assert!((b.width() - first.width()).abs() <= 1.0, "{labels:?}");
+                if equal {
+                    assert!((b.width() - first.width()).abs() <= 1.0, "{labels:?}");
+                }
             }
 
             motion.emit_by_name::<()>("leave", &[]);

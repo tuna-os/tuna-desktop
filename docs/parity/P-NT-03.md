@@ -140,7 +140,7 @@ Deviations seen in the frames, none accepted:
 
 Fixed since, not yet re-captured:
 source boxes are 433px wide (G-NOTIFY-LOCK), and a box with details off keeps the fill it was built with as its count changes, including a box hidden because everything in it was seen or `show-in-lock-screen` was off, as unlockDialog.js styles it only in `_showSource` (cargo test above, G-NOTIFY-LOCK-PIXELS).
-A banner draws its expand button only while the pointer is on it (hidden by opacity, so it keeps its place and stays in the accessible tree), and its actions share the card's width, 31px high and 11px in from its sides and bottom (cargo tests above; CARD-EXPAND checks both in actual GTK).
+A banner draws its expand button only while the pointer is on it (hidden by opacity, so it keeps its place and stays in the accessible tree), and its actions span the card's width (in equal shares when their labels fit that way, without widening the card), 31px high and 11px in from its sides and bottom (cargo tests above; CARD-EXPAND checks both in actual GTK).
 
 The 10 px lower clock, date and prompt and the more distinct blurred wallpaper in 27, 27b and 27c belong to the lock screen itself, so P-LK-01 records them.
 
