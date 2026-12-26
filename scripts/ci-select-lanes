@@ -665,6 +665,7 @@ OWNED = [
     ("scripts/tuna-greeter-proof", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-gdm-mock.py", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/org.gnome.login-screen.gschema.xml", ["gtk-shell", "journey", "orca-speech"]),
+    ("scripts/lib/tuna-wire-frames.py", ["gtk-shell", "journey", "orca-speech"]),
     # The greeter's Screen Reader toggle (a11y.rs, control.rs) and the
     # compositor's gdm-mode services (the a11y Manager Orca listens on)
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
