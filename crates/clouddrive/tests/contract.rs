@@ -7,7 +7,8 @@
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
 //! G-CLOUDDRIVE-FILES-VERSIONS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD), and the built `tuna-clouddrive` as a child
+//! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD, G-CLOUDDRIVE-SHARE-SEND), and
+//! the built `tuna-clouddrive` as a child
 //! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
 //! with PyGObject, and fails without.
 
@@ -15,7 +16,7 @@ mod support;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -26,15 +27,19 @@ use std::time::{Duration, Instant};
 use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
-use support::shell::{Answer, Shell, Values};
+use support::shell::{Answer, Offer, Shell, Values};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
 use support::webdav::{
-    ocs, respond as dav_respond, status as dav_status, DavServer, DAV_ROOT, SHAREES, SHARES,
+    ocs, respond as dav_respond, status as dav_status, DavServer, Received, DAV_ROOT, SHAREES,
+    SHARES,
 };
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
-use tuna_clouddrive::engine::{Access, Engine, ShareKind};
+use tuna_clouddrive::engine::{
+    Access, Engine, EngineError, ListedShare, Made, Recipient, RemoteItem, Revision, Sent, Share,
+    ShareById, ShareChange, ShareDetails, ShareKind, Version,
+};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Confirmation, Folder, Following, Role, Syncing};
 use zbus::Connection;
@@ -2302,14 +2307,90 @@ fn the_adr_contract_names_every_member_and_error_of_the_interface() {
 
 type Recipients = Vec<(String, String, String)>;
 
+/// The WebDAV engine, whose test server speaks `http` only, with the `https`
+/// public links that a real account has.
+struct Https(tuna_clouddrive::webdav::WebDav);
+
+impl Engine for Https {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        self.0.list(folder)
+    }
+    fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        self.0.revision(path)
+    }
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError> {
+        self.0.fetch(path, into)
+    }
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        size: u64,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError> {
+        self.0.upload(path, content, size, replaces)
+    }
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
+        self.0.web_url(path)
+    }
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        self.0.versions(path)
+    }
+    fn server_host(&self) -> Option<String> {
+        self.0.server_host()
+    }
+    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        self.0.shares(path)
+    }
+    fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        self.0.listed_shares(path)
+    }
+    fn find_recipients(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        self.0.find_recipients(query)
+    }
+    fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        self.0.share_details(path)
+    }
+    fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
+        self.0.account_share_ids()
+    }
+    fn share_by_id(&self, id: &str) -> Result<ShareById, EngineError> {
+        self.0.share_by_id(id)
+    }
+    fn public_link(&self, token: &str) -> Option<String> {
+        let address = self.0.public_link(token)?;
+        Some(address.replacen("http://", "https://", 1))
+    }
+    fn change_share(&self, change: ShareChange) -> Sent<Made> {
+        self.0.change_share(change)
+    }
+    fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
+        self.0.file_id(path)
+    }
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
+        self.0.user_id()
+    }
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        self.0.restore(path, id, expected)
+    }
+    fn delete(&self, path: &str, expected: &Revision) -> Result<(), EngineError> {
+        self.0.delete(path, expected)
+    }
+}
+
 /// A drive on a WebDAV test server with the file `docs/a.txt`, of id 4711.
-fn sharing_session() -> (DavServer, Session<tuna_clouddrive::webdav::WebDav>) {
+fn sharing_session() -> (DavServer, Sharing) {
     let server = DavServer::with(&[("docs/a.txt", "current")]);
     server.set_file_id("4711");
     server.set_folder("hollow");
     server.set_shares("docs/a.txt", &[]);
     server.set_sharees(&[(0, "bob", "Bob", true), (1, "staff", "Staff", true)]);
-    let session = Session::over(Arc::new(server.account_engine()));
+    let session = Session::over(Arc::new(Https(server.account_engine())));
     (server, session)
 }
 
@@ -2703,6 +2784,7 @@ impl Clock {
                 *clock.now.lock().unwrap()
             }),
             answer_time,
+            send_share_changes: false,
         }
     }
 }
@@ -2711,7 +2793,7 @@ impl Clock {
 const QUIET: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_secs(10 * 60);
 
-type Sharing = Session<tuna_clouddrive::webdav::WebDav>;
+type Sharing = Session<Https>;
 
 impl Sharing {
     /// Serves the drive again, with these checks.
@@ -2767,6 +2849,17 @@ fn asking_session(refused: Option<Role>) -> (DavServer, Sharing, Shell, Clock) {
     let clock = Clock::new();
     // Longer than any wait here, so that no timeout passes for another end.
     session.confirm_with(clock.confirmation(refused, NO_TIMEOUT));
+    let shell = Shell::start(&session.bus.address);
+    (server, session, shell, clock)
+}
+
+/// As [`asking_session`]'s with genuine stand-ins, with sending on or off.
+fn asking(send: bool) -> (DavServer, Sharing, Shell, Clock) {
+    let (server, mut session) = sharing_session();
+    let clock = Clock::new();
+    let mut confirmation = clock.confirmation(None, NO_TIMEOUT);
+    confirmation.send_share_changes = send;
+    session.confirm_with(confirmation);
     let shell = Shell::start(&session.bus.address);
     (server, session, shell, clock)
 }
@@ -3172,177 +3265,191 @@ fn as_before(server: &DavServer) {
 
 #[test]
 fn after_a_yes_what_changed_on_the_server_is_changed_over_the_bus() {
-    let (server, session, shell, clock) = asking_session(None);
-    let path = session.path("docs/a.txt");
-    let person = (&path, "person", "bob", "view");
-    let group = (&path, "group", "staff", "view");
-    let link = (&path, "public-link", "", "view");
-    let change = (&path, "7", "edit");
-    let removal = (&path, "7");
-    let changed = |asked: Result<(), String>| {
-        refused_as(asked, "Changed");
-        clock.advance(QUIET);
-    };
-
-    // Another file at the path, or a folder.
-    let other_file = || {
-        server.set_file_id("4712");
-        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
-    };
-    let folder = || server.set_folder("docs/a.txt");
-    for replace in [&other_file as &dyn Fn(), &folder] {
-        for body in [&person, &group, &link] {
-            as_before(&server);
-            changed(yes_after(&session, &shell, "RequestShare", body, replace));
-        }
-        as_before(&server);
-        let asked = yes_after(&session, &shell, "RequestShareChange", &change, replace);
-        changed(asked);
-        as_before(&server);
-        let asked = yes_after(&session, &shell, "RequestShareRemoval", &removal, replace);
-        changed(asked);
+    // Nor is anything sent once changes are sent.
+    for send in [false, true] {
+        what_stops_a_yes(send);
     }
 
-    // Anything that the dialog showed of the share, and a share that the
-    // rules no longer take or that is gone.
-    let edit = |from: &'static str, to: &'static str| {
-        let server = &server;
-        move || server.edit_shares("docs/a.txt", from, to)
-    };
-    for (from, to) in [
-        ("<permissions>1<", "<permissions>3<"),
-        ("<permissions>1<", "<permissions>17<"),
-        (">Alice<", ">Carol<"),
-        ("<uid_owner>alice-id<", "<uid_owner>carol<"),
-        (">s3cret-id<", ">other<"),
-        (">Staff<", ">Others<"),
-        ("<share_type>1<", "<share_type>0<"),
-        ("<id>7<", "<id>9<"),
-    ] {
+    fn what_stops_a_yes(send: bool) {
+        let (server, session, shell, clock) = asking(send);
+        let path = session.path("docs/a.txt");
+        let person = (&path, "person", "bob", "view");
+        let group = (&path, "group", "staff", "view");
+        let link = (&path, "public-link", "", "view");
+        let change = (&path, "7", "edit");
+        let removal = (&path, "7");
+        let changed = |asked: Result<(), String>| {
+            refused_as(asked, "Changed");
+            clock.advance(QUIET);
+        };
+
+        // Another file at the path, or a folder.
+        let other_file = || {
+            server.set_file_id("4712");
+            server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        };
+        let folder = || server.set_folder("docs/a.txt");
+        for replace in [&other_file as &dyn Fn(), &folder] {
+            for body in [&person, &group, &link] {
+                as_before(&server);
+                changed(yes_after(&session, &shell, "RequestShare", body, replace));
+            }
+            as_before(&server);
+            let asked = yes_after(&session, &shell, "RequestShareChange", &change, replace);
+            changed(asked);
+            as_before(&server);
+            let asked = yes_after(&session, &shell, "RequestShareRemoval", &removal, replace);
+            changed(asked);
+        }
+
+        // Anything that the dialog showed of the share, and a share that the
+        // rules no longer take or that is gone.
+        let edit = |from: &'static str, to: &'static str| {
+            let server = &server;
+            move || server.edit_shares("docs/a.txt", from, to)
+        };
+        for (from, to) in [
+            ("<permissions>1<", "<permissions>3<"),
+            ("<permissions>1<", "<permissions>17<"),
+            (">Alice<", ">Carol<"),
+            ("<uid_owner>alice-id<", "<uid_owner>carol<"),
+            (">s3cret-id<", ">other<"),
+            (">Staff<", ">Others<"),
+            ("<share_type>1<", "<share_type>0<"),
+            ("<id>7<", "<id>9<"),
+        ] {
+            as_before(&server);
+            let body = &change;
+            changed(yes_after(
+                &session,
+                &shell,
+                "RequestShareChange",
+                body,
+                edit(from, to),
+            ));
+            as_before(&server);
+            let body = &removal;
+            changed(yes_after(
+                &session,
+                &shell,
+                "RequestShareRemoval",
+                body,
+                edit(from, to),
+            ));
+        }
+        let gone = || server.set_shares("docs/a.txt", &[]);
         as_before(&server);
-        let body = &change;
-        changed(yes_after(
-            &session,
-            &shell,
-            "RequestShareChange",
-            body,
-            edit(from, to),
-        ));
-        as_before(&server);
-        let body = &removal;
         changed(yes_after(
             &session,
             &shell,
             "RequestShareRemoval",
-            body,
-            edit(from, to),
+            &removal,
+            gone,
         ));
-    }
-    let gone = || server.set_shares("docs/a.txt", &[]);
-    as_before(&server);
-    changed(yes_after(
-        &session,
-        &shell,
-        "RequestShareRemoval",
-        &removal,
-        gone,
-    ));
 
-    // The recipient has another name, or is gone.
-    for found in [&[(0, "bob", "Robert", true)][..], &[]] {
-        as_before(&server);
-        let search = || server.set_sharees(found);
-        changed(yes_after(&session, &shell, "RequestShare", &person, search));
+        // The recipient has another name, or is gone.
+        for found in [&[(0, "bob", "Robert", true)][..], &[]] {
+            as_before(&server);
+            let search = || server.set_sharees(found);
+            changed(yes_after(&session, &shell, "RequestShare", &person, search));
+        }
+        assert_eq!(account_lists(&server), 0);
+        only_reads(&server);
     }
-    assert_eq!(account_lists(&server), 0);
-    only_reads(&server);
 }
 
 #[test]
 fn after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus() {
-    let (server, session, shell, clock) = asking_session(None);
-    let path = session.path("docs/a.txt");
-    let person = (&path, "person", "bob", "view");
-    let removal = (&path, "7");
-    let refused = |member: &str, at: &'static str, answer: Vec<u8>, error: &str| {
-        as_before(&server);
-        let answers = || {
-            server.answer(move |request| {
-                let hit = match at {
-                    "" => true,
-                    "all" => request.target == SHARES,
-                    "user" => request.method == "PROPFIND" && request.target == DAV_ROOT,
-                    start => request.target.starts_with(start),
-                };
-                hit.then(|| answer.clone())
+    // Nor is anything sent once changes are sent.
+    for send in [false, true] {
+        what_stops_a_yes(send);
+    }
+
+    fn what_stops_a_yes(send: bool) {
+        let (server, session, shell, clock) = asking(send);
+        let path = session.path("docs/a.txt");
+        let person = (&path, "person", "bob", "view");
+        let removal = (&path, "7");
+        let refused = |member: &str, at: &'static str, answer: Vec<u8>, error: &str| {
+            as_before(&server);
+            let answers = || {
+                server.answer(move |request| {
+                    let hit = match at {
+                        "" => true,
+                        "all" => request.target == SHARES,
+                        "user" => request.method == "PROPFIND" && request.target == DAV_ROOT,
+                        start => request.target.starts_with(start),
+                    };
+                    hit.then(|| answer.clone())
+                });
+            };
+            let asked = match member {
+                "RequestShare" => yes_after(&session, &shell, member, &person, answers),
+                _ => yes_after(&session, &shell, member, &removal, answers),
+            };
+            refused_as(asked, error);
+            clock.advance(QUIET);
+        };
+        let denied = || dav_status("403 Forbidden");
+        let list = |data: &str| ocs("200 OK", 200, data);
+        // The server is gone.
+        for member in ["RequestShare", "RequestShareRemoval"] {
+            refused(member, "", dav_status("503 Service Unavailable"), "Offline");
+        }
+        refused(
+            "RequestShare",
+            "all",
+            dav_status("503 Service Unavailable"),
+            "Offline",
+        );
+        // All the account's shares cannot be listed.
+        for answer in [
+            denied(),
+            dav_status("404 Not Found"),
+            ocs("200 OK", 997, ""),
+            dav_respond("200 OK", "", "<ocs>"),
+            list("<element/>"),
+            list("<element><id>7/..</id></element>"),
+            list("<other><id>7</id></other>"),
+        ] {
+            refused("RequestShare", "all", answer, "Failed");
+        }
+        // The shares of the file, the recipient or the user id.
+        refused("RequestShareRemoval", SHARES, denied(), "Failed");
+        refused("RequestShare", SHAREES, denied(), "Failed");
+        // Sharing that is gone since the dialog.
+        for (member, at) in [("RequestShare", SHAREES), ("RequestShareRemoval", SHARES)] {
+            refused(member, at, dav_status("404 Not Found"), "Failed");
+        }
+        refused("RequestShareRemoval", "user", denied(), "Failed");
+        refused(
+            "RequestShareRemoval",
+            "user",
+            dav_status("503 Service Unavailable"),
+            "Offline",
+        );
+        // The id of the file, or the one a share names, is not given.
+        let change = (&path, "7", "edit");
+        let no_id = |member: &str, without: &dyn Fn()| {
+            as_before(&server);
+            let asked = match member {
+                "RequestShare" => yes_after(&session, &shell, member, &person, without),
+                "RequestShareChange" => yes_after(&session, &shell, member, &change, without),
+                _ => yes_after(&session, &shell, member, &removal, without),
+            };
+            refused_as(asked, "Failed");
+            clock.advance(QUIET);
+        };
+        for member in ["RequestShare", "RequestShareChange", "RequestShareRemoval"] {
+            no_id(member, &|| server.set_file_id("none"));
+        }
+        for member in ["RequestShareChange", "RequestShareRemoval"] {
+            no_id(member, &|| {
+                server.edit_shares("docs/a.txt", "<file_source>4711</file_source>", "")
             });
-        };
-        let asked = match member {
-            "RequestShare" => yes_after(&session, &shell, member, &person, answers),
-            _ => yes_after(&session, &shell, member, &removal, answers),
-        };
-        refused_as(asked, error);
-        clock.advance(QUIET);
-    };
-    let denied = || dav_status("403 Forbidden");
-    let list = |data: &str| ocs("200 OK", 200, data);
-    // The server is gone.
-    for member in ["RequestShare", "RequestShareRemoval"] {
-        refused(member, "", dav_status("503 Service Unavailable"), "Offline");
+        }
+        only_reads(&server);
     }
-    refused(
-        "RequestShare",
-        "all",
-        dav_status("503 Service Unavailable"),
-        "Offline",
-    );
-    // All the account's shares cannot be listed.
-    for answer in [
-        denied(),
-        dav_status("404 Not Found"),
-        ocs("200 OK", 997, ""),
-        dav_respond("200 OK", "", "<ocs>"),
-        list("<element/>"),
-        list("<element><id>7/..</id></element>"),
-        list("<other><id>7</id></other>"),
-    ] {
-        refused("RequestShare", "all", answer, "Failed");
-    }
-    // The shares of the file, the recipient or the user id.
-    refused("RequestShareRemoval", SHARES, denied(), "Failed");
-    refused("RequestShare", SHAREES, denied(), "Failed");
-    // Sharing that is gone since the dialog.
-    for (member, at) in [("RequestShare", SHAREES), ("RequestShareRemoval", SHARES)] {
-        refused(member, at, dav_status("404 Not Found"), "Failed");
-    }
-    refused("RequestShareRemoval", "user", denied(), "Failed");
-    refused(
-        "RequestShareRemoval",
-        "user",
-        dav_status("503 Service Unavailable"),
-        "Offline",
-    );
-    // The id of the file, or the one a share names, is not given.
-    let change = (&path, "7", "edit");
-    let no_id = |member: &str, without: &dyn Fn()| {
-        as_before(&server);
-        let asked = match member {
-            "RequestShare" => yes_after(&session, &shell, member, &person, without),
-            "RequestShareChange" => yes_after(&session, &shell, member, &change, without),
-            _ => yes_after(&session, &shell, member, &removal, without),
-        };
-        refused_as(asked, "Failed");
-        clock.advance(QUIET);
-    };
-    for member in ["RequestShare", "RequestShareChange", "RequestShareRemoval"] {
-        no_id(member, &|| server.set_file_id("none"));
-    }
-    for member in ["RequestShareChange", "RequestShareRemoval"] {
-        no_id(member, &|| {
-            server.edit_shares("docs/a.txt", "<file_source>4711</file_source>", "")
-        });
-    }
-    only_reads(&server);
 }
 
 #[test]
@@ -3426,4 +3533,569 @@ fn after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus
     no();
     no();
     only_reads(&server);
+}
+
+/// What a confirmed request is, on a server as [`as_before`]'s.
+type Ask = (&'static str, &'static [&'static str]);
+
+const NEW_PERSON: Ask = ("RequestShare", &["person", "bob", "view"]);
+const NEW_GROUP: Ask = ("RequestShare", &["group", "staff", "edit"]);
+const NEW_LINK: Ask = ("RequestShare", &["public-link", "", "view"]);
+const CHANGE: Ask = ("RequestShareChange", &["7", "edit"]);
+const REMOVE: Ask = ("RequestShareRemoval", &["7"]);
+
+/// A drive with sending on, and a prompter that says yes.
+struct Yes {
+    server: DavServer,
+    session: Sharing,
+    shell: Shell,
+    clock: Clock,
+}
+
+/// The call of `ask` for the file, from `client`.
+fn request(client: &Connection, path: &str, (member, rest): Ask) -> Result<(), String> {
+    match rest {
+        [a] => call(client, member, &(path, a)),
+        [a, b] => call(client, member, &(path, a, b)),
+        [a, b, c] => call(client, member, &(path, a, b, c)),
+        _ => unreachable!(),
+    }
+}
+
+impl Yes {
+    fn new() -> Self {
+        let (server, session, shell, clock) = asking(true);
+        as_before(&server);
+        Self {
+            server,
+            session,
+            shell,
+            clock,
+        }
+    }
+
+    /// Asks, on the server as it is, and says yes.
+    fn ask(&self, ask: Ask) -> Result<(), String> {
+        self.clock.advance(QUIET);
+        self.shell.answer(Answer::Yes);
+        let path = self.session.path("docs/a.txt");
+        request(&self.session.client, &path, ask)
+    }
+
+    /// The changes sent since there were `before`, without the address of the
+    /// sharing API.
+    fn sent_since(&self, before: usize) -> Vec<String> {
+        let changes = self.server.changes();
+        let short = |line: &String| line.replace(SHARES, "");
+        changes[before..].iter().map(short).collect()
+    }
+
+    /// Asks on a server as [`as_before`]'s, and checks the error or success,
+    /// the changes sent and whether the person was warned.
+    #[track_caller]
+    fn leads_to(&self, ask: Ask, result: Option<&str>, sent: &[&str], warned: bool) {
+        let before = self.server.changes().len();
+        let warnings = self.shell.warnings().len();
+        match (self.ask(ask), result) {
+            (Ok(()), None) => {}
+            (Err(error), Some(name)) => refused_as::<()>(Err(error), name),
+            (got, _) => panic!("{ask:?}: {got:?}, not {result:?}"),
+        }
+        assert_eq!(self.sent_since(before), sent, "{ask:?}");
+        let new = &self.shell.warnings()[warnings..];
+        let expected: &[&str] = if warned { &["a.txt"] } else { &[] };
+        assert_eq!(new, expected, "{ask:?}");
+    }
+
+    /// The server as at first, with nothing made otherwise.
+    fn reset(&self) {
+        as_before(&self.server);
+        self.server.make_as_asked();
+    }
+
+    /// Answers the `nth` request from now on that `hit` takes, and only that.
+    fn answer_nth(&self, nth: usize, hit: fn(&Received) -> bool, answer: Vec<u8>) {
+        let mut seen = 0;
+        self.server.answer(move |request| {
+            seen += usize::from(hit(request));
+            (hit(request) && seen == nth).then(|| answer.clone())
+        });
+    }
+}
+
+const POSTS: &str = "POST  path=docs%2Fa.txt&shareType=0&shareWith=bob&permissions=1";
+const PUTS: &str = "PUT /7 permissions=3";
+const DELETES: &str = "DELETE /7";
+
+fn is_post(request: &Received) -> bool {
+    request.method == "POST" && request.target == SHARES
+}
+
+fn is_change(request: &Received) -> bool {
+    request.method != "GET" && request.target.starts_with(SHARES)
+}
+
+fn reads_one(request: &Received) -> bool {
+    request.method == "GET" && request.target.starts_with(&format!("{SHARES}/"))
+}
+
+fn lists_all(request: &Received) -> bool {
+    request.method == "GET" && request.target == SHARES
+}
+
+#[test]
+fn a_confirmed_change_is_sent_once_with_only_what_the_dialog_showed_over_the_bus() {
+    let yes = Yes::new();
+    yes.leads_to(NEW_PERSON, None, &[POSTS], false);
+    let shown = dialog(yes.shell.confirms().last().unwrap());
+    for pair in pairs(&[("recipient-id", "bob"), ("new-access", "view")]) {
+        assert!(shown.contains(&pair), "{shown:?}");
+    }
+    yes.reset();
+    let group = "POST  path=docs%2Fa.txt&shareType=1&shareWith=staff&permissions=3";
+    yes.leads_to(NEW_GROUP, None, &[group], false);
+    yes.reset();
+    yes.leads_to(CHANGE, None, &[PUTS], false);
+    yes.reset();
+    yes.leads_to(REMOVE, None, &[DELETES], false);
+    // A removal is told by the id, also of a file that was renamed meanwhile.
+    yes.reset();
+    let write = yes.server.writer();
+    yes.server.answer(move |request| {
+        if is_change(request) {
+            write("docs/renamed.txt", "current");
+        }
+        None
+    });
+    yes.leads_to(REMOVE, None, &[DELETES], false);
+    assert!(yes.shell.links().is_empty());
+}
+
+#[test]
+fn a_new_public_link_is_only_offered_by_the_prompter_over_the_bus() {
+    let yes = Yes::new();
+    let new = "POST  path=docs%2Fa.txt&shareType=3&permissions=1";
+    // The server adds an expiry and the right to share on.
+    yes.leads_to(NEW_LINK, None, &[new], false);
+    let address = yes.server.account_url().replace("http://", "https://");
+    let account = address.strip_suffix("/remote.php/webdav").unwrap();
+    let link = format!("{account}/index.php/s/NewLinkToken1");
+    assert_eq!(yes.shell.links(), [link]);
+    // Nothing of the drive holds it.
+    let mut folders = vec![yes.session.dir.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                assert!(!content.contains("NewLinkToken1"), "{path:?}");
+            }
+        }
+    }
+
+    // A link that was not offered is removed: the offer fails, or there is
+    // no usable token.
+    yes.shell.offer(Offer::Fail);
+    yes.reset();
+    yes.leads_to(NEW_LINK, Some("Failed"), &[new, "DELETE /8"], false);
+    assert_eq!(yes.shell.links().len(), 2);
+    let long = "A".repeat(33);
+    let unusable = ["", long.as_str(), "a/b"];
+    for token in unusable {
+        yes.reset();
+        yes.server.make_otherwise("NewLinkToken1", token);
+        yes.leads_to(NEW_LINK, Some("Failed"), &[new, "DELETE /8"], false);
+    }
+    yes.reset();
+    yes.server
+        .make_otherwise("<token>NewLinkToken1</token>", "");
+    yes.leads_to(NEW_LINK, Some("Failed"), &[new, "DELETE /8"], false);
+    assert_eq!(yes.shell.links().len(), 2);
+
+    // And if that fails, the person is told.
+    yes.reset();
+    let denied = dav_status("403 Forbidden");
+    yes.server.answer(move |request| {
+        let removal = request.method == "DELETE";
+        removal.then(|| denied.clone())
+    });
+    yes.leads_to(NEW_LINK, Some("CheckShare"), &[new, "DELETE /8"], true);
+}
+
+#[test]
+fn a_link_offer_without_a_reply_keeps_the_request_unfinished_and_removes_the_link_over_the_bus() {
+    let yes = Yes::new();
+    yes.shell.offer(Offer::Never);
+    yes.shell.answer(Answer::Yes);
+    let new = "POST  path=docs%2Fa.txt&shareType=3&permissions=1";
+    // The reply to the request takes longer than a test client waits.
+    let caller = zbus::block_on(connect(&yes.session.bus.address).build()).unwrap();
+    let body = (yes.session.path("docs/a.txt"), "public-link", "", "view");
+    send_request(&caller, &body);
+    wait_until("the offer", || !yes.shell.links().is_empty());
+    yes.clock.advance(PAUSE);
+    assert_eq!(yes.session.ask(), Err(busy()));
+    wait_until("the removal", || yes.server.changes().len() == 2);
+    assert_eq!(yes.sent_since(0), [new, "DELETE /8"]);
+}
+
+#[test]
+fn a_public_link_is_never_changed_to_edit_over_the_bus() {
+    // Nextcloud widens an older link without the password or expiry that it
+    // enforces on a new one (ADR 0020, measured).
+    let yes = Yes::new();
+    let path = yes.session.path("docs/a.txt");
+    for permissions in [1, 3, 17] {
+        yes.server.set_shares("docs/a.txt", &[(3, permissions, "")]);
+        refused_as(
+            request(&yes.session.client, &path, CHANGE),
+            "UnsupportedShare",
+        );
+        yes.clock.advance(QUIET);
+    }
+    assert_eq!(yes.shell.shown(), 0);
+    assert!(yes.server.changes().is_empty());
+    // It can be narrowed.
+    yes.server.set_shares("docs/a.txt", &[(3, 19, "")]);
+    let view = ("RequestShareChange", &["7", "view"][..]);
+    yes.leads_to(view, None, &["PUT /7 permissions=1"], false);
+}
+
+#[test]
+fn a_refused_change_is_failed_only_if_nothing_changed_over_the_bus() {
+    let yes = Yes::new();
+    let refused = || ocs("403 Forbidden", 403, "");
+    for (ask, sent) in [(NEW_PERSON, POSTS), (CHANGE, PUTS), (REMOVE, DELETES)] {
+        yes.reset();
+        yes.answer_nth(1, is_change, refused());
+        yes.leads_to(ask, Some("Failed"), &[sent], false);
+    }
+    // The limit on new shares, and a server that requires a password.
+    yes.reset();
+    yes.answer_nth(1, is_post, dav_status("429 Too Many Requests"));
+    yes.leads_to(NEW_PERSON, Some("Failed"), &[POSTS], false);
+    yes.reset();
+    yes.answer_nth(1, is_post, refused());
+    let link = "POST  path=docs%2Fa.txt&shareType=3&permissions=1";
+    yes.leads_to(NEW_LINK, Some("Failed"), &[link], false);
+
+    // Something did change, or it cannot be seen whether.
+    let more = ocs(
+        "200 OK",
+        200,
+        "<element><id>7</id></element><element><id>9</id></element>",
+    );
+    for answer in [more, dav_status("403 Forbidden")] {
+        yes.reset();
+        let refusal = refused();
+        let mut lists = 0;
+        yes.server.answer(move |request| {
+            if is_post(request) {
+                return Some(refusal.clone());
+            }
+            lists += usize::from(lists_all(request));
+            (lists_all(request) && lists == 2).then(|| answer.clone())
+        });
+        yes.leads_to(NEW_PERSON, Some("CheckShare"), &[POSTS], true);
+    }
+    for (ask, sent) in [(CHANGE, PUTS), (REMOVE, DELETES)] {
+        yes.reset();
+        let refusal = refused();
+        let gone = ocs("404 Not Found", 404, "");
+        let mut reads = 0;
+        yes.server.answer(move |request| {
+            if is_change(request) {
+                return Some(refusal.clone());
+            }
+            reads += usize::from(reads_one(request));
+            (reads_one(request) && reads == 2).then(|| gone.clone())
+        });
+        yes.leads_to(ask, Some("CheckShare"), &[sent], true);
+    }
+}
+
+#[test]
+fn a_change_without_a_clear_answer_or_check_is_to_be_checked_over_the_bus() {
+    let yes = Yes::new();
+    // A server error, a page of something else, and a lost connection.
+    let unclear = [
+        dav_status("500 Internal Server Error"),
+        dav_respond("200 OK", "", "<html/>"),
+        Vec::new(),
+    ];
+    for answer in unclear {
+        for (ask, sent) in [(NEW_PERSON, POSTS), (CHANGE, PUTS), (REMOVE, DELETES)] {
+            yes.reset();
+            yes.answer_nth(1, is_change, answer.clone());
+            // Sent once, and not again.
+            yes.leads_to(ask, Some("CheckShare"), &[sent], true);
+        }
+    }
+    // Accepted, but the share cannot be read after it.
+    let denied = dav_status("403 Forbidden");
+    for (ask, sent, nth) in [
+        (NEW_PERSON, POSTS, 1),
+        (CHANGE, PUTS, 2),
+        (REMOVE, DELETES, 2),
+    ] {
+        yes.reset();
+        yes.answer_nth(nth, reads_one, denied.clone());
+        yes.leads_to(ask, Some("CheckShare"), &[sent], true);
+    }
+    // A removal that is accepted and leaves the share.
+    yes.reset();
+    yes.answer_nth(1, is_change, ocs("200 OK", 200, ""));
+    yes.leads_to(REMOVE, Some("CheckShare"), &[DELETES], true);
+}
+
+#[test]
+fn a_request_that_cannot_leave_is_offline_over_the_bus() {
+    let yes = Yes::new();
+    // The server is gone after the last read before sending.
+    let hang_up = yes.server.hang_up();
+    let mut reads = 0;
+    yes.server.answer(move |request| {
+        reads += usize::from(reads_one(request));
+        if reads_one(request) && reads == 1 {
+            hang_up();
+        }
+        None
+    });
+    yes.leads_to(REMOVE, Some("Offline"), &[], false);
+}
+
+#[test]
+fn only_a_new_share_that_grants_more_than_confirmed_is_removed_over_the_bus() {
+    let yes = Yes::new();
+    // An answer that names a share that was there.
+    for ask in [NEW_PERSON, NEW_LINK] {
+        yes.reset();
+        yes.answer_nth(1, is_post, ocs("200 OK", 200, "<id>7</id><token>t</token>"));
+        let link = "POST  path=docs%2Fa.txt&shareType=3&permissions=1";
+        let sent = if ask == NEW_PERSON { POSTS } else { link };
+        yes.leads_to(ask, Some("CheckShare"), &[sent], true);
+    }
+    assert!(yes.shell.links().is_empty());
+
+    // Each share made here has the next id.
+    let more = [
+        ("<permissions>1<", "<permissions>3<"),
+        ("<file_source>4711<", "<file_source>4712<"),
+        ("<share_with>bob<", "<share_with>carol<"),
+        ("<share_type>0<", "<share_type>1<"),
+    ];
+    for (from, to) in more {
+        yes.reset();
+        yes.server.make_otherwise(from, to);
+        yes.leads_to(NEW_PERSON, Some("Failed"), &[POSTS, "DELETE /8"], false);
+    }
+    // The removal is refused, or accepted without effect.
+    for answer in [dav_status("403 Forbidden"), ocs("200 OK", 200, "")] {
+        yes.reset();
+        yes.server
+            .make_otherwise("<permissions>1<", "<permissions>3<");
+        yes.server.answer(move |request| {
+            let removal = request.method == "DELETE";
+            removal.then(|| answer.clone())
+        });
+        yes.leads_to(NEW_PERSON, Some("CheckShare"), &[POSTS, "DELETE /8"], true);
+    }
+
+    // Less than confirmed, or a changed share that differs: left as it is.
+    yes.reset();
+    yes.server
+        .make_otherwise("<permissions>3<", "<permissions>1<");
+    let group = "POST  path=docs%2Fa.txt&shareType=1&shareWith=staff&permissions=3";
+    yes.leads_to(NEW_GROUP, Some("CheckShare"), &[group], true);
+    for (from, to) in [
+        ("<permissions>3<", "<permissions>31<"),
+        ("<file_source>4711<", "<file_source>4712<"),
+    ] {
+        yes.reset();
+        yes.server.make_otherwise(from, to);
+        yes.leads_to(CHANGE, Some("CheckShare"), &[PUTS], true);
+    }
+}
+
+#[test]
+fn nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus() {
+    let yes = Yes::new();
+    let path = yes.session.path("docs/a.txt");
+    for (answer, error) in [
+        (Answer::No, "Declined"),
+        (Answer::Fail, "NoConfirmation"),
+        (Answer::Text, "NoConfirmation"),
+        (Answer::Busy, "Busy"),
+    ] {
+        yes.clock.advance(PAUSE);
+        yes.shell.answer(answer);
+        refused_as(request(&yes.session.client, &path, NEW_PERSON), error);
+    }
+    // The share read by its id is not what the dialog showed, or is gone.
+    let element = "<element><id>7</id><share_type>1</share_type><permissions>31</permissions>\
+                   <file_source>4711</file_source><share_with>s3cret-id</share_with>\
+                   <uid_owner>alice-id</uid_owner></element>";
+    for answer in [ocs("200 OK", 200, element), ocs("404 Not Found", 404, "")] {
+        for ask in [CHANGE, REMOVE] {
+            yes.reset();
+            yes.answer_nth(1, reads_one, answer.clone());
+            yes.leads_to(ask, Some("Changed"), &[], false);
+        }
+    }
+    assert!(yes.server.changes().is_empty());
+}
+
+/// Holds the first request that `hit` takes, until told to go on.
+fn hold(
+    server: &DavServer,
+    hit: fn(&Received) -> bool,
+    then: impl Fn(&Received) -> Option<Vec<u8>> + Send + 'static,
+) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (arrived, arrival) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut held = false;
+    server.answer(move |request| {
+        if hit(request) && !std::mem::replace(&mut held, true) {
+            arrived.send(()).unwrap();
+            released.recv().unwrap();
+        }
+        then(request)
+    });
+    (arrival, release)
+}
+
+fn refuse_removals(request: &Received) -> Option<Vec<u8>> {
+    let removal = request.method == "DELETE";
+    removal.then(|| dav_status("403 Forbidden"))
+}
+
+#[test]
+fn a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus() {
+    let yes = Yes::new();
+    let wait = Duration::from_secs(20);
+    let body = (yes.session.path("docs/a.txt"), "person", "bob", "view");
+    // Before it is sent, leaving sends nothing.
+    let (arrival, release) = hold(&yes.server, lists_all, |_| None);
+    let leaver = zbus::block_on(connect(&yes.session.bus.address).build()).unwrap();
+    yes.shell.answer(Answer::Yes);
+    send_request(&leaver, &body);
+    arrival.recv_timeout(wait).unwrap();
+    leave(leaver, &yes.session.client);
+    release.send(()).unwrap();
+    wait_until("the request to end", || {
+        yes.clock.advance(QUIET);
+        yes.shell.answer(Answer::No);
+        yes.session.ask() != Err(busy())
+    });
+    assert!(yes.server.changes().is_empty());
+
+    // Once it is sent, the check, the removal and the warning still happen.
+    yes.reset();
+    yes.clock.advance(PAUSE);
+    yes.server
+        .make_otherwise("<permissions>1<", "<permissions>3<");
+    let (arrival, release) = hold(&yes.server, is_post, refuse_removals);
+    let leaver = zbus::block_on(connect(&yes.session.bus.address).build()).unwrap();
+    // Answers that were not used are dropped.
+    yes.shell.forget_answers();
+    yes.shell.answer(Answer::Yes);
+    send_request(&leaver, &body);
+    arrival.recv_timeout(wait).unwrap();
+    leave(leaver, &yes.session.client);
+    assert_eq!(yes.session.ask(), Err(busy()));
+    release.send(()).unwrap();
+    wait_until("the warning", || !yes.shell.warnings().is_empty());
+    assert_eq!(yes.sent_since(0), [POSTS, "DELETE /8"]);
+}
+
+#[test]
+fn a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    as_before(&server);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let clock = Clock::new();
+    let mut confirmation = clock.confirmation(None, NO_TIMEOUT);
+    confirmation.send_share_changes = true;
+    let builder = connect(&bus.address);
+    let builder = service::serve_with_confirmation(builder, Vec::new(), confirmation);
+    let service = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+    let following = accounts::follow(&service, &home, &state, Duration::from_millis(20));
+    let _following = zbus::block_on(following).unwrap();
+    let shell = Shell::start(&bus.address);
+
+    let file = home.canonicalize().unwrap().join("Nextcloud/docs/a.txt");
+    let file = file.to_str().unwrap().to_owned();
+    let served = || call::<_, String>(&client, "GetState", &(&file,)).is_ok();
+    let body = (file.clone(), "person", "bob", "view");
+    let wait = Duration::from_secs(20);
+    // Closing before the request is sent sends nothing.
+    for (hit, sent) in [
+        (lists_all as fn(&Received) -> bool, vec![]),
+        (is_post, vec![POSTS, "DELETE /8"]),
+    ] {
+        goa.switch_files("account_1", true);
+        wait_until("the file", served);
+        as_before(&server);
+        server.make_otherwise("<permissions>1<", "<permissions>3<");
+        clock.advance(PAUSE);
+        let (arrival, release) = hold(&server, hit, refuse_removals);
+        shell.answer(Answer::Yes);
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| call::<_, ()>(&client, "RequestShare", &body));
+            arrival.recv_timeout(wait).unwrap();
+            goa.switch_files("account_1", false);
+            wait_until("the drive to close", || !served());
+            release.send(()).unwrap();
+            let error = if sent.is_empty() {
+                "Declined"
+            } else {
+                "CheckShare"
+            };
+            refused_as(asked.join().unwrap(), error);
+        });
+        let changes: Vec<_> = server
+            .changes()
+            .iter()
+            .map(|c| c.replace(SHARES, ""))
+            .collect();
+        assert_eq!(changes, sent);
+    }
+    assert_eq!(shell.warnings(), ["a.txt"]);
+}
+
+#[test]
+fn the_service_process_sends_no_share_change_over_the_bus() {
+    // The built binary takes only installed programs of root for the
+    // compositor and the prompter, and has no switch, so these stand-ins,
+    // which would say yes, are not asked. Nothing is sent either way.
+    let bus = Bus::start();
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    as_before(&server);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let shell = Shell::start(&bus.address);
+    shell.answer(Answer::Yes);
+    let person = Person::new();
+    let _service = Process::start(&person, &bus, &bus.address);
+    let root = person.home.join("Nextcloud");
+    wait_for_folder(&client, &root);
+    let file = root.join("docs/a.txt");
+    let file = file.to_str().unwrap();
+    wait_until("the file", || {
+        call::<_, String>(&client, "GetState", &(file,)).is_ok()
+    });
+    refused_as(request(&client, file, NEW_PERSON), "NoConfirmation");
+    assert_eq!(shell.shown(), 0);
+    assert!(server.changes().is_empty());
+    // The service that it serves does not send.
+    assert!(!Confirmation::default().send_share_changes);
 }

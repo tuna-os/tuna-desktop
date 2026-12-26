@@ -413,3 +413,16 @@ fn unknown_protocol_versions_get_the_newest_and_oversized_lines_are_dropped() {
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1]["id"], 9);
 }
+
+/// Sharing needs a person's yes in the shell's dialog, and no program of
+/// theirs, a coding agent included, is given a way to ask for it here (ADR
+/// 0020).
+#[test]
+fn no_tool_requests_or_confirms_a_share() {
+    for tool in crate::tools::descriptors() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(!name.contains("share"), "{name}");
+        let text = tool.to_string().to_lowercase();
+        assert!(!text.contains("clouddrive"), "{name}");
+    }
+}
