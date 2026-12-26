@@ -1,5 +1,5 @@
-//! A FUSE file system at a drive's public root (ADR 0020, sub-slices 3a-2a and
-//! 3d-2a). The service mounts new drive folders with it under
+//! A FUSE file system at a drive's public root (ADR 0020, sub-slices 3a-2a,
+//! 3d-2a and 3d-2b-1). The service mounts new drive folders with it under
 //! `--placeholders` (3a-2b).
 //!
 //! A folder shows the entries of the content folder and, where that has none
@@ -10,8 +10,11 @@
 //!
 //! Files can be written and new files and folders made, all in the content
 //! folder, from where a sync uploads them. Opening or truncating an online-only
-//! file downloads it first. Nothing can be removed, renamed or linked. Free
-//! space is that of the content folder.
+//! file downloads it first. Local files can be removed and renamed, in the
+//! content folder only: nothing is removed or renamed on the server, and the
+//! old name is hidden until the file changes there. Online-only files and
+//! folders cannot be removed or renamed, and nothing can be linked. Free space
+//! is that of the content folder.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -130,14 +133,15 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
                     }
                 };
                 match waiting {
-                    Waiting::Open(access, reply) => {
+                    Waiting::Open(inode, access, reply) => {
                         let file = match access {
                             OFlags::RDONLY => Ok(file),
                             access => drive.tree().open_file(&path, access),
                         };
                         match file {
                             Ok(file) => {
-                                reply.opened(handles.file(file, Some(held)), FopenFlags::empty())
+                                let handle = handles.file(inode, file, Some(held));
+                                reply.opened(handle, FopenFlags::empty())
                             }
                             Err(error) => reply.error(io_errno(&error)),
                         }
@@ -175,7 +179,7 @@ fn io_errno(error: &io::Error) -> Errno {
 
 /// A request that waits for a download.
 enum Waiting {
-    Open(OFlags, ReplyOpen),
+    Open(u64, OFlags, ReplyOpen),
     /// A change of size, with what else was asked with it.
     Change(u64, Box<SetAttr>, ReplyAttr),
 }
@@ -183,7 +187,7 @@ enum Waiting {
 impl Waiting {
     fn error(self, error: Errno) {
         match self {
-            Self::Open(_, reply) => reply.error(error),
+            Self::Open(_, _, reply) => reply.error(error),
             Self::Change(_, _, reply) => reply.error(error),
         }
     }
@@ -473,6 +477,13 @@ impl View {
         }
     }
 
+    /// The attributes of an open file that has no path any more, as it was
+    /// removed or replaced.
+    fn unnamed(&self, inode: u64, file: &File) -> Result<FileAttr, Errno> {
+        let stat = rustix::fs::fstat(file).map_err(|error| io_errno(&error.into()))?;
+        Ok(local_attr(inode, FileType::RegularFile, &stat))
+    }
+
     /// The space of the file system that writes go to.
     fn space(&self) -> Result<StatVfs, Errno> {
         let space = rustix::fs::statvfs(self.drive.content_folder());
@@ -518,10 +529,9 @@ impl View {
         Ok(entries)
     }
 
-    /// The path of a new item `name` in `folder`, which is made in the content
-    /// folder if only the catalogue has it. `components` is the most the path
-    /// may have.
-    fn new_path(&self, folder: u64, name: &OsStr, components: usize) -> Result<RelPath, Errno> {
+    /// The path that `name` in `folder` would have, if a file or folder may
+    /// be put there. `components` is the most it may have.
+    fn target(&self, folder: u64, name: &OsStr, components: usize) -> Result<RelPath, Errno> {
         let folder = self.path(folder)?;
         let name = name.to_str().ok_or(Errno::EINVAL)?;
         if folder.is_none() && is_trash(name) {
@@ -536,6 +546,13 @@ impl View {
                 return Err(Errno::ENOTDIR);
             }
         }
+        Ok(path)
+    }
+
+    /// The [`target`](Self::target) of a new item, whose folder is made in
+    /// the content folder if only the catalogue has it.
+    fn new_path(&self, folder: u64, name: &OsStr, components: usize) -> Result<RelPath, Errno> {
+        let path = self.target(folder, name, components)?;
         // Also what is online-only keeps its name.
         match self.item(&path) {
             Ok(_) => return Err(Errno::EEXIST),
@@ -547,6 +564,98 @@ impl View {
         Ok(path)
     }
 
+    /// The local file or symlink at `path`: all that can be removed or
+    /// renamed. What is online-only stays, as nothing here would change.
+    fn local_file(&self, path: &RelPath) -> Result<Stat, Errno> {
+        match self.item(path)? {
+            Item::Local(stat) => match file_type(&stat) {
+                Some(FileType::Directory) => Err(Errno::EPERM),
+                Some(_) => Ok(stat),
+                None => Err(Errno::ENOENT),
+            },
+            Item::Listed(_) | Item::NoMedia => Err(Errno::EPERM),
+        }
+    }
+
+    /// Takes the number of `path`, which no longer has its item.
+    fn forget(&self, path: &RelPath) -> Option<Numbered> {
+        let mut numbers = lock(&self.numbers);
+        let numbered = numbers.by_path.remove(path)?;
+        numbers.by_inode.remove(&numbered.inode);
+        Some(numbered)
+    }
+
+    /// Removes a local file from the content folder. Nothing is removed on
+    /// the server.
+    fn unlink(&self, folder: u64, name: &OsStr) -> Result<(), Errno> {
+        let path = self.child(folder, name)?;
+        self.local_file(&path)?;
+        let removed = self.drive.tree().remove_file(&path);
+        removed.map_err(|error| io_errno(&error))?;
+        self.forget(&path);
+        self.drive.removed(&path);
+        self.drive.save_numbers();
+        Ok(())
+    }
+
+    /// Renames a local file in the content folder, over what is at `to`, also
+    /// an online-only file, which is not downloaded. Nothing is renamed on
+    /// the server.
+    fn rename(
+        &self,
+        from: (u64, &OsStr),
+        to: (u64, &OsStr),
+        flags: RenameFlags,
+    ) -> Result<(), Errno> {
+        if !RenameFlags::RENAME_NOREPLACE.contains(flags) {
+            return Err(Errno::EINVAL);
+        }
+        let replace = flags.is_empty();
+        let from = self.child(from.0, from.1)?;
+        let source = self.local_file(&from)?;
+        let to = self.target(to.0, to.1, MAX_DEPTH)?;
+        match self.item(&to) {
+            Ok(_) if !replace => return Err(Errno::EEXIST),
+            Ok(item) if item.kind() == Some(FileType::Directory) => return Err(Errno::EISDIR),
+            // Two names of one file: there is nothing to do.
+            Ok(Item::Local(target))
+                if (target.st_dev, target.st_ino) == (source.st_dev, source.st_ino) =>
+            {
+                return Ok(())
+            }
+            // A pipe or socket, which is not shown.
+            Ok(item) if item.kind().is_none() => return Err(Errno::EEXIST),
+            Ok(Item::NoMedia) => return Err(Errno::EPERM),
+            Ok(_) => {}
+            Err(error) if error.code() == Errno::ENOENT.code() => {}
+            Err(error) => return Err(error),
+        }
+        // A symlink is not synced, so in the place of a file of the remote it
+        // would fail every sync.
+        if file_type(&source) != Some(FileType::RegularFile) && self.drive.has_remote_file(&to) {
+            return Err(Errno::EPERM);
+        }
+        let tree = self.drive.tree();
+        let renamed = tree
+            .make_parents(&to)
+            .and_then(|()| tree.rename_file(&from, &to, replace));
+        renamed.map_err(|error| io_errno(&error))?;
+        // The number goes with the file.
+        let numbered = self.forget(&from);
+        self.forget(&to);
+        self.drive.removed(&from);
+        self.drive.unhide(&to);
+        if let Some(mut numbered) = numbered {
+            numbered.listed = false;
+            let mut numbers = lock(&self.numbers);
+            numbers.by_inode.insert(numbered.inode, to.clone());
+            numbers.by_path.insert(to.clone(), numbered);
+            self.drive.number(&to, numbered);
+        }
+        self.drive.save_numbers();
+        Ok(())
+    }
+
     /// A new file, open with `access`.
     fn create(
         &self,
@@ -555,23 +664,22 @@ impl View {
         mode: u32,
         access: OFlags,
     ) -> Result<(FileAttr, Opened), Errno> {
-        // Temporary files of GLib and the document portal are for renaming
-        // over a file. That is refused, and so would removing them be.
-        let bytes = name.as_encoded_bytes();
-        if bytes.starts_with(b".goutputstream-") || bytes.starts_with(b".xdp-") {
-            return Err(Errno::EPERM);
-        }
         let path = self.new_path(folder, name, MAX_DEPTH)?;
         // Before it is there, so that no download is renamed over it.
         let held = self.drive.tree().hold_open(&path);
         let file = self.drive.tree().create_file(&path, access, mode);
         let file = file.map_err(|error| io_errno(&error))?;
+        self.drive.unhide(&path);
         Ok((self.attributes(&path)?, (file, Some(held))))
     }
 
     fn make_folder(&self, folder: u64, name: &OsStr, mode: u32) -> Result<FileAttr, Errno> {
         // A scan does not enter a folder any deeper.
         let path = self.new_path(folder, name, MAX_DEPTH - 1)?;
+        // The remote still has a file there, so no folder could be synced.
+        if self.drive.hidden(&path) {
+            return Err(Errno::EPERM);
+        }
         let made = self.drive.tree().create_folder(&path, mode);
         made.map_err(|error| io_errno(&error))?;
         self.attributes(&path)
@@ -662,7 +770,8 @@ type Opened = (File, Option<Held>);
 #[derive(Default)]
 struct Handles {
     last: AtomicU64,
-    files: Mutex<HashMap<u64, Arc<Opened>>>,
+    /// Each with the inode number it was opened as.
+    files: Mutex<HashMap<u64, (u64, Arc<Opened>)>>,
     folders: Mutex<HashMap<u64, Entries>>,
 }
 
@@ -672,13 +781,21 @@ impl Handles {
     }
 
     fn get(&self, handle: FileHandle) -> Option<Arc<Opened>> {
-        lock(&self.files).get(&handle.0).cloned()
+        let files = lock(&self.files);
+        files.get(&handle.0).map(|(_, opened)| opened.clone())
+    }
+
+    /// Any handle of the file at `inode`.
+    fn of(&self, inode: u64) -> Option<Arc<Opened>> {
+        let files = lock(&self.files);
+        let mut files = files.values();
+        files.find_map(|(of, opened)| (*of == inode).then(|| opened.clone()))
     }
 
     /// Kept until the file is released, or the mount is gone.
-    fn file(&self, file: File, held: Option<Held>) -> FileHandle {
+    fn file(&self, inode: u64, file: File, held: Option<Held>) -> FileHandle {
         let handle = self.next();
-        lock(&self.files).insert(handle, Arc::new((file, held)));
+        lock(&self.files).insert(handle, (inode, Arc::new((file, held))));
         FileHandle(handle)
     }
 }
@@ -699,7 +816,8 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-/// Removing, renaming, linking and making special files are refused.
+/// Removing and renaming folders, linking and making special files are
+/// refused.
 struct DriveFs {
     view: Arc<View>,
     handles: Arc<Handles>,
@@ -717,7 +835,12 @@ impl Filesystem for DriveFs {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        match self.view.inode_attributes(ino.0) {
+        // The kernel does not say which handle asks.
+        let found = self.view.inode_attributes(ino.0).or_else(|error| {
+            let opened = self.handles.of(ino.0).ok_or(error)?;
+            self.view.unnamed(ino.0, &opened.0)
+        });
+        match found {
             Ok(attributes) => reply.attr(&TTL, &attributes),
             Err(error) => reply.error(error),
         }
@@ -762,13 +885,16 @@ impl Filesystem for DriveFs {
         let access = access(flags);
         match self.view.open(ino.0, access) {
             Ok(Ok((file, held))) => {
-                reply.opened(self.handles.file(file, held), FopenFlags::empty())
+                reply.opened(self.handles.file(ino.0, file, held), FopenFlags::empty())
             }
             // Asked here, while the process waits for the answer.
             Ok(Err(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
             // The worker ends only after this is dropped, and a reply that is
             // dropped unsent answers with an error.
-            Ok(Err(path)) => drop(self.downloads.send((path, Waiting::Open(access, reply)))),
+            Ok(Err(path)) => drop(
+                self.downloads
+                    .send((path, Waiting::Open(ino.0, access, reply))),
+            ),
             Err(error) => reply.error(error),
         }
     }
@@ -792,7 +918,7 @@ impl Filesystem for DriveFs {
                 &TTL,
                 &attributes,
                 Generation(0),
-                self.handles.file(file, held),
+                self.handles.file(attributes.ino.0, file, held),
                 FopenFlags::empty(),
             ),
             Err(error) => reply.error(error),
@@ -828,6 +954,14 @@ impl Filesystem for DriveFs {
     ) {
         let open = fh.and_then(|fh| self.handles.get(fh));
         let open = open.as_ref().map(|opened| &opened.0);
+        // `ftruncate` of a file that was removed or replaced while open.
+        if let (Some(file), Some(size), Err(_)) = (open, changes.size, self.view.path(ino.0)) {
+            let changed = file.set_len(size).map_err(|error| io_errno(&error));
+            return match changed.and_then(|()| self.view.unnamed(ino.0, file)) {
+                Ok(attributes) => reply.attr(&TTL, &attributes),
+                Err(error) => reply.error(error),
+            };
+        }
         match self.view.change(ino.0, &changes, open) {
             Ok(Changed::Done(attributes)) => reply.attr(&TTL, &attributes),
             // As for an open.
@@ -928,8 +1062,11 @@ impl Filesystem for DriveFs {
         reply.error(Errno::EPERM);
     }
 
-    fn unlink(&self, _req: &Request, _parent: INodeNo, _name: &OsStr, reply: ReplyEmpty) {
-        reply.error(Errno::EPERM);
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.view.unlink(parent.0, name) {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
     }
 
     fn rmdir(&self, _req: &Request, _parent: INodeNo, _name: &OsStr, reply: ReplyEmpty) {
@@ -939,15 +1076,21 @@ impl Filesystem for DriveFs {
     fn rename(
         &self,
         _req: &Request,
-        _parent: INodeNo,
-        _name: &OsStr,
-        _newparent: INodeNo,
-        _newname: &OsStr,
-        _flags: RenameFlags,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
         _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        reply.error(Errno::EPERM);
+        let renamed = self
+            .view
+            .rename((parent.0, name), (newparent.0, newname), flags);
+        match renamed {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
     }
 
     fn link(
@@ -985,7 +1128,7 @@ impl Filesystem for DriveFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let file = lock(&self.handles.files).get(&fh.0).cloned();
+        let file = self.handles.get(fh);
         match file.map(|opened| read_at(&opened.0, offset, size)) {
             Some(Ok(content)) => reply.data(&content),
             Some(Err(error)) => reply.error(io_errno(&error)),
@@ -1312,10 +1455,6 @@ mod tests {
             assert_eq!(create(ROOT, name), Some(Os::PERM.raw_os_error()));
             assert_eq!(folder(ROOT, name), Some(Os::PERM.raw_os_error()));
         }
-        // Made to be renamed over a file, which is refused.
-        for name in [".goutputstream-ABC123", ".xdp-a.txt-ABC123"] {
-            assert_eq!(create(ROOT, name), Some(Os::PERM.raw_os_error()), "{name}");
-        }
         let temporary = create(ROOT, ".tuna-clouddrive-1-2.tmp");
         assert_eq!(temporary, Some(Os::INVAL.raw_os_error()));
         assert_eq!(fs::read_dir(&fixture.content).unwrap().count(), 0);
@@ -1429,6 +1568,379 @@ mod tests {
         let content = rustix::fs::statvfs(&fixture.content).unwrap();
         assert!(shown.f_blocks > 0);
         assert_eq!(shown.f_blocks, content.f_blocks);
+    }
+
+    fn remove(fixture: &Fixture, folder: u64, name: &str) -> Option<i32> {
+        code(fixture.view.unlink(folder, OsStr::new(name)))
+    }
+
+    fn renamed(fixture: &Fixture, from: (u64, &str), to: (u64, &str)) -> Option<i32> {
+        flagged(fixture, from, to, RenameFlags::empty())
+    }
+
+    fn flagged(
+        fixture: &Fixture,
+        from: (u64, &str),
+        to: (u64, &str),
+        flags: RenameFlags,
+    ) -> Option<i32> {
+        let from = (from.0, OsStr::new(from.1));
+        let to = (to.0, OsStr::new(to.1));
+        code(fixture.view.rename(from, to, flags))
+    }
+
+    /// A new file made through the view, held open until the result is dropped.
+    fn made(fixture: &Fixture, name: &str, content: &str) -> Opened {
+        let name = OsStr::new(name);
+        let made = fixture.view.create(ROOT, name, 0o600, OFlags::WRONLY);
+        let (_, opened) = made.ok().unwrap();
+        opened.0.write_all_at(content.as_bytes(), 0).unwrap();
+        opened
+    }
+
+    fn synced(fixture: &Fixture) {
+        let report = fixture.view.drive.sync(&|_| {}).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
+
+    fn local(fixture: &Fixture, name: &str) -> Option<String> {
+        fs::read_to_string(fixture.content.join(name)).ok()
+    }
+
+    #[test]
+    fn a_removed_name_stays_hidden_until_the_remote_changes() {
+        let mut fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+        fixture.view.drive.open("a.txt", &|_| {}).unwrap();
+        let number = fixture.stat("a.txt").unwrap().ino.0;
+        assert_eq!(remove(&fixture, ROOT, "a.txt"), None);
+        assert_eq!(local(&fixture, "a.txt"), None);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "docs"]);
+        assert_eq!(fixture.stat("a.txt"), Err(Os::NOENT.raw_os_error()));
+        assert!(fixture.view.inode_attributes(number).is_err());
+        synced(&fixture);
+        fixture.remote.set_offline(true);
+        fixture.restart();
+        assert_eq!(fixture.names(ROOT), [".nomedia", "docs"]);
+        assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("one"));
+
+        fixture.remote.set_offline(false);
+        fixture.remote.write("a.txt", "changed there");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "docs"]);
+        assert_ne!(fixture.stat("a.txt").unwrap().ino.0, number);
+    }
+
+    /// Removes `from`, or renames it to `to`, while the next upload runs.
+    fn during_upload(fixture: &Fixture, from: &'static str, to: Option<&'static str>) {
+        let drive = fixture.view.drive.clone();
+        fixture.remote.during_next_upload(move || {
+            let view = View::new(drive);
+            let from = (ROOT, OsStr::new(from));
+            let done = match to {
+                Some(to) => view.rename(from, (ROOT, OsStr::new(to)), RenameFlags::empty()),
+                None => view.unlink(from.0, from.1),
+            };
+            assert!(done.is_ok());
+        });
+    }
+
+    #[test]
+    fn no_folder_takes_a_hidden_name() {
+        let fixture = fixture(&[("a", "one"), ("b", "two")]);
+        for name in ["a", "b"] {
+            fixture.view.drive.open(name, &|_| {}).unwrap();
+        }
+        assert_eq!(remove(&fixture, ROOT, "a"), None);
+        assert_eq!(renamed(&fixture, (ROOT, "b"), (ROOT, "c")), None);
+        for name in ["a", "b"] {
+            let made = fixture.view.make_folder(ROOT, OsStr::new(name), 0o700);
+            assert_eq!(code(made), Some(Os::PERM.raw_os_error()), "{name}");
+        }
+        synced(&fixture);
+        synced(&fixture);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "c"]);
+    }
+
+    #[test]
+    fn no_symlink_takes_the_name_of_a_server_file() {
+        let fixture = fixture(&[("a", "one"), ("b", "two"), ("c", "three")]);
+        for name in ["b", "c"] {
+            fixture.view.drive.open(name, &|_| {}).unwrap();
+        }
+        assert_eq!(remove(&fixture, ROOT, "c"), None);
+        std::os::unix::fs::symlink("target", fixture.content.join("link")).unwrap();
+        // Online-only, local and hidden.
+        for name in ["a", "b", "c"] {
+            let result = renamed(&fixture, (ROOT, "link"), (ROOT, name));
+            assert_eq!(result, Some(Os::PERM.raw_os_error()), "{name}");
+        }
+        assert_eq!(renamed(&fixture, (ROOT, "link"), (ROOT, "free")), None);
+        synced(&fixture);
+    }
+
+    #[test]
+    fn a_name_freed_during_its_upload_stays_hidden() {
+        for to in [None, Some("z")] {
+            // An edit of a synced file, and the first upload of a new one.
+            for name in ["a", "new"] {
+                let fixture = fixture(&[("a", "one")]);
+                if name == "a" {
+                    fixture.view.drive.open(name, &|_| {}).unwrap();
+                    fs::write(fixture.content.join(name), "edited").unwrap();
+                } else {
+                    drop(made(&fixture, name, "edited"));
+                }
+                during_upload(&fixture, name, to);
+                synced(&fixture);
+                synced(&fixture);
+                assert_eq!(fixture.remote.read(name).as_deref(), Some("edited"));
+                assert_eq!(fixture.stat(name), Err(Os::NOENT.raw_os_error()), "{to:?}");
+                fixture.remote.write(name, "changed there");
+                synced(&fixture);
+                assert!(fixture.stat(name).is_ok(), "{name} {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_devices_file_shows_after_a_failed_first_upload() {
+        let fixture = fixture(&[]);
+        drop(made(&fixture, "new", "mine"));
+        let (drive, remote) = (fixture.view.drive.clone(), fixture.remote.clone());
+        fixture.remote.during_next_upload(move || {
+            assert!(View::new(drive).unlink(ROOT, OsStr::new("new")).is_ok());
+            remote.set_offline(true);
+        });
+        let _ = fixture.view.drive.sync(&|_| {});
+        fixture.remote.set_offline(false);
+        fixture.remote.write("new", "theirs");
+        synced(&fixture);
+        assert!(fixture.stat("new").is_ok());
+    }
+
+    #[test]
+    fn a_change_after_an_offline_restart_is_not_hidden() {
+        for changed in [false, true] {
+            let mut fixture = fixture(&[("a", "one")]);
+            fixture.remote.set_offline(true);
+            fixture.restart();
+            drop(made(&fixture, "new", "mine"));
+            assert_eq!(renamed(&fixture, (ROOT, "new"), (ROOT, "a")), None);
+            assert_eq!(remove(&fixture, ROOT, "a"), None);
+            fixture.remote.set_offline(false);
+            if changed {
+                fixture.remote.write("a", "theirs");
+            }
+            synced(&fixture);
+            assert_eq!(fixture.stat("a").is_ok(), changed);
+        }
+    }
+
+    #[test]
+    fn a_server_change_not_downloaded_is_not_hidden() {
+        let fixture = fixture(&[("a", "one")]);
+        fixture.view.drive.pin("a", &|_| {}).unwrap();
+        let inode = fixture.stat("a").unwrap().ino.0;
+        let open = fixture.view.open(inode, OFlags::RDONLY).ok().unwrap();
+        fixture.remote.write("a", "theirs");
+        // Seen, but the open file is not replaced.
+        synced(&fixture);
+        assert_eq!(remove(&fixture, ROOT, "a"), None);
+        drop(open);
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert!(fixture.stat("a").is_ok());
+    }
+
+    #[test]
+    fn pin_and_download_show_a_removed_name_again() {
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
+        let drive = &fixture.view.drive;
+        drive.pin("a.txt", &|_| {}).unwrap();
+        for name in ["b.txt", "c.txt"] {
+            drive.open(name, &|_| {}).unwrap();
+        }
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fixture.stat(name).unwrap();
+            assert_eq!(remove(&fixture, ROOT, name), None);
+        }
+        assert_eq!(fixture.names(ROOT), [".nomedia"]);
+        // Put there without the view, so that the pin downloads nothing.
+        fs::write(fixture.content.join("c.txt"), "three").unwrap();
+        drive.pin("c.txt", &|_| {}).unwrap();
+        // A pinned file is downloaded again.
+        synced(&fixture);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "c.txt"]);
+        drive.pin("b.txt", &|_| {}).unwrap();
+        shown_without_content(&fixture, &["a.txt", "b.txt", "c.txt"]);
+    }
+
+    /// That no mark is left: the names are listed without their content.
+    fn shown_without_content(fixture: &Fixture, names: &[&str]) {
+        for name in names {
+            fixture.view.drive.free_up_space(name, &|_| {}).unwrap();
+            assert_eq!(local(fixture, name), None);
+            assert!(fixture.stat(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_local_files_are_removed_or_renamed() {
+        let fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+        fs::create_dir(fixture.content.join("mine")).unwrap();
+        fs::write(fixture.content.join("local"), "mine").unwrap();
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        let refused = Some(Os::PERM.raw_os_error());
+        for (folder, name) in [(ROOT, "a.txt"), (docs, "b.txt"), (ROOT, ".nomedia")] {
+            assert_eq!(remove(&fixture, folder, name), refused, "{name}");
+            assert_eq!(renamed(&fixture, (folder, name), (ROOT, "x")), refused);
+        }
+        for name in ["docs", "mine"] {
+            assert_eq!(remove(&fixture, ROOT, name), refused, "{name}");
+            assert_eq!(renamed(&fixture, (ROOT, name), (ROOT, "x")), refused);
+        }
+        for (name, error) in [
+            (".Trash", Os::PERM),
+            (".nomedia", Os::PERM),
+            ("docs", Os::ISDIR),
+            ("mine", Os::ISDIR),
+            (".tuna-clouddrive-1-2.tmp", Os::INVAL),
+        ] {
+            let result = renamed(&fixture, (ROOT, "local"), (ROOT, name));
+            assert_eq!(result, Some(error.raw_os_error()), "{name}");
+        }
+        let exists = Some(Os::EXIST.raw_os_error());
+        let keep = RenameFlags::RENAME_NOREPLACE;
+        // Also an online-only file keeps its name.
+        let result = flagged(&fixture, (ROOT, "local"), (ROOT, "a.txt"), keep);
+        assert_eq!(result, exists);
+        let exchange = RenameFlags::RENAME_EXCHANGE;
+        let result = flagged(&fixture, (ROOT, "local"), (ROOT, "a.txt"), exchange);
+        assert_eq!(result, Some(Os::INVAL.raw_os_error()));
+        assert_eq!(local(&fixture, "local").as_deref(), Some("mine"));
+        assert_eq!(fixture.remote.fetches(), 0);
+        // Only the server has `docs`: it is made here first.
+        let result = flagged(&fixture, (ROOT, "local"), (docs, "new"), keep);
+        assert_eq!(result, None);
+        assert_eq!(local(&fixture, "docs/new").as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn the_number_follows_a_rename_and_survives_a_restart() {
+        let mut fixture = fixture(&[("a.txt", "one"), ("b.txt", "two")]);
+        fixture.view.drive.open("a.txt", &|_| {}).unwrap();
+        let number = fixture.stat("a.txt").unwrap().ino.0;
+        let replaced = fixture.stat("b.txt").unwrap().ino.0;
+        assert_eq!(renamed(&fixture, (ROOT, "a.txt"), (ROOT, "b.txt")), None);
+        assert_eq!(fixture.stat("b.txt").unwrap().ino.0, number);
+        assert!(fixture.view.inode_attributes(number).is_ok());
+        assert!(fixture.view.inode_attributes(replaced).is_err());
+        assert_eq!(fixture.names(ROOT), [".nomedia", "b.txt"]);
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        // The catalogue's file is still one that can be trusted.
+        fixture.remote.set_offline(true);
+        fixture.restart();
+        assert_eq!(fixture.names(ROOT), [".nomedia", "b.txt"]);
+        assert_eq!(fixture.stat("b.txt").unwrap().ino.0, number);
+    }
+
+    #[test]
+    fn a_save_by_renaming_a_temporary_file_is_uploaded() {
+        let fixture = fixture(&[("a.txt", "one")]);
+        fixture.view.drive.pin("a.txt", &|_| {}).unwrap();
+        for name in [".goutputstream-ABC123", ".xdp-a.txt-ABC123"] {
+            let file = made(&fixture, name, name);
+            // Never uploaded under this name.
+            synced(&fixture);
+            assert_eq!(fixture.remote.paths(), ["a.txt"]);
+            assert_eq!(renamed(&fixture, (ROOT, name), (ROOT, "a.txt")), None);
+            drop(file);
+            synced(&fixture);
+            assert_eq!(fixture.remote.read("a.txt").as_deref(), Some(name));
+            assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt"]);
+        }
+        let file = made(&fixture, ".goutputstream-gone", "x");
+        assert_eq!(remove(&fixture, ROOT, ".goutputstream-gone"), None);
+        drop(file);
+    }
+
+    #[test]
+    fn mount_replace_of_an_online_only_file_keeps_both() {
+        let fixture = fixture(&[("a.txt", "theirs")]);
+        drop(made(&fixture, "new", "mine"));
+        assert_eq!(renamed(&fixture, (ROOT, "new"), (ROOT, "a.txt")), None);
+        assert_eq!(fixture.remote.fetches(), 0);
+        assert_eq!(local(&fixture, "a.txt").as_deref(), Some("mine"));
+        synced(&fixture);
+        synced(&fixture);
+        assert_eq!(local(&fixture, "a.txt").as_deref(), Some("theirs"));
+        let copy = fixture.remote.read("a (conflicted copy).txt");
+        assert_eq!(copy.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_new_file_at_a_freed_name_takes_its_base() {
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two")]);
+        for name in ["a.txt", "b.txt"] {
+            fixture.view.drive.open(name, &|_| {}).unwrap();
+        }
+        assert_eq!(remove(&fixture, ROOT, "a.txt"), None);
+        assert_eq!(renamed(&fixture, (ROOT, "b.txt"), (ROOT, "b~")), None);
+        drop(made(&fixture, "a.txt", "new a"));
+        drop(made(&fixture, "b.txt", "new b"));
+        synced(&fixture);
+        assert_eq!(fixture.remote.paths(), ["a.txt", "b.txt", "b~"]);
+        assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("new a"));
+        assert_eq!(fixture.remote.read("b.txt").as_deref(), Some("new b"));
+        shown_without_content(&fixture, &["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn a_file_renamed_onto_a_freed_name_shows_it_again() {
+        let fixture = fixture(&[("a.txt", "one")]);
+        fixture.view.drive.open("a.txt", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "a.txt"), None);
+        drop(made(&fixture, "new", "mine"));
+        assert_eq!(renamed(&fixture, (ROOT, "new"), (ROOT, "a.txt")), None);
+        synced(&fixture);
+        shown_without_content(&fixture, &["a.txt"]);
+    }
+
+    #[test]
+    fn an_open_file_stays_protected_under_its_new_name() {
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two")]);
+        let drive = &fixture.view.drive;
+        drive.pin("a.txt", &|_| {}).unwrap();
+        drive.pin("b.txt", &|_| {}).unwrap();
+        let inode = fixture.stat("a.txt").unwrap().ino.0;
+        let open = fixture.view.open(inode, OFlags::RDONLY).ok().unwrap();
+        let open = open.ok().unwrap();
+        assert_eq!(renamed(&fixture, (ROOT, "a.txt"), (ROOT, "b.txt")), None);
+        fixture.remote.write("b.txt", "theirs");
+        synced(&fixture);
+        // `a.txt` is downloaded again; the open file is not replaced.
+        assert_eq!(local(&fixture, "a.txt").as_deref(), Some("one"));
+        assert_eq!(local(&fixture, "b.txt").as_deref(), Some("one"));
+        let path = |name| RelPath::new(name).unwrap();
+        assert!(drive.tree().is_open(&path("b.txt")));
+        assert!(!drive.tree().is_open(&path("a.txt")));
+        assert!(matches!(
+            drive.free_up_space("b.txt", &|_| {}),
+            Err(DriveError::Open)
+        ));
+        drop(open);
+        synced(&fixture);
+        assert_eq!(local(&fixture, "b.txt").as_deref(), Some("theirs"));
+    }
+
+    #[test]
+    fn a_removed_stand_in_comes_back() {
+        let fixture = fixture(&[("page", "")]);
+        fixture.remote.set_web_only("page");
+        fixture.view.drive.sync(&|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "page.tuna-web"), None);
+        assert_eq!(fixture.names(ROOT), [".nomedia"]);
+        fixture.view.drive.sync(&|_| {}).unwrap();
+        assert_eq!(fixture.names(ROOT), [".nomedia", "page.tuna-web"]);
     }
 
     #[test]
