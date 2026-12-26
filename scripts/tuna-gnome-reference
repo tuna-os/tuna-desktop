@@ -89,8 +89,8 @@
 # scripts/tuna-overview-dash-reference turns them into
 # tests/gnome-reference/overview-dash-reference.json.
 # --overview-hover-panel runs overview-hover-panel.js: the pointer onto a window
-# preview in the window picker and off it, for a 640x480 window and then a
-# portrait 360x560 one, sampled at fixed animation times into
+# preview in the window picker and off it, for a 640x480 window, then a
+# portrait 360x560 one and a square 480x480 one, sampled at fixed animation times into
 # DIR/overview-hover-panel.json and frames (default DIR
 # target/gnome-reference-overview-hover-panel);
 # scripts/tuna-overview-hover-panel-reference turns them into

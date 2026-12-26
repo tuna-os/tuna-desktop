@@ -5,8 +5,8 @@
 //
 // The frozen-transition sampler of overview-transitions.js, with one test
 // window in the window picker and a virtual pointer moved onto its preview and
-// off again: first a 640x480 window, then, replacing it, a portrait 360x560 one
-// (the -portrait directions). GNOME hides the overlay only after an idle timeout
+// off again: first a 640x480 window, then, replacing it, a portrait 360x560 one,
+// then a square 480x480 one (the -portrait and -square directions). GNOME hides the overlay only after an idle timeout
 // (WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT, 750 ms in the source): that wait is not
 // sampled, and time 0 of hover-leave is when GNOME issues the transitions.
 // Where the virtual pointer starts no transition within a bounded wait, the
@@ -47,6 +47,7 @@ const AWAY = [20, 700];
 const WINDOWS = [
     {width: 640, height: 480, suffix: ''},
     {width: 360, height: 560, suffix: '-portrait'},
+    {width: 480, height: 480, suffix: '-square'},
 ];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
     'autoReverse', 'animationRequired', 'onComplete', 'onStopped']);
