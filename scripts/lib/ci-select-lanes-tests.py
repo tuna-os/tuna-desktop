@@ -624,6 +624,9 @@ class Selection(unittest.TestCase):
             self.assertIn(lane, pr("scripts/lib/drm_hw_cursor.py", size=0), lane)
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients", size=0))
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/tuna-vm-app-integration", size=0))
+        # ... and in its colour leg.
+        for path in ("packaging/marlin/vm-lane/Containerfile.colour", "packaging/marlin/vm-lane/tuna-vm-colour"):
+            self.assertIn("marlin-vm", pr(path, size=0), path)
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
@@ -1310,6 +1313,17 @@ class Selection(unittest.TestCase):
         for proof in ("scripts/tuna-accounts-portal-proof", "scripts/tuna-accounts-flatpak-proof",
                       "scripts/lib/playwright-requirements.txt"):
             self.assertEqual(pr(proof), ["desktop-proofs"])
+
+    def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
+        # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
+        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["desktop-proofs"])
+        # Its stand-ins are the cloud drive crate's examples.
+        for path in ("crates/clouddrive/examples/flatpak-proof-app.rs",
+                     "crates/clouddrive/examples/flatpak-proof-server.rs"):
+            with self.subTest(path=path):
+                self.assertIn("desktop-proofs", pr(path))
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -2646,6 +2660,36 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         self.assertIn("accounts-flatpak", [s.get("with", {}).get("name") for s in ledger])
         self.assertTrue(any("--assertions ledger-in/accounts-flatpak/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
+
+    def test_the_cloud_drive_flatpak_proof_reaches_the_ledger(self):
+        # ADR 0020 3g-1: the mounted drive in an installed Flatpak, on the
+        # hosted runner that has /dev/fuse (desktop-proofs' container pods
+        # have none), with the nested session's packages.
+        job = self.jobs["clouddrive-mount"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        step = next(s for s in job["steps"] if "tuna-clouddrive-flatpak-proof" in str(s.get("run", "")))
+        self.assertIn("--example flatpak-proof-app", step["run"])
+        self.assertIn("--example flatpak-proof-server", step["run"])
+        deps = next(s for s in job["steps"] if s.get("id") == "clouddrive-flatpak-deps")
+        for package in ("flatpak", "xdg-desktop-portal", "xdg-desktop-portal-gtk", "bubblewrap"):
+            self.assertIn(package, deps["run"].split())
+        # tuna-agent's session starts the accessibility bus (at-spi2-core) and
+        # every Proof.shot runs scrot; the job's check-apt list has neither,
+        # and this step installs without recommends.
+        for package in ("at-spi2-core", "scrot", "fonts-cantarell", "python3-pyatspi"):
+            self.assertIn(package, deps["run"].split())
+        self.assertIn("/dev/fuse", deps["run"])
+        self.assertIn("clouddrive-flatpak", m._upload_names(job))
+        # No job on the container fleet runs it.
+        for name, other in self.jobs.items():
+            if name != "clouddrive-mount":
+                self.assertFalse(any("tuna-clouddrive-flatpak-proof" in str(s.get("run", ""))
+                                     for s in other.get("steps", [])), name)
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("clouddrive-flatpak", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/clouddrive-flatpak/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+        self.assertIn("clouddrive-mount", self.jobs["parity-ledger"]["needs"])
 
     def test_python_packages_are_installed_by_hash(self):
         # What a workflow step fetches from PyPI runs on the runner, and

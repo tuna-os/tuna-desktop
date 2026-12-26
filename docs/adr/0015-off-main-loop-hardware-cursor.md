@@ -110,7 +110,8 @@ the thread's boundary runs.
       on. Partly covered. The flag-on performance run passed and was read
       ([as read](#as-read-the-flag-on-performance-run)). Still open: the DRM
       lanes that run without the flag, the `marlin-vm` legs other than
-      integration, and CI's confirmation of
+      integration and colour (lifecycle, autotz, explicit-sync, references,
+      fresh-accounts), and CI's confirmation of
       `D-CURSOR-PLANE-LANES` ([as built](#as-built-the-flag-on-proof-passes)),
       which no run has recorded yet.
     - (iii) The cursor stays responsive on a physical device under memory
@@ -255,7 +256,7 @@ passes; until it has passed them, they are no evidence.
 - Added on 2026-12-26: the integration leg of `marlin-vm` (artifact
   `marlin-vm-integration`) runs its Tuna session with `TUNA_HW_CURSOR=1`.
   Only its image layer, `packaging/marlin/vm-lane/Containerfile.protocol-clients`,
-  sets it, in the session's `environment.d`; the lifecycle, autotz, colour,
+  sets it, in the session's `environment.d`; the lifecycle, autotz,
   explicit-sync and reference legs and the fresh-accounts boot do not. The
   app-integration boot's `app-hw-cursor` probe reads the session's flag, the
   compositor's `tuna-input` thread and the journal's cursor plane lines. With
@@ -264,6 +265,19 @@ passes; until it has passed them, they are no evidence.
   `app-integration/hw-cursor.json` is the receipt. It does not require a cursor
   plane in use, since virtio-vga may offer none. Without the flag the gates are
   unchanged. It adds no gate to `D-CURSOR-PLANE-LANES`.
+- Added on 2026-12-26: the colour leg of `marlin-vm` (artifact
+  `native-colour`) runs its Tuna session with `TUNA_HW_CURSOR=1` too. Only its
+  image layer, `packaging/marlin/vm-lane/Containerfile.colour`, sets it, the
+  same way as the integration leg. After the colour cases, `scripts/lib/colour_vm.py`
+  calls the guest helper's `hw-cursor` action
+  (`packaging/marlin/vm-lane/tuna-vm-colour`), which reads the flag from the
+  original compositor's environment, its `tuna-input` thread and the boot
+  journal's cursor plane lines. With the flag, the leg fails unless the thread
+  exists and no refused plane call was logged, and
+  `colour/native-colour-capture/hw-cursor.json` is the receipt. It does not
+  require a cursor plane in use, since virgl or virtio-vga may offer none.
+  Without the flag the leg is unchanged. It adds no gate to
+  `D-CURSOR-PLANE-LANES`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
@@ -271,13 +285,14 @@ passes; until it has passed them, they are no evidence.
 Which lanes build a DRM backend, and so can read the flag at all:
 
 - With the flag, in these passes: `drm-smoke`, `hotplug`, `colour-native` and
-  the integration leg of `marlin-vm`, as above. Other
+  the integration and colour legs of `marlin-vm`, as above. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
   `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours). The hotplug
   storm and the idle wakeup and scroll parity proofs run both ways. The
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
 - Without it: the rest of `scripts/tuna-drm-smoke`, the other legs of
-  `marlin-vm`, the other colour-native passes, and the performance samples
+  `marlin-vm` (lifecycle, autotz, explicit-sync, references, fresh-accounts),
+  the other colour-native passes, and the performance samples
   (`.github/workflows/performance-baseline.yml`) unless dispatched with
   `hw_cursor`.
 - The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on

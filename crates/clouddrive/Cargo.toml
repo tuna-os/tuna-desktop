@@ -19,6 +19,11 @@ required-features = ["mount-tests"]
 name = "nextcloud"
 required-features = ["nextcloud-tests"]
 
+# Its unit test holds the shape of the answers that the proof reads.
+[[example]]
+name = "flatpak-proof-server"
+test = true
+
 [dependencies]
 # The 130 seconds that a confirmation may take.
 async-io = "2"
