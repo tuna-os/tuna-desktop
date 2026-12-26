@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use adw::shell::Glass;
+use adw::shell::{Glass, OverviewStyle as OverviewColors};
 use rune::Color;
 use tuna_shell_control::features::{
     lock_effects::LockEffects, overview_window_blur::OverviewWindowBlur,
@@ -47,9 +47,11 @@ impl Blur {
         let glass = Rc::new(Cell::new(Glass::NONE));
         let paint = {
             let (glass, changed) = (glass.clone(), changed.clone());
-            // The components' own styles (`style-components`) are not drawn.
-            move |blurred: &Blurred, look, _: Option<OverviewComponents>| {
-                let new = of(blurred, look);
+            move |blurred: &Blurred, look, components: Option<OverviewComponents>| {
+                let new = Glass {
+                    overview: components.map(overview),
+                    ..of(blurred, look)
+                };
                 if glass.replace(new) != new {
                     changed();
                 }
@@ -152,6 +154,25 @@ fn color(tint: Tint) -> Color {
     Color::srgb(r << 16 | g << 8 | b).alpha(tint.alpha as f32)
 }
 
+/// The colours of the overview's parts in one of Blur my Shell's styles.
+fn overview(components: OverviewComponents) -> OverviewColors {
+    let palette = components.style.palette(components.brightness);
+    let lit = |rgb, alpha| color(Tint { rgb, alpha });
+    let solid = |rgb| lit(rgb, 1.0);
+    let (highlight, items) = palette.highlight;
+    OverviewColors {
+        text: solid(palette.text),
+        fill: color(palette.fill),
+        hover: color(palette.hover),
+        typing: color(palette.typing),
+        items: items.map(|alpha| lit(highlight, alpha)),
+        rings: palette
+            .rings
+            .map(|(focus, urgent)| [solid(focus), solid(urgent)]),
+        dash: components.dash,
+    }
+}
+
 fn of(blurred: &Blurred, look: Look) -> Glass {
     let popups = blurred.popups;
     let popup = |on: bool, tint: Tint| on.then(|| color(tint.over_brightness(look.popup)));
@@ -178,6 +199,7 @@ fn of(blurred: &Blurred, look: Look) -> Glass {
         keyboard: popup(popups.keyboard, KEYBOARD_TINT),
         folder: blurred.app_folder.then(|| color(folder)),
         screenshot: popups.screenshot.then(|| (color(SCREENSHOT_TINT), corners)),
+        overview: None,
     }
 }
 
@@ -225,6 +247,28 @@ mod tests {
         let osd = Color::srgb(0x2e2e33).alpha(0.8);
         assert_eq!((glass.osds, glass.switchers), (Some(osd), Some(osd)));
         assert_eq!(glass.screenshot, Some((osd, 32.0)));
+    }
+
+    #[test]
+    fn the_overviews_parts_take_blur_my_shells_style() {
+        let drawn = |style, brightness| {
+            overview(OverviewComponents {
+                style,
+                brightness,
+                dash: true,
+            })
+        };
+        let light = drawn(OverviewStyle::Light, 1.0);
+        assert_eq!(light.text, Color::srgb(0x222226));
+        assert_eq!(light.fill, Color::srgb(0xfafafb).alpha(0.75));
+        assert_eq!(light.items[1], Color::srgb(0x222226).alpha(0.14));
+        assert!(light.rings.is_some() && light.dash);
+        let clear = drawn(OverviewStyle::Transparent, 1.0);
+        assert_eq!(clear.text, Color::WHITE);
+        assert_eq!(clear.fill, Color::BLACK.alpha(0.54));
+        assert_eq!(clear.rings, None);
+        // Less is needed over a darker one.
+        assert!(drawn(OverviewStyle::Transparent, 0.6).fill.a < clear.fill.a);
     }
 
     #[test]

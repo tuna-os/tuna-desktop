@@ -215,6 +215,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     shell::focus_ring(cx);
     let typed = !s.edit.text.trim().is_empty();
     let color = shell::search_color(typed);
+    let hint = match shell::glass().overview {
+        Some(_) => color,
+        None => color.alpha(0.5),
+    };
     let entry = shell::search_entry(typed)
         .w(370.0)
         .mt(12.0)
@@ -229,7 +233,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                 .color(color)
                 // It waits for text out of sight.
                 .caret_color(if typed { color } else { Color::TRANSPARENT })
-                .placeholder(tr("Type to search"), color.alpha(0.5))
+                .placeholder(tr("Type to search"), hint)
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
                 .on_submit(|s: &mut Search, tx: &mut Tx| s.open_selected(tx))
@@ -557,7 +561,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     }
     if l.show_apps {
         let shown = s.app_grid;
-        let color = shell::search_color(true);
+        let color = shell::dash_text();
         let picture = symbolic("view-app-grid-symbolic", look.icon, color);
         let unpin = d.over == Some(Target::Unpin);
         let label = &if unpin { tr("Unpin") } else { tr("Show Apps") };

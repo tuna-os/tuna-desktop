@@ -4,7 +4,8 @@
 # Usage: runa/looks GTK_BIN_DIR RUNA_BINARY
 #
 # The weight and slant of the interface font, the icon theme for the pictures of apps, the
-# accent colour, the colours of a background without a picture, high contrast and large text. Each
+# accent colour, the colours of a background without a picture, high contrast, the styles of the
+# overview and large text. Each
 # is changed while Runa runs and set back. Needs PIL and the font Inter. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
@@ -186,6 +187,28 @@ check "the card is as before" sees 'count(0x36, 0x36, 0x3a) > 10000'
 check "and so is the top bar" differs 'changed < 10'
 agent key Escape >/dev/null
 check "Quick Settings close" sees 'count(0x36, 0x36, 0x3a) < 1000'
+agent key Print >/dev/null
+check "the screenshot tool opens" shows 'button "Show Pointer"'
+check "its panel has its usual colour" sees 'count(0x36, 0x36, 0x3a) > 10000 and count(0, 0, 0) < 50000'
+contrast set true
+check "and is black with high contrast" sees 'count(0, 0, 0) > 60000 and count(0x36, 0x36, 0x3a) < 10000'
+contrast reset
+agent key Escape >/dev/null
+
+# Blur my Shell's styles for the parts of the overview.
+styles=org.tuna.shell.blur-my-shell.overview
+agent run gsettings set org.tuna.shell.blur enabled true >/dev/null
+agent key super >/dev/null
+check "the overview opens" shows 'text box "Search"'
+bright="sum(shot.getpixel((x, 700))[0] > 160 for x in range(560, 720)) > 100"
+check "its dash is dark" sees "not $bright"
+agent run gsettings set $styles style-components 0 >/dev/null
+check "and light when the parts of the overview are to be" sees "$bright"
+agent run gsettings reset $styles style-components >/dev/null
+check "and dark again" sees "not $bright"
+agent run gsettings reset org.tuna.shell.blur enabled >/dev/null
+agent key super >/dev/null
+check "the overview closes again" closed
 
 # bar_height EXPRESSION: of `height`, that of the top bar.
 bar_height() {
