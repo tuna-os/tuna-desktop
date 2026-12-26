@@ -368,6 +368,8 @@ class Check:
         print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
 
     def overview(self):
+        # On a workspace of its own.
+        self.key("super+End")
         window = self.window("Preview", "300x200")
         bar = (300, 4, 200, 24)
         self.moves("the bar gets clear in the overview", bar, lambda: self.key("super"), 0.25)
@@ -487,6 +489,8 @@ class Check:
         print(f"ok: a key is {usual}, and {key()} with high contrast", flush=True)
         self.setting(f"{accessible}.interface", "high-contrast", "false")
         self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "false")
+        self.key("alt+F4")
+        self.wait("its window closes", lambda: not self.state()["windows"])
 
     def app(self, name, title, command):
         apps = self.session.dir / "home/.local/share/applications"
