@@ -93,15 +93,32 @@ qualify the Tuna greeter. The dispatch's optional `harness` input
 overrides both: a full 40-hex commit that must be an ancestor of
 `origin/main` (anything else fails the step), used instead of the release
 tag or the pin and echoed in the log. Empty by default, so scheduled runs
-and dispatches without it are unchanged. The Tuna greeter is qualified by
-dispatching on main with digest
+and dispatches without it are unchanged. Run 52008886257 dispatched on main with the `marlin:tuna-testing` digest
 `sha256:e6547100553f0b3e5dfca05b630baafbca4c49dccd6b7684a5f2befe750d386b`
-and `harness` set to `e6b86789e17ce91d5fd2d613f03536e1e516be0a` or a later
-main commit. A `published-harness` pin for the package follows only once
-such a dispatch passes. Pinning the package to a later main commit is
-not free: main's lane asserts features merged after that release and failed
-the beta.3 image before, so the pin must be changed in a PR that shows a
-dispatch passing on the image. The bare `marlin:tuna` tag moves only when
+(shipped package `tuna-desktop 1.0.0beta.4-1`) and the harness input at
+`e6b86789e17ce91d5fd2d613f03536e1e516be0a` (receipt:
+`release_harness_tag` `v1.0.0-beta.4`, `qualification_mode` `unqualified`). It
+failed. The Tuna greeter itself passed on 5/5 pristine boots: `V-GREETER-TUNA`
+(`tuna-greeter.service` runs `tuna-compositor --greeter`, no `gnome-shell` for
+any greeter user), `V-GREETER-LIST`, `V-GDM-FALLBACK` and `V-GDM-LOGIN`.
+`V-LOCK-USER-SWITCH` ran on the final boot and passed. The failures are all in
+the final boot's lifecycle and desktop gates: `V-NOTIFY-SETTINGS` (that harness
+predates the AdwSwitchRow fix in 4746e32a2, so it finds three switches called
+'Show in notifications list'), `V-A11Y-RESTART` (Alt+F2 `r` shell restart,
+merged after v1.0.0-beta.4, which a 1.0.0beta.4 image lacks), `V-TRAY`,
+`V-NIGHT-LIGHT`, `V-WM-KEYS`, `V-A11Y-DWELL`, `V-A11Y-TREE`, `V-LIFECYCLE`
+(the Suspend row did not reach logind) and the checks after it that depend on
+the lifecycle, among them `V-END-SESSION-USERS` and `V-REPEAT` (4/5 boots).
+`V-LOGOUT`, the return to the Tuna greeter after logout, was never recorded
+because the lifecycle did not get that far, so it is still unmeasured.
+So dispatching with `e6b86789e` or a later main commit does not qualify this
+image: `e6b86789e` predates the 4746e32a2 fix, and main's strict harness asserts
+features merged after v1.0.0-beta.4 that this image lacks. Do not pin
+`published-harness` to `e6b86789e` or later for 1.0.0beta.4, and do not weaken
+the `--published` assertions. Full strict qualification of the Tuna greeter,
+including the return to it after logout, waits for a new release tag and a
+rebuilt `marlin:tuna-testing` image, and for a fix to any gate that still fails
+on it. The bare `marlin:tuna` tag moves only when
 stable promotion runs after the soak, so it still points to a GNOME Shell
 greeter image until then. To qualify the Tuna greeter before promotion, once
 such a harness exists, dispatch with the digest of `marlin:tuna-testing`
