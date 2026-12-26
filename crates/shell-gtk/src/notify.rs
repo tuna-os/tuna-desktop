@@ -1920,6 +1920,7 @@ impl NotifyUi {
                     let newest = center.history().iter().find(|n| n.id == s.newest)?;
                     let (title, icon) = source_of(newest);
                     Some(LockEntry {
+                        key: s.key.clone(),
                         title,
                         icon: icon
                             .and_then(|i| gio::prelude::IconExt::to_string(&i).map(Into::into)),

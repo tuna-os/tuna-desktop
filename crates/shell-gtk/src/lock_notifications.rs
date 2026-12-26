@@ -22,6 +22,9 @@ use gtk4::prelude::*;
 /// What the lock screen shows of one source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockEntry {
+    /// Which source this is (`LockSource::key`): two may share a name and
+    /// icon, and one's icon may change. Never drawn or made accessible.
+    pub key: String,
     /// The source's name (`source.title`).
     pub title: String,
     /// Its icon, serialized (`g_icon_to_string`); `None` for GNOME's
@@ -393,7 +396,7 @@ fn keep_fill(shown: &[LockEntry], entries: &[LockEntry]) -> Vec<LockEntry> {
     for entry in entries.iter_mut().filter(|entry| entry.details.is_none()) {
         if let Some(old) = shown
             .iter()
-            .find(|old| old.details.is_none() && old.title == entry.title && old.icon == entry.icon)
+            .find(|old| old.details.is_none() && old.key == entry.key)
         {
             entry.critical = old.critical;
         }
@@ -424,13 +427,13 @@ fn detail_markup(title: &str, body: &str) -> String {
 /// Whether going from `before` to `after` wakes a blanked lock screen
 /// (unlockDialog.js `_wakeUpScreenForSource`): a source box that newly
 /// shows (`_addSource`, `_visibleChanged`) or whose unseen count changed
-/// while it shows (`_countChanged`). A source is its name and icon, as
-/// the box draws it. The caller checks `show-banners`.
+/// while it shows (`_countChanged`). A source is its key, not what its
+/// box draws. The caller checks `show-banners`.
 pub fn wakes_screen(before: &[LockEntry], after: &[LockEntry]) -> bool {
     after.iter().any(|entry| {
-        !before.iter().any(|old| {
-            old.title == entry.title && old.icon == entry.icon && old.count == entry.count
-        })
+        !before
+            .iter()
+            .any(|old| old.key == entry.key && old.count == entry.count)
     })
 }
 
@@ -450,6 +453,7 @@ mod tests {
     #[test]
     fn a_new_or_recounted_source_wakes_the_screen_like_gnome() {
         let entry = |title: &str, count| LockEntry {
+            key: title.into(),
             title: title.into(),
             icon: None,
             count,
@@ -473,11 +477,27 @@ mod tests {
             ..entry("Mail", 1)
         };
         assert!(!wakes_screen(&mail, &[detailed]));
+        // Sources are told apart by key: of two named alike, one reaching
+        // the other's count wakes; a new icon alone does not.
+        let other = |count| LockEntry {
+            key: "other".into(),
+            ..entry("Mail", count)
+        };
+        assert!(wakes_screen(
+            &[entry("Mail", 1), other(2)],
+            &[entry("Mail", 2), other(2)]
+        ));
+        let new_icon = LockEntry {
+            icon: Some("dialog-error".into()),
+            ..entry("Mail", 1)
+        };
+        assert!(!wakes_screen(&mail, &[new_icon]));
     }
 
     #[test]
     fn a_redacted_box_keeps_the_fill_it_was_built_with_like_gnome() {
         let entry = |count, critical, details: bool| LockEntry {
+            key: "mail".into(),
             title: "Mail".into(),
             icon: None,
             count,
@@ -493,6 +513,23 @@ mod tests {
         assert!(critical(entry(1, false, true), entry(2, true, true)));
         assert!(critical(entry(2, false, false), entry(2, true, true)));
         assert!(critical(entry(2, false, true), entry(2, true, false)));
+        // Two sources named alike each keep their own box's fill.
+        let other = LockEntry {
+            key: "other".into(),
+            ..entry(1, true, false)
+        };
+        for two in [
+            [entry(1, false, false), other.clone()],
+            [other.clone(), entry(1, false, false)],
+        ] {
+            assert_eq!(keep_fill(&two, &two), two);
+        }
+        // A source keeps its box, and so its fill, when its icon changes.
+        let new_icon = LockEntry {
+            icon: Some("dialog-error".into()),
+            ..entry(2, true, false)
+        };
+        assert!(!critical(entry(1, false, false), new_icon));
     }
 
     #[test]

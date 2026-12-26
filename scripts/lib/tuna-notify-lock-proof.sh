@@ -16,8 +16,9 @@
 #   G-NOTIFY-LOCK-PIXELS a redacted source's pixels do not depend on its
 #                        text (a replaced title and body change nothing);
 #                        allowing details changes them; taking them back
-#                        builds the box anew, with its critical fill, and
-#                        a second round restores that frame exactly
+#                        builds the box anew, with the critical fill it
+#                        did not have, and a second round restores that
+#                        frame exactly
 #   G-NOTIFY-LOCK-PUSH   a list taller than the room under the clock
 #                        raises the clock (UnlockDialogLayout stackY), at
 #                        most to a tenth of the height from the top, and
