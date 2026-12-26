@@ -296,6 +296,9 @@ struct Slot {
     gone: bool,
     /// The last listing was not acted upon yet: one try for each.
     due: bool,
+    /// A try to open a drive ended without one, on a turn that is not the
+    /// one of the listing, and the folder is not yet looked at. Taken once.
+    unused: bool,
     asking: Option<Asking>,
     open: Option<Open>,
     /// Whether the last drive is gone, which may be after it was closed. `None`
@@ -376,8 +379,15 @@ impl Follower {
         let mut slots = std::mem::take(&mut self.slots);
         slots.retain(|id, slot| self.advance_slot(id, slot, cx));
         self.slots = slots;
-        if listed_accounts {
-            self.move_back_unused();
+        // A try may end on a later turn than its listing: the password comes
+        // from Online Accounts when it comes, and the old drive may be closing.
+        let ended: Vec<String> = self
+            .slots
+            .iter_mut()
+            .filter_map(|(id, slot)| std::mem::take(&mut slot.unused).then(|| id.clone()))
+            .collect();
+        if listed_accounts || !ended.is_empty() {
+            self.move_back_unused(listed_accounts, &ended);
         }
     }
 
@@ -398,10 +408,12 @@ impl Follower {
         }
     }
 
-    /// For a listing that Online Accounts gave: moves back each entered folder
-    /// whose account has no drive, is not asking for a password and has no try
-    /// to open one due. One that waits for the keyring to be unlocked stays.
-    fn move_back_unused(&self) {
+    /// Moves back each entered folder whose account has no drive, is not asking
+    /// for a password and has no try to open one due. One that waits for the
+    /// keyring to be unlocked stays. All of them are looked at for a listing
+    /// that Online Accounts gave (`listed`), else only the `ended` ones, whose
+    /// try to open a drive has just ended without one.
+    fn move_back_unused(&self, listed: bool, ended: &[String]) {
         let Some(data) = self.data.as_deref() else {
             return;
         };
@@ -413,7 +425,13 @@ impl Follower {
             let slot = self.slots.get(*id);
             slot.is_none_or(|slot| slot.open.is_none() && slot.asking.is_none() && !slot.due)
         };
-        let ids: Vec<String> = names.layouts.keys().filter(unused).cloned().collect();
+        let ids: Vec<String> = names
+            .layouts
+            .keys()
+            .filter(|id| listed || ended.contains(*id))
+            .filter(unused)
+            .cloned()
+            .collect();
         for id in ids {
             self.move_back(&mut names, &id, data);
         }
@@ -468,11 +486,13 @@ impl Follower {
         let Some(account) = &slot.wanted else {
             return slot.released.is_some();
         };
+        let mut tried = false;
         while slot.released.is_none() {
             if slot.asking.is_none() {
                 if !std::mem::take(&mut slot.due) {
                     break;
                 }
+                tried = true;
                 slot.asking = self.ask(account);
             }
             let Some(asking) = &mut slot.asking else {
@@ -482,11 +502,19 @@ impl Follower {
                 break;
             };
             slot.asking = None;
+            tried = true;
             if let Some((open, released)) = self.open(account, password) {
                 slot.open = Some(open);
                 slot.released = Some(released);
             }
         }
+        // Once, for the try that ended: with a drive, or one that is waited for,
+        // the folder stays as it is.
+        slot.unused = tried
+            && slot.open.is_none()
+            && slot.asking.is_none()
+            && slot.released.is_none()
+            && !slot.due;
         true
     }
 

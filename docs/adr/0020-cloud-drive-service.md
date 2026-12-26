@@ -1754,6 +1754,13 @@ As built in 3e-2b, *entering existing folders and leaving while running*:
   or `RemoveFolder` is offered. After each listing of the accounts that Online
   Accounts gave, it also moves back every recorded folder of an account that
   has no drive, is not being asked for a password and has no try due.
+  The same is done for an account whose try to open a drive ends on a later
+  turn than its listing without a drive, once: the password question ends with
+  no password or a failure, the open fails, or the wait for an old drive to
+  close ends and the try after it fails. Such a turn comes with no change of
+  Online Accounts, so waiting for the next listing would leave the folder an
+  empty mount point. A move back that fails is not tried again until the next
+  listing or try.
 - The mount reads the attributes and space of its root through the descriptor
   the drive holds, so an old, lazily unmounted session goes on serving open
   files and working directories after the folder was renamed.

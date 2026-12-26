@@ -807,6 +807,36 @@ fn an_account_without_a_drive_is_moved_back() {
     assert_eq!(machine.folders(), [""; 0]);
 }
 
+/// The try to open a drive may end long after the listing, with no signal of
+/// Online Accounts: the folder is moved back then, once.
+#[test]
+fn an_account_whose_password_fails_later_is_moved_back() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let data = machine.home.with_file_name("data");
+    record_mounted(&machine.home, &machine.state, &data);
+    let (root, content) = (machine.home.join("Nextcloud"), data.join("a/files"));
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    goa.set_stuck("a", true);
+    let _running = machine.run_with_placeholders(FAST, SHORT, &data);
+    wait_until("the question", || asked(&goa) == ["a"]);
+    give_it_time();
+    assert!(content.join("kept.txt").exists(), "moved while asked");
+
+    // The keyring has no password after all: the answer is an error, and
+    // nothing else is signalled.
+    goa.change_silently("a", |account| account.password = None);
+    goa.set_stuck("a", false);
+    let real = r#"{"version":1,"folders":{"a":"Nextcloud"}}"#;
+    wait_until("moved back", || machine.stored().0 == real);
+    assert!(!content.exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("kept.txt")).unwrap(),
+        "kept"
+    );
+    assert_eq!(machine.folders(), [""; 0]);
+}
+
 #[test]
 fn removal_is_refused_if_the_unsynced_files_cannot_be_told() {
     use std::os::unix::ffi::OsStrExt;
