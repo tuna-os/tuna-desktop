@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Tuna Desktop's side of the P-NT-03 notification pair (#3278): the
 --notifications-only capture, against a fake session, and its comparison."""
+import contextlib
+import io
 import json
 import os
 import pathlib
+import runpy
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+import unittest.mock
+import weakref
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LIB = ROOT / "scripts/lib"
@@ -302,6 +309,40 @@ class Compare(unittest.TestCase):
         run = self.compare()
         self.assertEqual(run.returncode, 1)
         self.assertIn("27c-notify-lock-excluded: privacy: the excluded app is listed", run.stderr)
+
+
+class Client(unittest.TestCase):
+    def test_the_sender_stays_on_the_bus_after_it_sends(self):
+        """GNOME drops a notification with its sender, and GIO closes the
+        shared bus connection with its last reference (#3278)."""
+        seen = {}
+
+        class Connection:
+            def call_sync(self, *_args):
+                return types.SimpleNamespace(unpack=lambda: (7,))
+
+        def bus_get_sync(*_args):
+            connection = Connection()
+            seen["bus"] = weakref.ref(connection)
+            return connection
+
+        def run():
+            seen["on the bus"] = seen["bus"]() is not None
+
+        repository = types.ModuleType("gi.repository")
+        repository.Gio = types.SimpleNamespace(
+            bus_get_sync=bus_get_sync, BusType=types.SimpleNamespace(SESSION=None),
+            DBusCallFlags=types.SimpleNamespace(NONE=0))
+        repository.GLib = types.SimpleNamespace(
+            Variant=lambda *args: args,
+            MainLoop=lambda: types.SimpleNamespace(run=run))
+        modules = {"gi": types.ModuleType("gi"), "gi.repository": repository}
+        with unittest.mock.patch.dict(sys.modules, modules):
+            client = runpy.run_path(str(LIB / "tuna-notify-capture-client.py"))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                client["send"]("mail", "critical")
+        self.assertEqual(out.getvalue(), "7\n")
+        self.assertTrue(seen["on the bus"], "the client left the bus after sending")
 
 
 class Wiring(unittest.TestCase):
