@@ -226,7 +226,7 @@ async fn open_all(
     let mut names = Names::read(home, state)?;
     for (path, account) in usable(accounts) {
         let result = match account {
-            Ok(account) => open_account(connection, &account, &mut names, data).await,
+            Ok(account) => open_account(connection, &account, &mut names, data, &|_, _| {}).await,
             Err(reason) => Err(reason),
         };
         match result {
@@ -358,19 +358,31 @@ async fn open_account(
     account: &Usable,
     names: &mut Names,
     data: Option<&Path>,
+    tell: &dyn Fn(Unmounted, &str),
 ) -> Result<Folder, Reason> {
     names.mountable(&account.id, data)?;
     names.existing(&account.id)?;
     let password = password(connection, &account.path).await;
-    open_drive(account, password, names, data)
+    open_drive(account, password, names, data, tell)
 }
 
-/// The last step, with the answer of GOA.
+/// How the folder of an account could not be mounted.
+#[derive(Clone, Copy)]
+pub(crate) enum Unmounted {
+    /// It stays a real folder, and the drive is opened.
+    Kept,
+    /// It was mounted before, and the drive is not opened.
+    Closed,
+}
+
+/// The last step, with the answer of GOA. `tell` gets the name of a folder
+/// that could not be mounted, and how.
 fn open_drive(
     account: &Usable,
     password: Option<Zeroizing<String>>,
     names: &mut Names,
     data: Option<&Path>,
+    tell: &dyn Fn(Unmounted, &str),
 ) -> Result<Folder, Reason> {
     let password = password.ok_or(Reason::NoPassword)?;
     let engine = WebDav::new(account.address.as_str(), &account.user, &password);
@@ -396,21 +408,30 @@ fn open_drive(
                 .canonicalize()
                 .and_then(|content| open(&content));
             let mounted = drive.and_then(|drive| Ok((mount_at(drive.clone())?, drive)));
-            let (mounted, drive) = mounted.map_err(|_| not_mounted())?;
+            let Ok((mounted, drive)) = mounted else {
+                tell(Unmounted::Closed, &name);
+                return Err(not_mounted());
+            };
             (drive, Some(mounted))
         }
         (None, Some(data)) if made => match names.mount_new(id, &root, data, open)? {
             Some((drive, mounted)) => (drive, Some(mounted)),
             None => {
                 eprintln!("tuna-clouddrive: cannot mount a new folder, it stays a real one");
-                (open(&root).map_err(|_| Reason::Local)?, None)
+                // Told only once the real folder is open.
+                let drive = open(&root).map_err(|_| Reason::Local)?;
+                tell(Unmounted::Kept, &name);
+                (drive, None)
             }
         },
         (None, Some(data)) => match names.enter(id, &root, data, open)? {
             Some((drive, mounted)) => (drive, Some(mounted)),
             None => {
                 eprintln!("tuna-clouddrive: cannot mount an existing folder, it stays a real one");
-                (open(&root).map_err(|_| Reason::Local)?, None)
+                // Told only once the real folder is open.
+                let drive = open(&root).map_err(|_| Reason::Local)?;
+                tell(Unmounted::Kept, &name);
+                (drive, None)
             }
         },
         _ => (open(&root).map_err(|_| Reason::Local)?, None),
