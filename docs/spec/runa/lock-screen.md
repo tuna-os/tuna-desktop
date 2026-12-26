@@ -2,8 +2,9 @@
 
 Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
 ([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is still allowed in nested and headless sessions only, with test credentials: the owner set
-that limit ([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)).
+Rune is allowed with test credentials only, in nested and headless sessions
+([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
+away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -41,8 +42,8 @@ about its type.
 | 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. It also stops it before the idle lock and over the question. A shell that hangs, or whose lock screen can't be drawn on any monitor, as after losing the GPU, ends itself after about 30 seconds, and one that could not follow a lock after a minute (`guard.rs` and `lock.rs`, with tests of the counting only). Not when the whole process is stopped: then the last picture stays, takes no password and unlocks nothing |
 | 2. Only the process the compositor started can lock or unlock | The compositor: `session_lock_protocol.rs` and `session_lock.rs`'s tests, with stand-ins |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
-| 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank. A turned or rescaled monitor gets a new size (`session_lock_protocol.rs`). The primary monitor's lock screen has the keys, or another one's while that has none |
-| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and `runa/lock-parts` types the password on the on-screen keyboard |
+| 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. `runa/vm/drive` plugs one in, turns, rescales and unplugs with Tuna's own compositor. Past eight, one stays blank. A turned or rescaled monitor gets a new size (`session_lock_protocol.rs`). The primary monitor's lock screen has the keys, or another one's while that has none |
+| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. `runa/lock-parts` types the password on the on-screen keyboard. `runa/vm/drive` has Orca read the question and that a password was wrong, and searches what it said for what was typed |
 | 6. While the time a parent allows is up, nothing unlocks: no password leaves the lock screen, and the compositor would refuse the right one | `runa/parent`; `auth.rs`'s and `tests.rs`'s tests; for the compositor, `auth_owner_runtime.rs` |
 | 7. Only what the settings allow shows of notifications and players | `runa/lock-parts` switches each setting while locked. The session thread takes `NotificationCenter::lock_screen` and nothing else, and a notification prints as redacted |
 | 8. Without the password one can only do what the settings allow: suspend, use a player that shows, change the layout or an accessibility switch, and restart or power off with `restart-enabled` | `may_while_locked` in `core.rs` names what may happen, and checks what ends the session or reaches a player again when it is chosen; everything else waits; `runa/lock-parts` takes the permission away while the question is up |
@@ -58,6 +59,23 @@ Rune wipes the field's text when it goes, and the compositor wipes what it read 
 The shell's type for it is wiped too. `Auth::answer` makes the one `String` that `tuna-auth-prompt`
 and the socket's client take: it is wiped once it is sent, and also when the question is cancelled
 while it waits.
+
+## On an installed system
+
+`runa/vm/drive` uses Runa on an installed Tuna system in a virtual machine, with the real GDM, PAM,
+logind, polkit, malcontent, fprintd and Orca. The workflow "Runa in a VM" runs it when the lock screen
+or the prompts change. The accounts exist only there, with random passwords. While locked:
+
+- a wrong password is refused, and the right one is taken by GDM's own worker
+- Runa is killed, comes back locked, and unlocks
+- after suspend, by the menu and by the lid, no picture shows anything of the app behind the lock
+- a finger unlocks through GDM and pam_fprintd, and another finger doesn't
+- Switch User goes to GDM and back into the same session
+- no password is in the journal or in any program's arguments
+
+The lid and the fingerprint reader are made up there, and there is one account more, but nobody logs
+in with it. Losing the GPU while locked is only tried on a made-up card (`runa/card`). None of this has
+run on a real computer.
 
 ## When it locks
 
@@ -93,7 +111,8 @@ ends when malcontent says so, and then the password is asked for as always.
 
 `runa/parent` tries it with stand-ins for malcontent, AccountsService and polkit: the right password,
 Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, and a
-parent's no. The real ones were not tried, nor was a computer with logind.
+parent's no. `runa/vm/drive` has the real malcontent lock the session when the time is up, and a
+parent give more through the real polkit.
 
 ## After a crash
 

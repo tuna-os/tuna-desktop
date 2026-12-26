@@ -5,8 +5,9 @@ network, a keyring's password, the password of an encrypted drive or a server, a
 
 Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
 ([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
-Rune is still allowed in nested and headless sessions only, with test credentials: the owner set
-that limit ([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)).
+Rune is allowed with test credentials only, in nested and headless sessions
+([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)) and in a virtual machine that is thrown
+away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
@@ -92,8 +93,11 @@ received, and that they got no cancelled one. It searches the whole tree, with w
 gives as its text (`runa/words`).
 
 `runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue, a program that mounts and a keyring ask, on buses of
-their own. The real ones were not tried, and neither were Orca, VPN
-plugins, smart cards, and picking a new network with a password in quick settings.
+their own. `runa/vm/drive` tries the real polkit, with a wrong password, the right one and Escape, and
+the real GeoClue with a Flatpak app that asks for the location, on an
+[installed system](lock-screen.md#on-an-installed-system). Not tried: the real NetworkManager and
+keyring, Orca on these dialogs, VPN plugins, smart cards, and picking a new network with a password
+in quick settings.
 
 Still open, in an issue of its own: no pull request runs `cargo test` in `runa/`
 ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)), only the session scripts.

@@ -219,8 +219,10 @@ item is in #2671. In short:
   at risk is getting in, not what is behind the lock. The ways out above remain.
 - Programs outside a sandbox that run as the same user are out of scope, as in
   ADR 0010.
-- Not tried: suspend, a lost GPU on real hardware, Orca on the lock screen, and
-  the real polkit, GDM, malcontent and Flatpak instead of stand-ins.
+- Not tried then: suspend, a lost GPU on real hardware, Orca on the lock screen,
+  and the real polkit, GDM, malcontent and Flatpak instead of stand-ins. All but
+  the lost GPU have since passed on an installed system in a virtual machine
+  ([lock-screen.md](../spec/runa/lock-screen.md#on-an-installed-system), #3197).
 
 ### Changing a pin
 

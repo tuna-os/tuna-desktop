@@ -298,7 +298,8 @@ locked.
 
 The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
-it with stand-ins for these services. It was never tried with a real GDM and two accounts.
+it with stand-ins for these services, and `runa/vm/drive` goes to the real GDM and back from the lock
+screen.
 
 ## Screen time and breaks
 
