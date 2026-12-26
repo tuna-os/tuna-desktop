@@ -9,9 +9,9 @@
 # copy of the shell runs from a directory of its own, beside a root-owned copy
 # of the Python interpreter named tuna-clouddrive, which runs the cloud drive
 # stand-in. The bus must report ProcessFD (dbus-daemon 1.15.8 or later).
-# Not shown here: that host input confirms. A nested compositor's event times
-# never do, so an unanswered click proves nothing; XTEST Escape, which no
-# delay holds back, is the probe.
+# Not shown here: that host input confirms. Whether a nested compositor's
+# event times do depends on the host, so an unanswered click proves little;
+# XTEST Escape, which no delay holds back, is the probe.
 
 SP_DIR=""
 SP_PROXY_PID=""

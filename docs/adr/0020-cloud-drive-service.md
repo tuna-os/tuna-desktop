@@ -792,9 +792,10 @@ public link to edit (`UnsupportedShare`), as
 [measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
 without the password or expiry that it enforces. `Warn` goes only to the
 prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
-stand-ins, not in a nested shell; a press is dated by its event's time, which the
-compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
-otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
+stand-ins, not in a nested shell; a press is dated by its event's time on
+`CLOCK_MONOTONIC`, which the compositor also gives the on-screen keyboard's keys
+since [#3248](https://github.com/tuna-os/tuna-desktop/pull/3248), and input
+stamped otherwise confirms nothing;
 the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,
 XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
