@@ -781,22 +781,26 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
 (`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
-warning are on screen one at a time, in that order of precedence. The service and
-the GTK shell's prompter have not been tested together: each is tested with
-stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
+warning are on screen one at a time, in that order of precedence. The service,
+the GTK shell's prompter and the compositor are tested together on the DRM
+backend on vkms (`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`,
+[#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)): a uinput
+keyboard's press on the confirming button sends one request, and Cancel, a
+locked session, a missing prompter and an unchecked one send nothing. That
+service is a test build with sending on; the server, Online Accounts and logind
+are stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
 code has had its [security review](#review-of-the-services-share-code), which
-says what shows each [condition](#conditions). Sending stays off because the
-service has not been tested with the shell's prompter, and turning it on is a
-slice of its own. Turned on, the service sends the
+says what shows each [condition](#conditions). Turning sending on in the shipped
+service is a change of its own, with its own security review. Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
 [measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
 without the password or expiry that it enforces. `Warn` goes only to the
-prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
-stand-ins, not in a nested shell; a press is dated by its event's time, which the
+prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming with host input is tested only on
+vkms, by keyboard, for a new share with a person; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
 the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,

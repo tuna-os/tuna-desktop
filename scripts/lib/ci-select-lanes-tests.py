@@ -1116,6 +1116,25 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run))
 
+    def test_the_share_prompts_confirm_gate_runs_in_drm_smoke(self):
+        # #3383: G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM needs a compositor on the
+        # DRM backend, which drm-smoke runs on vkms.
+        for path in ("scripts/tuna-share-confirm-proof",
+                     "crates/clouddrive/tests/shell_prompter.rs",
+                     "crates/clouddrive/tests/support/webdav.rs",
+                     "crates/clouddrive/src/service.rs",
+                     "crates/clouddrive/src/service/confirm.rs",
+                     "crates/clouddrive/src/drive/share/send.rs",
+                     "crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-host/src/share_prompt.rs",
+                     "crates/shell-host/src/share_prompt/caller.rs",
+                     "crates/compositor/src/shell_identity_dbus.rs",
+                     "scripts/lib/tuna-uinput-keyboard.py",
+                     "scripts/lib/tuna-service-stubs.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("drm-smoke", pr(path, run=run))
+
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
         # lanes every Nautilus plugin selects.

@@ -1,0 +1,172 @@
+#!/bin/sh
+# tuna-share-confirm-proof — host input on the share confirmation (#3383,
+# ADR 0020).
+#
+# Usage:
+#   scripts/tuna-share-confirm-proof [--artifacts DIR] [--assertions FILE]
+#
+# Starts tuna-compositor --backend drm on the vkms card tuna-drm-smoke
+# loaded, under a private seatd, with the GTK shell and the cloud drive
+# service (crates/clouddrive/tests/shell_prompter.rs, with sending on),
+# all three installed root-owned side by side, so that their checks of each
+# other run unchanged:
+#   G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM  keys of a uinput keyboard on the
+#       confirming button send the WebDAV test server exactly one request,
+#       as the dialog was given it; Cancel, a locked session, a missing
+#       prompter and an unchecked one send nothing
+# The session's logind is scripts/lib/tuna-service-stubs.py on a private
+# system bus. Needs root (sudo) for seatd, the card's ACL, uinput and the
+# install; vkms must be loaded. "<ID> pass|fail <detail>" is appended to
+# FILE (default DIR/assertions.txt). Exits nonzero on failure.
+set -eu
+unset CDPATH
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+ARTIFACTS="$ROOT/drm-smoke-artifacts/share-confirm"
+ASSERTIONS=""
+GATE=G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --assertions) ASSERTIONS="$2"; shift 2 ;;
+        --help|-h) sed -n '2,21p' "$0"; exit 0 ;;
+        *) echo "tuna-share-confirm-proof: unknown argument $1" >&2; exit 1 ;;
+    esac
+done
+mkdir -p "$ARTIFACTS"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+[ -n "$ASSERTIONS" ] || ASSERTIONS="$ARTIFACTS/assertions.txt"
+SEATD_SOCK=/run/seatd.sock
+SYSTEM_SEATD=""
+SEATD_PID=""
+COMP_PID=""
+SESSION_BUS_PID=""
+SYSTEM_BUS_PID=""
+STUBS_PID=""
+KEYS_PID=""
+RUNTIME=""
+INSTALL=""
+
+pass() { echo "$GATE pass $1" >>"$ASSERTIONS"; echo "tuna-share-confirm-proof: $GATE pass: $1"; }
+fail() {
+    echo "$GATE fail $1" >>"$ASSERTIONS"
+    echo "tuna-share-confirm-proof: $GATE FAIL: $1" >&2
+    tail -n 60 "$ARTIFACTS"/*.log >&2 || true
+    exit 1
+}
+
+stop_session() {
+    if [ -n "$COMP_PID" ]; then
+        kill "$COMP_PID" 2>/dev/null || true
+        wait "$COMP_PID" 2>/dev/null || true
+        COMP_PID=""
+    fi
+}
+
+cleanup() {
+    stop_session
+    for pid in $KEYS_PID; do sudo kill "$pid" 2>/dev/null || true; done
+    for pid in $STUBS_PID $SESSION_BUS_PID $SYSTEM_BUS_PID; do kill "$pid" 2>/dev/null || true; done
+    if [ -n "$SEATD_PID" ]; then
+        sudo kill "$SEATD_PID" 2>/dev/null || true
+        wait "$SEATD_PID" 2>/dev/null || true
+    fi
+    if [ -n "$SYSTEM_SEATD" ]; then sudo systemctl start seatd 2>/dev/null || true; fi
+    if [ -n "$INSTALL" ]; then sudo rm -rf "$INSTALL"; fi
+    if [ -n "$RUNTIME" ]; then rm -rf "$RUNTIME"; fi
+}
+trap cleanup EXIT INT TERM
+
+CARD=""
+for dev in /sys/class/drm/card*; do
+    case "$(readlink -f "$dev/device" 2>/dev/null)" in
+        */vkms) CARD="/dev/dri/$(basename "$dev")" ;;
+    esac
+done
+[ -n "$CARD" ] || fail "no vkms card (run scripts/tuna-drm-smoke first)"
+sudo setfacl -m "u:$(id -un):rw" "$CARD"
+
+cd "$ROOT"
+cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+SERVICE="$(cargo test --locked -p tuna-clouddrive --test shell_prompter --no-run \
+    --message-format=json |
+    jq -r 'select(.reason == "compiler-artifact" and .target.name == "shell_prompter") | .executable // empty')"
+[ -x "$SERVICE" ] || fail "the service's test binary was not built"
+BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
+
+# The installed layout that the service and the shell check each other by.
+INSTALL="$(mktemp -d /tmp/tuna-share-confirm.XXXXXX)"
+chmod 755 "$INSTALL"
+sudo install -o root -g root -m 755 "$BIN/tuna-compositor" "$BIN/tuna-shell-gtk" "$INSTALL/"
+sudo install -o root -g root -m 755 "$SERVICE" "$INSTALL/tuna-clouddrive"
+# A shell that is none, for the session without a prompter.
+printf '#!/bin/sh\nexec sleep 600\n' >"$ARTIFACTS/no-shell"
+chmod 755 "$ARTIFACTS/no-shell"
+
+if systemctl is-active --quiet seatd 2>/dev/null; then
+    SYSTEM_SEATD=1
+    sudo systemctl stop seatd
+fi
+sudo seatd -l error -u "$(id -un)" -g "$(id -gn)" &
+SEATD_PID=$!
+for _ in $(seq 1 50); do [ -S "$SEATD_SOCK" ] && break; sleep 0.1; done
+[ -S "$SEATD_SOCK" ] || fail "seatd never listened"
+
+RUNTIME="$(mktemp -d)"
+chmod 700 "$RUNTIME"
+mkdir -p "$ARTIFACTS/home" "$ARTIFACTS/config" "$ARTIFACTS/backlight"
+export HOME="$ARTIFACTS/home" XDG_RUNTIME_DIR="$RUNTIME" \
+    XDG_CONFIG_HOME="$ARTIFACTS/config" XDG_STATE_HOME="$ARTIFACTS/state" \
+    XDG_DATA_HOME="$ARTIFACTS/data" XDG_CACHE_HOME="$ARTIFACTS/cache" \
+    GSETTINGS_BACKEND=keyfile XDG_SESSION_ID=c1
+unset DISPLAY WAYLAND_DISPLAY TUNA_COMPOSITOR_STATE TUNA_SHELL_BIN
+
+dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/system-bus.txt"
+DBUS_SYSTEM_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/system-bus.txt")"
+SYSTEM_BUS_PID="$(sed -n 2p "$ARTIFACTS/system-bus.txt")"
+export DBUS_SYSTEM_BUS_ADDRESS
+TUNA_STUB_SERVICES=logind TUNA_STUB_LOGIND_GET_SESSION=1 \
+    /usr/bin/python3 "$ROOT/scripts/lib/tuna-service-stubs.py" "$ARTIFACTS/backlight" \
+    >"$ARTIFACTS/stubs.log" 2>&1 &
+STUBS_PID=$!
+for _ in $(seq 1 100); do grep -q ready "$ARTIFACTS/stubs.log" && break; sleep 0.1; done
+grep -q ready "$ARTIFACTS/stubs.log" || fail "the logind stand-in never became ready"
+
+# run_case NAME SHELL TEST: a session of its own with that shell, and the test
+# as its cloud drive service.
+run_case() {
+    name="$1"
+    dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/$name-bus.txt"
+    DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/$name-bus.txt")"
+    SESSION_BUS_PID="$(sed -n 2p "$ARTIFACTS/$name-bus.txt")"
+    export DBUS_SESSION_BUS_ADDRESS
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" \
+        "$INSTALL/tuna-compositor" --backend drm --socket "tuna-share-$name" \
+        --shell-bin "$2" >"$ARTIFACTS/$name-compositor.log" 2>&1 &
+    COMP_PID=$!
+    end=$(($(date +%s) + 60))
+    until grep -q 'drm: output' "$ARTIFACTS/$name-compositor.log" 2>/dev/null; do
+        kill -0 "$COMP_PID" 2>/dev/null || fail "$name: the compositor exited during startup"
+        [ "$(date +%s)" -le "$end" ] || fail "$name: no output lit within 60 s"
+        sleep 0.5
+    done
+    timeout 240 "$INSTALL/tuna-clouddrive" --exact "$3" --ignored --nocapture \
+        >"$ARTIFACTS/$name-service.log" 2>&1 || fail "$name: $3 failed"
+    grep -q 'test result: ok. 1 passed' "$ARTIFACTS/$name-service.log" ||
+        fail "$name: $3 did not run"
+    stop_session
+    kill "$SESSION_BUS_PID" 2>/dev/null || true
+    SESSION_BUS_PID=""
+}
+
+run_case no-prompter "$ARTIFACTS/no-shell" a_missing_or_unchecked_prompter_sends_nothing
+
+export TUNA_SHARE_PROOF_KEYS="$ARTIFACTS/keys.fifo"
+rm -f "$TUNA_SHARE_PROOF_KEYS"
+mkfifo "$TUNA_SHARE_PROOF_KEYS"
+sudo /usr/bin/python3 "$ROOT/scripts/lib/tuna-uinput-keyboard.py" \
+    "$TUNA_SHARE_PROOF_KEYS" "$ARTIFACTS/keyboard.log" &
+KEYS_PID=$!
+run_case prompter "$INSTALL/tuna-shell-gtk" \
+    host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does
+
+pass "on the DRM backend (vkms) the service, the shell's prompter and the compositor accept each other unchanged; a uinput keyboard's press on the confirming button sends exactly one request with the values the dialog was given; Cancel, a locked session, a missing prompter and an unchecked one send nothing"

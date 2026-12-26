@@ -32,6 +32,7 @@ scripts/tuna-orca-speech-proof
 scripts/tuna-overview-swipe-stack-proof
 scripts/tuna-prompt-entries-proof
 scripts/tuna-scroll-parity-proof
+scripts/tuna-share-confirm-proof
 scripts/tuna-toplevel-drag-proof
 scripts/tuna-vm-lane
 # Its cases are lettered; tuna-proof-gate-names-tests.py maps them to its gates.

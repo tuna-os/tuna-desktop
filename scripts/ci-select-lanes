@@ -371,6 +371,13 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt.rs", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt/*", ["orca-speech"]),
+    # G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM (#3383): the service and the shell's
+    # prompter under the DRM backend, which only drm-smoke runs.
+    ("crates/shell-gtk/src/share_prompter.rs", ["drm-smoke"]),
+    ("crates/shell-host/src/share_prompt.rs", ["drm-smoke"]),
+    ("crates/shell-host/src/share_prompt/*", ["drm-smoke"]),
+    ("crates/compositor/src/shell_identity_dbus.rs", ["drm-smoke"]),
+    ("scripts/lib/tuna-service-stubs.py", ["drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
@@ -878,6 +885,17 @@ OWNED = [
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
+    # What G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM drives also runs drm-smoke (#3383).
+    ("crates/clouddrive/tests/shell_prompter.rs",
+     ["journey", "arch-package", "desktop-proofs", "drm-smoke"]),
+    ("crates/clouddrive/tests/support/*",
+     ["journey", "arch-package", "desktop-proofs", "drm-smoke"]),
+    ("crates/clouddrive/src/service.rs",
+     ["journey", "arch-package", "desktop-proofs", "drm-smoke"]),
+    ("crates/clouddrive/src/service/confirm.rs",
+     ["journey", "arch-package", "desktop-proofs", "drm-smoke"]),
+    ("crates/clouddrive/src/drive/share*",
+     ["journey", "arch-package", "desktop-proofs", "drm-smoke"]),
     ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
@@ -944,6 +962,7 @@ OWNED = [
     # The shell's password prompts in live sessions.
     ("scripts/tuna-prompt-entries-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
+    ("scripts/tuna-share-confirm-proof", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
     ("scripts/lib/tuna-axis-probe.c", ["drm-smoke"]),
