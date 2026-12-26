@@ -457,3 +457,32 @@ fn each_failure_to_start_looking_is_said_and_a_failed_pipe_stops_the_search() {
     model.replied(Call::StopBrowsing, Reply::Done);
     assert_eq!(*model.screen(), Screen::Over(FAILED));
 }
+
+#[test]
+fn the_reason_of_a_session_that_ended_after_its_pipe_is_said() {
+    let mut model = paired();
+    assert_eq!(model.viewer_ended(false), Some(Call::StopBrowsing));
+    assert_eq!(model.signalled(helper_ended("ended-by-peer")), None);
+    assert_eq!(*model.screen(), Screen::Leaving(ending("ended-by-peer")));
+    assert_eq!(model.replied(Call::StopBrowsing, Reply::Done), None);
+    assert_eq!(*model.screen(), Screen::Over(ending("ended-by-peer")));
+}
+
+#[test]
+fn an_early_end_of_a_lost_search_does_not_end_the_next_one() {
+    let mut model = browsing();
+    model.press(connect("aa", "ABCDE-FGHJK")).unwrap();
+    assert_eq!(model.signalled(helper_ended("lost")), None);
+    model.lost();
+    assert_eq!(model.press(Press::Help), Some(Call::StartBrowsing));
+    model.replied(Call::StartBrowsing, Reply::Done);
+    model.replied(Call::OpenFrames, Reply::Frames(pipe()));
+    model.replied(Call::ListHosts, Reply::Hosts(vec![host("aa", "x", false)]));
+    let call = model.press(connect("aa", "ABCDE-FGHJK")).unwrap();
+    let reply = Reply::Paired {
+        peer_key: KEY.into(),
+        user_id: String::new(),
+    };
+    assert_eq!(model.replied(call, reply), None);
+    assert!(matches!(model.screen(), Screen::Viewing(_)));
+}

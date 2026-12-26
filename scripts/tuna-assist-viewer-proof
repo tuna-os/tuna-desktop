@@ -127,6 +127,10 @@ class Service:
         os.write(self.pipe, struct.pack(">I", len(frame)) + frame)
 
     def ended(self, reason):
+        # The service closes the pipe before it says why the session ended.
+        if self.pipe is not None:
+            os.close(self.pipe)
+            self.pipe = None
         self.bus.emit_signal(self.caller, PATH, NAME, "SessionEnded",
                              GLib.Variant("(ss)", ("helper", reason)))
 
@@ -196,12 +200,29 @@ class App:
         return node if self.sensitive(node) else None
 
     def type_code(self, text):
-        nodes = self.showing().get("Code", [])
-        editable = [n for n in nodes
-                    if n.get_state_set().contains(Atspi.StateType.EDITABLE)]
-        check(len(editable) == 1, f"one editable Code field, not {len(nodes)} nodes")
+        editable = until(self.code_field, "one editable Code field")
         check(editable[0].get_editable_text_iface().set_text_contents(text),
               "typed the code")
+
+    def code_field(self):
+        # GTK 4.14 puts the editing in an unnamed child of the named entry.
+        def editable(node, depth=0):
+            if node is None or depth > 5:
+                return []
+            found = []
+            if node.get_state_set().contains(Atspi.StateType.EDITABLE):
+                found.append(node)
+            for index in range(node.get_child_count()):
+                found += editable(node.get_child_at_index(index), depth + 1)
+            return found
+
+        found = []
+        try:
+            for node in self.showing().get("Code", []):
+                found += editable(node)
+        except GLib.Error:
+            return None
+        return found[0] if len(found) == 1 else None
 
     def stop(self):
         self.process.kill()

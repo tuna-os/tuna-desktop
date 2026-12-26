@@ -61,9 +61,14 @@ fn status(name: &str, text: &str) -> gtk4::Label {
     label
 }
 
+/// Connect needs a host the person chose and a code.
+fn refresh(chosen: &RefCell<Option<String>>, entry: &gtk4::Entry, connect: &gtk4::Button) {
+    connect.set_sensitive(chosen.borrow().is_some() && !entry.text().is_empty());
+}
+
 /// The widgets of the screen that lists hosts, kept while the list changes so
-/// that what the person has typed and chosen stays.
-#[derive(Clone)]
+/// that what the person has typed and chosen stays. Signal handlers hold only
+/// weak references to them, so that a replaced screen can be freed.
 struct Browse {
     note: Option<&'static str>,
     list: gtk4::Box,
@@ -75,8 +80,7 @@ struct Browse {
 impl Browse {
     /// Connect needs a host the person chose and a code.
     fn update(&self) {
-        let ready = self.chosen.borrow().is_some() && !self.entry.text().is_empty();
-        self.connect.set_sensitive(ready);
+        refresh(&self.chosen, &self.entry, &self.connect);
     }
 
     /// Lists `hosts`. None is chosen but the one the person chose, if it is
@@ -108,11 +112,15 @@ impl Browse {
                 .build();
             choice.update_property(&[accessible::Property::Label(&host.label)]);
             choice.set_group(first.as_ref());
-            let (id, browse) = (host.id.clone(), self.clone());
+            let id = host.id.clone();
+            let chosen = self.chosen.clone();
+            let (entry, connect) = (self.entry.downgrade(), self.connect.downgrade());
             choice.connect_toggled(move |choice| {
                 if choice.is_active() {
-                    *browse.chosen.borrow_mut() = Some(id.clone());
-                    browse.update();
+                    *chosen.borrow_mut() = Some(id.clone());
+                    if let (Some(entry), Some(connect)) = (entry.upgrade(), connect.upgrade()) {
+                        refresh(&chosen, &entry, &connect);
+                    }
                 }
             });
             choice.set_active(current.as_deref() == Some(host.id.as_str()));
@@ -275,10 +283,17 @@ impl View {
             connect: connect.clone(),
             chosen: chosen.clone(),
         };
-        let changed = browse.clone();
-        entry.connect_changed(move |_| changed.update());
-        let (presses, entry_of) = (self.presses.clone(), entry.clone());
+        let (changed, changed_connect) = (browse.chosen.clone(), connect.downgrade());
+        entry.connect_changed(move |entry| {
+            if let Some(connect) = changed_connect.upgrade() {
+                refresh(&changed, entry, &connect);
+            }
+        });
+        let (presses, entry_of) = (self.presses.clone(), entry.downgrade());
         connect.connect_clicked(move |_| {
+            let Some(entry_of) = entry_of.upgrade() else {
+                return;
+            };
             let id = chosen.borrow().clone();
             let code = entry_of.text();
             if let Some(id) = id.filter(|_| !code.is_empty()) {
@@ -289,9 +304,9 @@ impl View {
             }
             entry_of.set_text("");
         });
-        let press = connect.clone();
+        let press = connect.downgrade();
         entry.connect_activate(move |_| {
-            if press.is_sensitive() {
+            if let Some(press) = press.upgrade().filter(|press| press.is_sensitive()) {
                 press.emit_clicked();
             }
         });

@@ -275,11 +275,15 @@ impl Model {
         let (next, call) = match (press, &self.screen) {
             (Press::Invite, Screen::Start | Screen::Over(_)) => {
                 self.helper = false;
+                self.frames = None;
+                self.ended_early = None;
                 (Screen::Inviting, Call::StartInvitation)
             }
             (Press::Help, Screen::Start | Screen::Over(_)) => {
                 self.helper = true;
                 self.hosts.clear();
+                self.frames = None;
+                self.ended_early = None;
                 (Screen::Searching, Call::StartBrowsing)
             }
             (Press::Cancel, Screen::Waiting { .. }) => (Screen::Cancelling, Call::CancelInvitation),
@@ -411,6 +415,11 @@ impl Model {
                             None
                         }
                         Screen::Viewing(_) | Screen::Ending => self.leave(ending(&reason)),
+                        // The pipe ended first: the signal has the real reason.
+                        Screen::Leaving(VIDEO_ENDED) => {
+                            self.screen = Screen::Leaving(ending(&reason));
+                            None
+                        }
                         _ => None,
                     }
                 }
@@ -462,6 +471,7 @@ impl Model {
     /// The service left the bus.
     pub fn lost(&mut self) {
         self.frames = None;
+        self.ended_early = None;
         if !matches!(self.screen, Screen::Start | Screen::Over(_)) {
             self.screen = Screen::Over(LOST);
         }
