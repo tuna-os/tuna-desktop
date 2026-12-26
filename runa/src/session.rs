@@ -436,8 +436,11 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The scrolling layout.
     pub strip: crate::strip::Strip,
-    /// Its tour.
+    /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
+    pub practice: Vec<(u64, String)>,
+    /// The list of shortcuts offers them.
+    pub tours: bool,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
     /// The dash outside of the overview, when the user has turned that on.
@@ -464,6 +467,8 @@ pub struct Session {
     pub on_banner: bool,
     /// The dialog asks whether to delete an app's data, and this is chosen now.
     pub delete_data: Option<bool>,
+    /// The dialog asks about a folder of the cloud drives, with these files in it.
+    pub files: Option<Files>,
     /// The search finds apps by some of their letters too.
     pub fuzzy: bool,
     /// The clipboard and what was copied before.
@@ -679,6 +684,17 @@ pub struct Dialog {
     pub cancel: Cmd,
 }
 
+/// What a question about a folder of the cloud drives has besides its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Files {
+    /// What a screen reader calls them.
+    pub label: &'static str,
+    /// There may be thousands, or none.
+    pub names: Same<Vec<String>>,
+    /// The other answer than the safe one takes something away.
+    pub destructive: bool,
+}
+
 /// A question of another program with something to type. Never what is typed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompt {
@@ -866,6 +882,8 @@ pub enum Cmd {
     Column(i32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
+    /// The same, and takes a layout's tour once the list is gone.
+    TourFromShortcuts(crate::layout_mode::Layout),
     /// Shows the app grid (opening the overview) or goes back to the windows.
     AppGrid(bool),
     /// The search entry has text in it.
@@ -887,6 +905,8 @@ pub enum Cmd {
     Remove(crate::removal::Answer),
     /// Answers a question of [`crate::permits`], by its number.
     Grant(u64, tuna_shell_agents::clipboard_consent::Choice),
+    /// Answers a question of [`crate::cloud_drives`], by its number.
+    CloudAnswer(u64, bool),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.
@@ -972,8 +992,8 @@ pub enum Cmd {
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.
     Device(Option<Device>, bool),
-    /// Closes the welcome, and takes the tour or not.
-    Welcomed(bool),
+    /// Takes one of the offers in the welcome of this number, or closes it.
+    Welcomed(u64, Option<crate::welcome_offers::Offer>),
     /// Something about the popup of Super+P.
     Monitors(Request),
     /// The same for Ctrl+Alt+Tab.

@@ -12,7 +12,9 @@ use crate::dialogs::over;
 use crate::keysyms;
 use crate::session::{Cmd, Cmds, Session};
 use crate::shell_dbus;
-use crate::shortcuts_overlay::{self, Category, Entry, TITLE, key_caps, visible};
+use crate::shortcuts_overlay::{
+    self, Category, Entry, TITLE, TOURS, empty_state, key_caps, visible,
+};
 use crate::words::tr;
 
 pub use crate::shortcuts_overlay::NAMESPACE;
@@ -208,8 +210,14 @@ fn results(k: &KeyboardShortcuts, all: &[Entry], room: f32) -> El {
         .pt(12.0)
         .pb(18.0);
     if shown.is_empty() {
-        let none = shell::placeholder("edit-find-symbolic", "No Results Found");
-        return page.child(none.role("status").label("No Results Found"));
+        let (title, hint) = empty_state(&k.edit.text, k.session.tours);
+        let words = text(hint.clone()).font(shell::body()).wrap();
+        let none = shell::placeholder("edit-find-symbolic", title)
+            .child(words.color(shell::tint(0.45)).mt(6.0))
+            .role("status")
+            .label(title)
+            .description(hint);
+        return page.child(none);
     }
     if k.edit.text.trim().is_empty() {
         let rows = shown.iter().map(|e| entry(e, mods, room));
@@ -325,12 +333,28 @@ pub fn view(k: &KeyboardShortcuts, cx: &mut Cx<KeyboardShortcuts>) -> El {
         .child(sidebar)
         .child(shell::rule(true))
         .child(found);
+    // Scrolling's tour is the last, where Shift+Tab from the search goes.
+    let tours = TOURS.map(|(layout, title, _)| {
+        shell::tour_button(&format!("tour-{layout:?}"), title, title)
+            .on_press(move |k: &mut KeyboardShortcuts| k.cmds.send(Cmd::TourFromShortcuts(layout)))
+    });
+    let footer = row()
+        .key("tours")
+        .w_full()
+        .px(18.0)
+        .py(9.0)
+        .gap(6.0)
+        .justify_end()
+        .flex_wrap()
+        .children(tours);
+    let footer = k.session.tours.then_some([shell::rule(false), footer]);
     let card = crate::direction::read(shell::window_card(TITLE))
         .size(width, height)
         .child(header)
         .child(modifiers)
         .child(shell::rule(false))
         .child(body)
+        .children(footer.into_iter().flatten())
         .modal(true, |k: &mut KeyboardShortcuts| {
             k.cmds.send(Cmd::CloseShortcuts);
         });

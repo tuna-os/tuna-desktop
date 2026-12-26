@@ -534,6 +534,94 @@ impl Tour {
     }
 }
 
+/// What a layout's tour and its offer say.
+pub struct Words {
+    /// The heading, which is also the surface's accessible name.
+    pub title: &'static str,
+    /// The Skip button's accessible name.
+    pub skip: &'static str,
+    /// What the offer asks.
+    pub offer: &'static str,
+    /// The accessible name of the offer's "Take the tour" button.
+    pub take: &'static str,
+    /// The note with no empty workspace to practise on.
+    pub own_windows: &'static str,
+    /// The note otherwise.
+    pub practice_windows: &'static str,
+}
+
+pub const WHOLE_TOUR: &str = "Tuna Tour";
+/// Goes on to the whole tour's next part.
+pub const SKIP_PART: &str = "Skip This Part";
+
+/// What the card says of where the tour is: the step, and in the whole tour
+/// the part it is in.
+pub fn progress(
+    layout: Layout,
+    part: Option<(usize, usize)>,
+    (step, total): (usize, usize),
+) -> String {
+    let Some((part, parts)) = part else {
+        return format!("Step {step} of {total}");
+    };
+    let name = match layout {
+        Layout::Windowed => "Desktop",
+        layout => layout.label(),
+    };
+    format!("Part {part} of {parts}: {name}, step {step} of {total}")
+}
+
+pub fn words(layout: Layout) -> Words {
+    match layout {
+        Layout::Mosaic => Words {
+            title: "Mosaic Tour",
+            skip: "Skip the Mosaic Tour",
+            offer: "Would you like a short tour of Mosaic?",
+            take: "Start the Mosaic Tour",
+            own_windows: "The Mosaic tour uses your own open windows.",
+            practice_windows: "The Mosaic tour opens two practice windows on an empty workspace.",
+        },
+        // The whole tour: the welcome dialog makes its offer.
+        Layout::Windowed => Words {
+            title: WHOLE_TOUR,
+            skip: "End Tour",
+            offer: "Would you like a tour of Tuna?",
+            take: "Start the Tuna Tour",
+            own_windows: "Scrolling and Mosaic come next. Skip any part you like.",
+            practice_windows: "Scrolling and Mosaic come next. Skip any part you like.",
+        },
+        Layout::Scrolling => Words {
+            title: "Scrolling Tour",
+            skip: "Skip the Scrolling Tour",
+            offer: "Would you like a short tour of Scrolling?",
+            take: "Start the Scrolling Tour",
+            own_windows: "This tour uses your own open windows.",
+            practice_windows: "This tour opens two practice windows on an empty workspace.",
+        },
+    }
+}
+
+/// What a practice window says.
+pub const PRACTICE_TEXT: &str = "A window to practise on. It closes when the tour ends.";
+
+/// The heading of a tour's card.
+pub fn card_title(layout: Layout, part: Option<(usize, usize)>) -> &'static str {
+    if part.is_some() {
+        WHOLE_TOUR
+    } else {
+        words(layout).title
+    }
+}
+
+/// Which windows `layout`'s tour uses, for its card.
+pub fn windows_note(guide: &Guide, layout: Layout) -> &'static str {
+    if guide.uses_practice_windows() {
+        words(layout).practice_windows
+    } else {
+        words(layout).own_windows
+    }
+}
+
 /// The titles of the two windows the tour opens to practise on.
 pub const PRACTICE_TITLES: [&str; 2] = ["Practice Window 1", "Practice Window 2"];
 /// How the title of every practice window starts, those opened later too.
@@ -2862,5 +2950,16 @@ mod tests {
         // Nor does one without the swipe keys abort.
         assert_eq!(Swipes::read(Some(&settings)), swipes());
         remember_answer(&settings, Layout::Scrolling, Answer::Skip);
+    }
+
+    #[test]
+    fn the_card_says_which_part_of_the_whole_tour_it_is_in() {
+        assert_eq!(progress(Layout::Mosaic, None, (2, 5)), "Step 2 of 5");
+        assert_eq!(
+            progress(Layout::Windowed, Some((1, 3)), (1, 4)),
+            "Part 1 of 3: Desktop, step 1 of 4"
+        );
+        assert_eq!(card_title(Layout::Scrolling, Some((2, 3))), "Tuna Tour");
+        assert_eq!(card_title(Layout::Scrolling, None), "Scrolling Tour");
     }
 }

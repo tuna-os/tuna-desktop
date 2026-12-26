@@ -779,6 +779,32 @@ fn an_app_is_uninstalled_with_or_without_its_data() {
 }
 
 #[test]
+fn a_question_about_a_cloud_folder_lists_its_files() {
+    let (dialog, mut files) = crate::cloud_drives::tests::question();
+    files.names = Same::new((0..5000).map(|i| format!("b/file {i}.txt")).collect());
+    let asked = Session {
+        dialog: Some(dialog),
+        files: Some(files),
+        ..session()
+    };
+    let mut dialog = over_the_screen(dialogs::dialog, asked);
+    let read = dialog.read();
+    for part in [
+        "Remove the Folder Old?",
+        "not on the server:",
+        "Unsynced files",
+        "b/file 0.txt",
+    ] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    assert!(!read.contains("b/file 4000.txt"), "all of them are built");
+    let [.., high] = dialog.drawn("answer-1").expect("a button");
+    assert!(high > 0.0);
+    assert_eq!(dialog.click("answer-1"), [Cmd::CloudAnswer(1, true)]);
+    assert_eq!(dialog.press(Key::Escape), [Cmd::CloudAnswer(1, false)]);
+}
+
+#[test]
 fn enter_presses_the_default_button() {
     let s = Session {
         dialog: Some(log_out()),

@@ -3,6 +3,7 @@ use rune::Mods;
 use super::*;
 use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
 use crate::launcher::Do;
+use crate::layout_mode::Layout;
 use crate::session::Osd;
 use crate::shortcuts_overlay::{self, Sources};
 use crate::{keybindings, labels};
@@ -48,6 +49,7 @@ fn shortcuts() -> Surface<KeyboardShortcuts> {
     });
     let s = Session {
         shortcuts: Some(Same::new(all)),
+        tours: true,
         ..session()
     };
     let make = |session, cmds| {
@@ -98,6 +100,26 @@ fn a_shortcut_is_found_by_its_keys() {
         .update(|k: &mut KeyboardShortcuts, _| k.edit = rune::TextEdit::new("zzzz"));
     list.settle();
     assert!(list.read().contains("No Results Found"));
+}
+
+#[test]
+fn the_tours_are_below_the_shortcuts_and_a_search_finds_them() {
+    let mut list = shortcuts();
+    for (key, layout) in [
+        ("tour-Windowed", Layout::Windowed),
+        ("tour-Mosaic", Layout::Mosaic),
+        ("tour-Scrolling", Layout::Scrolling),
+    ] {
+        let [_, y, _, height] = list.drawn(key).expect("a button");
+        assert!(y + height <= 800.0, "{key} is cut off");
+        assert_eq!(list.click(key), [Cmd::TourFromShortcuts(layout)]);
+    }
+    list.runtime
+        .update(|k: &mut KeyboardShortcuts, _| k.edit = rune::TextEdit::new("mosaic tour"));
+    list.settle();
+    let read = list.read();
+    assert!(read.contains("Mosaic Tour"), "{read}");
+    assert!(read.contains("Choose Take the Mosaic Tour below"), "{read}");
 }
 
 #[test]

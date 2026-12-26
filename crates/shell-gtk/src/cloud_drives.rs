@@ -36,9 +36,10 @@ use gtk4 as gtk;
 use tuna_shell_host::notifications::Urgency;
 
 use crate::cloud_state::{
-    bump, open_folder, open_label, refusal, retry_may_work, review_label, root_name, shown_path,
-    unsynced_notice, CloudState, Failed, Folder, HeldNotices, HeldStep, Removal, Review, Service,
-    Ui, BUS_NAME, IFACE, OBJECT_PATH,
+    bump, held_notice, held_question, not_uploaded, open_folder, open_label, refusal,
+    removal_question, retry_may_work, review_label, root_name, unsynced_notice, CloudState, Failed,
+    Folder, HeldNotices, HeldStep, Question, Removal, Review, Service, Ui, BUS_NAME, HELD_CHANGED,
+    IFACE, OBJECT_PATH, UNSYNCED_CHANGED,
 };
 pub use crate::cloud_state::{ICON, TITLE};
 use crate::mount_operation::{button_box, card, close_window, dialog_button, modal_window};
@@ -46,9 +47,7 @@ use crate::notify::NotifyUi;
 use crate::services::Tile;
 
 const REVIEW: &str = "review";
-const HELD_CHANGED: &str = "org.tuna.CloudDrive.Error.HeldChanged";
 const REMOVE_FOLDER: &str = "remove-folder";
-const UNSYNCED_CHANGED: &str = "org.tuna.CloudDrive.Error.UnsyncedChanged";
 
 /// A menu item with plain text. A long name is cut short rather than
 /// widening the panel.
@@ -370,16 +369,7 @@ impl CloudDrives {
                     if let (Some(old), None) = (replaces, live) {
                         self.state.notify.remove_notification(old);
                     }
-                    let (title, body) = match review.paths.len() {
-                        1 => (
-                            format!("A File in {} Is Held", review.name),
-                            "Review it before it is uploaded.".to_owned(),
-                        ),
-                        files => (
-                            format!("{files} Files in {} Are Held", review.name),
-                            "Review them before they are uploaded.".to_owned(),
-                        ),
-                    };
+                    let (title, body) = held_notice(&review);
                     let id = self.post_review(&title, &body, &review.root, live);
                     self.held_notices.borrow_mut().posted(&review.root, id);
                 }
@@ -435,7 +425,7 @@ impl CloudDrives {
         self.set_removal_aside();
         let weak = Rc::downgrade(self);
         let asked = review.clone();
-        let dialog = held_dialog(&self.app, &review, move |upload| {
+        let dialog = Dialog::new(&self.app, &held_question(&review), move |upload| {
             if let Some(this) = weak.upgrade() {
                 this.close_dialog();
                 if upload {
@@ -490,12 +480,8 @@ impl CloudDrives {
                 if let Err(error) = reply {
                     let changed = gio::DBusError::remote_error(&error)
                         .is_some_and(|name| name == HELD_CHANGED);
-                    let body = if changed {
-                        format!("The list of held files in {name} changed.")
-                    } else {
-                        format!("The held files in {name} could not be accepted.")
-                    };
-                    let id = this.post_review("Held Files Were Not Uploaded", &body, &root, None);
+                    let (title, body) = not_uploaded(&name, changed);
+                    let id = this.post_review(title, &body, &root, None);
                     this.refused_notice.set(id);
                 }
                 this.show_held();
@@ -682,7 +668,7 @@ impl CloudDrives {
         self.set_removal_aside();
         let root = PathBuf::from(&removal.root);
         let weak = Rc::downgrade(self);
-        let dialog = removal_dialog(&self.app, &removal.clone(), move |confirmed| {
+        let dialog = Dialog::new(&self.app, &removal_question(&removal), move |confirmed| {
             if let Some(this) = weak.upgrade() {
                 this.close_removal();
                 if confirmed {
@@ -740,21 +726,10 @@ struct Dialog {
     safe: gtk::Button,
 }
 
-/// What a [`Dialog`] shows. All of it is plain text.
-struct Question<'a> {
-    title: &'a str,
-    texts: &'a [&'a str],
-    /// The paths below a root, with the list's accessible name.
-    list: Option<(&'a Path, &'a [String], &'a str)>,
-    safe: &'a str,
-    act: &'a str,
-    destructive: bool,
-}
-
 impl Dialog {
     /// `answer` gets whether the acting button was chosen.
     fn new(app: &gtk::Application, question: &Question, answer: impl Fn(bool) + 'static) -> Self {
-        let window = modal_window(app, question.title);
+        let window = modal_window(app, &question.title);
         let (card, content) = card();
         let text = |text: &str, class: &str| {
             let label = gtk::Label::new(Some(text));
@@ -766,12 +741,12 @@ impl Dialog {
             label.set_justify(gtk::Justification::Center);
             content.append(&label);
         };
-        text(question.title, "message-dialog-title");
-        for body in question.texts {
+        text(&question.title, "message-dialog-title");
+        for body in &question.texts {
             text(body, "message-dialog-description");
         }
-        if let Some((root, paths, label)) = question.list {
-            content.append(&path_list(root, paths, label));
+        if let Some((label, paths)) = &question.list {
+            content.append(&path_list(paths, label));
         }
 
         let buttons = button_box();
@@ -831,7 +806,7 @@ pub fn held_preview(app: &gtk::Application, files: usize) -> Box<dyn std::any::A
         root,
         paths,
     };
-    let dialog = held_dialog(app, &review, |_| {});
+    let dialog = Dialog::new(app, &held_question(&review), |_| {});
     dialog.open();
     Box::new(dialog)
 }
@@ -844,7 +819,7 @@ pub fn removal_preview(app: &gtk::Application, files: usize) -> Box<dyn std::any
         paths: preview_paths(&root, files),
         root: root.to_string_lossy().into_owned(),
     };
-    let dialog = removal_dialog(app, &removal, |_| {});
+    let dialog = Dialog::new(app, &removal_question(&removal), |_| {});
     dialog.open();
     Box::new(dialog)
 }
@@ -857,57 +832,10 @@ fn preview_paths(root: &Path, files: usize) -> Vec<String> {
         .collect()
 }
 
-/// Asks whether to upload a drive's held files.
-fn held_dialog(app: &gtk::Application, review: &Review, answer: impl Fn(bool) + 'static) -> Dialog {
-    let question = Question {
-        title: &format!("Upload Held Files to {}?", review.name),
-        texts: &[
-            "These files were in the folder before the service could tell whose they were, \
-             so uploading sends them to this account.",
-            "A file that differs from the online one is kept in both versions. Uploading \
-             also releases files saved in this folder since the last sync.",
-        ],
-        list: Some((&review.root, &review.paths, "Held files")),
-        safe: "Not Now",
-        act: "Upload",
-        destructive: false,
-    };
-    Dialog::new(app, &question, answer)
-}
-
-/// Asks whether to move the folder of a gone account to the Trash.
-fn removal_dialog(
-    app: &gtk::Application,
-    removal: &Removal,
-    answer: impl Fn(bool) + 'static,
-) -> Dialog {
-    let name = root_name(&removal.root);
-    let whole = format!("The whole folder {name} moves to the Trash.");
-    let unsynced = match removal.paths.len() {
-        0 => "No file in it was found to be unsynced.",
-        1 => "This file is not on the server:",
-        _ => "These files are not on the server:",
-    };
-    let question = Question {
-        title: &format!("Remove the Folder {name}?"),
-        texts: &[&whole, unsynced],
-        list: (!removal.paths.is_empty()).then_some((
-            Path::new(&removal.root),
-            &removal.paths,
-            "Unsynced files",
-        )),
-        safe: "Cancel",
-        act: "Move to Trash",
-        destructive: true,
-    };
-    Dialog::new(app, &question, answer)
-}
-
-/// Every path, relative to `root`. A list view, as there may be thousands.
-fn path_list(root: &Path, paths: &[String], name: &str) -> gtk::ScrolledWindow {
-    let shown: Vec<String> = paths.iter().map(|path| shown_path(root, path)).collect();
+/// Every path. A list view, as there may be thousands.
+fn path_list(paths: &[String], name: &str) -> gtk::ScrolledWindow {
     let model = gtk::StringList::new(&[]);
-    model.splice(0, 0, &shown.iter().map(String::as_str).collect::<Vec<_>>());
+    model.splice(0, 0, &paths.iter().map(String::as_str).collect::<Vec<_>>());
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let label = gtk::Label::new(None);

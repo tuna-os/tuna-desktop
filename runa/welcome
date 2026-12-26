@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Welcomes a new user in a headless session, with stand-ins for what the welcome opens.
+#
+# Usage: runa/welcome GTK_BIN_DIR RUNA_BINARY
+#
+# The dialog and what it offers; that choosing sets it aside in a window; the tour, after which it is
+# back; an AI agent that is offered while none is chosen, also when its app comes late, and once; and
+# that it stays away afterwards and from the lock screen. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+# Nobody welcomes root.
+[ "$(id -u)" != 0 ] || exec unshare --map-user=1000 --map-group=1000 "$0" "$@"
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/path" "$dir/share/applications" "$dir/flatpak/preinstall.d"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-welcome-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+# Stand-ins for what the welcome opens, which write down how they were called.
+cat >"$dir/path/gnome-control-center" <<END
+#!/bin/sh
+echo "\$*" >>"$dir/settings"
+exec "$python" "$root/scripts/lib/tuna-test-window.py" "Online Accounts"
+END
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$dir/agents" >"$dir/path/flatpak"
+printf '#!/bin/sh\n' >"$dir/path/omp"
+chmod +x "$dir"/path/*
+# Agents is on its way, but not there yet.
+echo '[Flatpak Preinstall org.tunaos.Agents]' >"$dir/flatpak/preinstall.d/agents.preinstall"
+export PATH="$dir/path:$PATH" FLATPAK_CONFIG_DIR="$dir/flatpak"
+export XDG_DATA_DIRS="$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+press() { agent run xdotool "$@" >/dev/null; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+layer = lambda name: any(l["namespace"] == name for l in s["layers"])
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+shell=org.gnome.shell
+key=welcome-dialog-last-shown-version
+tuna=org.tuna.shell
+welcome=tuna-welcome
+installed() { printf '[Desktop Entry]\nType=Application\nName=Agents\nExec=true\n' >"$dir/share/applications/org.tunaos.Agents.desktop"; }
+removed() { rm "$dir/share/applications/org.tunaos.Agents.desktop"; }
+# Starts only the shell again, as `r` in Run a Command does.
+again() {
+    agent key alt+F2 >/dev/null
+    check "a command can be run" shows 'Run a Command'
+    agent type r >/dev/null
+    agent key Return >/dev/null
+    check "the shell starts again" hides 'Run a Command'
+    sleep 2
+    check "the bar is back" shows 'button "Activities"'
+    shows 'runa-tuna:' || fail "it is still Runa"
+    sleep 2
+}
+
+agent start --welcome --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "a new user is welcomed" shows 'button "Take Tour"'
+check "over everything" has "layer('$welcome')"
+check "with online accounts" shows 'button "Connect Your Accounts"'
+check "and once" is_set $shell $key "'51.0'"
+hides 'Set Up an AI Agent' || fail "no agent is offered without its app"
+check "the agent waits for its app" is_set $tuna agent-offer-pending true
+agent click "button:Connect Your Accounts" >/dev/null
+check "Settings opens" grep -qx "online-accounts" "$dir/settings"
+check "the dialog becomes a window" has "not layer('$welcome') and len(s['windows']) == 2"
+check "and Settings is over it" shows '"Online Accounts"'
+check "with the other offers" shows 'button "Take Tour"'
+installed
+check "an agent is offered when its app is there" shows 'button "Set Up an AI Agent"'
+check "which was all that it waited for" is_set $tuna agent-offer-pending false
+agent click "button:Set Up an AI Agent" >/dev/null
+check "Agents asks which" grep -qx "run org.tunaos.Agents --setup" "$dir/agents"
+check "nothing was chosen for the user" is_set $tuna default-agent "''"
+set_key $tuna default-agent claude
+check "the offer goes once one is chosen" hides 'Set Up an AI Agent'
+agent click "button:Take Tour" >/dev/null
+check "the tour begins" shows 'Part 1 of 3: Desktop, step 1 of 4'
+check "without the window" has "len(s['windows']) == 1"
+agent click "button:End Tour" >/dev/null
+check "after it the window is back" shows 'button "Connect Your Accounts"'
+check "the window can be closed" shows 'button "Close"'
+agent click "button:Skip" >/dev/null
+check "Skip closes it" has "len(s['windows']) == 1"
+again
+hides 'Take Tour' || fail "nobody is welcomed twice"
+echo "ok: nobody is welcomed twice"
+
+removed
+set_key $tuna default-agent ""
+set_key $tuna agent-offer-pending true
+again
+hides 'Set Up an AI Agent' || fail "no agent is offered without its app"
+installed
+check "in a later session the agent has a window of its own" shows 'button "Set Up an AI Agent"'
+hides 'Take Tour' || fail "with nothing else"
+check "which is offered once" is_set $tuna agent-offer-pending false
+agent click "button:Set Up an AI Agent" >/dev/null
+agent key Escape >/dev/null
+check "Escape closes it" hides 'Set Up an AI Agent'
+
+# A new session, as a shell that ends three times is not started again.
+agent stop >/dev/null
+agent start --welcome --bin-dir "$dir/bin" >/dev/null
+check "the dialog has all of it" shows 'button "Set Up an AI Agent"'
+check "over everything" has "layer('$welcome')"
+# Keys other than the dialog's do nothing over it.
+agent run gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 || true
+check "the lock screen comes" shows '"Lock Screen"'
+check "without the dialog" has "not layer('$welcome')"
+hides 'Take Tour' || fail "nothing of it is read on the lock screen"
+echo "ok: nothing of it is read on the lock screen"

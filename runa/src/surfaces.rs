@@ -45,8 +45,8 @@ use crate::spot::{Spot, screens};
 use crate::switcher;
 use crate::words::{trs, trs_or};
 use crate::{
-    device_dialog, direction, layout_guide, monitors, motion, pie, screenshot, strip as columns,
-    welcome, zoom,
+    device_dialog, direction, layout_guide, monitors, motion, pie, practice, screenshot,
+    strip as columns, welcome, zoom,
 };
 
 /// Over how many windows that don't answer it can say so at once.
@@ -833,7 +833,7 @@ pub fn run() {
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
     a11y::name(&map.handle, "Strip Minimap");
-    a11y::name(&tour.handle, layout_guide::TITLE);
+    a11y::name(&tour.handle, "Tour");
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
     a11y::name(&aid.handle, "Keyboard Accessibility");
@@ -927,6 +927,9 @@ pub fn run() {
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
+    let practised = RefCell::new(Vec::new());
+    let greeted = RefCell::new(None);
+    let greets = cmds.clone();
     let sheet_on = RefCell::new(DisplayTarget::Primary);
     let stacked = Cell::new(popups::osd_size());
     // Which part of the overview gets the keyboard as soon as it is there.
@@ -1213,10 +1216,20 @@ pub fn run() {
             surface.set(on);
         }
         let card = s.layout_tour.clone().filter(|_| on);
-        if toured.replace(card.clone()) != card
-            && let Some(card) = card
-        {
-            a11y::say(&tour.handle, card.words());
+        let before = toured.replace(card.clone());
+        if let Some(card) = card.filter(|c| before.as_ref() != Some(c)) {
+            let title = card.title();
+            tour.handle.update(move |_, tx| tx.set_title(title));
+            a11y::say(&tour.handle, card.words(before.as_ref()));
+        }
+        let greeting = s.welcome.as_ref().is_some_and(|w| w.modal);
+        if greeted.replace(s.welcome.clone()) != s.welcome {
+            let (welcome, cmds) = (s.welcome.clone(), greets.clone());
+            bar.update(move |_, _| welcome::set_aside(welcome.as_ref(), &cmds));
+        }
+        if practised.replace(s.practice.clone()) != s.practice {
+            let windows = s.practice.clone();
+            bar.update(move |_, _| practice::show(&windows));
         }
         let keyboard = on && s.on_banner;
         if on_banner.replace(keyboard) != keyboard {
@@ -1235,7 +1248,7 @@ pub fn run() {
             (&window_menu, on && s.window_menu.is_some()),
             (&aid, on && s.aid.is_some()),
             (&devices, on && s.devices.is_some()),
-            (&welcomed, on && s.welcome.is_some()),
+            (&welcomed, on && greeting),
         ] {
             if on {
                 let next = s.clone();
@@ -1288,11 +1301,12 @@ pub fn run() {
                 .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
         }
         welcomed.handle.resize(s.screen);
-        if welcomed.set(on && s.welcome.is_some()) {
+        if welcomed.set(on && greeting) {
+            let first = s.welcome.as_ref().map_or("skip", |w| w.first());
             welcomed.handle.request_keys();
             welcomed
                 .handle
-                .update(|_: &mut Popup, tx| tx.focus_when_shown(welcome::TOUR, true));
+                .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
         }
         let frozen = s.shot.open.as_ref().filter(|_| on);
         let primary = frozen.map_or(0, |f| f.primary());
