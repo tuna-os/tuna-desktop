@@ -164,8 +164,21 @@ Two differences remain, both recorded in the ledger row,
 lock screen (`27-notify-lock`, `27b-notify-lock-details`,
 `27c-notify-lock-excluded`) for the two apps of
 `scripts/lib/tuna-notify-capture-client.py`. The `gnome-reference-capture`
-workflow runs it with mode `notifications`. The Tuna Desktop side and the
-comparison are not built yet (#3278).
+workflow runs it with mode `notifications`, then takes the same states in Tuna
+Desktop on the same runner and compares them:
+
+```sh
+scripts/tuna-gnome-reference --notifications
+scripts/tuna-parity-capture --notifications-only
+scripts/lib/tuna-notifications-compare target/gnome-reference target/tuna-parity target/parity-compare
+```
+
+The comparison reports card and list geometry, expansion and which texts show.
+It fails on a missing side, on a lock-screen text that GNOME hides and on a
+listed excluded app; geometry and visual differences only go into the report.
+Tuna Desktop keeps a notification after its sender leaves, unlike GNOME, so its
+capture closes each banner with `CloseNotification`. The paired run has not
+been dispatched yet (#3278).
 
 ### Keyring dialog (P-SY-19)
 

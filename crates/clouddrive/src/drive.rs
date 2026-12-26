@@ -13,6 +13,7 @@
 //! A web-only item has a stand-in beside its path, `<name>.tuna-web`, which
 //! opens its page. It is not a file of the drive: it is never uploaded.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
@@ -23,11 +24,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::catalogue::{Catalogue, Listed};
+use crate::catalogue::{catalogue_file, Catalogue, Listed, Numbered};
 pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
 };
+use crate::mount::shown_kind;
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
@@ -144,6 +146,8 @@ pub enum DriveError {
     /// The local file may be another account's
     /// ([`Drive::local_files_held`]) and is not what the remote has.
     Held,
+    /// The download may not start now ([`crate::guard`]).
+    Limited,
     /// The files listed for [`Drive::accept_held_files`] are not the ones
     /// held, or those are not known yet.
     HeldChanged,
@@ -158,6 +162,8 @@ pub enum DriveError {
     /// A share or recipient that cannot be named to the person, or that the
     /// account may not change (ADR 0020).
     UnsupportedShare,
+    /// What the person was shown of a share request is no longer so.
+    ShareChanged,
     /// The arguments of a share request make no sense.
     InvalidRequest,
     /// A search for recipients with a control character or line or paragraph
@@ -176,12 +182,14 @@ impl fmt::Display for DriveError {
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
+            Self::Limited => f.write_str("too many downloads at once, so try again later"),
             Self::HeldChanged => f.write_str("these are not the held files"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
             Self::NoSharing => f.write_str("the file cannot be shared"),
             Self::NoShare => f.write_str("the file has no such share"),
             Self::UnsupportedShare => f.write_str("this share or recipient is not supported"),
+            Self::ShareChanged => f.write_str("the file or share changed, so ask again"),
             Self::InvalidRequest => f.write_str("not a valid share request"),
             Self::BadQuery => f.write_str(
                 "the search needs at least 2 visible characters and no control characters",
@@ -439,7 +447,9 @@ impl Drive {
 
     /// As [`with_store`](Self::with_store), with the files in `content`, an
     /// existing folder, instead of in `root`. The store names `root` and must
-    /// be outside both.
+    /// be outside both. If they differ, as for a mount, the
+    /// [catalogue](Self::catalogue) is kept in a file beside the store, and is
+    /// there at once.
     pub fn with_content_folder(
         root: &Path,
         content: &Path,
@@ -467,6 +477,10 @@ impl Drive {
         });
         drive.records = Mutex::new(records.collect());
         drive.operation = Mutex::new(Some(opened.store));
+        if drive.content != drive.root {
+            let file = catalogue_file(store_file);
+            drive.catalogue = Mutex::new(Catalogue::open(&file, identity, &drive.root));
+        }
         drive.rejected_store = opened.rejected;
         drive.held = AtomicBool::new(opened.held);
         Ok(drive)
@@ -561,6 +575,19 @@ impl Drive {
 
     pub(crate) fn listed_in(&self, folder: Option<&RelPath>) -> Vec<(String, CatalogueEntry)> {
         lock(&self.catalogue).children(folder)
+    }
+
+    pub(crate) fn numbers(&self) -> Vec<(RelPath, Numbered)> {
+        lock(&self.catalogue).numbers()
+    }
+
+    pub(crate) fn number(&self, path: &RelPath, numbered: Numbered) {
+        lock(&self.catalogue).number(path, numbered);
+    }
+
+    /// To be called before a number is shown to anyone.
+    pub(crate) fn save_numbers(&self) {
+        lock(&self.catalogue).save();
     }
 
     /// For a search, which must not keep the drive, and with it its folder,
@@ -1105,13 +1132,30 @@ impl Drive {
 
     /// Opens a file for reading, downloading a placeholder first.
     pub fn open(&self, path: &str, sink: Sink) -> Result<File, DriveError> {
+        self.open_within(path, sink, &|| true)
+    }
+
+    /// [`Self::open`], asking `admit` before it starts a download. A file that
+    /// is local by now asks nothing.
+    pub(crate) fn open_within(
+        &self,
+        path: &str,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<File, DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
         self.saving(&mut store, || {
             if let Some(file) = self.tree.read(&path)? {
                 return Ok(file);
             }
-            self.sync_item(&path, true, sink)?;
+            // Once, also if the remote changes and it is looked at again.
+            let admitted = Cell::new(false);
+            let once = || {
+                admitted.set(admitted.get() || admit());
+                admitted.get()
+            };
+            self.sync_item_within(&path, true, sink, &once)?;
             self.tree.read(&path)?.ok_or(DriveError::NotFound)
         })
     }
@@ -1192,7 +1236,16 @@ impl Drive {
         let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
         self.listing_failed.store(failed, Ordering::Relaxed);
         let mut listing = result?;
-        lock(&self.catalogue).update(std::mem::take(&mut listing.catalogued));
+        {
+            let mut catalogue = lock(&self.catalogue);
+            let local = |path: &RelPath| {
+                let found = self.tree.stat(path)?;
+                Ok(found.and_then(|stat| shown_kind(&stat)))
+            };
+            catalogue.update(std::mem::take(&mut listing.catalogued), local);
+            // Under the lock: the new numbers are saved before they are seen.
+            catalogue.save();
+        }
         lock(&self.remote_folders).clone_from(&listing.folders);
         self.place_stand_ins(&listing, sink);
         Ok(listing)
@@ -1296,9 +1349,20 @@ impl Drive {
     /// Brings one file in step and reports its state. `fetch` downloads a
     /// placeholder even if it is not pinned.
     fn sync_item(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
+        self.sync_item_within(path, fetch, sink, &|| true)
+    }
+
+    /// `admit` is asked before the download of a file that is not there.
+    fn sync_item_within(
+        &self,
+        path: &RelPath,
+        fetch: bool,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<(), DriveError> {
         let mut result = Err(EngineError::RevisionMismatch.into());
         for _ in 0..ATTEMPTS {
-            result = self.sync_once(path, fetch, sink);
+            result = self.sync_once(path, fetch, sink, admit);
             // The remote changed since it was asked: look again.
             if !matches!(
                 result,
@@ -1328,6 +1392,7 @@ impl Drive {
                 | Err(
                     DriveError::Held
                     | DriveError::WebOnly
+                    | DriveError::Limited
                     | DriveError::Engine(EngineError::Offline),
                 ) => Activity::Idle,
                 Err(_) => Activity::Failed,
@@ -1337,7 +1402,13 @@ impl Drive {
         result
     }
 
-    fn sync_once(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
+    fn sync_once(
+        &self,
+        path: &RelPath,
+        fetch: bool,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<(), DriveError> {
         let mut local = self.tree.digest(path)?;
         let remote = self.remote_revision(path)?;
         if let Some(content) = local.filter(|local| self.is_stand_in_content(path, local)) {
@@ -1368,6 +1439,9 @@ impl Drive {
             }
             (None, Some(revision)) => {
                 if fetch || pinned {
+                    if !admit() {
+                        return Err(DriveError::Limited);
+                    }
                     return self.download(path, None, sink);
                 }
                 let mut records = lock(&self.records);

@@ -13,6 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 import core_apps_data
+import core_apps_legs
 
 
 def node(name, role, path):
@@ -517,6 +518,51 @@ class ContactsAddressBookChoice(unittest.TestCase):
                 with self.subTest(setup=setup, name=name), \
                         self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
                     self.choose(source, [name, name], setup)
+
+class DataLegJourneys(unittest.TestCase):
+    """Two legs run this domain, and each drives only its own applications."""
+
+    def run_leg(self, assigned, fail=None):
+        ran, retained = [], []
+        desktop = types.SimpleNamespace(
+            assigned=sorted(assigned), guest=lambda domain, operation, **arguments: {},
+            await_state=lambda *args, **options: {}, retain=lambda label, value: retained.append((label, value)),
+            result=lambda actor, *args, **options: {'app': {'app_id': actor['id']}})
+
+        def journey(name, app, value):
+            def run(*args):
+                ran.append(name)
+                if name == fail:
+                    raise RuntimeError('stopped')
+                return value or {'app': {'app_id': app}}
+            return mock.patch.object(core_apps_data, name, run)
+        editor = ({}, {'id': 'org.gnome.TextEditor'})
+        with journey('_files', 'org.gnome.Nautilus', None), journey('_editor', 'org.gnome.TextEditor', editor), \
+                journey('_console', 'org.gnome.Console', None), journey('_calendar', 'org.gnome.Calendar', None), \
+                journey('_contacts', 'org.gnome.Contacts', None):
+            if fail:
+                with self.assertRaisesRegex(RuntimeError, 'stopped'):
+                    core_apps_data.run(desktop)
+                return ran, dict(retained)['data-required-operation-incomplete']
+            result = core_apps_data.run(desktop)
+        return ran, [row['app']['app_id'] for row in result]
+
+    def test_the_data_leg_leaves_calendar_to_its_own_leg(self):
+        apps = core_apps_legs.LEGS['data']['apps']
+        ran, completed = self.run_leg(apps)
+        self.assertEqual(ran, ['_files', '_editor', '_console', '_contacts'])
+        self.assertEqual(sorted(completed), sorted(apps))
+
+    def test_the_calendar_leg_drives_only_calendar(self):
+        self.assertEqual(self.run_leg(core_apps_legs.LEGS['calendar']['apps']),
+                         (['_calendar'], ['org.gnome.Calendar']))
+
+    def test_a_failed_leg_reports_only_its_own_applications_as_not_exercised(self):
+        _, record = self.run_leg(core_apps_legs.LEGS['data']['apps'], fail='_editor')
+        self.assertEqual(record['app_id'], 'org.gnome.TextEditor')
+        self.assertEqual([row['app_id'] for row in record['not_exercised']],
+                         ['org.gnome.Console', 'org.gnome.Contacts'])
+        self.assertEqual(record['completed_app_ids'], ['org.gnome.Nautilus'])
 
 
 if __name__ == '__main__':

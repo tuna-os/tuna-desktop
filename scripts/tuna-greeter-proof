@@ -1339,6 +1339,10 @@ EOF
 if [ "$ax" -le $((WIDTH / 2)) ] || [ "$ay" -le $((HEIGHT / 2)) ]; then
     fail G-GREETER-A11Y-MENU "the Accessibility button is not at the bottom right ($ax,$ay)"
 fi
+# The reported bounds are where the button is drawn, 32px in from the right
+# (#3241): pointer tools and screen readers use them.
+[ $((ax + aw)) -eq $((WIDTH - 32)) ] ||
+    fail G-GREETER-A11Y-MENU "the Accessibility button's reported right edge is not $((WIDTH - 32)) (bounds $ax $ay $aw $ah)"
 m="$(mark)"
 a11y_toggle F-a11y-hc "High Contrast"
 twait "$m" "greeter a11y high-contrast=true" 10 >/dev/null || fail G-GREETER-A11Y-MENU "High Contrast did not set high-contrast"

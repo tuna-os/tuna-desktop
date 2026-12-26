@@ -208,13 +208,13 @@ As a drag begins GNOME places the preview from its scale's `new-frame` handler, 
 `the_window_drag_dash_fade_matches_the_gnome_51_capture` holds the GTK shell's dash opacity to the capture within one byte level, both ways; the restore was ease-out-quad and is now ease-in-quad, as GNOME's.
 The capture's values are written into those two tests; no reference file is committed.
 Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
-Paired GNOME 51 captures of the dash's other transitions and of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The dash's item and label transitions are measured on GNOME (below) but Tuna has not been compared against them, and paired GNOME 51 captures of the drag placeholder and of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 
-Remaining differences that need a new GNOME 51 capture, dash first:
+Remaining GNOME 51 comparisons and captures, dash first:
 
-- the dash's item add and remove frames;
-- the dash's hover label fade in and out;
+- the dash's item add and remove, compared with the measured reference;
+- the dash's hover label fade in and out, compared with the measured reference;
 - the dash's drag placeholder frames;
 - window previews inside the card during the picker/app-grid swap;
 - hover growth of a portrait or square preview;
@@ -222,4 +222,16 @@ Remaining differences that need a new GNOME 51 capture, dash first:
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
 
+The first two are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-dash`, run 51888072513, image `1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988`), at 64 px icons:
+
+- item add: scale-x, scale-y and opacity, 200 ms ease-out-quad, delay 0;
+- item remove: the same three, 200 ms ease-out-quad, delay 0;
+- label show: opacity, 150 ms ease-out-quad, delay 0, `input: pointer`;
+- label hide: opacity, 100 ms ease-out-quad, delay 0, `input: pointer`.
+
+These durations are the ones `dash_motion::tests::gnome_51_dash_durations` and the text above claim.
+The capture does not record the 300 ms hover timeout.
+While the item is added, the started app's window preview also scales over 250 ms ease-out-cubic; it is not part of the dash.
+The dash is now measured on GNOME, but Tuna has not yet been compared against it, and the run's `overview-dash-reference.json` is not yet in `tests/gnome-reference/`.
+The placeholder frames are not in that capture ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 Runa Tuna has the app grid's slide, its cross-fade with search, the title and close button of a hovered window both ways, the dash's return after a drag and the search entry and dash during a swipe, checked part of the way in a slowed-down session by `runa/motion`, not against GNOME's capture.

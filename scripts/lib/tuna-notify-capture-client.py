@@ -5,8 +5,8 @@ Usage: tuna-notify-capture-client.py apps DIR
        tuna-notify-capture-client.py send mail|chat normal|critical
 
 apps  writes the two apps' desktop entries into DIR.
-send  posts that app's notification and stays on the bus until killed:
-      GNOME Shell drops an app's notifications when their sender leaves.
+send  posts that app's notification, prints its id and stays on the bus until
+      killed: GNOME Shell drops an app's notifications when their sender leaves.
 """
 import os
 import sys
@@ -34,12 +34,16 @@ def send(app, urgency):
     body = (f"{app} {urgency} body: a long message that does not fit on the one line "
             "a collapsed banner gives it, so the expanded banner shows more of it")
     hints = {"desktop-entry": GLib.Variant("s", app_id), "urgency": GLib.Variant("y", URGENCY[urgency])}
-    Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+    # Held until this process ends: GIO closes the shared connection with its
+    # last reference, and the sender would leave the bus.
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    reply = bus.call_sync(
         "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications", "Notify",
         GLib.Variant("(susssasa{sv}i)", (name, 0, "", f"{app} {urgency} summary", body,
                                          ["reply", "Reply"], hints, -1)),
         None, Gio.DBusCallFlags.NONE, -1, None)
+    print(reply.unpack()[0], flush=True)
     GLib.MainLoop().run()
 
 

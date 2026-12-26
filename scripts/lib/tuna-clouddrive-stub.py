@@ -29,7 +29,8 @@ Unsynced(ROOT, FILES) sends UnsyncedCounted, and SetUnsynced(ROOT, PATHS)
 sets what ListUnsynced gives. CallPrompter(MEMBER) calls that member of the
 shell's share prompter from this connection, the owner of org.tuna.CloudDrive,
 and returns the D-Bus error name, or "" for a reply. All are logged as
-"fixture".
+"fixture". AskConfirm() calls Confirm with no timeout and returns at once;
+the reply is logged as "answer Confirm true", "false" or the error name.
 """
 import sys
 import time
@@ -89,6 +90,7 @@ XML = """
     <method name="CallPrompter">
       <arg type="s" direction="in"/><arg type="s" direction="out"/>
     </method>
+    <method name="AskConfirm"/>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
     </method>
@@ -187,11 +189,29 @@ def cloud_call(c, sender, path, iface, method, params, invocation):
         invocation.return_value(None)
 
 
-def call_prompter(member, invocation):
-    values = {key: GLib.Variant("s", value) for key, value in (
+def share_values():
+    return {key: GLib.Variant("s", value) for key, value in (
         ("operation", "share"), ("recipient-kind", "public-link"),
         ("file-name", "plan.odt"), ("path", "plan.odt"), ("drive", "Proof Drive"),
         ("host", "cloud.example"), ("new-access", "view"))}
+
+
+def ask_confirm():
+    def done(bus, result):
+        try:
+            answer = str(bus.call_finish(result).unpack()[0]).lower()
+        except GLib.Error as e:
+            answer = Gio.DBusError.get_remote_error(e) or e.message
+        log(f"answer Confirm {answer}")
+
+    session.call("org.tuna.Shell.SharePrompter", "/org/tuna/Shell/SharePrompter",
+                 "org.tuna.Shell.SharePrompter1", "Confirm",
+                 GLib.Variant("(a{sv})", (share_values(),)), GLib.VariantType("(b)"),
+                 Gio.DBusCallFlags.NONE, GLib.MAXINT32, None, done)
+
+
+def call_prompter(member, invocation):
+    values = share_values()
     args = {"Confirm": GLib.Variant("(a{sv})", (values,)),
             "Cancel": None,
             "ShowLink": GLib.Variant("(s)", ("https://cloud.example/s/proof",)),
@@ -215,7 +235,9 @@ def fixture_call(c, sender, path, iface, method, params, invocation):
     if method == "CallPrompter":
         call_prompter(params.unpack()[0], invocation)
         return
-    if method == "Hold":
+    if method == "AskConfirm":
+        ask_confirm()
+    elif method == "Hold":
         set_held(*params.unpack())
     elif method == "SetUnsynced":
         root, paths = params.unpack()

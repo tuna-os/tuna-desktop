@@ -207,7 +207,6 @@ mod mount_operation;
 mod mount_rules;
 mod mpris;
 mod network_agent;
-mod network_secrets;
 mod notify;
 mod orca;
 mod osd;

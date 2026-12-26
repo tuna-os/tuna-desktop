@@ -37,7 +37,8 @@ starts), just enough of each daemon behind GNOME 51's quick settings:
   POWER_LOG as "METHOD ARG pid=CALLER_PID", and a suspend emits
   PrepareForSleep(true) first, as logind does. ListSessions lists this
   session ($XDG_SESSION_ID, else c1, which GetSessionByPID returns;
-  no GetSession, so GNOME's reference shell monitors no session) with
+  GetSession only with TUNA_STUB_LOGIND_GET_SESSION=1, else GNOME's
+  reference shell monitors no session) with
   five others: alice's graphical c2, bob's
   console c3, carol's remote c4, the greeter's c5 and dave's closing c6.
   CanRebootToBootLoaderMenu answers "yes"; SetRebootToBootLoaderMenu is
@@ -192,6 +193,7 @@ XML = """
     <property name="State" type="s" access="read"/>
     <property name="Type" type="s" access="read"/>
     <property name="Remote" type="b" access="read"/>
+    <property name="Active" type="b" access="read"/>
   </interface>
   <interface name="org.freedesktop.Accounts">
     <method name="FindUserByName">
@@ -223,6 +225,9 @@ XML = """
     <method name="ListSessions"><arg type="a(susso)" direction="out"/></method>
     <method name="GetSessionByPID">
       <arg type="u" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="GetSession">
+      <arg type="s" direction="in"/><arg type="o" direction="out"/>
     </method>
     <method name="Inhibit">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -364,6 +369,7 @@ state = {
         "Id": GLib.Variant("s", sid), "Name": GLib.Variant("s", user),
         "Class": GLib.Variant("s", cls), "State": GLib.Variant("s", st),
         "Type": GLib.Variant("s", kind), "Remote": GLib.Variant("b", remote),
+        "Active": GLib.Variant("b", sid == OWN_SESSION),
     } for sid, _, user, _, path, cls, st, kind, remote in SESSIONS},
     **{(path, "org.freedesktop.Accounts.User"): {
         "UserName": GLib.Variant("s", user), "RealName": GLib.Variant("s", real),
@@ -582,6 +588,14 @@ def method_call(c, sender, path, iface, method, params, invocation):
             [(sid, uid, user, seat, path) for sid, uid, user, seat, path, *_ in SESSIONS],)))
     elif method == "GetSessionByPID":
         invocation.return_value(GLib.Variant("(o)", (SESSION,)))
+    elif method == "GetSession" and os.environ.get("TUNA_STUB_LOGIND_GET_SESSION") == "1":
+        # Opt-in: the share prompter follows its session's Active, and no
+        # other proof has a session monitored. Only this session is known.
+        if params.unpack()[0] == OWN_SESSION:
+            invocation.return_value(GLib.Variant("(o)", (SESSION,)))
+        else:
+            invocation.return_dbus_error(
+                "org.freedesktop.login1.NoSuchSession", "no such session")
     elif method == "Inhibit" and params.unpack()[3] == "block-weak":
         # gnome-session's weak inhibitor (the session manager's logout and
         # suspend flags). The caller holds the write end of a pipe; its

@@ -21,6 +21,8 @@ pub enum Answer {
     No,
     /// Replies only if cancelled.
     Never,
+    /// Replies yes once [`Shell::say_yes`] is called.
+    Later,
     Busy,
     Fail,
     /// A reply of another type.
@@ -40,6 +42,8 @@ struct Seen {
     hold_listing: bool,
     /// The `ListShellNames` that waits to be answered.
     held: Option<zbus::Message>,
+    /// The `Confirm` that waits for its yes.
+    later: Option<zbus::Message>,
     /// The names that the compositor says the shell declared.
     declared: Vec<String>,
 }
@@ -48,6 +52,7 @@ struct Seen {
 pub struct Shell {
     seen: Arc<Mutex<Seen>>,
     prompter: String,
+    prompting: Connection,
     compositor: Connection,
 }
 
@@ -57,17 +62,25 @@ impl Shell {
         let seen = Arc::<Mutex<Seen>>::default();
         let compositor = serve(address, "org.tuna.Shell.Identity", &seen);
         let prompter = serve(address, "org.tuna.Shell.SharePrompter", &seen);
+        let prompting = prompter.clone();
         let prompter = prompter.unique_name().unwrap().to_string();
         seen.lock().unwrap().declared = vec![prompter.clone()];
         Self {
             seen,
             prompter,
+            prompting,
             compositor,
         }
     }
 
     pub fn answer(&self, answer: Answer) {
         self.seen.lock().unwrap().answers.push_back(answer);
+    }
+
+    /// Answers yes to the `Confirm` that [`Answer::Later`] keeps open.
+    pub fn say_yes(&self) {
+        let held = self.seen.lock().unwrap().later.take().unwrap();
+        zbus::block_on(self.prompting.reply(&held.header(), &true)).unwrap();
     }
 
     /// Whether the compositor lists the prompter's name.
@@ -168,6 +181,7 @@ fn serve(address: &str, name: &'static str, seen: &Arc<Mutex<Seen>>) -> Connecti
                             Answer::Yes => own.reply(&header, &true).await.unwrap(),
                             Answer::No => own.reply(&header, &false).await.unwrap(),
                             Answer::Never => open = Some(call.clone()),
+                            Answer::Later => seen.lock().unwrap().later = Some(call.clone()),
                             Answer::Busy => {
                                 let name = format!("{error}.Busy");
                                 own.reply_error(&header, name, &"busy").await.unwrap();

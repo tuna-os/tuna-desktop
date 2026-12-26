@@ -21,12 +21,17 @@ name: gnome-reference-capture
 # as the gnome51-overview-thumbnails artifact. overview-drag takes a window
 # preview's drag and snap-back in GNOME 51's overview for P-AN-07 (#499),
 # publishes the distilled reference the same way, and uploads it with its frames
-# as the gnome51-overview-drag artifact. overview-hover-panel takes GNOME 51's
+# as the gnome51-overview-drag artifact. overview-dash takes a dash item being
+# added and removed and a dash label's fades in GNOME 51's overview for P-AN-07
+# (#499), publishes the distilled reference the same way, and uploads it with its
+# frames as the gnome51-overview-dash artifact.
+# overview-hover-panel takes GNOME 51's
 # window preview hover for P-AN-07 (#499), publishes the distilled reference the
 # same way, and uploads it with its frames as the gnome51-overview-hover-panel
-# artifact. notifications takes GNOME 51's notification banners and lock-screen
-# list for P-NT-03 (#3278), prints the image digest in the step summary, and
-# uploads the frames as the gnome51-notifications artifact. keyring-prompt takes the keyring dialog
+# artifact. notifications takes the notification banners and lock-screen list in
+# GNOME 51 and in Tuna Desktop on one runner for P-NT-03 (#3278), compares them,
+# prints the image digest and the differences in the step summary, and uploads
+# both sides as the gnome51-notifications artifact. keyring-prompt takes the keyring dialog
 # in GNOME 51 and in Tuna Desktop on one runner for P-SY-19 (#2673), both asked
 # by the real gnome-keyring, compares the frames, prints the comparison and
 # GNOME's measured dialog in the step summary, and uploads both sides as the
@@ -49,6 +54,7 @@ on:
           - overview-transitions
           - overview-thumbnails
           - overview-drag
+          - overview-dash
           - overview-hover-panel
           - keyring-prompt
           - notifications
@@ -67,7 +73,7 @@ concurrency:
 jobs:
   capture:
     runs-on: ubuntu-26.04
-    # close-dialog and keyring-prompt also build the compositor and shell from a cold cache.
+    # close-dialog, keyring-prompt and notifications also build the compositor and shell from a cold cache.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
@@ -227,6 +233,26 @@ jobs:
           name: gnome51-overview-drag
           path: ${{ runner.temp }}/overview-drag/
           retention-days: 90
+      - name: Capture the GNOME 51 overview dash
+        if: inputs.mode == 'overview-dash'
+        env:
+          OUT: ${{ runner.temp }}/overview-dash
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-dash --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the dash capture and publish its reference
+        if: inputs.mode == 'overview-dash'
+        env:
+          OUT: ${{ runner.temp }}/overview-dash
+        run: scripts/tuna-overview-dash-reference --publish --capture "$OUT" --out "$OUT/overview-dash-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'overview-dash'
+        with:
+          name: gnome51-overview-dash
+          path: ${{ runner.temp }}/overview-dash/
+          retention-days: 90
       - name: Capture the GNOME 51 window preview hover
         if: inputs.mode == 'overview-hover-panel'
         env:
@@ -267,30 +293,6 @@ jobs:
           name: gnome51-settings-scenes
           path: ${{ runner.temp }}/settings-scenes/
           retention-days: 90
-      - name: Capture the GNOME 51 notifications
-        if: inputs.mode == 'notifications'
-        env:
-          OUT: ${{ runner.temp }}/notifications
-        run: |
-          status=0
-          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --notifications --out "$OUT" || status=$?
-          sudo chown -R "$(id -u):$(id -g)" "$OUT"
-          {
-            echo '### GNOME 51 notification frames'
-            echo '```'
-            cat "$OUT/image.txt" || true
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
-          exit "$status"
-      - uses: actions/upload-artifact@v7.0.2
-        if: always() && inputs.mode == 'notifications'
-        with:
-          name: gnome51-notifications
-          path: |
-            ${{ runner.temp }}/notifications/2[67]*
-            ${{ runner.temp }}/notifications/*.txt
-            ${{ runner.temp }}/notifications/*.log
-          retention-days: 90
       # close-dialog: both sides of the pair, on this runner.
       - name: Capture the GNOME 51 close dialog
         if: inputs.mode == 'close-dialog'
@@ -306,8 +308,21 @@ jobs:
           PODMAN='sudo -n podman' scripts/tuna-gnome-reference --keyring-prompt || status=$?
           sudo chown -R "$(id -u):$(id -g)" target/gnome-reference
           exit "$status"
+      - name: Capture the GNOME 51 notifications
+        if: inputs.mode == 'notifications'
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --notifications || status=$?
+          sudo chown -R "$(id -u):$(id -g)" target/gnome-reference
+          {
+            echo '### GNOME 51 notification frames'
+            echo '```'
+            cat target/gnome-reference/image.txt || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Use the Ubuntu archive for GTK dependencies
-        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
+        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt' || inputs.mode == 'notifications'
         run: |
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
             if [[ -f "$source" ]]; then
@@ -317,14 +332,14 @@ jobs:
       # visual-capture.yml's build and capture packages, without those only
       # its other stages use.
       - name: Install the build and capture dependencies
-        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
+        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt' || inputs.mode == 'notifications'
         run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols python3-pil xvfb xdotool scrot jq dbus libglib2.0-bin at-spi2-core python3-pyatspi fonts-cantarell gnome-keyring libsecret-tools
       - name: Install gtk4-layer-shell
-        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
+        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt' || inputs.mode == 'notifications'
         run: scripts/ci-install-gtk4-layer-shell
       # The runner image's own rustup and toolchain; no cache action.
       - name: Build the compositor and shell
-        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
+        if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt' || inputs.mode == 'notifications'
         run: |
           rustup toolchain install --no-self-update
           cargo build -p tuna-compositor -p tuna-shell-gtk
@@ -373,6 +388,25 @@ jobs:
           name: gnome51-keyring-prompt
           path: |
             target/gnome-reference/25*
+            target/gnome-reference/*.txt
+            target/gnome-reference/*.log
+            target/tuna-parity/
+            target/parity-compare/
+          retention-days: 90
+      - name: Capture the Tuna Desktop notifications
+        if: inputs.mode == 'notifications'
+        env:
+          TUNA_PARITY_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-parity-capture --notifications-only
+      - name: Compare the notification pairs
+        if: inputs.mode == 'notifications'
+        run: scripts/lib/tuna-notifications-compare target/gnome-reference target/tuna-parity target/parity-compare
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'notifications'
+        with:
+          name: gnome51-notifications
+          path: |
+            target/gnome-reference/2[67]*
             target/gnome-reference/*.txt
             target/gnome-reference/*.log
             target/tuna-parity/

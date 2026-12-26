@@ -230,6 +230,20 @@ preview, the dash and the thumbnails strip the same way.
 `gnome-reference-capture` workflow runs both with mode `overview-drag`. The
 capture mode exists, but no reference has been taken or compared yet.
 
+`scripts/tuna-gnome-reference --overview-dash`
+(`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a
+favorite, and moves a virtual pointer onto a favorite and off it, sampling the
+dash item or its label, and the neighbouring items, the same way.
+`scripts/tuna-overview-dash-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-dash`. Where
+pointer motion starts no label fade, the sampler sets the item's hover and
+records `input: signal`. Run 51888072513 measured GNOME 51.2: an item is added
+and removed over 200 ms, and its label shows over 150 ms and hides over 100 ms,
+all ease-out-quad with 0 ms delay; both label directions recorded
+`input: pointer`. The dash is now measured on GNOME, but Tuna has not yet been
+compared against it, and the run's `overview-dash-reference.json` is not yet in
+`tests/gnome-reference/`.
+
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
 window preview in the window picker and off it again, and samples the preview's

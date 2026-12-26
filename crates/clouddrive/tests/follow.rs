@@ -3,7 +3,9 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -848,4 +850,65 @@ fn removal_waiting_for_a_transfer_is_refused_once_the_account_is_back() {
     });
     machine.wait_for_folders(&["Nextcloud 2", "Nextcloud"]);
     assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
+}
+
+/// The service as a process of its own, killed when dropped.
+struct Process(Option<Child>);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn a_mounted_folder_that_cannot_be_mounted_stays_a_real_one() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let _goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let base = machine.home.parent().unwrap().to_owned();
+    let (state, data) = (base.join("xdg-state"), base.join("xdg-data"));
+    let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .arg("--placeholders")
+        .env("HOME", &machine.home)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_DATA_HOME", &data)
+        .env("DBUS_SESSION_BUS_ADDRESS", &machine.bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        // The mount itself fails.
+        .env("FUSERMOUNT_PATH", "/nonexistent/fusermount3")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut process = Process(Some(child));
+    wait_until("the folder", || {
+        let folders = call::<_, Vec<(String, String)>>(&machine.client, "ListFolders", &());
+        folders.is_ok_and(|folders| folders.len() == 1)
+    });
+
+    let root = machine.home.join("Nextcloud");
+    let names = std::fs::read_to_string(state.join("tuna-clouddrive/folders.json")).unwrap();
+    assert_eq!(names, r#"{"version":1,"folders":{"a":"Nextcloud"}}"#);
+    // As any new folder.
+    let other = base.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&root), mode(&other));
+    // The drive's files are in the folder itself.
+    let file = root.join("a.txt");
+    wait_until("the file", || {
+        call::<_, ()>(&machine.client, "Pin", &(file.to_str().unwrap(),)).is_ok()
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    let content = data.join("tuna-clouddrive/a/files");
+    assert_eq!(std::fs::read_dir(content).unwrap().count(), 0);
+
+    let mut child = process.0.take().unwrap();
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("cannot mount a new folder"), "{errors}");
 }

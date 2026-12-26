@@ -121,7 +121,7 @@ pub enum Error {
     Busy(String),
     /// Nobody can be asked to confirm a share change.
     NoConfirmation(String),
-    /// What was to be confirmed changed. Not returned yet.
+    /// What was to be confirmed changed.
     Changed(String),
     UnsupportedShare(String),
     /// The server may hold a share that was not confirmed. Not returned yet.
@@ -136,6 +136,7 @@ impl From<DriveError> for Error {
             DriveError::InvalidPath => Self::InvalidPath(text),
             DriveError::NotFound | DriveError::NoShare => Self::NotFound(text),
             DriveError::UnsupportedShare => Self::UnsupportedShare(text),
+            DriveError::ShareChanged => Self::Changed(text),
             DriveError::InvalidRequest => Self::Failed(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
@@ -146,6 +147,7 @@ impl From<DriveError> for Error {
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held
             | DriveError::BadQuery
+            | DriveError::Limited
             | DriveError::Engine(_)
             | DriveError::Local(_) => Self::Failed(text),
         }
@@ -674,8 +676,9 @@ impl CloudDrive {
     }
 
     /// Every `Request…`: refuses what breaks a rule or comes too soon, and
-    /// asks the person about the rest (ADR 0020). Nothing is sent that changes
-    /// a share, so this is always an error.
+    /// asks the person about the rest (ADR 0020), and after a yes reads again
+    /// what the dialog showed. Nothing is sent that changes a share, so this is
+    /// always an error.
     async fn confirm(
         &self,
         path: String,
@@ -687,9 +690,13 @@ impl CloudDrive {
         let (served, relative) = self.0.find(&path).ok_or(DriveError::InvalidPath)?;
         let folder = served.clone();
         let connection = emitter.connection().clone();
-        let find = move |_: &Shared| Some((served, relative));
+        let found = (served, relative);
+        let again = found.clone();
+        let find = move |_: &Shared| Some(found);
         let asked = self
-            .on_found(find, emitter, |drive, path, _| request(drive, path))
+            .on_found(find, emitter.to_owned(), |drive, path, _| {
+                request(drive, path)
+            })
             .await?;
         let values = asked.values(&folder.folder.name)?;
         let text = "nobody can be asked to confirm the share change";
@@ -698,7 +705,21 @@ impl CloudDrive {
         };
         let confirmations = &self.0.confirmations;
         let asking = confirmations.ask(&connection, caller.to_owned(), &folder.closed, values);
-        Err(asking.await)
+        asking.await?;
+        // A yes. The turn is held until these reads have ended.
+        let drive_name = folder.folder.name.clone();
+        let recheck = move |drive: &Drive, _: &str, _: Sink| {
+            // The ids are for this request only. Nothing uses them until
+            // something is sent.
+            drive.recheck_share_request(&asked, &drive_name).map(drop)
+        };
+        self.on_found(move |_| Some(again), emitter, recheck)
+            .await?;
+        // Nothing is sent: sending waits for the checks after it, public link
+        // handling and the conditions of ADR 0020.
+        Err(Error::NoConfirmation(
+            "share changes cannot be sent yet".to_owned(),
+        ))
     }
 }
 

@@ -146,6 +146,11 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-overview-drag-reference-tests.py",
                      "scripts/lib/tuna-overview-drag-tests.mjs",
                      "tests/gnome-reference/overview-drag.js",
+                     "scripts/tuna-overview-dash-reference",
+                     "scripts/lib/tuna-overview-dash-reference-tests.py",
+                     "scripts/lib/tuna-overview-dash-tests.mjs",
+                     "tests/gnome-reference/overview-dash.js",
+                     "tests/gnome-reference/overview-dash-reference.json",
                      "scripts/tuna-overview-hover-panel-reference",
                      "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
                      "scripts/lib/tuna-overview-hover-panel-tests.mjs",
@@ -163,6 +168,9 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-keyring-prompt-compare",
                      "tests/gnome-reference/notifications.js",
                      "scripts/lib/tuna-notify-capture-client.py",
+                     "scripts/lib/tuna-parity-notifications.sh",
+                     "scripts/lib/tuna-notifications-compare",
+                     "scripts/lib/tuna-notifications-capture-tests.py",
                      "tests/gnome-reference/settings-scenes.js",
                      "tests/gnome-reference/settings-fixtures.py",
                      "scripts/tuna-settings-scenes-reference",
@@ -1094,6 +1102,20 @@ class Selection(unittest.TestCase):
                         self.assertIn(lane, lanes)
                     self.assertNotIn('gtk-shell', lanes)
 
+    def test_the_share_prompts_isolation_gate_runs_in_orca_speech(self):
+        # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
+        # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.
+        for path in ("crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-host/src/share_prompt.rs",
+                     "crates/shell-host/src/share_prompt/caller.rs",
+                     "scripts/lib/tuna-share-prompt-isolation-proof.sh",
+                     "scripts/lib/tuna-share-prompt-a11y.py",
+                     "scripts/lib/tuna-clouddrive-stub.py",
+                     "scripts/lib/tuna-service-stubs.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run))
+
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
         # lanes every Nautilus plugin selects.
@@ -1119,6 +1141,16 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+
+    def test_assist_runs_the_lane_that_asks_the_real_portal(self):
+        # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
+        for path in ("crates/assisted/src/portal.rs",
+                     "crates/assisted/examples/assist-net-proof-side.rs",
+                     "scripts/lib/tuna-assist-consent-proof.py",
+                     "tests/portal-reference/assist-consent-run.sh"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('portal-security', pr(path, run=run))
 
     def test_the_installed_services_network_runs_the_lane_that_uses_it(self):
         # #1825: G-ASSIST-INSTALLED-SIGN runs in desktop-proofs; its test is

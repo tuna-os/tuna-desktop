@@ -774,6 +774,7 @@ jobs:
       # The proof steps of the gtk-shell shards, without a session (#2840);
       # the system interpreter, for PIL.
       - run: /usr/bin/python3 scripts/tests/test_gtk_shell_shard_gates.py
+      - run: python3 scripts/tests/test_share_prompt_isolation.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
@@ -1657,6 +1658,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/overview-thumbnails.js
           node --input-type=module --check < tests/gnome-reference/overview-drag.js
+          node --input-type=module --check < tests/gnome-reference/overview-dash.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
@@ -2103,8 +2105,12 @@ jobs:
             every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
             three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
             closing_the_drive_closes_the_dialog_over_the_bus \
-            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 46 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus \
+            after_a_yes_what_changed_on_the_server_is_changed_over_the_bus \
+            after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus \
+            after_a_yes_an_unchanged_request_ends_in_no_confirmation_over_the_bus \
+            after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 50 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
             && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
@@ -2125,6 +2131,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-RECHECK pass After a yes from a stand-in prompter, the service reads a WebDAV test server again and answers Changed for what differs, Offline or Failed for what it cannot read, and NoConfirmation otherwise, with only reading requests' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2614,12 +2621,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$log" \
+            && grep -q '^test result: ok. 14 passed' "$log" \
+            && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
+            && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
+            && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
+            && grep -q '^test mount_goes_and_comes_with_the_account \.\.\. ok$' "$log" \
+            && grep -q '^test catalogue_lists_offline_after_a_restart \.\.\. ok$' "$log" \
+            && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
+            && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
             && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log"; then
+            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -3103,8 +3120,23 @@ jobs:
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
-          grep -q '^test result: ok. 17 passed' "$out/link.txt"
+          grep -q '^test result: ok. 18 passed' "$out/link.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-LINK pass The shell offers to copy only a public link just confirmed for the calling connection, never shows its address, closes the offer on copy, close or after 2 minutes and refuses Confirm meanwhile, hides it and holds warnings while the session is locked or inactive, and shows one offer or warning at a time' >>"$out/assertions.txt"
+      # ADR 0020 condition 2, the accessibility half (#3088): the real dialog
+      # on a real AT-SPI bus, and a client behind xdg-dbus-proxy with
+      # Flatpak's rules. XTEST, the other half, is not tested.
+      - name: Prove a sandboxed client cannot reach the share confirmation
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/share-prompt-dialog
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GTK_A11Y=atspi TUNA_REQUIRE_SHARE_A11Y=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests::a11y::share_prompter_dialog_is_out_of_reach_of_a_sandboxed_client -- --exact --test-threads=1 --nocapture >"$out/a11y.txt" 2>&1 || status=$?
+          cat "$out/a11y.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/a11y.txt"
+          grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -4031,7 +4063,7 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4124,6 +4156,17 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: /usr/bin/python3 scripts/tuna-initial-setup-proof --orca-only --artifacts orca-speech-artifacts/initial-setup
+      # ADR 0020's condition 2 on the share confirmation dialog (#3175):
+      # Flatpak's accessibility proxy and XTEST reach neither its button nor
+      # it. In this job, not gtk-shell: the caller check needs the bus's
+      # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
+      - name: Prove the share confirmation dialog's isolation
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
+          $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
+          scripts/tuna-gtk-shell-proof --share-prompt-isolation-only --artifacts orca-speech-artifacts/share-prompt-isolation
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -4172,13 +4215,24 @@ jobs:
           test -n "$package"
           tar --zstd -xf "$package" -C "$RUNNER_TEMP/candidate"
 
+      # G-ASSIST-CONSENT drives the packaged tuna-assisted with the pairing
+      # proof's test programs, which arch-package builds.
+      - name: Download the attended-help test programs
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: assist-proof-driver
+          path: ${{ runner.temp }}/assist-proof-driver
+      - name: Add the attended-help test programs beside the candidate
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
+        run: install -Dm0755 "$RUNNER_TEMP/assist-proof-driver/assist-net-proof-side" "$RUNNER_TEMP/candidate/proof/assist-net-proof-side"
       - name: Test packaged compositor with actual GNOME 51 portal consent
         id: portal-security
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
         timeout-minutes: 25
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh tests/portal-reference/assist-consent-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
@@ -4436,6 +4490,21 @@ jobs:
           path: |
             target/ci-arch/release/examples/protocol-probe
             target/ci-arch/release/examples/shortcut-inhibit-client
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-ASSIST-CONSENT's host and helper driver (#1825), a CI fixture for
+      # package-proofs' portal-security lane: its own artifact, never in the
+      # package or tuna-arch.
+      - name: Build the attended-help test programs
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
+            cargo build --locked --release -p tuna-assisted --example assist-net-proof-side"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security')
+        with:
+          name: assist-proof-driver
+          path: target/ci-arch/release/examples/assist-net-proof-side
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Fetch locked workspace inputs for offline protocol metadata
@@ -5767,14 +5836,16 @@ jobs:
     # with every per-application requirement unchanged. Measured in run
     # 42395487640: about 12 minutes to a logged-in session, then 86-173 s per
     # application; the largest leg (web: 7 applications and automatic
-    # timezone) needs about 31 of its 60 minutes. A leg states nothing about
-    # the matrix: it uploads a receipt and native-core-apps joins them.
+    # timezone) needs about 31 of its 60 minutes. The data domain's journeys
+    # are longer (run 51881180048), so Calendar has its own leg. A leg states
+    # nothing about the matrix: it uploads a receipt and native-core-apps
+    # joins them.
     name: native-core-apps-${{ matrix.leg }}
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
-        leg: [basic, data, media, system, web]
+        leg: [basic, data, calendar, media, system, web]
     runs-on: ubuntu-26.04
     needs: [select-lanes, core-apps-image]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.core-apps-image.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
@@ -6223,6 +6294,7 @@ jobs:
             --assertions ledger-in/orca-speech/assertions.txt \
             --assertions ledger-in/orca-speech/greeter/assertions.txt \
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/orca-speech/share-prompt-isolation/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
             --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
@@ -6243,6 +6315,7 @@ jobs:
             --assertions ledger-in/portal-security/stock-sound/assertions.txt \
             --assertions ledger-in/portal-security/stock-screen-reader/assertions.txt \
             --assertions ledger-in/portal-security/stock-custom-shortcuts/assertions.txt \
+            --assertions ledger-in/portal-security/assist-consent/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"

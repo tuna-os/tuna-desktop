@@ -4,7 +4,9 @@
 //!
 //! A folder shows the entries of the content folder and, where that has none
 //! of the name, those of the catalogue. Looking and listing never ask the
-//! engine anything. Opening a file that is online-only downloads it first.
+//! engine anything. Opening a file that is online-only downloads it first,
+//! within what the [`Guard`] allows. The root has an empty `.nomedia` file
+//! that is nowhere else, unless the drive has a file of that name.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -24,15 +26,20 @@ use fuser::{
 };
 use rustix::fs::Stat;
 
-use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind};
+use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
 use crate::engine::EngineError;
+use crate::guard::Guard;
 use crate::tree::{is_temporary, RelPath, MAX_DEPTH};
 
 /// The kernel asks again each time: a download may change a file's size.
 const TTL: Duration = Duration::ZERO;
 const NAME: &str = "tuna-clouddrive";
 const ROOT: u64 = INodeNo::ROOT.0;
+/// Asks indexers to skip the drive. Only the mount has it.
+const NOMEDIA: &str = ".nomedia";
+/// Above every number of the catalogue, so the same after a restart.
+const NOMEDIA_INODE: u64 = u64::MAX - 1;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -55,8 +62,13 @@ impl Drop for Mounted {
 /// Mounts `drive` read-only at its [root](Drive::root), which must be empty
 /// and apart from its [content folder](Drive::content_folder), so
 /// [`Drive::with_content_folder`] made it. Needs `/dev/fuse` and
-/// `fusermount3`.
+/// `fusermount3`. All mounts share one [`Guard`].
 pub fn mount(drive: Arc<Drive>) -> io::Result<Mounted> {
+    mount_guarded(drive, Guard::shared())
+}
+
+/// [`mount`], with a guard of the caller's.
+pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted> {
     let root = drive.root().to_owned();
     let content = drive.content_folder();
     let refused = |why| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
@@ -77,6 +89,7 @@ pub fn mount(drive: Arc<Drive>) -> io::Result<Mounted> {
         view,
         handles: handles.clone(),
         downloads,
+        guard: guard.clone(),
     };
     let mut config = Config::default();
     config.mount_options = vec![
@@ -99,7 +112,9 @@ pub fn mount(drive: Arc<Drive>) -> io::Result<Mounted> {
                     reply.error(Errno::ENOTCONN);
                     continue;
                 }
-                match drive.open(path.as_str(), &|_| {}) {
+                let listed = drive.listed(&path).and_then(|entry| entry.size);
+                let admit = || guard.admit(listed.unwrap_or(0));
+                match drive.open_within(path.as_str(), &|_| {}, &admit) {
                     Ok(file) => reply.opened(handles.file(file), FopenFlags::empty()),
                     Err(error) => reply.error(errno(&error)),
                 }
@@ -115,6 +130,7 @@ fn errno(error: &DriveError) -> Errno {
     match error {
         DriveError::Engine(EngineError::Offline) => Errno::ENETUNREACH,
         DriveError::NotFound | DriveError::InvalidPath => Errno::ENOENT,
+        DriveError::Limited => Errno::EAGAIN,
         DriveError::Local(error) => io_errno(error),
         _ => Errno::EIO,
     }
@@ -124,12 +140,27 @@ fn io_errno(error: &io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
 }
 
-/// The inode number given to a path, kept while mounted.
-struct Numbered {
-    inode: u64,
-    kind: FileType,
-    /// The catalogue's, not one of our own.
-    listed: bool,
+fn number_kind(kind: FileType) -> NumberKind {
+    match kind {
+        FileType::Directory => NumberKind::Folder,
+        FileType::Symlink => NumberKind::Symlink,
+        // Nothing else is shown.
+        _ => NumberKind::File,
+    }
+}
+
+fn file_type(stat: &Stat) -> Option<FileType> {
+    match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+        rustix::fs::FileType::RegularFile => Some(FileType::RegularFile),
+        rustix::fs::FileType::Directory => Some(FileType::Directory),
+        rustix::fs::FileType::Symlink => Some(FileType::Symlink),
+        _ => None,
+    }
+}
+
+/// What a mount shows for a local item, `None` if nothing.
+pub(crate) fn shown_kind(stat: &Stat) -> Option<NumberKind> {
+    file_type(stat).map(number_kind)
 }
 
 #[derive(Default)]
@@ -145,18 +176,16 @@ enum Item {
     Local(Stat),
     /// In the catalogue only.
     Listed(CatalogueEntry),
+    /// The [`NOMEDIA`] file.
+    NoMedia,
 }
 
 impl Item {
     /// `None` for what is not shown: pipes, sockets and devices.
     fn kind(&self) -> Option<FileType> {
         match self {
-            Self::Local(stat) => match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
-                rustix::fs::FileType::RegularFile => Some(FileType::RegularFile),
-                rustix::fs::FileType::Directory => Some(FileType::Directory),
-                rustix::fs::FileType::Symlink => Some(FileType::Symlink),
-                _ => None,
-            },
+            Self::Local(stat) => file_type(stat),
+            Self::NoMedia => Some(FileType::RegularFile),
             Self::Listed(entry) => Some(match entry.kind {
                 CatalogueKind::Folder => FileType::Directory,
                 CatalogueKind::File => FileType::RegularFile,
@@ -205,9 +234,14 @@ fn attr(inode: u64, kind: FileType, size: u64, modified: SystemTime, perm: u16) 
 
 impl View {
     fn new(drive: Arc<Drive>) -> Self {
+        let mut numbers = Numbers::default();
+        for (path, numbered) in drive.numbers() {
+            numbers.by_inode.insert(numbered.inode, path.clone());
+            numbers.by_path.insert(path, numbered);
+        }
         Self {
             drive,
-            numbers: Mutex::default(),
+            numbers: Mutex::new(numbers),
         }
     }
 
@@ -215,6 +249,9 @@ impl View {
     fn path(&self, inode: u64) -> Result<Option<RelPath>, Errno> {
         if inode == ROOT {
             return Ok(None);
+        }
+        if inode == NOMEDIA_INODE {
+            return RelPath::new(NOMEDIA).map(Some).ok_or(Errno::ENOENT);
         }
         let numbers = lock(&self.numbers);
         let path = numbers.by_inode.get(&inode).ok_or(Errno::ENOENT)?;
@@ -235,41 +272,44 @@ impl View {
     fn item(&self, path: &RelPath) -> Result<Item, Errno> {
         match self.drive.tree().stat(path) {
             Ok(Some(stat)) => Ok(Item::Local(stat)),
-            Ok(None) => self
-                .drive
-                .listed(path)
-                .map(Item::Listed)
-                .ok_or(Errno::ENOENT),
+            Ok(None) => match self.drive.listed(path) {
+                Some(entry) => Ok(Item::Listed(entry)),
+                None if path.as_str() == NOMEDIA => Ok(Item::NoMedia),
+                None => Err(Errno::ENOENT),
+            },
             Err(error) => Err(io_errno(&error)),
         }
     }
 
-    /// The same number for as long as the path has the same kind of item. One
-    /// that the catalogue lost and then got again is new.
+    /// The same number for as long as the path has the same kind of item,
+    /// also after a restart. One that the catalogue lost and then got again
+    /// is new. The caller [saves](Drive::save_numbers) before it replies.
     fn number(&self, path: &RelPath, kind: FileType) -> u64 {
+        let kind = number_kind(kind);
         let listed = self
             .drive
             .listed(path)
-            .filter(|entry| Item::Listed(entry.clone()).kind() == Some(kind))
+            .filter(|entry| NumberKind::from(entry.kind) == kind)
             .map(|entry| entry.inode);
         let mut numbers = lock(&self.numbers);
-        if let Some(known) = numbers.by_path.get(path) {
+        let known = numbers.by_path.get(path).copied().filter(|known| {
             let renewed = known.listed && listed.is_some_and(|inode| inode != known.inode);
-            if known.kind == kind && !renewed {
-                return known.inode;
-            }
-        }
-        // Not one that this path had as another kind.
-        let listed = listed.filter(|inode| !numbers.by_inode.contains_key(inode));
-        let numbered = Numbered {
-            inode: listed.unwrap_or_else(new_inode),
-            kind,
-            listed: listed.is_some(),
-        };
-        let inode = numbered.inode;
-        numbers.by_inode.insert(inode, path.clone());
-        numbers.by_path.insert(path.clone(), numbered);
-        inode
+            known.kind == kind && !renewed
+        });
+        let numbered = known.unwrap_or_else(|| {
+            // Not one that this path had as another kind.
+            let listed = listed.filter(|inode| !numbers.by_inode.contains_key(inode));
+            let numbered = Numbered {
+                inode: listed.unwrap_or_else(new_inode),
+                kind,
+                listed: listed.is_some(),
+            };
+            numbers.by_inode.insert(numbered.inode, path.clone());
+            numbers.by_path.insert(path.clone(), numbered);
+            numbered
+        });
+        self.drive.number(path, numbered);
+        numbered.inode
     }
 
     fn attributes(&self, path: &RelPath) -> Result<FileAttr, Errno> {
@@ -289,8 +329,14 @@ impl View {
                 };
                 (size, time(entry.modified.unwrap_or(0), 0), perm)
             }
+            Item::NoMedia => {
+                let modified = SystemTime::UNIX_EPOCH;
+                return Ok(attr(NOMEDIA_INODE, kind, 0, modified, 0o400));
+            }
         };
-        Ok(attr(self.number(path, kind), kind, size, modified, perm))
+        let inode = self.number(path, kind);
+        self.drive.save_numbers();
+        Ok(attr(inode, kind, size, modified, perm))
     }
 
     fn inode_attributes(&self, inode: u64) -> Result<FileAttr, Errno> {
@@ -326,6 +372,9 @@ impl View {
         for (name, stat) in local.map_err(|error| io_errno(&error))? {
             items.insert(name, Item::Local(stat));
         }
+        if folder.is_none() {
+            items.entry(NOMEDIA.to_owned()).or_insert(Item::NoMedia);
+        }
         let parent = match folder.as_ref().and_then(|folder| folder.parents().last()) {
             Some(parent) => self.number(&parent, FileType::Directory),
             None => ROOT,
@@ -337,9 +386,15 @@ impl View {
         for (name, item) in items {
             let child = self.child(inode, OsStr::new(&name));
             if let (Ok(path), Some(kind)) = (child, item.kind()) {
-                entries.push((self.number(&path, kind), kind, name));
+                let number = match item {
+                    Item::NoMedia => NOMEDIA_INODE,
+                    _ => self.number(&path, kind),
+                };
+                entries.push((number, kind, name));
             }
         }
+        // Once for the whole folder.
+        self.drive.save_numbers();
         Ok(entries)
     }
 
@@ -354,6 +409,10 @@ impl View {
             },
             Item::Listed(entry) if entry.kind == CatalogueKind::File => Ok(Err(path)),
             Item::Listed(_) => Err(Errno::EISDIR),
+            Item::NoMedia => match File::open("/dev/null") {
+                Ok(empty) => Ok(Ok(empty)),
+                Err(error) => Err(io_errno(&error)),
+            },
         }
     }
 }
@@ -402,6 +461,7 @@ struct DriveFs {
     view: View,
     handles: Arc<Handles>,
     downloads: mpsc::Sender<(RelPath, ReplyOpen)>,
+    guard: Arc<Guard>,
 }
 
 impl Filesystem for DriveFs {
@@ -434,7 +494,7 @@ impl Filesystem for DriveFs {
 
     fn open(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         flags: OpenFlags,
         _kill_suid_gid: bool,
@@ -445,6 +505,8 @@ impl Filesystem for DriveFs {
         }
         match self.view.open(ino.0) {
             Ok(Ok(file)) => reply.opened(self.handles.file(file), FopenFlags::empty()),
+            // Asked here, while the process waits for the answer.
+            Ok(Err(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
             // The worker ends only after this is dropped, and a reply that is
             // dropped unsent answers with an error.
             Ok(Err(path)) => drop(self.downloads.send((path, reply))),
@@ -541,6 +603,7 @@ mod tests {
     use rustix::io::Errno as Os;
 
     use super::*;
+    use crate::drive::ItemState;
     use crate::support::MockRemote;
 
     struct Fixture {
@@ -569,6 +632,20 @@ mod tests {
     }
 
     impl Fixture {
+        /// A new drive and view on the same folders, as after a restart.
+        fn restart(&mut self) {
+            let base = self.content.parent().unwrap();
+            let store = base.join("store.json");
+            let drive = Drive::with_content_folder(
+                &base.join("public"),
+                &self.content,
+                self.remote.clone(),
+                &store,
+                "mock",
+            );
+            self.view = View::new(Arc::new(drive.unwrap()));
+        }
+
         fn stat(&self, path: &str) -> Result<FileAttr, i32> {
             let attributes = self.view.attributes(&RelPath::new(path).unwrap());
             attributes.map_err(|error| error.code())
@@ -593,7 +670,7 @@ mod tests {
         let _socket = std::os::unix::net::UnixListener::bind(socket).unwrap();
 
         // A socket is not shown, and still takes the name.
-        assert_eq!(fixture.names(ROOT), ["a.txt", "docs", "link"]);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "docs", "link"]);
         assert_eq!(fixture.stat("c"), Err(Os::NOENT.raw_os_error()));
         let temporary = OsStr::new(".tuna-clouddrive-1-2.tmp");
         assert!(fixture.view.child(ROOT, temporary).is_err());
@@ -611,7 +688,7 @@ mod tests {
         fixture.remote.write("a.txt", "one");
         fixture.remote.omit_metadata("a.txt");
         fixture.view.drive.refresh(&|_| {}).unwrap();
-        assert_eq!(fixture.names(ROOT), ["a.txt", "empty"]);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "empty"]);
         assert_eq!(fixture.stat("a.txt"), Err(Os::IO.raw_os_error()));
         assert_eq!(fixture.stat("empty").unwrap().size, 0);
     }
@@ -645,6 +722,77 @@ mod tests {
             fixture.view.inode_attributes(new).map_err(|e| e.code()),
             Err(Os::NOENT.raw_os_error())
         );
+    }
+
+    #[test]
+    fn nomedia_exists_in_the_mount_only_and_is_never_uploaded() {
+        let mut fixture = fixture(&[("docs/a.txt", "one")]);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "docs"]);
+        let shown = fixture.stat(".nomedia").unwrap();
+        assert_eq!((shown.size, shown.perm), (0, 0o400));
+        let mut content = Vec::new();
+        let file = fixture.view.open(shown.ino.0).ok().unwrap();
+        file.unwrap().read_to_end(&mut content).unwrap();
+        assert!(content.is_empty());
+        // Only at the root.
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        assert_eq!(fixture.names(docs), ["a.txt"]);
+
+        fixture.view.drive.sync(&|_| {}).unwrap();
+        assert_eq!(fixture.remote.paths(), ["docs/a.txt"]);
+        assert_eq!(fs::read_dir(&fixture.content).unwrap().count(), 0);
+        let listed = fixture.view.drive.catalogue();
+        assert!(listed.iter().all(|entry| entry.path != ".nomedia"));
+        fixture.restart();
+        assert_eq!(fixture.stat(".nomedia").unwrap().ino, shown.ino);
+    }
+
+    #[test]
+    fn a_real_nomedia_file_takes_the_place_of_the_empty_one() {
+        for local in [false, true] {
+            let fixture = fixture(&[]);
+            let empty = fixture.stat(".nomedia").unwrap().ino.0;
+            if local {
+                fs::write(fixture.content.join(".nomedia"), "mine").unwrap();
+            } else {
+                fixture.remote.write(".nomedia", "mine");
+                fixture.view.drive.refresh(&|_| {}).unwrap();
+            }
+            assert_eq!(fixture.names(ROOT), [".nomedia"]);
+            let real = fixture.stat(".nomedia").unwrap();
+            assert_eq!(real.size, 4, "{local}");
+            assert_ne!(real.ino.0, empty);
+            assert!(fixture.view.inode_attributes(empty).is_err());
+        }
+    }
+
+    #[test]
+    fn only_an_open_that_starts_a_download_asks_to() {
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two")]);
+        let drive = &fixture.view.drive;
+        let asked = std::cell::Cell::new(0);
+        let open = |path: &str, admit: bool| {
+            let ask = || {
+                asked.set(asked.get() + 1);
+                admit
+            };
+            drive.open_within(path, &|_| {}, &ask).map(drop)
+        };
+        let error = open("a.txt", false).unwrap_err();
+        assert_eq!(errno(&error).code(), Os::AGAIN.raw_os_error());
+        assert_eq!(fixture.remote.fetches(), 0);
+        assert_eq!(drive.state("a.txt").unwrap(), ItemState::OnlineOnly);
+        open("a.txt", true).unwrap();
+        // Local by now, as after a wait in the queue.
+        open("a.txt", false).unwrap();
+        // Offline, no download starts.
+        fixture.remote.set_offline(true);
+        assert!(open("b.txt", true).is_err());
+        assert_eq!(asked.get(), 2);
+        // Neither Pin nor open outside a mount asks.
+        fixture.remote.set_offline(false);
+        drive.pin("b.txt", &|_| {}).unwrap();
+        assert_eq!(fixture.remote.fetches(), 2);
     }
 
     #[test]
@@ -691,5 +839,88 @@ mod tests {
         refused(Drive::with_content_folder(
             &public, &apart, remote, &store, "mock",
         ));
+    }
+
+    #[test]
+    fn the_listing_and_the_numbers_are_kept_across_a_restart() {
+        let mut fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two"), ("gone", "x")]);
+        fs::create_dir(fixture.content.join("mine")).unwrap();
+        fs::write(fixture.content.join("mine/new"), "local").unwrap();
+        std::os::unix::fs::symlink("a.txt", fixture.content.join("link")).unwrap();
+        fixture.view.drive.open("gone", &|_| {}).unwrap();
+        let paths = [
+            "a.txt",
+            "docs",
+            "docs/b.txt",
+            "gone",
+            "link",
+            "mine",
+            "mine/new",
+        ];
+        let numbers = |fixture: &Fixture| paths.map(|path| fixture.stat(path).unwrap().ino.0);
+        let before = numbers(&fixture);
+        // Downloaded, then no longer listed.
+        fixture.remote.remove("gone");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+
+        fixture.remote.set_offline(true);
+        fixture.restart();
+        assert_eq!(
+            fixture.names(ROOT),
+            [".nomedia", "a.txt", "docs", "gone", "link", "mine"]
+        );
+        assert_eq!(numbers(&fixture), before);
+        assert_eq!(fixture.stat("docs/b.txt").unwrap().size, 3);
+
+        fixture.remote.set_offline(false);
+        fixture.restart();
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(numbers(&fixture), before);
+        fixture.remote.write("later", "new");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert!(!before.contains(&fixture.stat("later").unwrap().ino.0));
+    }
+
+    #[test]
+    fn a_number_is_kept_while_the_listing_takes_over_from_a_local_file() {
+        let mut fixture = fixture(&[]);
+        fs::write(fixture.content.join("new"), "local").unwrap();
+        let number = fixture.stat("new").unwrap().ino.0;
+        fixture.remote.write("new", "local");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+        // As Free up space does.
+        fs::remove_file(fixture.content.join("new")).unwrap();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        fixture.restart();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+    }
+
+    #[test]
+    fn a_local_item_keeps_its_number_when_the_server_has_another_kind() {
+        // A downloaded file that is now a folder, and the other way round.
+        for (before, after) in [("x", "x/y"), ("x/y", "x")] {
+            let mut fixture = fixture(&[(before, "one")]);
+            fixture.view.drive.open(before, &|_| {}).unwrap();
+            let paths = if before == "x" {
+                vec!["x"]
+            } else {
+                vec!["x", "x/y"]
+            };
+            let numbers = |fixture: &Fixture| {
+                let numbers = paths.iter().map(|path| fixture.stat(path).unwrap().ino.0);
+                numbers.collect::<Vec<_>>()
+            };
+            let numbered = numbers(&fixture);
+            fixture.remote.remove(before);
+            fixture.remote.write(after, "two");
+            for _ in 0..2 {
+                fixture.view.drive.refresh(&|_| {}).unwrap();
+            }
+            // Nothing has looked since, so the file must hold them.
+            fixture.restart();
+            assert_eq!(numbers(&fixture), numbered, "{before}");
+        }
     }
 }

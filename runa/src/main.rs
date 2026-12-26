@@ -71,6 +71,7 @@ mod shared {
     pub mod mount_handler;
     pub mod mount_rules;
     pub mod mpris;
+    #[path = "../../shell-agents/src/network_secrets.rs"]
     pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
@@ -139,6 +140,8 @@ use shared::{
     switcheroo, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
     welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names, wwan,
 };
+/// By this name for the files of `shell-agents` above.
+use tuna_shell_agents::Secret;
 mod a11y;
 #[cfg(test)]
 mod a11y_tests;

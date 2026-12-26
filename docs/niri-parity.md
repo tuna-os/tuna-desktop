@@ -554,7 +554,8 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 **Partly working.** Every output has a strip of its own: keys act on the
 focused window's, a window drag stays in its strip, a client's drag-and-drop
 scrolls the strip under the pointer, edge previews show for the primary's
-strip only, and an unplugged output's columns join the primary's. With
+strip only, and an unplugged output's columns join the primary's, going back
+with their order, widths, tabs and heights when it is plugged in again. With
 `workspaces-only-on-primary` on, GNOME's default, a secondary output's strip
 is on every workspace, so its windows cannot be moved to another one. With it
 off, every workspace has its own strip on each output. No key in scroll mode focuses another monitor or moves a column to one. The
@@ -564,7 +565,7 @@ in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
 [ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
-view offset. Only its first three slices are implemented, without secondary
+view offset. Only its first four slices are implemented, without secondary
 edge previews. A strip's columns are not drawn and take no input on other
 outputs.
 

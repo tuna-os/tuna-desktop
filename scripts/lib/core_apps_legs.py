@@ -4,7 +4,8 @@
 One installed-session boot cannot drive all 28 applications inside the VM
 job's limit, so the consumer runs one boot per leg, every leg on the same
 admitted image. A leg runs whole domains with every per-application
-requirement unchanged, and qualifies only its own applications. Only `join`
+requirement unchanged, and qualifies only its own applications. The data
+domain alone runs in two boots, each with its own applications. Only `join`
 may state the complete matrix: it recomputes completeness from the legs'
 receipts and never trusts a leg's own claim about another leg.
 
@@ -24,15 +25,18 @@ import stat
 import sys
 
 # Leg -> the host domain modules it runs (core_apps_<domain>.py, in this
-# order) and the applications those domains complete. `autotz` shares the
-# web domain's GeoClue static source, so both stay in one boot.
+# order) and the applications it completes with them. `autotz` shares the
+# web domain's GeoClue static source, so both stay in one boot. Calendar has
+# its own boot: in run 51881180048 it alone had taken over 1223 s of one
+# leg's 2400 s, after 1170 s for Files, Text Editor and Console.
 LEGS = {
     'basic': {'domains': ('basic',),
               'apps': ('org.gnome.font-viewer', 'org.gnome.Calculator', 'org.gnome.Loupe',
                        'org.gnome.Papers', 'org.gnome.Settings')},
     'data': {'domains': ('data',),
              'apps': ('org.gnome.Nautilus', 'org.gnome.TextEditor', 'org.gnome.Console',
-                      'org.gnome.Calendar', 'org.gnome.Contacts')},
+                      'org.gnome.Contacts')},
+    'calendar': {'domains': ('data',), 'apps': ('org.gnome.Calendar',)},
     'media': {'domains': ('media',),
               'apps': ('org.gnome.Decibels', 'org.gnome.Music', 'org.gnome.Showtime',
                        'org.gnome.Snapshot', 'org.gnome.SimpleScan')},
@@ -44,6 +48,8 @@ LEGS = {
                      'org.gnome.Weather', 'org.gnome.clocks', 'org.gnome.Tour', 'org.gnome.Yelp')},
 }
 DOMAINS = ('basic', 'data', 'media', 'system', 'web', 'autotz')
+# Domains whose module runs only the journeys its leg is assigned.
+SHARED_DOMAINS = ('data',)
 RECEIPT_NAME = 'core-apps-leg.json'
 RECEIPT_KIND = 'native-core-apps-leg'
 JOIN_KIND = 'native-core-apps-join'
@@ -55,7 +61,7 @@ SOURCE_FIELDS = ('commit', 'capture_commit', 'built_tree', 'required_source_inpu
                  'image_id', 'base_image', 'package_sha256')
 APP_FIELDS = ('package', 'version', 'desktop_sha256')
 MAX_RECEIPT = 1048576
-# Per leg, `timeline.json` included: five legs stay under 4000 files and 480 MiB.
+# Per leg, `timeline.json` included: six legs stay under 4800 files and 576 MiB.
 EVIDENCE_MAX_FILES = 800
 EVIDENCE_MAX_BYTES = 96 * 1024 * 1024
 # What Desktop.retain and the frame captures write: NNNNN-<label>.<suffix>.
@@ -73,7 +79,8 @@ def owners(legs=None):
     """Application -> leg, refusing a table that is not a partition."""
     legs = LEGS if legs is None else legs
     domains = [domain for spec in legs.values() for domain in spec['domains']]
-    if sorted(domains) != sorted(DOMAINS):
+    if set(domains) != set(DOMAINS) or any(
+            count > 1 and domain not in SHARED_DOMAINS for domain, count in Counter(domains).items()):
         raise ValueError('every native Core domain must run in exactly one leg')
     result = {}
     for leg, spec in legs.items():
