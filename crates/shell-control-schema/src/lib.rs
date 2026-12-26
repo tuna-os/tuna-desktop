@@ -2499,11 +2499,17 @@ pub fn preview_hover_growth_of_grown(width: i32, height: i32) -> (i32, i32) {
 /// `width`x`height`: windowPreview.js `_adjustOverlayOffsets`. The window
 /// scales so its longer side gains [`PREVIEW_HOVER_GROWTH`] a side, and
 /// the chrome takes the whole pixels of each side's growth.
+///
+/// The arithmetic is GNOME's, in doubles: the window's scale is
+/// `(longer + 10) / longer`, eased from 1 by `amount`, and each side moves
+/// `floor(side * (scale - 1) / 2)`. Where that comes to a whole number the
+/// floor can land one below it: a 456 px side settles 4 px out on GNOME 51.2
+/// (run 51979835509), not 5, while 532 and 608 px sides settle at 5.
 pub fn preview_hover_travel(width: i32, height: i32, amount: f64) -> (i32, i32) {
     let longer = f64::from(width.max(height).max(1));
-    let travel = |side: i32| {
-        (f64::from(side) * (f64::from(PREVIEW_HOVER_GROWTH) * amount) / longer).floor() as i32
-    };
+    let full = (longer + f64::from(2 * PREVIEW_HOVER_GROWTH)) / longer;
+    let scale = 1.0 + (full - 1.0) * amount;
+    let travel = |side: i32| (f64::from(side) * (scale - 1.0) / 2.0).floor() as i32;
     (travel(width), travel(height))
 }
 
@@ -4076,6 +4082,18 @@ mod tests {
                     "{width}x{height}"
                 );
             }
+        }
+    }
+
+    /// GNOME 51.2's settled chrome travel (`hover-enter*` captures, run
+    /// 51979835509 and its predecessors): `floor(side * (scale - 1) / 2)` in
+    /// doubles, which is one pixel short on a 456 px side.
+    #[test]
+    fn hover_travel_settles_as_gnome_51_measured() {
+        for (width, height, settled) in [(608, 456, (5, 3)), (342, 532, (3, 5)), (456, 456, (4, 4))]
+        {
+            assert_eq!(preview_hover_travel(width, height, 1.0), settled);
+            assert_eq!(preview_hover_travel(width, height, 0.0), (0, 0));
         }
     }
 

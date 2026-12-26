@@ -7449,8 +7449,9 @@ mod tests {
     /// the window actor's rectangle and scale at 0, 50, 100, 150, 200 and
     /// 250 ms (every transition 200 ms `EASE_OUT_QUAD`, no delay;
     /// `overview-hover-panel.js`). The landscape 608x456 preview is run
-    /// 51723243515, the portrait 342x532 one run 51956783548 (both
-    /// `input` pointer). The preview under test takes GNOME's resting
+    /// 51723243515, the portrait 342x532 one run 51956783548 and the
+    /// square 456x456 one run 51979835509 (all `input` pointer). The
+    /// preview under test takes GNOME's resting
     /// rectangle, so only the growth is compared. The overlay's fade is the
     /// GTK shell's (`preview_chrome.rs`).
     #[test]
@@ -7490,6 +7491,23 @@ mod tests {
             (PORTRAIT_REST, 1.0),
             (PORTRAIT_REST, 1.0),
         ];
+        const SQUARE_REST: [f64; 4] = [412.0, 156.0, 456.0, 456.0];
+        const SQUARE_ENTER: Frames = [
+            (SQUARE_REST, 1.0),
+            ([409.8125, 153.8125, 460.375, 460.375], 1.0096),
+            ([408.25, 152.25, 463.5, 463.5], 1.0164),
+            ([407.3125, 151.3125, 465.375, 465.375], 1.0206),
+            ([407.0, 151.0, 466.0, 466.0], 1.0219),
+            ([407.0, 151.0, 466.0, 466.0], 1.0219),
+        ];
+        const SQUARE_LEAVE: Frames = [
+            ([407.0, 151.0, 466.0, 466.0], 1.0219),
+            ([409.1875, 153.1875, 461.625, 461.625], 1.0123),
+            ([410.75, 154.75, 458.5, 458.5], 1.0055),
+            ([411.6875, 155.6875, 456.625, 456.625], 1.0014),
+            (SQUARE_REST, 1.0),
+            (SQUARE_REST, 1.0),
+        ];
         assert_eq!(HOVER_MS, 200.0);
         let windows = [win(1, 0, 320, 182, 640, 480)];
         // The rectangles' tolerance. The landscape samples are rounded to 4
@@ -7515,6 +7533,7 @@ mod tests {
                 PORTRAIT_LEAVE,
                 GRID + 1e-4,
             ),
+            ("square", SQUARE_REST, SQUARE_ENTER, SQUARE_LEAVE, 1e-3),
         ] {
             let mut base = layout(output(), 32, &[0], 0, &windows);
             let [x, y, w, h] = rest;

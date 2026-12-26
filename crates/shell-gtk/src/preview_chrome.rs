@@ -1065,9 +1065,9 @@ mod tests {
     /// GNOME 51.2's title and close button opacity (identical) at 0, 50,
     /// 100, 150, 200 and 250 ms, pointer onto a preview and off it
     /// (`overview-hover-panel.js`): the landscape 608x456 preview of run
-    /// 51723243515 and the portrait 342x532 one of run 51956783548. The
-    /// fade does not depend on the preview's shape, and both captures
-    /// say so.
+    /// 51723243515, the portrait 342x532 one of run 51956783548 and the
+    /// square 456x456 one of run 51979835509. The fade does not depend on
+    /// the preview's shape, and all three captures say so.
     #[test]
     fn the_hover_overlay_matches_the_gnome_51_capture() {
         let full = MotionPolicy::new(MotionLevel::Full, 1.0);
@@ -1082,6 +1082,8 @@ mod tests {
                 [0., 111., 191., 239., 255., 255.],
             ),
             ("leave portrait", &[][..], [255., 143., 63., 15., 0., 0.]),
+            ("enter square", &[1][..], [0., 111., 191., 239., 255., 255.]),
+            ("leave square", &[][..], [255., 143., 63., 15., 0., 0.]),
         ] {
             fades.sync(&[1], shown, full);
             for (i, byte) in gnome.into_iter().enumerate() {
@@ -1180,7 +1182,7 @@ mod tests {
     /// a preview and off it (`overview-hover-panel.js`), as `[x, y]` of
     /// each (the sizes, 206x34 and 42x42, do not change). The landscape
     /// 608x456 preview is run 51723243515, the portrait 342x532 one run
-    /// 51956783548. The travel is each rectangle's distance from where it
+    /// 51956783548 and the square 456x456 one run 51979835509. The travel is each rectangle's distance from where it
     /// rests, not the formula `preview_hover_travel`: the title goes down
     /// by the window's growth, the close button out and up by it.
     #[test]
@@ -1276,6 +1278,48 @@ mod tests {
                     [790, 97],
                     [790, 97],
                     [790, 97],
+                ],
+            },
+            Capture {
+                name: "enter square",
+                size: (456, 456),
+                hovered: true,
+                title: [
+                    [537, 637],
+                    [537, 639],
+                    [537, 640],
+                    [537, 641],
+                    [537, 641],
+                    [537, 641],
+                ],
+                close: [
+                    [847, 135],
+                    [849, 133],
+                    [850, 132],
+                    [851, 131],
+                    [851, 131],
+                    [851, 131],
+                ],
+            },
+            Capture {
+                name: "leave square",
+                size: (456, 456),
+                hovered: false,
+                title: [
+                    [537, 641],
+                    [537, 639],
+                    [537, 638],
+                    [537, 637],
+                    [537, 637],
+                    [537, 637],
+                ],
+                close: [
+                    [851, 131],
+                    [849, 133],
+                    [848, 134],
+                    [847, 135],
+                    [847, 135],
+                    [847, 135],
                 ],
             },
         ];
