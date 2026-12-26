@@ -337,9 +337,11 @@ def run(qmp, agent, evidence, record, password_unlock, frame):
         qmp.keys("meta_l", "l")
         if until("lock", lambda value: value["locked"] is True, LOCK_TIMEOUT) and until("blank", blanked, BLANK_TIMEOUT):
             mark(ARRIVAL)
-            fixture("send", "private", *sent["first"], "normal")
-            until(WAKE, woke, WAKE_TIMEOUT)
+            # The critical one first: a redacted box takes its fill as it
+            # is built, so taking details back restores the same frame.
             critical = fixture("send", "private", *sent["critical"], "critical")["id"]
+            until(WAKE, woke, WAKE_TIMEOUT)
+            fixture("send", "private", *sent["first"], "normal")
             for role, urgency in (("detailed", "normal"), ("hidden", "normal"), ("off", "critical")):
                 fixture("send", role, *sent[role], urgency)
             shows(redacted)

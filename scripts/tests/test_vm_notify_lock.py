@@ -225,11 +225,11 @@ class Drive(unittest.TestCase):
         self.fails("never-blanks", "never blanked")
 
     def test_a_leaked_title_in_a_hidden_node_fails(self):
-        self.fails("hidden-node-title", "Pnormal title", "not showing")
+        self.fails("hidden-node-title", "Pcritical title", "not showing")
 
     def test_a_leaked_body_fails(self):
-        self.fails("leaked-body", "Pnormal body")
-        self.fails("leaked-text", "Pnormal body")
+        self.fails("leaked-body", "Pcritical body")
+        self.fails("leaked-text", "Pcritical body")
 
     def test_a_hidden_or_disabled_app_listed_fails(self):
         self.fails("hidden-listed", "Lock hidden")

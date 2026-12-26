@@ -68,8 +68,9 @@ pub enum MediaAction {
 /// Drives a player, by its bus name, from its `MediaMessage`'s controls.
 pub type MediaActions = Rc<dyn Fn(&str, MediaAction)>;
 
-/// GNOME's container width, `$_message_list_width` (29em at 11pt).
-const WIDTH: i32 = 425;
+/// The container's width with its 12px margins: GNOME 51's source boxes
+/// are 433px in the paired capture (docs/parity/P-NT-03.md).
+const WIDTH: i32 = 433 + 2 * 12;
 
 /// One monitor's `NotificationsBox`.
 pub struct NotificationsBox {
@@ -132,16 +133,17 @@ impl NotificationsBox {
     /// Show `entries`, rebuilding only when they changed. With neither
     /// sources nor players the box hides (`_updateVisibility`).
     pub fn show(&self, entries: &[LockEntry]) {
+        let entries = keep_fill(&self.shown.borrow(), entries);
         if *self.shown.borrow() == entries {
             return;
         }
         while let Some(child) = self.sources.first_child() {
             self.sources.remove(&child);
         }
-        for entry in entries {
+        for entry in &entries {
             self.sources.append(&source_box(entry));
         }
-        *self.shown.borrow_mut() = entries.to_vec();
+        *self.shown.borrow_mut() = entries;
         self.update_visibility();
     }
 
@@ -381,6 +383,24 @@ fn source_box(entry: &LockEntry) -> gtk::Box {
     row
 }
 
+/// `entries` with the `critical` fill GNOME would draw over the `shown`
+/// boxes. `_updateSourceBoxStyle` runs only when `_showSource` builds a
+/// box (a new source, details turned on or off, or any change while they
+/// show), so a redacted box keeps its fill as its count changes
+/// (`_countChanged`).
+fn keep_fill(shown: &[LockEntry], entries: &[LockEntry]) -> Vec<LockEntry> {
+    let mut entries = entries.to_vec();
+    for entry in entries.iter_mut().filter(|entry| entry.details.is_none()) {
+        if let Some(old) = shown
+            .iter()
+            .find(|old| old.details.is_none() && old.title == entry.title && old.icon == entry.icon)
+        {
+            entry.critical = old.critical;
+        }
+    }
+    entries
+}
+
 /// Newlines read as spaces (`replace(/\n/g, ' ')`).
 fn one_line(text: &str) -> String {
     text.replace('\n', " ")
@@ -453,6 +473,26 @@ mod tests {
             ..entry("Mail", 1)
         };
         assert!(!wakes_screen(&mail, &[detailed]));
+    }
+
+    #[test]
+    fn a_redacted_box_keeps_the_fill_it_was_built_with_like_gnome() {
+        let entry = |count, critical, details: bool| LockEntry {
+            title: "Mail".into(),
+            icon: None,
+            count,
+            critical,
+            details: details.then(Vec::new),
+        };
+        let critical = |shown, next| keep_fill(&[shown], &[next])[0].critical;
+        // `_countChanged` without details leaves the box's style alone.
+        assert!(!critical(entry(1, false, false), entry(2, true, false)));
+        assert!(critical(entry(2, true, false), entry(1, false, false)));
+        // `_showSource` styles it anew: a new box, or details on or off.
+        assert!(keep_fill(&[], &[entry(1, true, false)])[0].critical);
+        assert!(critical(entry(1, false, true), entry(2, true, true)));
+        assert!(critical(entry(2, false, false), entry(2, true, true)));
+        assert!(critical(entry(2, false, true), entry(2, true, false)));
     }
 
     #[test]
