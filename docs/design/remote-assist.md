@@ -297,7 +297,7 @@ requires.
    So is step 4b-ii: after the portal grant the screen is sent to the paired helper, view only
    (`G-ASSIST-VIEW`).
    Of its step 5, 5a is built: the host app with the consent prompt, in `crates/assist-app`
-   (`G-ASSIST-HOST-APP-LOGIC`). So is 5b: the packages install it, hidden from the app grid, and a
+   (`G-ASSIST-HOST-APP-LOGIC`). So is 5b: the packages install it (shown in the app grid since step 6c), and a
    journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`). So are 6a to 6c: the
    frame handoff, a bounded decoder and the helper's viewer (`G-ASSIST-FRAMES-HANDOFF`,
    `G-ASSIST-DECODE`, `G-ASSIST-VIEWER`).
