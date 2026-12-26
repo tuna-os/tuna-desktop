@@ -18,6 +18,17 @@ MAX_DEPTH = 80
 MAX_PADDING = 32
 
 
+def role_name(number):
+    """What libatspi calls a role; 'unknown' without its introspection data."""
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        return Atspi.role_get_name(Atspi.Role(number))
+    except (ImportError, ValueError):
+        return "unknown"
+
+
 class Node:
     __slots__ = ("bus", "path", "parent", "children", "role", "name", "description", "states",
                  "extents", "interfaces", "depth", "app")
@@ -144,6 +155,12 @@ class Tree:
                           (node, A + "Accessible", "GetInterfaces", None),
                           (node, A + "Accessible", "GetChildren", None)]
             replies = self.batch(calls)
+            # AccessKit (Rune, Bevy, egui) answers GetRole but not GetRoleName.
+            nameless = [i for i in range(len(level)) if not replies[i * 6]]
+            numbers = self.batch([(level[i], A + "Accessible", "GetRole", None) for i in nameless])
+            for i, number in zip(nameless, numbers):
+                if number:
+                    replies[i * 6] = (role_name(number[0]),)
             below = []
             for index, node in enumerate(level):
                 role, values, state, extents, interfaces, children = replies[index * 6:index * 6 + 6]

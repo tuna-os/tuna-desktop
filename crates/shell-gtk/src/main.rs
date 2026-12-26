@@ -106,34 +106,46 @@ mod app_menu;
 mod app_remove;
 mod audio_devices;
 mod audio_selection;
+mod audio_selection_service;
 mod audio_state;
 mod auto_brightness;
 mod background_menu;
 mod background_settings;
 mod battery;
 mod battery_gauge;
+mod battery_gauge_rules;
 mod blur;
 mod blur_my_shell;
+mod blur_state;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
+mod bus_names;
 mod caffeine;
+mod caffeine_tile;
 mod calendar;
 mod captive_portal;
 mod card_expand;
 mod cli;
+mod client_grants;
 mod clipboard;
 mod clipboard_consent;
+mod clipboard_rules;
 mod close_dialog;
 mod cloud_drives;
+mod cloud_state;
 mod color_picker;
 mod compass_windows;
+mod consent;
+mod consent_window;
 mod ctrl_alt_tab;
 mod dash_motion;
 mod default_agent;
 mod display_change;
 mod dock;
+mod dock_outputs;
 mod dock_previews;
+mod end_session;
 mod events;
 mod extension_restore;
 mod extension_search;
@@ -150,24 +162,33 @@ mod group_animation;
 mod high_contrast;
 mod hotplug_sniffer;
 mod i18n;
+mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod idle_lock;
+mod image_types;
+mod input_aid_rules;
 mod input_sources;
 mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
+mod kbd_backlight_tile;
 mod keybindings;
 mod keyring_dialog;
 mod keyring_prompter;
+mod keysyms;
+mod launcher_entries;
 mod launcher_entry;
 mod layout_mode;
 mod layout_tour;
 mod layout_tour_window;
+mod layout_widgets;
 mod live_apps;
 mod live_settings;
 mod location;
 mod lock;
 mod lock_curtain;
+mod lock_curtain_rules;
 mod lock_notifications;
 mod lock_shield;
 mod lock_wiggle;
@@ -179,9 +200,11 @@ mod malcontent_usage;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
+mod monitor_switch_rules;
 mod motion;
 mod mount_handler;
 mod mount_operation;
+mod mount_rules;
 mod mpris;
 mod network_agent;
 mod notify;
@@ -189,6 +212,7 @@ mod orca;
 mod osd;
 mod osk;
 mod overview;
+mod pad_diagram;
 mod pad_osd;
 mod pad_osd_dbus;
 mod panel_clock;
@@ -200,20 +224,28 @@ mod portal_opt_out;
 mod power;
 mod preview_chrome;
 mod printers;
+mod printers_menu;
 mod privacy;
+mod privacy_enforcer;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
 mod qs_trace;
+mod quick_layout;
 mod remote_access;
+mod remote_access_rules;
 mod removable_media;
 mod renderer;
 mod resize_popup;
 mod rfkill;
+mod rfkill_tile;
+mod run_completion;
 mod run_dialog;
 mod screencast;
+mod screencast_recorder;
 mod screensaver;
 mod screenshot_request;
+mod screenshot_rules;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
@@ -226,39 +258,54 @@ mod shell_callers;
 mod shell_dbus;
 mod shortcut_consent;
 mod shortcuts_overlay;
+mod shortcuts_window;
 mod sound_feedback;
 mod startup_animation;
 mod status_shapes;
+mod store;
 mod strip_focus_mode;
 mod strip_minimap;
+mod strip_minimap_layout;
 mod strip_position;
 mod strip_view;
+mod strip_view_bar;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
 mod test_settings;
 mod thunderbolt;
+mod thunderbolt_indicator;
 mod transient;
 mod tray;
+mod tray_identity;
 mod tray_switch;
+mod uninstall;
 mod updates;
+mod updates_tile;
 mod user_switch;
 mod wall_clock;
 mod weather;
 mod weather_section;
 mod welcome;
+mod welcome_offers;
+mod welcome_rules;
 mod wellbeing;
 mod wifi;
 mod window_attention;
 mod window_menu;
 mod windows_consent;
 mod wired;
+mod workspace_label;
 mod workspace_names;
 mod world_clocks;
 mod ws_dots;
 mod ws_popup;
 mod wwan;
+mod wwan_menu;
 
+use quick_layout::{
+    quick_settings_grid_ids, quick_settings_move, quick_settings_order, QsMove, QS_CATEGORIES,
+};
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
@@ -268,20 +315,23 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
-use tuna_shell_agents::location::{Choice, LocationAgent, ACC_NONE};
+use tuna_shell_agents::location::LocationAgent;
 use tuna_shell_control::gsettings::TOUCHSCREEN_SCHEMA;
 use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
+use consent_window::ConsentWindow;
 use logic::ClockFormat;
 
 pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
+/// Who logs, in the files Runa shares.
+const NAME: &str = "tuna-shell-gtk";
+const TOOLKIT: &str = "GTK";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
 const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
-const SESSION_SCHEMA: &str = "org.gnome.desktop.session";
 const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
 
 fn release_version() -> &'static str {
@@ -1005,6 +1055,13 @@ impl shell_dbus::ShellActions for GnomeShellDbus {
             id,
         })
     }
+
+    fn activation_token(&self) -> Option<String> {
+        gtk::gdk::Display::default()?
+            .app_launch_context()
+            .startup_notify_id(None::<&gio::AppInfo>, &[])
+            .map(String::from)
+    }
 }
 
 /// GNOME's PanelMenu.Button is an ATK MENU named by its label
@@ -1571,79 +1628,6 @@ const QS_DIMMABLE: &str = "qs-dimmable";
 /// The panel's class while a toggle menu is open in it.
 const QS_DIMMED: &str = "qs-dimmed";
 
-fn quick_settings_order(
-    registered: &[String],
-    configured: &[String],
-    hidden: &[String],
-) -> Vec<String> {
-    let mut ordered = Vec::with_capacity(registered.len());
-    for id in configured.iter().chain(registered) {
-        if registered.contains(id) && !ordered.contains(id) {
-            ordered.push(id.clone());
-        }
-    }
-    ordered
-        .into_iter()
-        .filter(|id| !hidden.contains(id))
-        .collect()
-}
-
-/// The toggle ids the grid shows, in order. The stored layout and hidden
-/// set apply only while editing is on; off is GNOME 51's fixed grid, and
-/// leaves the stored values for the next time it is on.
-fn quick_settings_grid_ids(
-    registered: &[String],
-    editable: bool,
-    layout: &[String],
-    hidden: &[String],
-) -> Vec<String> {
-    if !editable {
-        return registered.to_vec();
-    }
-    quick_settings_order(registered, layout, hidden)
-}
-
-/// The editor's two reorder buttons.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum QsMove {
-    Up,
-    Down,
-}
-
-/// The full stored order after moving toggle `id` one place within its
-/// editor group: it trades places with the nearest registered toggle of
-/// its own category, and every other id keeps its position, including
-/// stored ids not registered now (an extension's while it is off). `None`
-/// when `id` is already first or last in its group.
-fn quick_settings_move(
-    registered: &[(String, &str)],
-    stored: &[String],
-    id: &str,
-    direction: QsMove,
-) -> Option<Vec<String>> {
-    let category = |id: &str| {
-        registered
-            .iter()
-            .find(|(other, _)| other == id)
-            .map(|(_, category)| *category)
-    };
-    let moved = category(id)?;
-    let mut order: Vec<String> = Vec::with_capacity(stored.len() + registered.len());
-    for id in stored.iter().chain(registered.iter().map(|(id, _)| id)) {
-        if !order.contains(id) {
-            order.push(id.clone());
-        }
-    }
-    let index = order.iter().position(|other| other == id)?;
-    let same_group = |other: &usize| category(&order[*other]) == Some(moved);
-    let neighbour = match direction {
-        QsMove::Up => (0..index).rev().find(same_group),
-        QsMove::Down => (index + 1..order.len()).find(same_group),
-    }?;
-    order.swap(index, neighbour);
-    Some(order)
-}
-
 /// Show `text` on a Quick Settings editor button, but name it `name` for
 /// assistive technology. `set_label` makes GTK take the accessible name from
 /// the visible label, which wins over a `Label` property until it is reset.
@@ -1696,15 +1680,6 @@ struct QsEditorRow {
     up: gtk::Button,
     down: gtk::Button,
 }
-
-/// The editor's groups, each under its heading, in order.
-const QS_CATEGORIES: [&str; 5] = [
-    "Connectivity",
-    "Device",
-    "Personalization",
-    "Privacy",
-    "Accessibility",
-];
 
 impl QsGrid {
     fn new(panel: &gtk::Popover, settings: Option<gio::Settings>) -> Rc<Self> {
@@ -2572,7 +2547,7 @@ fn quick_settings_popover(
     // Settings or the toggle opens GNOME Settings on Printers; printers
     // have no on/off, so the toggle is momentary.
     let printers_menu_ui = QsMenu::new("printer-symbolic", "Printers");
-    let printers_menu = printers::PrintersMenu::new(printers_menu_ui.list());
+    let printers_menu = printers_menu::PrintersMenu::new(printers_menu_ui.list());
     printers_menu_ui.separator();
     let (print_settings, _) = printers_menu_ui.item(None, "Print Settings");
     print_settings.connect_clicked({
@@ -2608,7 +2583,7 @@ fn quick_settings_popover(
         "network-cellular-signal-excellent-symbolic",
         "Mobile Network",
     );
-    let wwan_menu = wwan::WwanMenu::new(wwan_menu_ui.list());
+    let wwan_menu = wwan_menu::WwanMenu::new(wwan_menu_ui.list());
     wwan_menu_ui.separator();
     let (wwan_settings, _) = wwan_menu_ui.item(None, "Mobile Network Settings");
     wwan_settings.connect_clicked(|_| {
@@ -2714,15 +2689,16 @@ fn quick_settings_popover(
             kbd_backlight::MENU_BUTTON_NAME,
         )]);
     }
-    let keyboard = kbd_backlight::KeyboardBacklight::new(kbd_tile.clone(), &kbd_menu_ui.section);
+    let keyboard =
+        kbd_backlight_tile::KeyboardBacklight::new(kbd_tile.clone(), &kbd_menu_ui.section);
     // GNOME 51's Airplane Mode toggle (status/rfkill.js) and its panel
     // indicator.
     let airplane_tile = qs_tile(rfkill::ICON, rfkill::TITLE, None);
-    let airplane = rfkill::Airplane::new(airplane_tile.clone(), icons.airplane);
+    let airplane = rfkill_tile::Airplane::new(airplane_tile.clone(), icons.airplane);
     // Caffeine, built in for Dakota's default extension (caffeine.rs).
     let caffeine_menu_ui = QsMenu::new(caffeine::ICON_ON, caffeine::MENU_TITLE);
     let caffeine_tile = qs_menu_tile(caffeine::ICON_OFF, caffeine::TITLE, None, &caffeine_menu_ui);
-    let caffeine = caffeine::Caffeine::new(
+    let caffeine = caffeine_tile::Caffeine::new(
         caffeine_tile.clone(),
         icons.caffeine,
         caffeine_menu_ui.section.clone(),
@@ -2768,23 +2744,11 @@ fn quick_settings_popover(
         }
     });
     {
-        let prompt = location::LocationPrompt::new(app.upcast_ref());
-        let agent = Rc::downgrade(&location_agent);
-        location_agent.on_question(move |question| {
-            let agent = agent.clone();
-            let request = question.request;
-            let respond = move |level| {
-                let choice = if level == ACC_NONE {
-                    Choice::Deny
-                } else {
-                    Choice::Allow
-                };
-                if let Some(agent) = agent.upgrade() {
-                    agent.answer(request, choice);
-                }
-            };
-            prompt.show(question.app_id, question.level, Rc::new(respond));
+        let prompt = location::LocationPrompt::new(|chosen| {
+            let (name, namespace) = ("Location access", "tuna-location-consent");
+            ConsentWindow::build(app.upcast_ref(), name, namespace, chosen)
         });
+        location::ask_with(&location_agent, prompt);
     }
     grid.add("wifi", "Connectivity", "Wi-Fi", &wifi, Some(&wifi_menu_ui));
     grid.add(
@@ -2885,7 +2849,7 @@ fn quick_settings_popover(
     grid.add("updates", "Device", updates::TITLE, &updates_tile, None);
     let updates = {
         let popover = popover.clone();
-        updates::Updates::start(
+        updates_tile::Updates::start(
             icons.updates,
             updates_tile,
             Rc::new(move || popover.popdown()),
@@ -2955,17 +2919,17 @@ fn quick_settings_popover(
         });
     }
     let layout = layout_mode::settings();
-    strip_position::wire(
+    layout_widgets::wire_position(
         &icons.strip_position,
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
-    strip_focus_mode::wire(
+    layout_widgets::wire_focus_mode(
         &icons.strip_focus_mode,
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
-    layout_mode::wire(
+    layout_widgets::wire_tile(
         &layout_tile,
         &layout_menu_ui.header_icon,
         layout_items,
@@ -3309,6 +3273,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
+                                "Screenshot",
                                 "Screenshot captured",
                                 &name,
                                 Some(&file),
@@ -3960,8 +3925,8 @@ fn build(app: &adw::Application) {
     panel_left.append(&activities);
     // Scroll mode's workspace name (#2006), beside the button so that
     // Activities keeps its name and its press area.
-    let workspace_label = workspace_names::label();
-    let workspace_swatch = workspace_names::Swatch::new();
+    let workspace_label = workspace_label::label();
+    let workspace_swatch = workspace_label::Swatch::new();
     panel_left.append(workspace_swatch.widget());
     panel_left.append(&workspace_label);
     let workspace_names = workspace_names::WorkspaceNames::new(
@@ -3969,7 +3934,7 @@ fn build(app: &adw::Application) {
         layout_mode::settings(),
         settings(STRIP_SCHEMA),
         move |text, color| {
-            workspace_names::show(&workspace_label, text);
+            workspace_label::show(&workspace_label, text);
             workspace_swatch.set(color);
         },
     );
@@ -3979,7 +3944,7 @@ fn build(app: &adw::Application) {
         tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
     });
     // Scroll mode's position bar (#2010).
-    let strip_view_bar = strip_view::Bar::new();
+    let strip_view_bar = strip_view_bar::Bar::new();
     panel_left.append(strip_view_bar.widget());
     // The wheel over the top bar moves between scroll mode's columns, as in
     // PaperWM (#2010). It bubbles, so items with a scroll of their own (the
@@ -4124,7 +4089,10 @@ fn build(app: &adw::Application) {
     // watcher behind it runs either way.
     let tray_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tray_slot.append(&tray_box);
-    tray_switch::bind(&tray_slot);
+    {
+        let slot = tray_slot.clone();
+        tray_switch::follow(move |on| slot.set_visible(on));
+    }
     end.append(&tray_slot);
     extension_host.start();
     // The host lives for the session: its callbacks hold it weakly, so
@@ -4488,7 +4456,7 @@ fn build(app: &adw::Application) {
         .borrow()
         .attach_extension_search(extension_host.clone());
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
-    let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
+    let shell_blur = blur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     {
         // Blur my Shell's `power-saver`: no blur in the Power Saver profile.
         let blur = Rc::downgrade(&shell_blur);
@@ -4584,7 +4552,7 @@ fn build(app: &adw::Application) {
     let osd_ui = osd::OsdUi::new(app.upcast_ref());
     {
         let osd = osd_ui.clone();
-        caffeine::set_osd(Rc::new(move |icon, label| {
+        caffeine_tile::set_osd(Rc::new(move |icon, label| {
             osd.show(&osd::OsdRequest {
                 icon: Some(icon.into()),
                 label: Some(label.into()),
@@ -4701,7 +4669,6 @@ fn build(app: &adw::Application) {
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
         let parental_controls = wellbeing::start(
-            app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
                     move |title: String, body: String, urgent: bool, replaces: Option<u64>| {
@@ -4793,6 +4760,8 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
+        let stop = parental_controls.shutdown;
+        app.connect_shutdown(move |_| stop());
         lock_ui.set_extension_request(parental_controls.request_extension);
         parental_controls.session_limits_enabled
     };
@@ -4803,11 +4772,11 @@ fn build(app: &adw::Application) {
             overview: overview_ui.clone(),
             shell: shell.clone(),
         }),
-        Rc::new(CompassWindows {
+        Some(Rc::new(CompassWindows {
             shell: shell.clone(),
             consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
             workspace_names: workspace_names.clone(),
-        }),
+        })),
     );
 
     // GNOME's screenshot UI (Print).
@@ -4820,7 +4789,7 @@ fn build(app: &adw::Application) {
             Rc::new(move |done| take_screenshot(true, notify_shot.clone(), done)),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
-                    gradia::post_saved(&notify_post, summary, body, file);
+                    gradia::post_saved(&notify_post, "Screenshot", summary, body, file);
                 },
             ),
             recorder.clone(),
@@ -4851,10 +4820,16 @@ fn build(app: &adw::Application) {
     captive_portal::start(notify.clone());
     // GNOME's automount and autorun components (#361); off until the
     // compositor says the session is unlocked.
-    let removable_media = removable_media::RemovableMedia::start(app.upcast_ref(), notify.clone());
+    let removable_media = {
+        let app = app.clone();
+        let operation = move |volume: &gio::Volume, dialog| {
+            mount_operation::ShellMountOperation::new(app.upcast_ref(), volume, dialog)
+        };
+        removable_media::RemovableMedia::start(operation, notify.clone())
+    };
     // GNOME's Thunderbolt client and auto-enrolment robot (#1041) on
     // boltd; silent while boltd is not on the system bus.
-    let thunderbolt = thunderbolt::Thunderbolt::start(notify.clone(), panel_thunderbolt);
+    let thunderbolt = thunderbolt_indicator::start(notify.clone(), panel_thunderbolt);
 
     // GNOME Shell is IBus's panel: it draws the candidate window.
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());
@@ -4866,7 +4841,7 @@ fn build(app: &adw::Application) {
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
-    let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    let shortcuts_overlay = shortcuts_window::ShortcutsOverlay::new(app.upcast_ref());
     let whole_tour = layout_tour.available().then(|| {
         let layout_tour = layout_tour.clone();
         Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Windowed, ended))
@@ -5657,69 +5632,13 @@ fn build(app: &adw::Application) {
         std::mem::forget(pointer);
     }
 
-    // GNOME's idle and lock settings drive the compositor's idle lock
-    // (#63): sent now and on every change.
     {
-        let session = settings(SESSION_SCHEMA);
-        let screensaver = settings(SCREENSAVER_SCHEMA);
-        let interface = settings(INTERFACE_SCHEMA);
-        let a11y = settings(A11Y_INTERFACE_SCHEMA);
-        let lockdown_settings = settings(lockdown::SCHEMA);
-        let send: Rc<dyn Fn()> = {
-            let (shell, session, screensaver, interface, a11y) = (
-                shell.clone(),
-                session.clone(),
-                screensaver.clone(),
-                interface.clone(),
-                a11y.clone(),
-            );
-            Rc::new(move || {
-                let idle = session
-                    .as_ref()
-                    .map(|s| s.uint("idle-delay"))
-                    .unwrap_or(300);
-                let (enabled, delay) = screensaver
-                    .as_ref()
-                    .map(|s| (s.boolean("lock-enabled"), s.uint("lock-delay")))
-                    .unwrap_or((true, 0));
-                // GNOME's idle shield is a fade: reduced motion keeps it,
-                // and the slow-down factor stretches it (screenShield.js).
-                let fade_ms =
-                    tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref())
-                        .adjust_ms(logic::IDLE_FADE_MS as f64)
-                        .round() as u64;
-                let ms = logic::idle_lock_ms(idle, enabled, delay, fade_ms);
-                // Administrative lockdown (#357): a disabled lock screen
-                // never locks on idle (the compositor backstops this
-                // mapping by denying `Lock` and idle engagement itself).
-                let ms = if lockdown::read().entry_visibility().lock_screen {
-                    ms
-                } else {
-                    0
-                };
-                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let temporary = dir.join(".tuna-idle-blank.tmp");
-                    let policy = format!("{}\n{}\n", u64::from(idle) * 1000, fade_ms);
-                    if std::fs::write(&temporary, policy).is_ok() {
-                        let _ = std::fs::rename(temporary, dir.join("tuna-idle-blank"));
-                    }
-                }
-                if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.set_idle_timeout(ms);
-                }
-            })
-        };
-        send();
-        for settings in [session, screensaver, interface, a11y, lockdown_settings]
-            .into_iter()
-            .flatten()
-        {
-            let send = send.clone();
-            settings.connect_changed(None, move |_, _| send());
-            // Keep the settings object (and its signal) alive.
-            std::mem::forget(settings);
-        }
+        let shell = shell.clone();
+        idle_lock::follow(move |ms| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.set_idle_timeout(ms);
+            }
+        });
     }
 
     // PanelMenu.Button.vfunc_hide: a panel button hidden under its open
@@ -5775,7 +5694,11 @@ fn build(app: &adw::Application) {
     let shortcut_consent = {
         let shell = shell.clone();
         shortcut_consent::Consent::new(
-            app.upcast_ref(),
+            |chosen| {
+                let name = "Allow inhibiting shortcuts";
+                let namespace = tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE;
+                ConsentWindow::build(app.upcast_ref(), name, namespace, chosen)
+            },
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.shortcut_consent(request, allow);
@@ -5905,7 +5828,7 @@ fn build(app: &adw::Application) {
         };
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
-        let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
+        let blur_windows_sent: Rc<RefCell<Option<(u64, blur_state::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
@@ -6904,7 +6827,10 @@ fn main() -> glib::ExitCode {
     // VFS initialization before this worker can construct dconf settings.
     // Otherwise GTK can own the VFS once-init and wait for GIO's module
     // mutex while dconf owns that mutex and waits for the same VFS once-init.
-    app.connect_startup(privacy_portal::start);
+    app.connect_startup(|app| {
+        let stop = privacy_portal::start();
+        app.connect_shutdown(move |_| stop());
+    });
     app.connect_activate(build);
     let code = app.run_with_args::<&str>(&[]);
     if run_dialog::restart_requested() {
@@ -6917,110 +6843,6 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod qs_grid_tests {
     use super::*;
-
-    #[test]
-    fn configured_layout_reorders_known_items_and_appends_unknown_items() {
-        let registered = [
-            "wifi",
-            "night-light",
-            "dark-style",
-            "extension:example:toggle",
-        ]
-        .map(str::to_owned);
-        let configured = ["dark-style", "wifi", "removed-item"].map(str::to_owned);
-        let hidden = ["night-light"].map(str::to_owned);
-
-        assert_eq!(
-            quick_settings_order(&registered, &configured, &hidden),
-            ["dark-style", "wifi", "extension:example:toggle"]
-        );
-    }
-
-    #[test]
-    fn stored_layout_applies_only_while_editable() {
-        let registered = [
-            "wifi".to_owned(),
-            "night-light".to_owned(),
-            "dark-style".to_owned(),
-            extensions::toggle_id("org.example.Two", "first"),
-            extensions::toggle_id("org.example.Two", "second"),
-        ];
-        let layout = ["dark-style", "wifi", "removed-item"].map(str::to_owned);
-        let hidden = ["night-light"].map(str::to_owned);
-
-        assert_eq!(
-            quick_settings_grid_ids(&registered, false, &layout, &hidden),
-            registered,
-            "editing off is the fixed grid"
-        );
-        assert_eq!(
-            quick_settings_grid_ids(&registered, true, &layout, &hidden),
-            [
-                "dark-style",
-                "wifi",
-                "extension:org.example.Two:first",
-                "extension:org.example.Two:second",
-            ],
-            "unlisted toggles append, and both of one extension's survive"
-        );
-    }
-
-    /// Toggles whose categories interleave, as the shipped ones do.
-    fn interleaved() -> Vec<(String, &'static str)> {
-        [
-            ("wifi", "Connectivity"),
-            ("bluetooth", "Connectivity"),
-            ("printers", "Device"),
-            ("mobile-network", "Connectivity"),
-            ("ext", "Personalization"),
-        ]
-        .map(|(id, category)| (id.to_owned(), category))
-        .to_vec()
-    }
-
-    #[test]
-    fn a_move_steps_over_other_categories() {
-        let toggles = interleaved();
-        let down = quick_settings_move(&toggles, &[], "bluetooth", QsMove::Down).unwrap();
-        assert_eq!(
-            down,
-            ["wifi", "mobile-network", "printers", "bluetooth", "ext"]
-        );
-        let up = quick_settings_move(&toggles, &down, "bluetooth", QsMove::Up).unwrap();
-        assert_eq!(
-            up,
-            ["wifi", "bluetooth", "printers", "mobile-network", "ext"]
-        );
-    }
-
-    #[test]
-    fn a_move_keeps_an_absent_toggles_place() {
-        let mut toggles = interleaved();
-        let ext = toggles.pop().unwrap();
-        let stored = ["ext", "wifi", "bluetooth", "printers", "mobile-network"].map(str::to_owned);
-        let saved = quick_settings_move(&toggles, &stored, "bluetooth", QsMove::Up).unwrap();
-        assert_eq!(
-            saved,
-            ["ext", "bluetooth", "wifi", "printers", "mobile-network"]
-        );
-        toggles.push(ext);
-        let registered: Vec<_> = toggles.into_iter().map(|(id, _)| id).collect();
-        assert_eq!(quick_settings_order(&registered, &saved, &[]), saved);
-    }
-
-    #[test]
-    fn a_move_past_the_end_of_a_category_changes_nothing() {
-        let toggles = interleaved();
-        for (id, direction) in [
-            ("wifi", QsMove::Up),
-            ("mobile-network", QsMove::Down),
-            ("printers", QsMove::Up),
-            ("printers", QsMove::Down),
-            ("absent", QsMove::Down),
-        ] {
-            assert_eq!(quick_settings_move(&toggles, &[], id, direction), None);
-        }
-    }
 
     /// A grid of plain Device toggles over fixture settings, with
     /// editing on.

@@ -93,7 +93,7 @@
 
 `crates/shell-gtk/src/wellbeing.rs` models `GetEstimatedTimes("login-session")` and `EstimatedTimesChanged` as a pure state machine;
 the GTK wellbeing runtime consumes its events, posting a 60 s warning and a reached notice separate from the wellbeing ones (P-ST-02).
-Reaching the limit also locks the screen once, through the compositor's `Lock` command. `disable-lock-screen` denies that command, but is the user's own key to set, so the compositor also locks by itself when it hears that the limit is reached (`G-WELLBEING-PARENTAL`).
+Reaching the limit also locks the screen once, through the compositor's `Lock` command. `disable-lock-screen` denies that command, but is the user's own key to set, so the compositor also locks by itself when it hears that the limit is reached (`G-WELLBEING-PARENTAL`, `runa/parent`).
 While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
 the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
 A restarted shell sends nothing until AccountsService or timerd has answered.
@@ -121,3 +121,4 @@ The on-screen keyboard still types only into the unlock prompt, so that dialog n
 While session limits are on, reached or not, the run dialog (`crates/shell-gtk/src/run_dialog.rs`) runs its internal commands `r` and `restart` as ordinary command lines, as GNOME does under parental controls;
 it goes by the last policy read, so losing timerd or AccountsService does not bring them back.
 `G-WELLBEING-PARENTAL` types `r` there with limits on: the dialog says "Command not found" and the shell keeps running.
+Runa Tuna runs the same files for the limits and for which polkit requests wait, with a shield of its own; `runa/parent` checks them in a session with the same stand-ins.

@@ -8,8 +8,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
 use tuna_shell_control::PadOsdTarget;
 
 pub const NAME: &str = "org.gnome.Shell.Wacom.PadOsd";
@@ -126,7 +124,7 @@ pub fn start(request: Request) -> Rc<Service> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk4::prelude::*;
+    use gio::prelude::*;
 
     #[test]
     fn show_arguments_become_a_device_node_request() {

@@ -3410,7 +3410,7 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, also again after another window had the focus, dated by the event and not by when it was handled, not once the screen has become too small for the card, long names that fit are shown in full with both buttons, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
-          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -q '^test result: ok. 18 passed' "$out/link.txt"
@@ -4213,7 +4213,7 @@ jobs:
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
-              ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
+              ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_window::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
@@ -6776,6 +6776,13 @@ jobs:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml
 
+  runa:
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/runa-gpu.yml
+
   ci-gate:
     # Every job's verdict. Push, schedule and dispatch report it as the
     # check "ci-gate" (scripts/tuna-beta-plan and vm_release.py read that
@@ -6796,7 +6803,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
     runs-on: *runner-light
     steps:
       - env:

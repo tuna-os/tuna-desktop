@@ -4306,7 +4306,7 @@ mod gtk_list_layout_tests {
 #[cfg(test)]
 mod gtk_link_accessible_tests {
     use super::*;
-    use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+    use crate::launcher_entries::tests::{connect, private_bus, spin_until};
 
     const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
     const REGISTRY: &str = "org.a11y.atspi.Registry";

@@ -6,7 +6,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use gtk4::{gio, glib};
 use tuna_shell_host::notifications::Sound;
 
 thread_local! {

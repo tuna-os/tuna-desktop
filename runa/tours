@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Takes the tours of the desktop and its layouts in a headless session, with keys and the pointer.
+#
+# Usage: runa/tours GTK_BIN_DIR RUNA_BINARY
+#
+# Every step of the whole tour, from the list of shortcuts to its last one; its practice windows; the
+# user's windows, workspace and layout as they were; each layout's own tour, from the list and from
+# quick settings; and the one-time offer of Mosaic's. Takes about two minutes.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-tours-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+press() { agent run xdotool "$@" >/dev/null; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+layer = lambda name: any(l["namespace"] == name for l in s["layers"])
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+wm=org.tuna.shell.wm
+tour=tuna-layout-tour
+# step TEXT: the card is there and says so.
+step() { check "$1" shows "$1"; }
+places() { "$python" -c 'import json, sys
+print(sorted((w["id"], w["workspace"], w["rect"]) for w in json.load(open(sys.argv[1]))["windows"]))' "$state"; }
+as_before() { [ "$(places)" = "$before" ] && has "s['active_workspace'] == $here and s['focused'] == $mine"; }
+quick_layout() {
+    agent click menu:System >/dev/null
+    agent click "Window Layout Menu" >/dev/null
+    agent click "$1" >/dev/null
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar has its buttons" shows 'button "Activities"'
+agent run "$python" "$root/scripts/lib/tuna-test-window.py" Mine >/dev/null 2>&1 &
+check "the user has a window" has "len(s['windows']) == 1 and s['focused']"
+sleep 1
+before=$(places)
+here=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["active_workspace"])' "$state")
+mine=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["focused"])' "$state")
+
+agent key super+question >/dev/null
+check "the shortcuts have the tours" shows 'button "Take the Tuna Tour"'
+agent type "mosaic tour" >/dev/null
+check "a search for one says where it is" shows 'Choose Take the Mosaic Tour below'
+agent click "button:Take the Tuna Tour" >/dev/null
+check "the list goes" has "not layer('tuna-shortcuts')"
+step 'Part 1 of 3: Desktop, step 1 of 4'
+has "len(s['windows']) == 1" || fail "the desktop needs no practice windows"
+agent click 'toggle button:Activities' >/dev/null
+step 'step 2 of 4'
+agent click 'toggle button:Show Apps' >/dev/null
+step 'step 3 of 4'
+agent key Escape >/dev/null
+agent key Escape >/dev/null
+check "the overview closes" has "not s['overview_open']"
+agent key super+v >/dev/null
+check "the calendar opens" shows 'frame "Date and Time"'
+agent key Escape >/dev/null
+step 'step 4 of 4'
+agent key super+s >/dev/null
+check "quick settings open" shows 'frame "Quick Settings"'
+agent key Escape >/dev/null
+
+step 'Part 2 of 3: Scrolling, step 1 of 12'
+check "Scrolling is on, with two practice windows elsewhere" \
+    has "s['session_mode'] == 'scroll' and len(s['windows']) == 3 and s['active_workspace'] != $here"
+check "they are named" shows 'Practice Window 2'
+agent key super+Return >/dev/null
+check "a third opens" shows 'Practice Window 3'
+step 'step 2 of 12'
+agent key super+Left >/dev/null
+step 'step 3 of 12'
+agent key super+shift+Right >/dev/null
+step 'step 4 of 12'
+agent key super+r >/dev/null
+step 'step 5 of 12'
+agent key super+equal >/dev/null
+step 'step 6 of 12'
+agent key super+Home >/dev/null
+agent key super+i >/dev/null
+step 'step 7 of 12'
+agent key super+o >/dev/null
+step 'step 8 of 12'
+sleep 1
+agent key super+bracketright >/dev/null
+step 'step 9 of 12'
+agent key super+Page_Down >/dev/null
+step 'step 10 of 12'
+agent key super+Page_Up >/dev/null
+sleep 1
+agent key super+shift+alt+Right >/dev/null
+step 'step 11 of 12'
+agent click 'toggle button:Activities' >/dev/null
+step 'step 12 of 12'
+agent key Escape >/dev/null
+check "the overview closes" has "not s['overview_open']"
+agent key super+shift+t >/dev/null
+
+step 'Part 3 of 3: Mosaic, step 1 of 5'
+check "Mosaic is on, with the same practice windows" \
+    has "s['mosaic']['active'] and len(s['windows']) == 4 and s['active_workspace'] != $here"
+agent key super+Return >/dev/null
+step 'step 2 of 5'
+check "another opens" shows 'Practice Window 4'
+agent click 'button:Close' >/dev/null 2>&1 || agent key alt+F4 >/dev/null
+step 'step 3 of 5'
+for _ in 1 2 3 4 5 6 7 8; do
+    shows 'step 4 of 5' && break
+    agent key super+Return >/dev/null
+    sleep 1.5
+done
+step 'step 4 of 5'
+# The window that didn't fit has the focus and no place to swap.
+tiled="[w for o in s['mosaic']['outputs'] for w in o['tiled']]"
+for way in Left Up Right Down; do
+    has "s['focused'] in $tiled" && break
+    agent key "super+ctrl+$way" >/dev/null
+    sleep 1
+done
+for way in Left Right Up Down; do
+    agent key "super+ctrl+shift+$way" >/dev/null
+    sleep 1
+    shows 'step 5 of 5' && break
+done
+step 'step 5 of 5'
+agent key super+shift+t >/dev/null
+check "the tour ends with its last step" has "not layer('$tour')"
+check "the practice windows go" has "len(s['windows']) == 1"
+check "the user's window is where it was, and focused" as_before
+check "and so is the layout" is_set $wm layout-mode "'windowed'"
+
+agent key super+question >/dev/null
+check "a layout's own tour" shows 'button "Take the Mosaic Tour"'
+agent key shift+Tab >/dev/null
+agent key shift+Tab >/dev/null
+agent key Return >/dev/null
+step 'Step 1 of 5'
+check "opens practice windows too" has "s['mosaic']['active'] and len(s['windows']) == 3"
+agent click "button:Skip the Mosaic Tour" >/dev/null
+check "leaving it closes them" has "not layer('$tour') and len(s['windows']) == 1"
+check "and restores the rest" as_before
+
+agent run gsettings reset $wm mosaic-tour-offer >/dev/null
+set_key $wm layout-mode mosaic
+check "turning Mosaic on offers its tour" shows 'button "Start the Mosaic Tour"'
+agent click "button:Skip the Mosaic Tour" >/dev/null
+check "Skip takes the offer away" has "not layer('$tour')"
+check "for good" is_set $wm mosaic-tour-offer "'skip'"
+set_key $wm layout-mode windowed
+set_key $wm layout-mode mosaic
+sleep 2
+has "not layer('$tour')" || fail "the tour is offered once"
+echo "ok: the tour is offered once"
+set_key $wm layout-mode windowed
+
+quick_layout "Take the Mosaic Tour"
+step 'Step 1 of 5'
+agent key super+l >/dev/null
+check "locking ends a tour" shows '"Lock Screen"'
+hides 'Step 1 of 5' || fail "the lock screen shows no tour"
+check "and closes its windows" has "len(s['windows']) == 1"

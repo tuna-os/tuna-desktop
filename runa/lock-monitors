@@ -1,0 +1,107 @@
+#!/bin/bash
+# runa/lock-monitors RUNA LOCK_SAYS: does the lock screen cover every monitor?
+#
+# Under sway with two headless monitors, as the harness's own session has one. Tuna's compositor
+# isn't in this: LOCK_SAYS (cargo build --example lock-says) tells Runa that the session is locked,
+# and sway takes its lock. Needs sway, grim, gdbus and python3-pil.
+set -u
+runa=$(realpath "$1") says=$(realpath "$2") dir=$(mktemp -d)
+export XDG_RUNTIME_DIR=$dir/run WAYLAND_DISPLAY=wayland-1 TUNA_CONTROL_SOCKET=$dir/control
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cat >"$dir/config" <<'EOF'
+output HEADLESS-1 resolution 1280x800 position 0,0
+output HEADLESS-2 resolution 1600x900 position 1280,0
+output HEADLESS-3 resolution 1024x768 position 2880,0
+output * bg #00ff00 solid_color
+EOF
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    setsid sway -c "$dir/config" >"$dir/sway.log" 2>&1 &
+sway=$!
+mkfifo "$dir/says"
+"$says" "$TUNA_CONTROL_SOCKET" <"$dir/says" >"$dir/says.log" 2>&1 &
+compositor=$!
+exec 5>"$dir/says"
+runa_pid=
+stop() {
+    [ -n "$runa_pid" ] && kill -- "-$runa_pid" 2>/dev/null
+    kill "$compositor" 2>/dev/null
+    kill -- "-$sway" 2>/dev/null
+    [ -z "${KEEP:-}" ] || cp -r "$dir"/*.png "$dir"/*.log "$KEEP"
+    wait "$runa_pid" "$sway" 2>/dev/null
+    fusermount -u "$XDG_RUNTIME_DIR/doc" 2>/dev/null
+    rm -rf "$dir"
+}
+trap stop EXIT
+for _ in {1..50}; do
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc* 2>/dev/null) && [ -S "$TUNA_CONTROL_SOCKET" ] && break
+    sleep 0.1
+done
+export SWAYSOCK
+# Later than the first: some versions of sway tell of two at once in the other order.
+swaymsg create_output >/dev/null
+setsid dbus-run-session -- sh -c 'echo "$DBUS_SESSION_BUS_ADDRESS" >"$1"; exec "$2"' sh "$dir/bus" "$runa" >"$dir/runa.log" 2>&1 &
+runa_pid=$!
+
+failed=0
+# sees NUMBER WHAT: monitor NUMBER shows the desktop, whose background is green, or the lock
+# screen: no green, and the clock's white letters.
+sees() {
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1-$2.png" 2>/dev/null &&
+        python3 - "$dir/$1-$2.png" "$2" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+colors = image.getcolors(1 << 24)
+green = sum(n for n, c in colors if c == (0, 255, 0))
+white = sum(n for n, c in colors if min(c) > 230)
+sys.exit(not (green > 1000 if sys.argv[2] == "desktop" else green == 0 and white > 1000))
+EOF
+}
+check() {
+    local what=$1
+    shift
+    for _ in {1..20}; do
+        "$@" && { echo "ok: $what"; return; }
+        sleep 0.5
+    done
+    echo "FAIL: $what"
+    failed=1
+}
+# card NUMBER: the middle at the bottom of a monitor, where a notification is, is lighter than its
+# corner.
+card() {
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1-card.png" 2>/dev/null && python3 - "$dir/$1-card.png" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("L")
+w, h = image.size
+part = image.crop((w // 2 - 200, h - 160, w // 2 + 200, h - 10))
+sys.exit(sum(n for n, c in part.getcolors() if c > 200) < 100)
+EOF
+}
+no_card() { ! card "$1"; }
+monitor() { swaymsg "output HEADLESS-$1 $2" >/dev/null; }
+
+check "the desktop is on the first monitor" sees 1 desktop
+check "and on the second" sees 2 desktop
+echo lock >&5
+check "locked, the first monitor shows the lock screen" sees 1 lock
+check "so does the second" sees 2 lock
+swaymsg create_output >/dev/null
+check "one that is plugged in while locked shows it too" sees 3 lock
+check "neither shows a notification without one" no_card 1
+check "nor the second" no_card 2
+DBUS_SESSION_BUS_ADDRESS=$(cat "$dir/bus") gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.Notify \
+    -- Proof 0 mail-unread Title Body '[]' '{}' -1 >/dev/null
+for number in 1 2 3; do check "monitor $number has the notification" card $number; done
+monitor 1 disable
+check "with the first unplugged, the second still has it" sees 2 lock
+check "and the third" sees 3 lock
+monitor 1 enable
+check "the first has it again when it is back" sees 1 lock
+echo unlock >&5
+check "unlocked, the first shows the desktop" sees 1 desktop
+check "and the second" sees 2 desktop
+check "and the third" sees 3 desktop
+exit $failed

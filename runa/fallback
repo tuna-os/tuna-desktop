@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Checks that a computer without a Vulkan driver gets the GTK shell instead of no shell.
+
+Usage: runa/fallback BIN_DIR RUNA_BINARY
+
+BIN_DIR has tuna-compositor and tuna-shell-gtk. It logs in without any Vulkan driver, where Runa
+can't draw, and waits for a top bar. It then logs in as usual, where Runa has to stay.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from tuna_agent.session import Session  # noqa: E402
+
+# Three tries and the GTK shell's own start.
+SLOWEST = 15
+
+
+def programs(folder):
+    """The names of the running programs from a folder."""
+    found = set()
+    for process in Path("/proc").iterdir():
+        if process.name.isdigit():
+            try:
+                exe = Path(os.readlink(process / "exe"))
+            except OSError:
+                continue
+            if exe.parent == folder:
+                found.add(exe.name)
+    return found
+
+
+def login(bins, runa, environment):
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder).resolve()
+        installed = folder / "installed"
+        installed.mkdir()
+        for program in (bins / "tuna-shell-gtk", runa):
+            shutil.copy(program, installed)
+        (folder / "tuna-compositor").symlink_to(bins / "tuna-compositor")
+        # The session's helper starts the shell by this name.
+        start = folder / "tuna-shell-gtk"
+        start.write_text(f"#!/bin/sh\n{environment}exec {installed}/{runa.name} \"$@\"\n")
+        start.chmod(0o755)
+        began = time.monotonic()
+        session = Session.start("runa-fallback", (1280, 800), folder)
+        try:
+            return programs(installed), time.monotonic() - began
+        finally:
+            session.stop()
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    bins, runa = (Path(a).resolve() for a in sys.argv[1:])
+    failed = False
+    for what, environment, shell in (
+        ("without Vulkan", "export VK_DRIVER_FILES=/nonexistent\n", "tuna-shell-gtk"),
+        ("with Vulkan", "", runa.name),
+    ):
+        running, seconds = login(bins, runa, environment)
+        good = running == {shell} and seconds < SLOWEST
+        failed |= not good
+        print(f"{'ok' if good else 'FAILED'}: {what}: {', '.join(running) or 'no shell'} "
+              f"after {seconds:.1f} s (should be {shell} within {SLOWEST} s)")
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# Screen time, its limits, bedtime and break reminders, and the microphone, sound and camera switches of
+# Settings, in a headless session.
+#
+# Usage: runa/wellbeing GTK_BIN_DIR RUNA_BINARY
+#
+# The devices are PipeWire nodes made up for this, and the clock of the screen time is a file. Breaks
+# go by the real clock. Takes two minutes.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/share/glib-2.0/schemas"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-wellbeing-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+# Says what failed again at the end: the screen and the log push it out of the end of a CI log.
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs --lines 60 >&2; echo "FAIL: $1" >&2; exit 1; }
+# within SECONDS WHAT COMMAND...
+within() {
+    local end=$((SECONDS + $1)) what=$2; shift 2
+    until "$@" >/dev/null 2>&1; do
+        [ $SECONDS -lt $end ] || fail "$what"
+        sleep 0.2
+    done
+    echo "ok: $what"
+}
+check() { within 10 "$@"; }
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+set_() { agent run gsettings set "$@"; }
+
+# Older distributions don't have the settings yet.
+installed() { gsettings list-schemas | grep -x "$1" >/dev/null; }
+installed org.gnome.desktop.screen-time-limits && installed org.gnome.desktop.break-reminders ||
+    cp "$root/tests/settings/gnome51-wellbeing.gschema.xml" "$dir/share/glib-2.0/schemas"
+installed org.gnome.desktop.bedtime ||
+    cp "$root/tests/settings/gnome52-bedtime.gschema.xml" "$dir/share/glib-2.0/schemas"
+glib-compile-schemas "$dir/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export TUNA_WELLBEING_CLOCK=$dir/clock
+agent start --bin-dir "$dir/bin" >/dev/null
+session=$(agent status | "$python" -c "import json, sys; print(json.load(sys.stdin)['dir'])")
+
+# Screen time.
+limits=org.gnome.desktop.screen-time-limits
+history=$session/home/.local/share/gnome-shell/session-active-history.json
+noon=$(date -d 12:00 +%s)
+at() { echo "$1" >"$dir/clock.new"; mv "$dir/clock.new" "$dir/clock"; }
+# What the compositor does to the colours, and how bright it all is.
+effect() {
+    "$python" -c "import json, sys
+e = json.load(open(sys.argv[1]))['wellbeing_effects']
+sys.exit(abs(e[sys.argv[2]] - float(sys.argv[3])) > 0.01)" "$session/state.json" "$1" "$2"
+}
+unharmed() {
+    agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+    echo "ok: nothing crashed"
+}
+# Of the shell that starts after the one this ends.
+second=
+shell() { pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1; }
+restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
+gray() {
+    agent screenshot "$dir/shot.png" >/dev/null
+    "$python" -c "import sys
+from PIL import Image
+picture = Image.open(sys.argv[1]).convert('RGB')
+sys.exit(any(max(p) - min(p) > 3 for _, p in picture.getcolors(1 << 24)))" "$dir/shot.png"
+}
+coloured() { ! gray; }
+[ "$(stat -c %a "$history")" = 600 ] || fail "only the user may read the history"
+echo "ok: the history is there, for the user only"
+set_ "$limits" history-enabled false
+check "it goes when it isn't wanted" [ ! -e "$history" ]
+at "$noon"
+set_ "$limits" history-enabled true
+check "and starts anew" grep -q "\"wallTimeSecs\": *$noon" "$history"
+set_ "$limits" daily-limit-seconds 1200
+set_ "$limits" daily-limit-enabled true
+at $((noon + 600))
+check "ten minutes before the limit there is a warning" shows "Screen Time Limit in 10 Minutes"
+coloured || fail "there is still colour"
+echo "ok: there is still colour"
+at $((noon + 1200))
+check "the limit is reached" shows "Screen Time Limit Reached"
+check "which takes the place of the warning" hides "Screen Time Limit in 10 Minutes"
+check "the screen fades to gray" effect desaturation 1
+check "all of it" gray
+set_ "$limits" grayscale false
+check "unless the user wants colour" effect desaturation 0
+set_ "$limits" grayscale true
+check "or not" effect desaturation 1
+set_ "$limits" daily-limit-enabled false
+check "without a limit there is colour" effect desaturation 0
+agent click "Date and Time" >/dev/null
+check "the list opens" shows 'button "Next month"'
+hides "Screen Time Limit" || fail "and no notification"
+echo "ok: and no notification"
+agent key Escape >/dev/null
+set_ org.gnome.desktop.bedtime bedtime-enabled true
+at "$(date -d 21:50 +%s)"
+check "bedtime is near" shows "Bedtime in 10 Minutes"
+at "$(date -d 22:00 +%s)"
+check "it is time for bed" shows "Time for bed"
+check "in gray" effect desaturation 1
+at "$(date -d 'tomorrow 03:00' +%s)"
+check "the next day has colour" effect desaturation 0
+check "and says nothing of it" hides "Time for bed"
+set_ org.gnome.desktop.bedtime bedtime-enabled false
+
+# Breaks.
+breaks=org.gnome.desktop.break-reminders
+eyes=$breaks.eyesight
+locked() { has '"locked": true' agent status; }
+# due SECONDS: the next break is then, from now on.
+due() {
+    set_ $breaks selected-breaks "[]"
+    set_ $eyes interval-seconds "$1"
+    set_ $breaks selected-breaks "['eyesight']"
+}
+# The pointer moves meanwhile: who does nothing for ten seconds has a break already.
+x=600
+used() {
+    x=$((1240 - x))
+    agent hover $x,500 >/dev/null
+    "$@"
+}
+# press BUTTON, on the banner.
+press() {
+    agent click button:Expand >/dev/null
+    check "its banner has $1" shows "button \"$1\""
+    agent click "button:$1" >/dev/null
+}
+set_ $eyes duration-seconds 25
+set_ $eyes notify-upcoming true
+set_ $eyes countdown true
+set_ $eyes delay-seconds 600
+due 40
+check "a break is announced" shows "Eyesight Break Soon"
+check "with a countdown" shows '"Break in '
+# Not for long: who does nothing for ten seconds has a break already.
+for ((end = SECONDS + 2; SECONDS < end; )); do
+    shows '"Break in ' || fail "which stays up"
+    sleep 0.1
+done
+echo "ok: which stays up"
+press Skip
+check "which takes it away" hides "Eyesight Break Soon"
+due 10
+within 20 "the time has come" used shows "Time for an Eyesight Break"
+hides '"Break in ' || fail "without the countdown"
+echo "ok: without the countdown"
+press Take
+check "the screen darkens" effect brightness 0.6
+within 20 "whoever stops is in the break" shows "Eyesight Break in Progress"
+within 25 "it ends" has "wellbeing: break complete sound" agent logs --lines 400
+check "it is bright again" effect brightness 1
+check "and the notification is gone" hides "Eyesight Break in Progress"
+due 10
+within 20 "the next one is due" used shows "Time for an Eyesight Break"
+press Delay
+check "it can wait" hides "Time for an Eyesight Break"
+set_ $breaks selected-breaks "[]"
+
+# The switches of Settings.
+privacy=org.gnome.desktop.privacy
+portal() {
+    has "<$2>" agent run gdbus call --session --dest org.freedesktop.impl.portal.desktop.tuna \
+        --object-path /org/freedesktop/portal/desktop \
+        --method org.freedesktop.DBus.Properties.Get org.freedesktop.impl.portal.Lockdown "$1"
+}
+check "portals hear that the camera may be used" portal disable-camera false
+set_ $privacy disable-camera true
+check "and that it may not" portal disable-camera true
+set_ $privacy disable-camera false
+if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
+    # node NAME CLASS [PROPERTIES]: a device that isn't there.
+    node() {
+        agent run pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1
+            media.class=$2 object.linger=true audio.position=[FL FR] ${3:-} }" >/dev/null
+    }
+    # of WHAT NAME, by the graph: the id or serial of a node, or the node that feeds it.
+    # pw-dump writes another list after the first when something changes meanwhile.
+    of() {
+        agent run pw-dump | "$python" -c "import json, sys
+text, all, read = sys.stdin.read().strip(), [], json.JSONDecoder().raw_decode
+while text:
+    some, end = read(text)
+    all, text = all + some, text[end:].strip()
+info = {o['id']: o.get('info') or {} for o in all}
+name = lambda i: ((info.get(i) or {}).get('props') or {}).get('node.name')
+what, wanted = sys.argv[1:]
+ids = {i for i in info if name(i) == wanted}
+print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, 'source':
+    {name(l['output-node-id']) for l in info.values() if l.get('input-node-id') in ids}}[what])" "$1" "$2"
+    }
+    id() { of id "$1"; }
+    serial() { of serial "$1"; }
+    feeds() { of source "$1"; }
+    there() { [ -n "$(id "$1")" ]; }
+    gone() { ! there "$1"; }
+    muted() { has MUTED agent run wpctl get-volume "$(id "$1")"; }
+    loud() { ! muted "$1"; }
+    node proof-mic Audio/Source
+    node proof-other-mic Audio/Source
+    node proof-speaker Audio/Sink
+    check "there are two microphones" there proof-other-mic
+    agent run wpctl set-mute "$(id proof-other-mic)" 1
+    agent run pw-record --target proof-mic "$dir/sound.wav" >/dev/null 2>&1 &
+    check "one is used, which shows" shows "Microphone in use"
+    set_ $privacy disable-microphone true
+    check "the switch mutes it" muted proof-mic
+    agent run wpctl set-mute "$(id proof-mic)" 0
+    sleep 1
+    check "it can't be turned on again elsewhere" muted proof-mic
+    loud proof-speaker || fail "the sound stays"
+    echo "ok: the sound stays"
+    # The compositor starts the shell again.
+    unharmed
+    old=$(shell)
+    kill -9 "$old"
+    check "a crashed shell starts again" restarted
+    check "with its bar" shows 'menu "Date and Time"'
+    second=$(shell)
+    muted proof-mic || fail "it is still muted"
+    echo "ok: it is still muted"
+    set_ $privacy disable-microphone false
+    check "it is back with the switch" loud proof-mic
+    muted proof-other-mic || fail "the other one was muted by the user, and stays so"
+    echo "ok: the other one was muted by the user, and stays so"
+    set_ $privacy disable-sound-output true
+    check "the same goes for the sound" muted proof-speaker
+    set_ $privacy disable-sound-output false
+    check "which is back too" loud proof-speaker
+    # The slider in quick settings.
+    volume() { agent run wpctl get-volume "$(id proof-speaker)" | awk '{ print $2 * 100 }'; }
+    agent run wpctl set-volume "$(id proof-speaker)" 0.5
+    agent click menu:System >/dev/null
+    check "quick settings have the volume" shows 'slider "Volume"'
+    for _ in $(seq 12); do
+        agent snapshot | grep -F 'slider "Volume"' | grep -qF '[focused]' && break
+        agent key Tab >/dev/null
+    done
+    agent key Left >/dev/null
+    softer() { [ "$(volume)" -lt 50 ]; }
+    check "it changes the sound" softer
+    agent key Escape >/dev/null
+    # A camera and a shared window, and an app for each.
+    for node in proof-mic proof-other-mic proof-speaker; do
+        agent run pw-cli destroy "$(id $node)" >/dev/null
+    done
+    # source NAME [PROPERTIES]
+    source() {
+        agent run gst-launch-1.0 videotestsrc is-live=true ! \
+            video/x-raw,format=YUY2,width=320,height=240,framerate=15/1 ! pipewiresink mode=provide \
+            stream-properties="props,media.class=Video/Source,node.name=$1${2:-}" >/dev/null 2>&1 &
+    }
+    # viewer NAME SOURCE: keeps what it sees. It ends at once when WirePlumber doesn't know the source yet.
+    viewer() {
+        agent run gst-launch-1.0 pipewiresrc target-object="$(serial "$2")" \
+            stream-properties="props,media.role=Camera,node.name=$1" ! videoconvert ! \
+            video/x-raw,format=YUY2,width=320,height=240 ! filesink buffer-mode=unbuffered location="$dir/$1" \
+            >/dev/null 2>&1 &
+    }
+    pictures() { echo $(($(stat -c %s "$dir/$1" 2>/dev/null || echo 0) / (320 * 240 * 2))); }
+    sees() { [ "$(pictures "$1")" -ge 15 ]; }
+    source proof-camera ,device.api=v4l2
+    check "there is a camera" there proof-camera
+    camera=$(id proof-camera)
+    watches() {
+        there "$1" || viewer "$1" "$2"
+        sleep 1
+        [ "$(feeds "$1")" = "$2" ]
+    }
+    check "an app watches it" watches proof-viewer proof-camera
+    check "and gets its pictures" sees proof-viewer
+    check "which shows" shows "Camera in use"
+    source proof-window
+    check "there is a shared window" there proof-window
+    check "which another app watches" watches proof-window-viewer proof-window
+    set_ $privacy disable-camera true
+    check "the switch cuts the app off the camera" gone proof-viewer
+    check "which shows too" hides "Camera in use"
+    viewer proof-late proof-camera
+    sleep 3
+    [ -e "$dir/proof-late" ] && [ "$(pictures proof-late)" -le 3 ] && ! there proof-late ||
+        fail "a later one doesn't get it either"
+    echo "ok: a later one doesn't get it either"
+    [ "$(feeds proof-window-viewer)" = proof-window ] || fail "the window is still shared"
+    echo "ok: the window is still shared"
+    set_ $privacy disable-camera false
+    [ "$(id proof-camera)" = "$camera" ] || fail "the camera is still there"
+    echo "ok: the camera is still there"
+    # GStreamer's stand-in stalls now and then for who comes second, with or without the switch. Then
+    # another one takes its place.
+    for again in proof-again proof-again-2 proof-again-3 proof-again-4; do
+        check "and works again with the switch" watches $again proof-camera
+        for _ in $(seq 25); do ! sees $again || break 2; sleep 0.2; done
+        agent run pw-cli destroy "$(id $again)" >/dev/null
+        agent run pw-cli destroy "$(id proof-camera)" >/dev/null
+        check "without the camera" gone proof-camera
+        source proof-camera ,device.api=v4l2
+        check "with another one" there proof-camera
+    done
+    check "pictures and all" sees $again
+else
+    echo "not checked: the devices, without PipeWire"
+fi
+
+# Last, as it locks.
+set_ $eyes lock-screen true
+due 10
+within 20 "a break is due" used shows "Time for an Eyesight Break"
+press Take
+check "it locks, where that is wanted" locked
+
+if [ -n "$second" ]; then
+    [ "$(shell)" = "$second" ] || fail "the shell went on"
+    echo "ok: the shell went on"
+else
+    unharmed
+fi

@@ -7671,9 +7671,12 @@ dependencies = [
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
+ "gio",
+ "glib",
  "gtk4",
  "qrcode",
  "tuna-shell-control",
+ "zeroize",
 ]
 
 [[package]]

@@ -214,7 +214,9 @@ class Drive(unittest.TestCase):
 class Image(unittest.TestCase):
     def test_the_dialog_strings_are_the_shells(self):
         shell = (ROOT / "crates/shell-gtk/src/mount_operation.rs").read_text()
-        self.assertIn(f'const RETRY: &str = "{gate.RETRY}";', shell)
+        rules = (ROOT / "crates/shell-gtk/src/mount_rules.rs").read_text()
+        self.assertIn(f'const RETRY: &str = "{gate.RETRY}";', rules)
+        self.assertIn("self.error.set_label(RETRY)", shell)
         for button in (gate.UNLOCK, gate.CANCEL):
             self.assertIn(f'dialog_button("{button}")', shell)
         self.assertEqual(vm_shell_gates.FRAME_LAYERS[gate.DIALOG], gate.LAYER)

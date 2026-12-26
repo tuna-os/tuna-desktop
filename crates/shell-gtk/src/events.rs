@@ -110,7 +110,7 @@ impl EventSource {
             |_| {},
         );
         let weak = Rc::downgrade(self);
-        crate::services::watch_name(conn, NAME, move |owned| {
+        crate::bus_names::watch_name(conn, NAME, move |owned| {
             if let Some(source) = weak.upgrade() {
                 source.owner_changed(owned);
             }

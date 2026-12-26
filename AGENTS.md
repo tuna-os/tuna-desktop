@@ -44,4 +44,5 @@ running a parallel one. Canonical guidance:
   `agent/*`, or `hive/*` labels.
 - Security-sensitive work (auth, crypto, canonicalisation,
   account-recovery, sec-check findings) stays human-gated: shape the
-  issue, flag the risk, and stop.
+  issue, flag the risk, and stop. The security review of Runa (ADR 0025) is
+  excepted: the owner lets an agent do it and fix what it finds.

@@ -11,7 +11,8 @@ use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
 use gio::prelude::*;
-use gtk4::{gdk_pixbuf, gio, glib};
+
+use crate::image_types::image_types;
 
 /// `WATCHDOG_TIMEOUT` (ms): counting stops and what was seen is scored.
 const WATCHDOG: Duration = Duration::from_millis(1500);
@@ -74,15 +75,6 @@ pub fn classify(counts: &Counts) -> Vec<&'static str> {
         sniffed.push(kind);
     }
     sniffed
-}
-
-/// The image types gdk-pixbuf can load (`init_mimetypes`).
-pub fn image_types() -> HashSet<String> {
-    gdk_pixbuf::Pixbuf::formats()
-        .iter()
-        .flat_map(|format| format.mime_types())
-        .map(String::from)
-        .collect()
 }
 
 /// Count `root` breadth-first (`deep_count_load` and friends) until done

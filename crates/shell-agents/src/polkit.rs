@@ -206,7 +206,7 @@ impl Agent {
         match begun {
             Begun::Show => self.show(),
             Begun::Deferred => {
-                eprintln!("tuna-shell-gtk: polkit request waits for the unlock");
+                log!("polkit request waits for the unlock");
             }
             Begun::Busy(request) => request.invocation.return_dbus_error(
                 "org.freedesktop.PolicyKit1.Error.Failed",
@@ -266,7 +266,7 @@ impl Agent {
         match change {
             LockChange::Nothing => {}
             LockChange::Suspended => {
-                eprintln!("tuna-shell-gtk: polkit request waits for the unlock");
+                log!("polkit request waits for the unlock");
                 self.stop_helper();
             }
             LockChange::Moved => self.present(),
@@ -323,7 +323,7 @@ impl Agent {
             }
             Err(e) => {
                 if let StartError::Spawn(e) = &e {
-                    eprintln!("tuna-shell-gtk: polkit helper: {e}");
+                    log!("polkit helper: {e}");
                 }
                 self.set_error(Some(match e {
                     StartError::NoHelper => "No authentication helper is installed.",
@@ -375,7 +375,7 @@ impl Agent {
                 if restart_at_once(answered) {
                     self.start_helper();
                 } else {
-                    eprintln!("tuna-shell-gtk: polkit helper ended before asking for a password");
+                    log!("polkit helper ended before asking for a password");
                     self.surface.retry();
                 }
             }
@@ -486,11 +486,11 @@ impl Agent {
         let serving = self.clone();
         gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
             let Ok(conn) = conn else {
-                eprintln!("tuna-shell-gtk: polkit agent: no system bus");
+                log!("polkit agent: no system bus");
                 return;
             };
             if let Err(e) = serving.serve(&conn) {
-                eprintln!("tuna-shell-gtk: polkit agent object: {e}");
+                log!("polkit agent object: {e}");
                 return;
             }
             // Register now, and again whenever polkit (re)starts, as GNOME's
@@ -548,8 +548,8 @@ fn register(conn: &gio::DBusConnection) {
         10_000,
         gio::Cancellable::NONE,
         |res| match res {
-            Ok(_) => eprintln!("tuna-shell-gtk: polkit agent registered"),
-            Err(e) => eprintln!("tuna-shell-gtk: polkit agent not registered: {e}"),
+            Ok(_) => log!("polkit agent registered"),
+            Err(e) => log!("polkit agent not registered: {e}"),
         },
     );
 }

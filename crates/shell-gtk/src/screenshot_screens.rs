@@ -6,7 +6,7 @@
 //! `st_widget_navigate_focus` without wrap-around; Capture takes the
 //! checked monitor alone.
 
-use gtk4::glib;
+use gio::glib;
 
 use crate::screenshot_selection::{Direction, Rect};
 
@@ -194,7 +194,7 @@ pub fn recording_area(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk4::prelude::*;
+    use gio::prelude::*;
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }

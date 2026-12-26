@@ -21,13 +21,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gtk4::prelude::*;
-use gtk4::{self as gtk, gio, glib};
+use gio::prelude::*;
 
-use crate::mount_operation::{
-    apps_for_pids, PasswordDialog, PasswordResponse, QuestionDialog, DISMISSED,
-};
-use crate::services::{bus_watch_name, own_name, private_session_bus, NameWatch, WatchBus};
+use crate::bus_names::{bus_watch_name, NameWatch, WatchBus};
+use crate::bus_names::{own_name, private_session_bus};
+use crate::mount_operation::{Host, PasswordDialog, QuestionDialog};
+use crate::mount_rules::{apps_for_pids, PasswordResponse, DISMISSED};
+use crate::NAME as SHELL;
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
@@ -261,7 +261,7 @@ impl<V> Prompts<V> {
 }
 
 struct Handler {
-    app: gtk::Application,
+    app: Host,
     entries: RefCell<Prompts<Entry>>,
     /// A name watch per caller with a prompt open, so its prompts go when
     /// it leaves the bus.
@@ -475,12 +475,12 @@ impl Handler {
     }
 }
 
-pub fn start(app: &gtk::Application) {
+pub fn start(app: &Host) {
     let Some(info) = gio::DBusNodeInfo::for_xml(XML)
         .ok()
         .and_then(|node| node.lookup_interface(INTERFACE))
     else {
-        eprintln!("tuna-shell-gtk: mount operation handler interface did not parse");
+        eprintln!("{SHELL}: mount operation handler interface did not parse");
         return;
     };
     let handler = Rc::new(Handler {
@@ -491,7 +491,7 @@ pub fn start(app: &gtk::Application) {
     let conn = match private_session_bus() {
         Ok(conn) => conn,
         Err(e) => {
-            eprintln!("tuna-shell-gtk: mount operation handler: no session bus: {e}");
+            eprintln!("{SHELL}: mount operation handler: no session bus: {e}");
             return;
         }
     };
@@ -558,10 +558,10 @@ pub fn start(app: &gtk::Application) {
                 })
                 .build();
             if let Err(e) = registered {
-                eprintln!("tuna-shell-gtk: mount operation handler object: {e}");
+                eprintln!("{SHELL}: mount operation handler object: {e}");
             }
         },
-        || eprintln!("tuna-shell-gtk: {NAME} is owned elsewhere"),
+        || eprintln!("{SHELL}: {NAME} is owned elsewhere"),
     );
 }
 

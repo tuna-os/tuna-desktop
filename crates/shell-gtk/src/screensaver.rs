@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk4::{gio, glib, prelude::*};
+use gio::prelude::*;
 
 const NAME: &str = "org.gnome.ScreenSaver";
 const PATH: &str = "/org/gnome/ScreenSaver";
