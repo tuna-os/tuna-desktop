@@ -16,6 +16,11 @@
 // fade; only clearing it leaves the opacity at 0, from where every later search
 // fades in. One unsampled search and clear come first for that reason.
 //
+// The first four directions run with no window open. The app grid is then shown
+// and hidden again with a landscape and a portrait window on the active
+// workspace (app-grid-show-windows, app-grid-hide-windows), sampling each
+// preview's window too, with the pointer off the previews so none is hovered.
+//
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   overviewControls.js:_onShowAppsButtonToggled: the Show Apps button eases
 //     the state adjustment between 1 (window picker) and 2 (app grid).
@@ -26,6 +31,8 @@
 //   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
 //     WorkspacesView._workspaces, one per workspace.
 //   search.js:_updateSearchProgress: _scrollView shows once there are results.
+//   windowPreview.js: WindowPreview.metaWindow, and window_container, the
+//     window without the hover chrome.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -43,6 +50,10 @@ const QUERY = 'calc';
 // scripts/tuna-overview-transitions-reference expects these times and names.
 const GRID_TIMES = [0, 50, 100, 150, 200, 250, 300, 400, 500];
 const SEARCH_TIMES = [0, 50, 100, 150, 200, 250];
+// Over the wallpaper: no workspace card, thumbnail, dash or hot corner.
+const AWAY = [20, 700];
+// Frame sizes of the windowed directions' two windows.
+const WINDOW_SIZES = [[640, 360], [360, 560]];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
     'autoReverse', 'animationRequired', 'onComplete', 'onStopped']);
 const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
@@ -139,10 +150,22 @@ function find(actor, test) {
     return null;
 }
 
-function activeCard() {
+function activeWorkspace() {
     const view = controls()._workspacesDisplay?._workspacesViews?.[Main.layoutManager.primaryIndex];
-    const workspace = view?._workspaces?.[global.workspace_manager.get_active_workspace_index()];
-    return find(workspace, a => a instanceof St.Widget && a.has_style_class_name('workspace-background'));
+    return view?._workspaces?.[global.workspace_manager.get_active_workspace_index()];
+}
+
+const activeCard = () => find(activeWorkspace(),
+    a => a instanceof St.Widget && a.has_style_class_name('workspace-background'));
+
+function findPreviews(actor, found = []) {
+    if (!actor)
+        return found;
+    if (actor.constructor.$gtype.name.includes('WindowPreview'))
+        found.push(actor);
+    for (const child of actor.get_children())
+        findPreviews(child, found);
+    return found;
 }
 
 // opacity is the actor's own; paint_opacity includes its ancestors', where
@@ -166,6 +189,11 @@ const record = () => ({
     // The search controller is what GNOME fades; the results fill it.
     search_results: measure(controls()._searchController),
 });
+
+// Each window's preview on the active workspace, in a stable order.
+const previews = () => findPreviews(activeWorkspace())
+    .map(p => ({id: p.metaWindow.get_stable_sequence(), ...measure(p.window_container)}))
+    .sort((a, b) => a.id - b.id);
 
 async function screenshot(name) {
     const file = Gio.File.new_for_path(`${OUT}/${name}.png`);
@@ -207,6 +235,74 @@ const DIRECTIONS = [
     {name: 'search-clear', times: SEARCH_TIMES, trigger: clearSearch},
 ];
 
+const WINDOW_DIRECTIONS = [
+    {name: 'app-grid-show-windows', times: GRID_TIMES, trigger: showApps(true), windowed: true},
+    {name: 'app-grid-hide-windows', times: GRID_TIMES, trigger: showApps(false), windowed: true},
+];
+
+// ---- Windowed fixture ------------------------------------------------------
+const clients = [];
+function spawnClient(index) {
+    const command = `${GLib.get_tmp_dir()}/gref-transitions-command-${index}.json`;
+    GLib.file_set_contents(command, JSON.stringify({action: 'none', generation: 0}));
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+    launcher.setenv('TUNA_LIFECYCLE_COMMAND', command, true);
+    launcher.setenv('GDK_BACKEND', 'wayland', true);
+    clients.push(launcher.spawnv(['/usr/bin/python3', '/proof-lib/tuna-window-lifecycle-client.py']));
+}
+
+const windows = () => global.get_window_actors().map(a => a.meta_window)
+    .filter(w => w.get_title()?.startsWith('Lifecycle'));
+
+// Opens one more window at the given frame size and returns it.
+async function openWindow([width, height]) {
+    const before = windows();
+    spawnClient(before.length);
+    await waitFor(`window ${before.length + 1}`, () => windows().length > before.length);
+    await Scripting.sleep(500);
+    const window = windows().find(w => !before.includes(w));
+    // The client opens every window at one size.
+    window.move_resize_frame(false, 40 + 500 * before.length, 80, width, height);
+    await waitFor(`window ${before.length + 1} at ${width}x${height}`, () => {
+        const frame = window.get_frame_rect();
+        return frame.width === width && frame.height === height;
+    });
+    return window;
+}
+
+const openOverview = async () => {
+    Main.overview.show();
+    await waitFor('the overview to open', () => Main.overview.visible &&
+        !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
+    await Scripting.sleep(1500);
+};
+
+// Two windows on the active workspace, in the window picker with their previews
+// laid out and at rest; returns each window's identifier and frame.
+async function windowFixture() {
+    Main.overview.hide();
+    await waitFor('the overview to close', () => !Main.overview.visible);
+    const opened = [];
+    for (const size of WINDOW_SIZES)
+        opened.push(await openWindow(size));
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...AWAY);
+    await Scripting.sleep(500);
+    await openOverview();
+    let last = null;
+    await waitFor('the previews to settle', () => {
+        const now = JSON.stringify(previews());
+        const settled = now === last && previews().length === opened.length;
+        last = now;
+        return settled;
+    });
+    return opened.map(w => {
+        const {x, y, width, height} = w.get_frame_rect();
+        return {id: w.get_stable_sequence(), frame: [x, y, width, height]};
+    });
+}
+
 // The session's first search, which does not fade in (see above), unsampled.
 async function firstSearch() {
     showSearch();
@@ -220,7 +316,8 @@ async function firstSearch() {
 }
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample({name, times, trigger, ready}, result) {
+async function sample({name, times, trigger, ready, windowed}, result) {
+    const measured = () => ({...record(), ...(windowed && {previews: previews()})});
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
     armed = {held: [], ms: 0};
     trigger();
@@ -233,7 +330,7 @@ async function sample({name, times, trigger, ready}, result) {
         for (const ms of times) {
             await seek(ms);
             const png = await screenshot(`overview-${name}-${String(ms).padStart(4, '0')}`);
-            result.samples.push({t_ms: ms, png, ...record()});
+            result.samples.push({t_ms: ms, png, ...measured()});
         }
     } finally {
         result.transitions = held.map(h => ({
@@ -244,7 +341,7 @@ async function sample({name, times, trigger, ready}, result) {
         }));
     }
     await release();
-    result.settled = {png: await screenshot(`overview-${name}-settled`), ...record()};
+    result.settled = {png: await screenshot(`overview-${name}-settled`), ...measured()};
 }
 
 export async function run() {
@@ -268,14 +365,19 @@ export async function run() {
         // GNOME opens the overview at startup, with its own animation.
         Main.overview.hide();
         await Scripting.sleep(2000);
-        Main.overview.show();
-        await waitFor('the overview to open', () => Main.overview.visible &&
-            !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
-        await Scripting.sleep(1500);
+        await openOverview();
         await firstSearch();
         for (const direction of DIRECTIONS) {
             enter(direction.name);
             const result = {};
+            reference.directions.push(result);
+            await sample(direction, result);
+        }
+        enter('window fixture');
+        const fixtureWindows = await windowFixture();
+        for (const direction of WINDOW_DIRECTIONS) {
+            enter(direction.name);
+            const result = {windows: fixtureWindows};
             reference.directions.push(result);
             await sample(direction, result);
         }
@@ -289,5 +391,10 @@ export async function run() {
         printerr(error?.stack ?? new Error(reference.error).stack);
         save();
         throw error;
+    } finally {
+        for (const client of clients) {
+            if (!client.get_if_exited())
+                client.force_exit();
+        }
     }
 }

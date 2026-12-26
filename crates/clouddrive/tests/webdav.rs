@@ -1,5 +1,6 @@
 //! The WebDAV engine under a drive, against the server in `support/webdav.rs`.
-//! It has not been tested against a real Nextcloud.
+//! Against a real Nextcloud the engine is run only for share changes, by
+//! `nextcloud.rs`.
 
 mod support;
 

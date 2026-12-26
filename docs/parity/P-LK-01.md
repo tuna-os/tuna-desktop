@@ -4,7 +4,7 @@
 
 **Status:** pass
 
-**Owner:** 24-hour/hardware idle and suspend coverage remains in the release matrix (#583, #1049) The pointer shows on the lock screen once a lock surface is up: the arrow until it is on the lock surface, then only the lock client's cursor, never a pre-lock window's, grab or busy cursor; locked input reaches a lock surface at its own output's origin (G-LOCK-POINTER, #1879).
+**Owner:** 24-hour/hardware idle and suspend coverage remains in the release matrix (#583, #1049) The pointer shows on the lock screen once a lock surface is up: the arrow until it is on the lock surface, then only the lock client's cursor, never a pre-lock window's, grab or busy cursor; locked input reaches a lock surface at its own output's origin (G-LOCK-POINTER, #1879). Open, not accepted: in P-NT-03's paired GNOME 51 capture (run 51894403467, states 27, 27b and 27c) Tuna's clock, date and "Click or press a key" sit 10 px lower and its blurred wallpaper shows the hexagon shapes more distinctly.
 
 **Tests:**
 

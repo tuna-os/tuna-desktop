@@ -881,6 +881,69 @@ fn card(n: &Notification) -> Card {
     }
 }
 
+/// What decides whether a card's expand button is drawn. Hidden by
+/// opacity, it keeps its place and stays in the accessible tree.
+struct ExpandLook {
+    /// There is more to see, or the card is expanded.
+    more: Cell<bool>,
+    /// The pointer is on the card. Only a banner follows it: a date-menu
+    /// card counts as always under it.
+    pointer: Cell<bool>,
+}
+
+impl ExpandLook {
+    fn list() -> Rc<Self> {
+        Rc::new(Self {
+            more: Cell::new(true),
+            pointer: Cell::new(true),
+        })
+    }
+
+    fn banner(pointer: bool) -> Rc<Self> {
+        Rc::new(Self {
+            more: Cell::new(false),
+            pointer: Cell::new(pointer),
+        })
+    }
+
+    fn opacity(&self) -> f64 {
+        if self.more.get() && self.pointer.get() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    fn point(&self, on: bool, expand: &glib::WeakRef<gtk::Button>) {
+        self.pointer.set(on);
+        if let Some(expand) = expand.upgrade() {
+            expand.set_opacity(self.opacity());
+        }
+    }
+}
+
+/// Give a banner's action buttons equal widths, unless that would widen
+/// the card: a homogeneous row asks for its widest button once per button.
+/// The room there is, is known once the row is laid out.
+fn share_equally_when_they_fit(row: &gtk::Box) {
+    row.connect_map(|row| {
+        row.add_tick_callback(|row, _| {
+            if row.width() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            let (mut widest, mut count) = (0, 0);
+            let mut child = row.first_child();
+            while let Some(button) = child {
+                widest = widest.max(button.measure(gtk::Orientation::Horizontal, -1).1);
+                count += 1;
+                child = button.next_sibling();
+            }
+            row.set_homogeneous(count * widest + (count - 1) * row.spacing() <= row.width());
+            glib::ControlFlow::Break
+        });
+    });
+}
+
 /// Make `card` GNOME's collapsible `Message`: a one-line title and body,
 /// no `actions`, until expanded (the body up to six lines, the actions
 /// below). Returns the header's expand button, for the caller to connect,
@@ -894,6 +957,7 @@ fn collapsible(
     card: &Card,
     actions: Option<&gtk::Box>,
     keyboard: bool,
+    look: Rc<ExpandLook>,
     changed: impl Fn(bool) + 'static,
 ) -> (gtk::Button, Expander) {
     card.summary.set_wrap(false);
@@ -910,6 +974,7 @@ fn collapsible(
     expand.set_valign(gtk::Align::Center);
     expand.update_property(&[gtk::accessible::Property::Label("Expand")]);
     expand.set_focusable(false);
+    expand.set_opacity(look.opacity());
     if let Some(header) = card.close.parent() {
         expand.insert_before(&header, Some(&card.close));
     }
@@ -949,19 +1014,21 @@ fn collapsible(
         // ellipsized body or actions) or it is expanded; it keeps its
         // place either way. The body's layout is known once laid out, on
         // the next frame, and a collapsing one only once it has shrunk.
-        let (body, expand) = (body.clone(), expand.downgrade());
+        let (body, expand, look) = (body.clone(), expand.downgrade(), look.clone());
         expansion.set(on, animate, move || {
             let Some(expand) = expand.upgrade() else {
                 return;
             };
             let body = body.and_then(|b| b.upgrade());
+            let look = look.clone();
             expand.add_tick_callback(move |expand, _| {
                 if body.as_ref().is_some_and(|b| b.width() == 0) {
                     return glib::ControlFlow::Continue;
                 }
                 let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
                 let can = has_actions || on || ellipsized;
-                expand.set_opacity(if can { 1.0 } else { 0.0 });
+                look.more.set(can);
+                expand.set_opacity(look.opacity());
                 expand.set_focusable(keyboard && can);
                 glib::ControlFlow::Break
             });
@@ -2405,7 +2472,9 @@ impl NotifyUi {
         let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            share_equally_when_they_fit(&row);
             let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            area.add_css_class("message-actions");
             area.append(&row);
             for action in n.actions().iter().filter(|a| a.id != "default") {
                 if takes_reply(n, &action.id, self.locked.get()) {
@@ -2415,6 +2484,7 @@ impl NotifyUi {
                             label => label,
                         };
                         let button = gtk::Button::with_label(label);
+                        button.set_hexpand(true);
                         let me = Rc::downgrade(self);
                         button.connect_clicked(move |_| {
                             if let Some(me) = me.upgrade() {
@@ -2432,6 +2502,7 @@ impl NotifyUi {
                     continue;
                 }
                 let button = gtk::Button::with_label(&action.label);
+                button.set_hexpand(true);
                 let (me, id, key) = (self.clone(), n.id, action.id.clone());
                 button.connect_clicked(move |_| {
                     if me.press(id, &key) {
@@ -2445,9 +2516,10 @@ impl NotifyUi {
             area
         });
         *self.reply.borrow_mut() = reply;
+        let look = ExpandLook::banner(self.pointer_in.get());
         let (expand, set_expanded) = {
             let (me, id) = (Rc::downgrade(self), n.id);
-            collapsible(&card, actions.as_ref(), false, move |on| {
+            collapsible(&card, actions.as_ref(), false, look.clone(), move |on| {
                 if let Some(me) = me.upgrade() {
                     me.banner_expanded.set(on.then_some(id));
                 }
@@ -2497,7 +2569,9 @@ impl NotifyUi {
         {
             let (me, set_expanded, c_weak) =
                 (Rc::downgrade(self), set_expanded.clone(), c.downgrade());
+            let (entered, button) = (look.clone(), expand.downgrade());
             motion.connect_enter(move |_, _, _| {
+                entered.point(true, &button);
                 let Some(me) = me.upgrade() else {
                     return;
                 };
@@ -2514,7 +2588,9 @@ impl NotifyUi {
                 me.focus_hovered();
             });
             let me = Rc::downgrade(self);
+            let button = expand.downgrade();
             motion.connect_leave(move |motion| {
+                look.point(false, &button);
                 let (me, motion) = (me.clone(), motion.downgrade());
                 glib::timeout_add_local_once(BANNER_HIDE_TIMEOUT, move || {
                     let Some(me) = me.upgrade() else {
@@ -2705,16 +2781,22 @@ impl NotifyUi {
             row
         });
         let (me, id) = (Rc::downgrade(self), n.id);
-        let (expand, set_expanded) = collapsible(&card, actions.as_ref(), true, move |on| {
-            if let Some(me) = me.upgrade() {
-                let mut expanded = me.cards_expanded.borrow_mut();
-                if on {
-                    expanded.insert(id);
-                } else {
-                    expanded.remove(&id);
+        let (expand, set_expanded) = collapsible(
+            &card,
+            actions.as_ref(),
+            true,
+            ExpandLook::list(),
+            move |on| {
+                if let Some(me) = me.upgrade() {
+                    let mut expanded = me.cards_expanded.borrow_mut();
+                    if on {
+                        expanded.insert(id);
+                    } else {
+                        expanded.remove(&id);
+                    }
                 }
-            }
-        });
+            },
+        );
         let on = self.cards_expanded.borrow().contains(&id);
         set_expanded(on, false);
         let (toggle, widget) = (set_expanded.clone(), card.widget.downgrade());
@@ -3135,7 +3217,8 @@ impl NotifyUi {
         // (NotificationMessageGroup's `expanded` handler).
         let actions = (!list_buttons(members[0], self.keeps(members[0].id)).is_empty())
             .then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
-        let (expand, set_expanded) = collapsible(&card, actions.as_ref(), false, |_| {});
+        let (expand, set_expanded) =
+            collapsible(&card, actions.as_ref(), false, ExpandLook::list(), |_| {});
         set_expanded(false, false);
         {
             let (me, key, id) = (Rc::downgrade(self), key.clone(), members[0].id);
@@ -3510,6 +3593,18 @@ mod group_tests {
         // The shell's own are spent with the banner.
         let own = center.notify("Shell", "Own", "", actions, Urgency::Normal, None);
         assert!(buttons(&center, own).is_empty());
+    }
+
+    #[test]
+    fn a_banners_expand_button_shows_only_under_the_pointer() {
+        let banner = ExpandLook::banner(false);
+        banner.more.set(true);
+        assert_eq!(banner.opacity(), 0.0);
+        banner.pointer.set(true);
+        assert_eq!(banner.opacity(), 1.0);
+        banner.more.set(false);
+        assert_eq!(banner.opacity(), 0.0, "nothing more to see");
+        assert_eq!(ExpandLook::list().opacity(), 1.0, "a date-menu card");
     }
 
     #[test]
@@ -4898,9 +4993,111 @@ mod gtk_action_lifecycle_tests {
         }
         crate::motion::set(MotionPolicy::default());
         ui.clear.emit_clicked();
+        prove_banner_header_and_actions(&ui, &center);
         window.close();
         ui.banner_window.close();
-        println!("CARD-EXPAND pass actual GTK message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+    }
+
+    /// GNOME 51's banner (P-NT-03's capture): no expand button while the
+    /// pointer is not on it, and its actions share the card's width, 31px
+    /// high and 11px in from its edges (491x31 at 1280x800).
+    fn prove_banner_header_and_actions(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
+        let style = gtk::CssProvider::new();
+        style.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        ui.set_banner_blocked(false);
+        // The first two fit in equal shares. The long labels do not: those
+        // buttons take what they need and the card stays as wide.
+        let mut width = None;
+        for (labels, equal) in [
+            (&["Reply"][..], true),
+            (&["Open", "Snooze"][..], true),
+            (
+                &["Open", "Mark as read", "Remind me again tomorrow"][..],
+                false,
+            ),
+            (
+                &["Yes", "No", "Remind me again tomorrow morning"][..],
+                false,
+            ),
+            (
+                &["Reply", "Mark as read", "Mute conversation", "Archive"][..],
+                false,
+            ),
+        ] {
+            settle(ui);
+            let id = center
+                .lock()
+                .unwrap()
+                .deliver(tuna_shell_host::notifications::Incoming {
+                    actions: labels
+                        .iter()
+                        .map(|label| NotificationAction {
+                            id: label.to_lowercase(),
+                            label: label.to_string(),
+                        })
+                        .collect(),
+                    ..sent("Banner", "body", Urgency::Critical)
+                });
+            ui.refresh();
+            settle(ui);
+            assert_eq!(ui.showing.get(), Some(id));
+            run_for(400);
+            let banner = ui.banner_box.first_child().expect("a banner");
+            let expand = button(&ui.banner_box, "expand");
+            assert_eq!(expand.opacity(), 0.0, "no pointer on the banner");
+            assert!(expand.is_visible(), "it keeps its place");
+            let controllers = banner.observe_controllers();
+            let motion = (0..controllers.n_items())
+                .find_map(|i| {
+                    controllers
+                        .item(i)
+                        .and_downcast::<gtk::EventControllerMotion>()
+                })
+                .expect("the banner follows the pointer");
+            motion.emit_by_name::<()>("enter", &[&1f64, &1f64]);
+            assert_eq!(expand.opacity(), 1.0, "the pointer is on the banner");
+
+            let bounds = |w: &gtk::Widget| w.compute_bounds(&ui.banner_box).expect("laid out");
+            let card = bounds(&banner);
+            assert_eq!(
+                card.width(),
+                *width.get_or_insert(card.width()),
+                "{labels:?}"
+            );
+            let buttons: Vec<_> = labels
+                .iter()
+                .map(|label| bounds(button(&ui.banner_box, label).upcast_ref()))
+                .collect();
+            let (first, last) = (buttons[0], buttons[buttons.len() - 1]);
+            assert_eq!(first.x() - card.x(), 11.0, "{labels:?}");
+            assert_eq!(
+                (card.x() + card.width()) - (last.x() + last.width()),
+                11.0,
+                "{labels:?}"
+            );
+            assert_eq!(
+                (card.y() + card.height()) - (first.y() + first.height()),
+                11.0,
+                "{labels:?}"
+            );
+            for b in &buttons {
+                assert_eq!(b.height(), 31.0, "{labels:?}");
+                if equal {
+                    assert!((b.width() - first.width()).abs() <= 1.0, "{labels:?}");
+                }
+            }
+
+            motion.emit_by_name::<()>("leave", &[]);
+            assert_eq!(expand.opacity(), 0.0, "the pointer left the banner");
+            ui.remove(&[id]);
+        }
+        settle(ui);
     }
 
     /// The pointer coming onto a shown banner gives it the keyboard, and

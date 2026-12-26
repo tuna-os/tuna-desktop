@@ -205,8 +205,13 @@ the session's second: GNOME shows the results of the first without a fade.
 easing and delay, and at each sample and once settled the overview state and the
 opacity and rectangle of the active workspace's card, the app display, the
 thumbnails and the search results, with a frame.
+The grid is then shown and hidden again with a landscape and a portrait window
+open (`app-grid-show-windows`, `app-grid-hide-windows`), which also record each
+window's frame and, at each sample, its preview's window rectangle and opacity.
+These two directions have not been captured yet.
 `scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
-incomplete capture and a direction that never moved. The
+incomplete capture, a direction that never moved and a preview that is missing,
+comes or goes, or never moves. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
 and publishes the distilled JSON in its log, one job notice per direction and
 the step summary.
@@ -270,7 +275,7 @@ committed.
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
 (GNOME 51.2). Run 51627310092 measured the same values; only the image digest
-differs. All four directions are paired with what the compositor draws:
+differs. All four of its directions are paired with what the compositor draws:
 `the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
 duration, delay, easing, controls state, active workspace card) and
 `search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,

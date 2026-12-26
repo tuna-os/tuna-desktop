@@ -9,9 +9,12 @@ target/gnome-reference-overview-transitions). For each direction (app grid
 shown and hidden, search shown and cleared) the reference keeps the transitions
 GNOME ran and, as one list per value with an entry per sample time, the overview
 state and the card, app display, thumbnails and search results. An actor GNOME
-did not have is null. A capture that failed, lacks a direction, sample, frame or
-field, has a direction without transitions, or one whose sampled values never
-move is rejected, so a partial capture cannot become the measured reference.
+did not have is null. The app grid is shown and hidden a second time with windows
+open ("-windows"): those directions also keep each window's frame and, per sample,
+its preview's window rectangle and opacity. A capture that failed, lacks a
+direction, sample, frame or field, has a direction without transitions, one whose
+sampled values never move, or a preview that is missing, comes or goes, or never
+moves is rejected, so a partial capture cannot become the measured reference.
 
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-TRANSITIONS-REFERENCE, and appends it to the step
@@ -41,7 +44,10 @@ DIRECTIONS = {
     "app-grid-hide": (GRID_TIMES, ("card", "app_display"), 1, False),
     "search-show": (SEARCH_TIMES, ("card", "search_results"), 1, True),
     "search-clear": (SEARCH_TIMES, ("card", "search_results"), 1, False),
+    "app-grid-show-windows": (GRID_TIMES, ("card", "app_display"), 2, False),
+    "app-grid-hide-windows": (GRID_TIMES, ("card", "app_display"), 1, False),
 }
+WINDOWED = ("app-grid-show-windows", "app-grid-hide-windows")
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview transitions"
 
@@ -99,6 +105,48 @@ def distil_record(where, record, required, directory):
         name: distil_actor(where, record, name, required) for name in ACTORS}
 
 
+def distil_windows(name, direction):
+    """The fixture's windows: each one's stable identifier and frame."""
+    if not isinstance(direction.get("windows"), list):
+        fail(f"{name}: missing windows")
+    windows = []
+    for window in direction["windows"]:
+        ident = number(f"{name}: window", window, "id")
+        frame = window.get("frame")
+        if not isinstance(frame, list) or len(frame) != 4 or not all(map(is_number, frame)):
+            fail(f"{name}: window {ident}: missing frame")
+        windows.append({"id": ident, "frame": frame})
+    ids = [w["id"] for w in windows]
+    if len(ids) < 2:
+        fail(f"{name}: fewer than two windows")
+    if len(set(ids)) != len(ids):
+        fail(f"{name}: repeated window")
+    return sorted(windows, key=lambda w: w["id"])
+
+
+def distil_previews(where, record, ids):
+    """Every window's preview, in the order of `ids`."""
+    if not isinstance(record.get("previews"), list):
+        fail(f"{where}: missing previews")
+    previews = sorted(record["previews"], key=lambda p: number(f"{where}: preview", p, "id"))
+    if [p["id"] for p in previews] != ids:
+        fail(f"{where}: previews of {[p['id'] for p in previews]}, expected {ids}")
+    result = []
+    for preview in previews:
+        label = f"preview {preview['id']}"
+        actor = distil_actor(where, {label: preview}, label, (label,))
+        if actor["rect"] is None:
+            fail(f"{where}: {label}: missing rect")
+        result.append({"id": preview["id"]} | actor)
+    return result
+
+
+def preview_columns(records):
+    """For each preview, one list per value with an entry per sample."""
+    return [{"id": first["id"]} | {f: [r[i][f] for r in records] for f in first if f != "id"}
+            for i, first in enumerate(records[0])]
+
+
 def columns(records):
     """One list per value instead of one record per sample, to fit a notice."""
     result = {"state": [r["state"] for r in records]}
@@ -137,7 +185,18 @@ def distil_direction(direction, directory):
     shown = settled["search_results"] is not None and settled["search_results"]["visible"]
     if settled["state"] != state or shown is not searching:
         fail(f"{name}: settled at state {settled['state']} with search {'shown' if shown else 'hidden'}")
-    return {"name": name, "transitions": transitions, "t_ms": times, **columns(samples), "settled": settled}
+    result = {"name": name, "transitions": transitions, "t_ms": times, **columns(samples), "settled": settled}
+    if name not in WINDOWED:
+        return result
+
+    windows = distil_windows(name, direction)
+    ids = [w["id"] for w in windows]
+    previews = preview_columns([distil_previews(f"{name} at {s['t_ms']} ms", s, ids) for s in direction["samples"]])
+    for preview in previews:
+        if len({tuple(rect) for rect in preview["rect"]}) == 1:
+            fail(f"{name}: preview {preview['id']} never moves")
+    settled["previews"] = distil_previews(f"{name} settled", direction["settled"], ids)
+    return result | {"windows": windows, "previews": previews}
 
 
 def distil(capture, image, directory):
