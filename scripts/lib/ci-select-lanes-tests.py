@@ -1098,6 +1098,20 @@ class Selection(unittest.TestCase):
                         self.assertIn(lane, lanes)
                     self.assertNotIn('gtk-shell', lanes)
 
+    def test_the_share_prompts_isolation_gate_runs_in_orca_speech(self):
+        # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
+        # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.
+        for path in ("crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-host/src/share_prompt.rs",
+                     "crates/shell-host/src/share_prompt/caller.rs",
+                     "scripts/lib/tuna-share-prompt-isolation-proof.sh",
+                     "scripts/lib/tuna-share-prompt-a11y.py",
+                     "scripts/lib/tuna-clouddrive-stub.py",
+                     "scripts/lib/tuna-service-stubs.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run))
+
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
         # lanes every Nautilus plugin selects.

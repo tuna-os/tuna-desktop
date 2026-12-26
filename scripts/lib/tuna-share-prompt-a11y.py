@@ -1,0 +1,135 @@
+#!/usr/bin/python3
+"""The assistive technology of G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020,
+condition 2): raw AT-SPI calls on the bus at ADDRESS, so that the same calls
+run with and without xdg-dbus-proxy in between.
+
+Usage:
+  tuna-share-prompt-a11y.py find ADDRESS FOUND.json
+      The positive control, unproxied: walk the shell's accessible tree and
+      record the dialog's showing Share and Cancel buttons, and every name on
+      the bus. Fails unless there is exactly one of each button.
+  tuna-share-prompt-a11y.py press ADDRESS FOUND.json
+      Unproxied: invoke the recorded Share button's first action.
+  tuna-share-prompt-a11y.py denied ADDRESS FOUND.json
+      Through the proxy: a call Flatpak allows succeeds, and every way to the
+      dialog is refused by the proxy, even given the button's exact bus name
+      and object path, which a sandboxed app could only guess.
+"""
+import json
+import sys
+
+from gi.repository import Gio, GLib
+
+REGISTRY = "org.a11y.atspi.Registry"
+ROOT = "/org/a11y/atspi/accessible/root"
+REGISTRY_PATH = "/org/a11y/atspi/registry"
+CONTROLLER = REGISTRY_PATH + "/deviceeventcontroller"
+ACCESSIBLE = "org.a11y.atspi.Accessible"
+ACTION = "org.a11y.atspi.Action"
+APP = "tuna-shell-gtk"
+SHOWING = 25  # ATSPI_STATE_SHOWING
+# What a filtering proxy answers for a name the client may not talk to.
+REFUSED = {"org.freedesktop.DBus.Error.AccessDenied",
+           "org.freedesktop.DBus.Error.ServiceUnknown",
+           "org.freedesktop.DBus.Error.NameHasNoOwner"}
+
+
+def connect(address):
+    return Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+
+def call(bus, name, path, interface, member, args=None):
+    return bus.call_sync(name, path, interface, member, args, None,
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+
+def children(bus, name, path):
+    return call(bus, name, path, ACCESSIBLE, "GetChildren")[0]
+
+
+def accessible_name(bus, name, path):
+    return call(bus, name, path, "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", (ACCESSIBLE, "Name")))[0]
+
+
+def find(bus):
+    found = {"Share": [], "Cancel": []}
+    todo = [(n, p) for n, p in children(bus, REGISTRY, ROOT)
+            if accessible_name(bus, n, p) == APP]
+    seen = set()
+    while todo and len(seen) < 20000:
+        node = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        try:
+            label = accessible_name(bus, *node)
+            if label in found and "button" in call(bus, *node, ACCESSIBLE, "GetRoleName")[0]:
+                states = call(bus, *node, ACCESSIBLE, "GetState")[0]
+                if states[0] & (1 << SHOWING):
+                    bounds = call(bus, *node, "org.a11y.atspi.Component", "GetExtents",
+                                  GLib.Variant("(u)", (1,)))[0]  # window coordinates
+                    found[label].append({"bus": node[0], "path": node[1], "bounds": bounds})
+            todo.extend(children(bus, *node))
+        except GLib.Error:
+            continue  # a node can go away mid-walk
+    if any(len(nodes) != 1 for nodes in found.values()):
+        sys.exit(f"tuna-share-prompt-a11y: not one Share and one Cancel button: {found}")
+    names = call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                 "org.freedesktop.DBus", "ListNames")[0]
+    return {"share": found["Share"][0], "cancel": found["Cancel"][0],
+            "names": [n for n in names if n.startswith(":")]}
+
+
+def refused(bus, what, *request):
+    try:
+        reply = call(bus, *request)
+    except GLib.Error as error:
+        remote = Gio.DBusError.get_remote_error(error)
+        if remote not in REFUSED:
+            sys.exit(f"tuna-share-prompt-a11y: {what} failed, but not by the proxy: {error.message}")
+        return
+    sys.exit(f"tuna-share-prompt-a11y: the proxy let {what} through: {reply}")
+
+
+def denied(bus, found):
+    # The control: the proxy is up and forwards what Flatpak's rules allow.
+    call(bus, REGISTRY, REGISTRY_PATH, REGISTRY, "GetRegisteredEvents")
+    share = found["share"]
+    refused(bus, "listing the applications", REGISTRY, ROOT, ACCESSIBLE, "GetChildren")
+    refused(bus, "synthesising a key", REGISTRY, CONTROLLER,
+            "org.a11y.atspi.DeviceEventController", "GenerateKeyboardEvent",
+            GLib.Variant("(isu)", (9, "", 2)))
+    refused(bus, "pressing Share", share["bus"], share["path"], ACTION, "DoAction",
+            GLib.Variant("(i)", (0,)))
+    for name in found["names"]:
+        if name == bus.get_unique_name():
+            continue
+        refused(bus, f"walking {name}", name, ROOT, ACCESSIBLE, "GetChildren")
+        refused(bus, f"pressing through {name}", name, share["path"], ACTION, "DoAction",
+                GLib.Variant("(i)", (0,)))
+
+
+def main():
+    mode, address, path = sys.argv[1:]
+    bus = connect(address)
+    if mode == "find":
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(find(bus), fh)
+        return
+    with open(path, encoding="utf-8") as fh:
+        found = json.load(fh)
+    if mode == "press":
+        share = found["share"]
+        print(call(bus, share["bus"], share["path"], ACTION, "DoAction",
+                   GLib.Variant("(i)", (0,)))[0])
+    elif mode == "denied":
+        denied(bus, found)
+    else:
+        sys.exit(f"tuna-share-prompt-a11y: unknown mode {mode}")
+
+
+if __name__ == "__main__":
+    main()

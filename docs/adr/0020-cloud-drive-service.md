@@ -776,12 +776,14 @@ service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
 have not been tested together: each is tested with stand-ins. **Sending is not
 implemented**: a yes is also `NoConfirmation`, and the service sends only reading
 requests. Also missing in the service are the checks after a yes and after
-sending, and public links. Limits of the dialog as it is: the accept path is
+sending, and public links. Limits of the dialog as it is: confirming is
 tested only with stand-ins, not in a nested shell; a press is dated by its
 event's time, which the compositor's DRM backend takes from `CLOCK_MONOTONIC`,
 so input stamped otherwise, as by the on-screen keyboard or a nested compositor,
-confirms nothing; there is no test yet for the second [condition](#conditions)
-(accessibility through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on
+confirms nothing; the second [condition](#conditions) (accessibility through
+`xdg-dbus-proxy`, XTEST) is tested in a nested shell on Ubuntu 26.04
+(`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
+no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; a dialog that does not fit on
 the smallest screen is refused rather than scrolled; and being covered by a
 surface that does not take the keyboard focus does not restart the delay. Code
 that creates, changes or removes a share needs its own security review, and must
