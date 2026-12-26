@@ -2438,11 +2438,7 @@ impl WindowManager {
 
     /// Output containing the pointer, falling back to `new_window_output`.
     fn pointer_output(&self, state: &State) -> Option<Rectangle<i32, Logical>> {
-        let pos = self
-            .pointer
-            .as_ref()
-            .map(|p| p.current_location())
-            .unwrap_or(self.pointer_pos);
+        let pos = state.pointer_location().unwrap_or(self.pointer_pos);
         state
             .outputs
             .iter()
@@ -8654,11 +8650,50 @@ impl WindowManager {
             crate::layer::topmost_layer_entry_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
         #[cfg(feature = "xwayland")]
         if !matches!(layer, Some((_, _, Layer::Overlay))) {
-            if let Some((surface, origin)) = self.x11_unmanaged_at(pos) {
+            if let Some((surface, origin)) = self.x11_unmanaged_at(state, pos) {
                 return Some((surface, origin, Chrome::Unmanaged));
             }
         }
         layer.map(|(surface, origin, _)| (surface, origin.into(), Chrome::Layer))
+    }
+
+    /// Without Xwayland every client is told where the pointer is.
+    #[cfg(not(feature = "xwayland"))]
+    fn surface_location(
+        &self,
+        _: &State,
+        _: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        pos
+    }
+
+    #[cfg(not(feature = "xwayland"))]
+    fn x11_unreachable(&self, _: &State, _: Point<f64, Logical>) -> bool {
+        false
+    }
+
+    #[cfg(not(feature = "xwayland"))]
+    fn resync_x11_pointer(&mut self, _: &mut State, _: u32) {}
+
+    /// [`Self::surface_location`] for a pointer motion towards `target`: a
+    /// held button keeps the motion with the surface it began on. The
+    /// compositor keeps the real position (`State::pointer_location`).
+    fn pointer_location(
+        &self,
+        state: &mut State,
+        target: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let held = self
+            .pointer
+            .as_ref()
+            .filter(|_| !state.client_dnd_pointer())
+            .and_then(|pointer| pointer.grab_start_data())
+            .and_then(|start| start.focus);
+        let location = self.surface_location(state, held.as_ref().map(|(s, _)| s).or(target), pos);
+        state.pointer_reported_away = (location != pos).then_some((location, pos));
+        location
     }
 
     /// Pointer motion: track the position, focus the window under the
@@ -8706,11 +8741,13 @@ impl WindowManager {
         self.pointer_local = heard.as_ref().map(|(_, origin)| pos - *origin);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
+            let location =
+                self.pointer_location(state, target.as_ref().map(|(surface, _)| surface), pos);
             pointer.motion(
                 state,
                 target,
                 &MotionEvent {
-                    location: pos,
+                    location,
                     serial: SERIAL_COUNTER.next_serial(),
                     time,
                 },
@@ -8851,6 +8888,8 @@ impl WindowManager {
             return (Some(dialog), Some(under));
         }
         let target = under
+            // Nor an X11 window where Xwayland can be told nothing.
+            .filter(|id| !(self.is_x11(*id) && self.x11_unreachable(state, pos)))
             // A tab segment is the compositor's, not the resize border of
             // the window around it.
             .filter(|_| self.tab_at(state, pos).is_none())
@@ -8921,6 +8960,7 @@ impl WindowManager {
                 .is_some_and(|pointer| !pointer.is_grabbed() || state.client_dnd_pointer());
         let touch_drag = state.client_dnd_touch();
         if !pointer_repick && touch_drag.is_none() {
+            self.resync_x11_pointer(state, state.input_time_ms());
             return;
         }
         self.pointer_scene_dirty.set(false);
@@ -8931,12 +8971,14 @@ impl WindowManager {
             if let Some(touch) = self.touch.clone() {
                 let pos = self.touch_point_for(slot).unwrap_or(start);
                 let target = self.touch_target(state, pos);
+                let location =
+                    self.surface_location(state, target.as_ref().map(|(surface, _)| surface), pos);
                 touch.motion(
                     state,
                     target,
                     &smithay::input::touch::MotionEvent {
                         slot,
-                        location: pos,
+                        location,
                         time,
                     },
                 );
@@ -8955,11 +8997,16 @@ impl WindowManager {
                         != target.as_ref().map(|(surface, _)| surface)
                 {
                     self.pointer_local = local;
+                    let location = self.pointer_location(
+                        state,
+                        target.as_ref().map(|(surface, _)| surface),
+                        pos,
+                    );
                     pointer.motion(
                         state,
                         target,
                         &MotionEvent {
-                            location: pos,
+                            location,
                             serial: SERIAL_COUNTER.next_serial(),
                             time,
                         },
@@ -8968,6 +9015,9 @@ impl WindowManager {
                 }
             }
         }
+        // A menu that opened or closed changes what Xwayland is to hear,
+        // with a button held too.
+        self.resync_x11_pointer(state, time);
     }
 
     /// GNOME's focus policy, as last read from its settings.
@@ -9487,6 +9537,8 @@ impl WindowManager {
         // releases still follow Smithay's implicit grab to their original owner.
         if pressed {
             self.pointer_motion(state, self.pointer_pos, time);
+        } else {
+            self.resync_x11_pointer(state, time);
         }
         if let Some(pointer) = self.pointer.clone() {
             if trace {
@@ -9669,7 +9721,7 @@ impl WindowManager {
         if let Some(dialog) = self.close_dialog_hit(state, id, pos) {
             return Some(dialog);
         }
-        if self.modal_target(id) != id {
+        if self.modal_target(id) != id || (self.is_x11(id) && self.x11_unreachable(state, pos)) {
             return None;
         }
         let window = self.windows.get(&id)?;
@@ -9847,6 +9899,8 @@ impl WindowManager {
         }
         let focus = self.touch_target(state, pos);
         let serial = SERIAL_COUNTER.next_serial();
+        let location =
+            self.surface_location(state, focus.as_ref().map(|(surface, _)| surface), pos);
         match &focus {
             Some((surface, _)) => {
                 state.touch_presses.insert(
@@ -9856,6 +9910,7 @@ impl WindowManager {
                         serial,
                         surface: surface.clone(),
                         location: pos,
+                        told: location,
                     },
                 );
             }
@@ -9868,7 +9923,7 @@ impl WindowManager {
             focus,
             &smithay::input::touch::DownEvent {
                 slot: Some(slot).into(),
-                location: pos,
+                location,
                 serial,
                 time,
             },
@@ -9910,17 +9965,28 @@ impl WindowManager {
             // A window attached to that drag follows first.
             self.toplevel_drag_motion(state);
             let under = self.touch_target(state, pos);
-            state.held_focus = state
+            let held = state
                 .touch_presses
                 .get(&slot)
-                .map(|press| press.surface.clone())
-                .and_then(|surface| self.held_focus(state, &surface, pos));
+                .map(|press| press.surface.clone());
+            state.held_focus = held
+                .as_ref()
+                .and_then(|surface| self.held_focus(state, surface, pos));
+            // A drag's target is what lies under the finger.
+            let heard = match state.client_dnd_touch() {
+                Some(_) => under.as_ref().map(|(surface, _)| surface),
+                None => held.as_ref(),
+            };
+            let location = self.surface_location(state, heard, pos);
+            if let Some(press) = state.touch_presses.get_mut(&slot) {
+                press.told = location;
+            }
             touch.motion(
                 state,
                 under,
                 &smithay::input::touch::MotionEvent {
                     slot: Some(slot).into(),
-                    location: pos,
+                    location,
                     time,
                 },
             );
@@ -9931,6 +9997,17 @@ impl WindowManager {
 
     /// A touch point lifted.
     pub fn touch_up(&mut self, state: &mut State, slot: u32, time: u32) {
+        // A lift carries no position: tell Xwayland it again should a menu
+        // have opened or closed under the finger.
+        if let (Some(pos), Some(press)) = (
+            self.touch_points.get(&slot).copied(),
+            state.touch_presses.get(&slot),
+        ) {
+            let told = press.told;
+            if self.surface_location(state, Some(&press.surface), pos) != told {
+                self.touch_motion(state, slot, pos, time);
+            }
+        }
         self.touch_points.remove(&slot);
         self.background.touch_up(slot);
         state.touch_presses.remove(&slot);
@@ -10217,6 +10294,7 @@ impl WindowManager {
         if !any {
             return;
         }
+        self.resync_x11_pointer(state, scroll.time);
         pointer.axis(state, frame);
         pointer.frame(state);
     }
