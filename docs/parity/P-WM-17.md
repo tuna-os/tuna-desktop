@@ -31,6 +31,13 @@
 - cargo:a_window_of_a_secondary_column_goes_to_no_other_workspace
 - proof:H-SCROLL-OUTPUTS
 - cargo:strips_survive_unplug_replug_primary_and_scale_changes
+- cargo:strip_drag_rehomes_a_displaced_column_only_when_its_place_changes
+- cargo:a_floating_window_dragged_into_the_strip_is_rehomed
+- cargo:a_window_opening_in_a_displaced_column_takes_its_home
+- cargo:a_kept_strip_view_is_dropped_with_the_last_home_on_its_output
+- cargo:a_kept_strip_offset_is_clamped_to_the_new_extent
+- cargo:an_old_primary_returning_as_a_secondary_keeps_its_view
+- cargo:strips_come_back_whatever_order_three_outputs_go_and_return_in
 - proof:H-SCROLL-REPLUG
 - cargo:strip_popups_are_constrained_to_the_strips_output
 - cargo:strip_submenus_are_constrained_to_the_strips_output

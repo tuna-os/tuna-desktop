@@ -1151,6 +1151,60 @@ def run(args):
                 raise RuntimeError(f"switch-monitor to {output or 'the span'} stored {stored}")
             return output
 
+        def scroll_replug():
+            """H-SCROLL-REPLUG: columns go home and views are kept, so the
+            strips list is the same after an unplug and replug of B, and of
+            every connector (ADR 0019 slice 4). Every client's home is
+            connected: whatever order the kernel reports the outputs in,
+            each column has one place to return to. A primary; A alone
+            before and after."""
+            label = "scroll replug"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            plug(2, {0, 1, 2}, f"{label}: plug {C}")
+            wa, wb = max_scale(A)[1], max_scale(B)[1]
+            row = [(A, 0, 1.0, True), (B, wa, 1.0, False), (C, wa + wb, 1.0, False)]
+            places = [0, wa, wa + wb]
+
+            def arranged():
+                return [outputs().get(n, {}).get("rect", [None])[0] for n in (A, B, C)] == places
+
+            apply(row)
+            check(f"{label}: {A}, {B}, {C} in a row", [A, B, C], (f"outputs at x={places}", arranged))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def replugged(what, unplug, replug, left, before):
+                unplug()
+                counts["hotplugs"] += 1
+                wait_for(f"H-SCROLL-REPLUG: {what} unplugged", lambda: sorted(outputs()) == left)
+                time.sleep(1)
+                replug()
+                counts["hotplugs"] += 1
+                wait_for(f"H-SCROLL-REPLUG: {what} replugged", lambda: sorted(outputs()) == sorted([A, B, C]))
+                apply(row)
+                try:
+                    wait_for(f"H-SCROLL-REPLUG: the same strips after replugging {what}",
+                             lambda: arranged() and state().get("strips") == before)
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; before {before}; {seen()}") from None
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-REPLUG: scroll mode", lambda: state().get("session_mode") == "scroll")
+                time.sleep(1)
+                before = state().get("strips")
+                for name in (B, C):
+                    if not any(s["output"] == name and s["columns"] for s in before):
+                        raise RuntimeError(f"H-SCROLL-REPLUG: no column on {name}; {seen()}")
+                replugged(B, lambda: vkms.plug(1, False), lambda: vkms.plug(1, True), sorted([A, C]), before)
+                replugged("every connector", lambda: vkms.plug_all(False), lambda: vkms.plug_all(True),
+                          [], before)
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-REPLUG: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            plug(2, {0, 1}, f"{label}: unplug {C}")
+            plug(1, {0}, f"{label}: unplug {B}")
+            return f"the strips list {before} came back after unplugging {B}, and {A}, {B} and {C}"
+
         def tablet_cycle():
             """H-TABLET-CYCLE, with A, B and C connected before and after."""
             def names(order):
@@ -1254,58 +1308,6 @@ def run(args):
             assertions["H-SCROLL-REPLUG"] = [True, scroll_replug()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-REPLUG"] = [False, str(error)]
-        def scroll_replug():
-            """H-SCROLL-REPLUG: columns go home and views are kept, so the
-            strips list is the same after an unplug and replug of B, and of
-            every connector (ADR 0019 slice 4). A primary; A alone before
-            and after."""
-            label = "scroll replug"
-            plug(1, {0, 1}, f"{label}: plug {B}")
-            wa = max_scale(A)[1]
-            row = [(A, 0, 1.0, True), (B, wa, 1.0, False)]
-            apply(row)
-            check(f"{label}: {B} right of primary {A}", [A, B],
-                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
-            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
-
-            def arranged():
-                return sorted(outputs()) == sorted([A, B]) and outputs()[B]["rect"][0] == wa
-
-            def replugged(what, unplug, replug, left, before):
-                unplug()
-                counts["hotplugs"] += 1
-                wait_for(f"H-SCROLL-REPLUG: {what} unplugged", lambda: sorted(outputs()) == left)
-                time.sleep(1)
-                replug()
-                counts["hotplugs"] += 1
-                wait_for(f"H-SCROLL-REPLUG: {what} replugged", lambda: sorted(outputs()) == sorted([A, B]))
-                apply(row)
-                try:
-                    wait_for(f"H-SCROLL-REPLUG: the same strips after replugging {what}",
-                             lambda: arranged() and state().get("strips") == before)
-                except RuntimeError as error:
-                    raise RuntimeError(f"{error}; before {before}; {seen()}") from None
-
-            def both(connected):
-                value = 1 if connected else 2
-                sudo_sh("\n".join(f'echo {value} > "{vkms.path}/connectors/connector{i}/status"'
-                                  for i in (0, 1)))
-
-            send(toggle)
-            try:
-                wait_for("H-SCROLL-REPLUG: scroll mode", lambda: state().get("session_mode") == "scroll")
-                time.sleep(1)
-                before = state().get("strips")
-                if not any(s["output"] == B and s["columns"] for s in before):
-                    raise RuntimeError(f"H-SCROLL-REPLUG: no column on {B}; {seen()}")
-                replugged(B, lambda: vkms.plug(1, False), lambda: vkms.plug(1, True), [A], before)
-                replugged("every connector", lambda: both(False), lambda: both(True), [], before)
-            finally:
-                send(toggle)
-                wait_for("H-SCROLL-REPLUG: scroll mode off", lambda: state().get("session_mode") == "gnome")
-            plug(1, {0}, f"{label}: unplug {B}")
-            return f"the strips list {before} came back after unplugging {B}, and {A} and {B}"
-
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug

@@ -187,7 +187,9 @@ view it kept for the active workspace, and its columns are on every
 workspace again.
 
 A window that joins a column, or is dragged to a new place in a strip, takes
-its home from there. Floating a window and tiling it again does not change
+its home from there, with `move-leaves-layout` on or off; so does a floating
+window dragged into a strip. A column dropped in its own place keeps the home
+it had. Floating a window and tiling it again does not change
 its home.
 
 ### What this affects

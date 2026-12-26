@@ -28959,3 +28959,282 @@ fn strips_survive_unplug_replug_primary_and_scale_changes() {
         );
     }
 }
+
+/// The three windows, homed on `secondary` and, with it unplugged, standing
+/// in the primary's strip in scroll mode.
+fn three_displaced_columns(leaves_layout: bool) -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    for id in [f.id_a, f.id_b, f.id_c] {
+        move_to_secondary(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.set_move_leaves_layout(leaves_layout);
+    strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    for id in [f.id_a, f.id_b, f.id_c] {
+        assert_eq!(f.manager.preferred_output(id), Some("secondary"));
+    }
+    f
+}
+
+fn move_to_secondary(f: &mut ThreeFixture, id: u64) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveToMonitor {
+            direction: tuna_shell_control::Direction::Right,
+        },
+    ));
+}
+
+fn replug_secondary(f: &mut ThreeFixture, width: i32, height: i32) {
+    strip_hotplug(f, |state| {
+        state.add_output("secondary", None, width, height);
+        state.set_output_location("secondary", (1280, 0));
+    });
+}
+
+/// ADR 0019: a column dragged to a new place takes its home from there,
+/// with `move-leaves-layout` on or off, and one dropped in its own place
+/// keeps the home it had.
+#[test]
+fn strip_drag_rehomes_a_displaced_column_only_when_its_place_changes() {
+    for leaves_layout in [false, true] {
+        for moved in [false, true] {
+            let mut f = three_displaced_columns(leaves_layout);
+            // The first column: its own place is the strip's start.
+            let first = output_columns(&f, "tuna-0")[0][0];
+            let before = output_columns(&f, "tuna-0");
+            let pos = start_strip_drag(&mut f, first);
+            strip_drag_to(&mut f, (pos.x, pos.y + 100.0).into());
+            // Its own place is the strip's left edge, closed up or not.
+            let drop = if moved { 1270.0 } else { 20.0 };
+            let drop = Point::from((drop, 400.0));
+            strip_drag_to(&mut f, drop);
+            strip_drag_drop(&mut f);
+            let after = output_columns(&f, "tuna-0");
+            assert_eq!(
+                after != before,
+                moved,
+                "{leaves_layout} {before:?} {after:?}"
+            );
+            let home = if moved { "tuna-0" } else { "secondary" };
+            assert_eq!(
+                f.manager.preferred_output(first),
+                Some(home),
+                "leaves {leaves_layout}, moved {moved}"
+            );
+            replug_secondary(&mut f, 1024, 768);
+            assert_eq!(output_columns(&f, "tuna-0").contains(&vec![first]), moved);
+        }
+    }
+}
+
+/// A floating window dragged into the strip takes its home from there,
+/// wherever in it that is.
+#[test]
+fn a_floating_window_dragged_into_the_strip_is_rehomed() {
+    let mut f = three_displaced_columns(false);
+    let id = f.id_a;
+    // Floating and tiling it again keeps its home.
+    for _ in 0..3 {
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+        assert_eq!(f.manager.preferred_output(id), Some("secondary"));
+    }
+    assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    let geometry = f.manager.geometry(id).unwrap();
+    let pos: Point<f64, Logical> = (
+        f64::from(geometry.loc.x + 60),
+        f64::from(geometry.loc.y + 25),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, pos, 10);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+    strip_drag_to(&mut f, pos + Point::from((100.0, 50.0)));
+    held_right_click(&mut f);
+    strip_drag_to(&mut f, (1270.0, 400.0).into());
+    strip_drag_drop(&mut f);
+    assert_eq!(f.manager.strip_floated(id), Some(false));
+    assert_eq!(f.manager.preferred_output(id), Some("tuna-0"));
+}
+
+/// A window opening into a displaced column takes that column's home.
+#[test]
+fn a_window_opening_in_a_displaced_column_takes_its_home() {
+    let mut f = three_displaced_columns(false);
+    let id_a = f.id_a;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_a)));
+    f.manager
+        .set_open_window_position(OpenWindowPosition::Below);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "below");
+    f.manager.reconcile(&mut f.comp.state);
+    let new = f.manager.model().windows().find(|w| w.title == "below");
+    let new = new.unwrap().id;
+    assert!(output_columns(&f, "tuna-0").contains(&vec![id_a, new]));
+    assert_eq!(f.manager.preferred_output(new), Some("secondary"));
+    replug_secondary(&mut f, 1024, 768);
+    assert!(output_columns(&f, "secondary").contains(&vec![id_a, new]));
+}
+
+/// A disconnected output's views are kept only while a window has its home
+/// there.
+#[test]
+fn a_kept_strip_view_is_dropped_with_the_last_home_on_its_output() {
+    let mut f = three_displaced_columns(false);
+    let kept = |f: &ThreeFixture| f.manager.strip_view_outputs().contains("secondary");
+    for (conn, queue, client) in [
+        (&f.conn_a, &mut f.queue_a, &mut f.client_a),
+        (&f.conn_b, &mut f.queue_b, &mut f.client_b),
+        (&f.conn_c, &mut f.queue_c, &mut f.client_c),
+    ] {
+        assert!(f.manager.strip_view_outputs().contains("secondary"));
+        client.toplevel.as_ref().unwrap().destroy();
+        client.xdg_surface.as_ref().unwrap().destroy();
+        client.surface.as_ref().unwrap().destroy();
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert_eq!(f.manager.model().windows().count(), 0);
+    assert!(!kept(&f));
+}
+
+/// Scroll the secondary-homed windows of a fresh fixture to the strip's end.
+fn scrolled_secondary() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    for id in [f.id_b, f.id_c] {
+        move_to_secondary(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let id_c = f.id_c;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_c)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let id_a = f.id_a;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_a)));
+    strip_hotplug(&mut f, |_| {});
+    f
+}
+
+/// ADR 0019: a kept offset beyond the strip's new extent is clamped, on a
+/// replug and on a mode change.
+#[test]
+fn a_kept_strip_offset_is_clamped_to_the_new_extent() {
+    for unplug in [false, true] {
+        let mut f = scrolled_secondary();
+        let before = output_offset(&f, "secondary");
+        assert!(before > 0.0);
+        if unplug {
+            strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+        }
+        replug_secondary(&mut f, 800, 600);
+        let after = output_offset(&f, "secondary");
+        assert!(after < before, "unplug {unplug}: {after} {before}");
+        // Nothing but the gap is past the last column.
+        let last = f.manager.geometry(f.id_c).unwrap();
+        assert_eq!(last.loc.x + last.size.w, 1280 + 800 - 16, "{unplug}");
+    }
+}
+
+/// With `workspaces-only-on-primary` on, an old primary coming back as a
+/// secondary shows the view it kept for the active workspace.
+#[test]
+fn an_old_primary_returning_as_a_secondary_keeps_its_view() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1280, 800);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for id in [a, b, c] {
+        move_to_secondary(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    strip_hotplug(&mut f, |state| assert!(state.set_primary("secondary")));
+    // Scrolled to the end, then focus on a column that view shows whole: a
+    // view worked out anew for it would not be this one.
+    let second = output_columns(&f, "secondary")[1][0];
+    let third = output_columns(&f, "secondary")[2][0];
+    for id in [third, second] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        strip_hotplug(&mut f, |_| {});
+    }
+    let before = output_offset(&f, "secondary");
+    assert!(before > 0.0);
+    strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+    strip_hotplug(&mut f, |state| {
+        state.add_output("secondary", None, 1280, 800);
+        state.set_output_location("secondary", (1280, 0));
+    });
+    assert_eq!(
+        f.comp.state.primary_output_name().as_deref(),
+        Some("tuna-0")
+    );
+    assert_eq!(output_offset(&f, "secondary"), before);
+}
+
+/// Three outputs with a column each come back to the same strips whatever
+/// order they go and return in, as `H-SCROLL-REPLUG` expects.
+#[test]
+fn strips_come_back_whatever_order_three_outputs_go_and_return_in() {
+    const OUTPUTS: [(&str, i32, i32, i32); 3] = [
+        ("tuna-0", 0, 1280, 800),
+        ("secondary", 1280, 1024, 768),
+        ("third", 2304, 1024, 768),
+    ];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let add = |state: &mut tuna_compositor::State, (name, x, w, h): (&str, i32, i32, i32)| {
+        state.add_output(name, None, w, h);
+        state.set_output_location(name, (x, 0));
+        if name == "tuna-0" {
+            assert!(state.set_primary(name));
+        }
+    };
+    for out in ORDERS {
+        for back in ORDERS {
+            let mut f = three_windows();
+            f.manager.set_motion_allowed(false);
+            for output in &OUTPUTS[1..] {
+                add(&mut f.comp.state, *output);
+            }
+            let (b, c) = (f.id_b, f.id_c);
+            move_to_secondary(&mut f, b);
+            move_to_secondary(&mut f, c);
+            move_to_secondary(&mut f, c);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            strip_hotplug(&mut f, |_| {});
+            let before = f.manager.strips_summary();
+            for (name, ..) in OUTPUTS {
+                assert_eq!(output_columns(&f, name).len(), 1, "{before}");
+            }
+            for index in out {
+                strip_hotplug(&mut f, |state| {
+                    assert!(state.remove_output(OUTPUTS[index].0));
+                });
+            }
+            for index in back {
+                strip_hotplug(&mut f, |state| add(state, OUTPUTS[index]));
+            }
+            // The list's order follows the outputs'; its entries do not.
+            let after = f.manager.strips_summary();
+            let sorted = |strips: &serde_json::Value| {
+                let mut strips = strips.as_array().unwrap().clone();
+                strips.sort_by_key(|strip| strip["output"].to_string());
+                strips
+            };
+            assert_eq!(sorted(&after), sorted(&before), "{out:?} {back:?}");
+        }
+    }
+}

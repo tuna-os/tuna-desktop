@@ -4726,6 +4726,11 @@ impl WindowManager {
         } else if self.strip_floated(id) == Some(true) {
             self.raise_over_strip(id);
         }
+        // A window that opened into a column has that column's home now,
+        // not only the output the column stands on.
+        if self.column_mate_home(id).is_some() {
+            self.note_preferred_output(state, id);
+        }
         self.focus_opened(state, id);
     }
 
@@ -7171,8 +7176,7 @@ impl WindowManager {
         let floated = self.strip_floated(owner.id) == Some(true);
         self.set_strip_floating(owner.id, false);
         let before = self.strip_columns_on(&self.strip_key_of(owner.id));
-        // A drag to a place of its own makes this output the home.
-        let rehomed = (left || floated) && matches!(insert, StripInsert::Column(_));
+        let new_column = matches!(insert, StripInsert::Column(_));
         match insert {
             StripInsert::Tile { column, tile } => {
                 let members = &mut columns[column].1;
@@ -7200,6 +7204,10 @@ impl WindowManager {
         if left && !floated && columns == before {
             self.strip_view_mut(key.clone()).offset = owner.offset;
         }
+        // A column dragged to a new place, or in from the floating layer,
+        // takes this output as its home. (A window that joins a column
+        // takes that column's, in `write_strip_columns`.)
+        let rehomed = new_column && (floated || columns != before);
         let written = self.write_strip_columns(&key, columns);
         if let Some(window) = self.windows.get_mut(&owner.id).filter(|_| rehomed) {
             window.preferred_output = Some(key.output.clone());
@@ -15891,6 +15899,14 @@ impl WindowManager {
             .then(|| self.strip_owner(id))
             .filter(|owner| !owner.is_empty())
             .map(str::to_owned)
+    }
+
+    /// The outputs, connected or not, that a strip view is kept for.
+    pub fn strip_view_outputs(&self) -> BTreeSet<&str> {
+        self.strip_views
+            .keys()
+            .map(|key| key.output.as_str())
+            .collect()
     }
 
     /// The output a window last placed or moved by the user preferred
