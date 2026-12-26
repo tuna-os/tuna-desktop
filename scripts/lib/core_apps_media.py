@@ -690,17 +690,22 @@ def _snapshot_start(d, guard):
     its bus (run 46384884068: SIGSEGV right after window 57 mapped, so
     discover polls application-bus-not-owned until one poll also hits the
     guest-exec retirement race) relaunches once, exactly like a mid-run
-    crash. No stored matching crash, or a second crash, fails the leg.
+    crash. No stored matching crash, or a second crash, fails the leg; a
+    second one is read too, so that it fails by its name rather than as the
+    launch deadline it caused (run 51936931350).
     """
     try:
         return d.start("org.gnome.Snapshot", "Camera")
-    except Exception:
-        if guard["crash"] is not None:
-            raise
+    except Exception as failed:
         record = d.guest("media", "camera-launch-crash")
-        if not record.get("ready"):
+        spent = guard["crash"]
+        # The newest stored core may still be the one already relaunched after.
+        if not record.get("ready") or (
+                spent is not None and record["journal"]["pid"] == spent["journal"]["pid"]):
             raise
         _check_llvmpipe_crash(record, record["journal"]["pid"])
+        if spent is not None:
+            raise RuntimeError("Snapshot crashed again after its one llvmpipe relaunch") from failed
         guard["crash"] = record
         return d.start("org.gnome.Snapshot", "Camera")
 

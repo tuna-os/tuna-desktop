@@ -1449,11 +1449,27 @@ class SnapshotLaunchStart(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
             core_apps_media._snapshot_start(d, {"crash": None})
 
-    def test_second_launch_crash_fails(self):
+    def test_second_launch_crash_fails_by_its_name(self):
         d, calls = self.desktop(["crash"], self.record())
-        with self.assertRaisesRegex(TimeoutError, "child retired late"):
-            core_apps_media._snapshot_start(d, {"crash": {"earlier": True}})
-        self.assertEqual(calls, ["start"])
+        with self.assertRaisesRegex(RuntimeError, "crashed again") as raised:
+            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+        self.assertIsInstance(raised.exception.__cause__, TimeoutError)
+        self.assertEqual(calls, ["start", "camera-launch-crash"])
+
+    def test_second_launch_crash_of_another_kind_fails(self):
+        d, calls = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+        self.assertEqual(calls.count("start"), 1)
+
+    def test_launch_failure_without_a_new_crash_keeps_its_error(self):
+        # The newest stored core can still be the one already relaunched after.
+        for record in ({"ready": False}, self.record()):
+            d, calls = self.desktop(["crash"], record)
+            with self.subTest(ready=record["ready"]), \
+                    self.assertRaisesRegex(TimeoutError, "child retired late"):
+                core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47210}}})
+            self.assertEqual(calls.count("start"), 1)
 
     def test_healthy_start_never_queries_a_crash(self):
         d, calls = self.desktop(["ok"], self.record())
