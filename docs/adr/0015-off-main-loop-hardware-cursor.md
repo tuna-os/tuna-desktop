@@ -107,8 +107,11 @@ the thread's boundary runs.
     ([as built](#as-built-output-scales), `D-CURSOR-SCALED`).
   - Open:
     - (ii) No regression in the performance and pointer lanes with the flag
-      on. Partly covered, pending CI
-      ([as built](#as-built-the-flag-on-proof-passes)).
+      on. Partly covered. The flag-on performance run passed and was read
+      ([as read](#as-read-the-flag-on-performance-run)). Still open: the DRM
+      lanes that run without the flag, and CI's confirmation of
+      `D-CURSOR-PLANE-LANES` ([as built](#as-built-the-flag-on-proof-passes)),
+      which no run has recorded yet.
     - (iii) The cursor stays responsive on a physical device under memory
       pressure.
     - (iv) Turn the default on.
@@ -271,10 +274,68 @@ the gate result and summary say it ran with the flag, and `tuna-perf-gate
 propose` refuses it. It cannot be combined with a disk export, which builds a
 GNOME fixture.
 
-No performance result is claimed with the flag on until such a run has been
-read, and `D-CURSOR-COST` records software-rendering figures from vkms without a
-threshold. (ii) stays open for that and for the DRM lanes listed without the
-flag.
+The first such run has been read
+([as read](#as-read-the-flag-on-performance-run)). `D-CURSOR-COST` still
+records software-rendering figures from vkms without a threshold. (ii) stays
+open for the DRM lanes listed without the flag and for the CI confirmation of
+`D-CURSOR-PLANE-LANES`.
+
+### As read: the flag-on performance run
+
+Added on 2026-12-26, for part of slice (d)(ii). Source:
+[`performance-baseline.yml` run 51966505372](https://github.com/tuna-os/tuna-desktop/actions/runs/51966505372),
+dispatched with `hw_cursor`, artifact `marlin-performance-hw-cursor`. The
+numbers below come from its `perf-gate.json`. The artifact is not committed.
+
+- **Host.** AMD EPYC 9V45 96-Core Processor, running each session in a QEMU VM
+  (4 vCPUs, 6144 MiB, 1280x800, `virtio-vga`, KVM). The reference is stock
+  GNOME Shell 51.0.
+- **Pairs.** One profile (`stock`), 3 GNOME and Tuna pairs, no refused
+  sessions. Every report is labelled `observer_hw_cursor=true`, and
+  `tuna-vm-perf` fails a Tuna run whose compositor has no `tuna-input` thread,
+  so each Tuna session had one. The kernel vblank attribution was available
+  for repeats 2 and 3. Repeat 1's was rejected because the kernel observer
+  missed probe hits during an IRQ re-entry. It is diagnostic only and gates
+  nothing.
+- **Budgets.** All 23 enforced budgets have `status: pass`. Ratios are Tuna
+  over GNOME, from the same pairs, with 90% bootstrap confidence intervals
+  (1000 replicates, 3-interval blocks). They compare Tuna with the flag on
+  against GNOME. They are not a flag-on against flag-off comparison.
+
+  | Metric | Ratio | 90% CI | Budget |
+  | --- | --- | --- | --- |
+  | `cpu.frames.total.mean` | 0.356 | 0.314 to 0.446 | 1.0 |
+  | `cpu.typing.total.mean` | 0.777 | 0.455 to 1.228 | 1.35 |
+  | `cpu.overview.total.mean` | 0.792 | 0.683 to 0.849 | 1.45 |
+  | `cpu.workspaces.total.mean` | 0.676 | 0.589 to 0.744 | 1.35 |
+  | `cpu.window_cycling.total.mean` | 0.610 | 0.512 to 0.733 | 1.45 |
+  | `cpu.whole.total.p50` | 0.273 | 0.250 to 0.333 | 1.85 |
+  | `frame_pacing.interval_ms.p95` | 1.000 (13.335 ms both) | 1.0 to 1.0 | 1.0 |
+  | `frame_pacing.interval_ms.p99` | 0.500 (13.335 ms against 26.669 ms) | 0.500 to 0.500 | 1.0 |
+  | `overview.response_ms.p50` | 0.995 (159.4 ms against 159.8 ms) | 0.892 to 1.009 | 1.15 |
+  | `overview.response_ms.p95` | 0.559 (216.8 ms against 354.1 ms) | 0.439 to 0.874 | 1.0 |
+
+- **Rows that are not clean passes.**
+  - `cpu.idle.total.p95` passes (0.9999, ceiling 5%), but `meets_target` is
+    false and `decision_stable` is false. Its interval is 0.0 to 3.0, and
+    both sessions' p95 is 1.0% of one core.
+  - `pss.whole.desktop.p50` is `warn` (ratio 1.014, interval 0.989 to 1.023,
+    `meets_target: false`, `decision_stable: false`). It is not enforced.
+- **Memory criterion.** Not enforced; target ratio 1.0, Tuna over GNOME, p50:
+
+  | Metric | Tuna | GNOME | Ratio | Meets target |
+  | --- | --- | --- | --- | --- |
+  | `pss.idle.desktop.p50` | 258.2 MiB | 269.9 MiB | 0.956 | yes |
+  | `pss.idle.total.p50` | 461.8 MiB | 487.3 MiB | 0.948 | yes |
+  | `pss.whole.desktop.p50` | 261.4 MiB | 258.1 MiB | 1.014 | no |
+  | `pss.whole.total.p50` | 735.1 MiB | 872.7 MiB | 0.843 | yes |
+
+- **Limitation.** The guest has no physical GPU. Each Tuna session logs
+  `OpenGL is llvmpipe`, and the VM's `virtio-vga` is a virtual device, so the
+  run says nothing about a physical GPU. The run does not require a cursor
+  plane in use, only the `tuna-input` thread. It shows that the flag costs no
+  enforced budget on this fixture. It does not show that the cursor stays
+  responsive under pressure, which is (iii).
 
 ## Alternatives
 
@@ -363,5 +424,12 @@ flag.
   and its readback through it. Without the flag there is no such thread.
 - `D-CURSOR-PLANE-LANES`: the flag-on passes above. Unit tests of their
   check and of the gate are in `scripts/tests/test_drm_hw_cursor.py`.
-- Open: the rest of (d)(ii), then (iii), the check on a physical device under
-  memory pressure, and (iv).
+- The flag-on performance run, read in
+  [as read](#as-read-the-flag-on-performance-run): all enforced budgets
+  passed in run 51966505372, and the `tuna-input` thread was confirmed in
+  each Tuna session.
+- Open: the rest of (d)(ii) (the DRM lanes without the flag, and CI's
+  confirmation of `D-CURSOR-PLANE-LANES`), then (iii), the check on a physical
+  device under memory pressure
+  ([runbook](../hardware-qualification.md#cursor-under-memory-pressure-1931)),
+  and (iv).
