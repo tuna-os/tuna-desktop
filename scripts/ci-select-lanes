@@ -565,6 +565,7 @@ OWNED = [
     ("scripts/lib/tuna-overview-dash-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-dash-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-dash.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-dash-reference.json", ["desktop-proofs"]),
     ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),

@@ -34,7 +34,10 @@ def send(app, urgency):
     body = (f"{app} {urgency} body: a long message that does not fit on the one line "
             "a collapsed banner gives it, so the expanded banner shows more of it")
     hints = {"desktop-entry": GLib.Variant("s", app_id), "urgency": GLib.Variant("y", URGENCY[urgency])}
-    reply = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+    # Held until this process ends: GIO closes the shared connection with its
+    # last reference, and the sender would leave the bus.
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    reply = bus.call_sync(
         "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications", "Notify",
         GLib.Variant("(susssasa{sv}i)", (name, 0, "", f"{app} {urgency} summary", body,
