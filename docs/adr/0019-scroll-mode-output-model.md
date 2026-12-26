@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 to 7 are implemented,
-  but for edge previews on a secondary output; slice 8 remains
+  maintainer's delegation, and revisable. All eight slices are implemented,
+  but for edge previews on a secondary output
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,7 +12,7 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first seven are implemented,
+that ADR's slice 5 in slices of its own. All eight are implemented,
 but for edge previews on a secondary output: views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
@@ -293,7 +293,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1, 2 and 4 to 6 are implemented, and 3 but for secondary edge previews; 7 and 8 remain. Each names
+In order, one pull request each. Slices 1, 2 and 4 to 8 are implemented, and 3 but for secondary edge previews. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -414,6 +414,9 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      with none, and an empty output.
    - Lane: `H-SCROLL-FOCUS-MONITOR`. The chord moves focus from A to B, and
      with B unplugged it moves the column.
+   - Implemented, as `focus-monitor-left/right/up/down` over the move
+     actions' chords. A move action set to other than its default keeps its
+     chord.
 
 ## Evidence
 
@@ -478,8 +481,14 @@ Slice 7 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-MOVE-MONITOR` in `scripts/tuna-hotplug-stress`.
 
-Edge previews on a secondary and slice 8 are not implemented, so no test or
-proof covers them yet. What the decision started from:
+Slice 8 is implemented:
+
+- `super_shift_arrows_focus_a_monitor_only_on_an_axis_with_one` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-FOCUS-MONITOR` in `scripts/tuna-hotplug-stress`.
+
+Edge previews on a secondary are not implemented, so no test or proof covers
+them yet. What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
   with a throwaway test on commit `9635fcc78`: a 1280x800 output at x = 0,
@@ -500,4 +509,4 @@ proof covers them yet. What the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews and slice 8, with the tests and proofs they name.
+- Open: secondary edge previews.
