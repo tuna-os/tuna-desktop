@@ -305,7 +305,12 @@ The review of this step is an agent's, as for ADR 0028, and not an independent a
   never reaches the sink.
 - The bounds hold under a flood: 200 messages a second, 64 held keys, and the end of control after 2
   seconds with the view kept.
-- Every ending of control and of the session releases what is held, with no input applied after it,
+- Every ending of control and of the session, and the replacing of the sink, releases what is held, with no input applied after it,
   input in flight included. The sink is called with a lock held, so it must not block.
 - The 20 a second cap of the control stream and the existing messages are unchanged.
-- Each new test fails without the code it covers.
+
+Findings of the review so far, from mutation checks: removing the release in `Control::set_sink`
+failed the sink-replacement test; removing the `stream_taken` refusal and the second-stream branch in
+`read` together failed the second-stream test. Both tests were added after the first review found
+them uncovered. No red run was made before the first code, so not every other test is known to fail
+without the code it covers.

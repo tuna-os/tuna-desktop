@@ -214,8 +214,11 @@ impl Control {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Replaces the sink; what the old one holds is released to it first.
     pub(crate) fn set_sink(&self, sink: Box<dyn InputSink>) {
-        self.lock().sink = Some(sink);
+        let mut inner = self.lock();
+        Self::release(&mut inner);
+        inner.sink = Some(sink);
     }
 
     /// Messages dropped for a code outside the tables, a press over the held

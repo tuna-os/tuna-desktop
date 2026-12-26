@@ -2637,6 +2637,8 @@ jobs:
             session::tests::the_helper_follows_the_hosts_answers_in_the_same_order \
             session::tests::a_refusal_and_a_silent_wait_leave_the_view \
             session::tests::no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it \
+            session::tests::a_second_input_stream_in_one_grant_ends_the_session \
+            session::tests::replacing_the_sink_releases_what_the_old_one_holds \
             session::tests::a_malformed_or_over_long_input_message_ends_the_session \
             session::tests::input_is_passed_and_a_code_outside_the_tables_is_dropped_and_counted \
             session::tests::two_hundred_messages_a_second_are_delivered_and_the_excess_dropped \
@@ -2647,9 +2649,9 @@ jobs:
             session::tests::control_ending_resets_the_input_stream_and_discards_what_is_in_flight \
             session::tests::a_helper_sends_input_to_a_host_over_the_session \
             session::tests::more_than_twenty_messages_in_a_second_end_it > "$RUNNER_TEMP/assist/control-wire.log" 2>&1 \
-            && grep -q '^test result: ok. 17 passed' "$RUNNER_TEMP/assist/control-wire.log"; then
+            && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/assist/control-wire.log"; then
             cat "$RUNNER_TEMP/assist/control-wire.log"
-            printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages a second are delivered and the excess dropped, a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-CONTROL-WIRE pass Over loopback, control-request and control-stop are accepted in their places and a duplicate, a wrong-direction or an unanswered message ends the session; the host takes no input stream before a grant, raises the limit by one at each, accepts one stream for each grant and ends the session for a second one, and resets it at control-ended; an input stream opened while control is off ends the session; key, button, motion and scroll are at most 16 bytes, a code outside the tables (no power or media keys) is dropped and counted and a malformed message ends the session; 200 messages a second are delivered and the excess dropped, a 2 second overrun ends control and not the view, and at most 64 keys are held; every ending of control or of the session releases what is held, to a sink, and so does replacing the sink; a refusal and a wait leave the view; the 20 a second cap on the control stream still ends the session. Nothing reaches a portal, libei or a compositor' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/control-wire.log"
             exit 1

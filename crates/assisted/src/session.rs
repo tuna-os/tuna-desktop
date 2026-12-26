@@ -1698,6 +1698,42 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn replacing_the_sink_releases_what_the_old_one_holds() {
+        let (session, _peer, _input, old) = holding().await;
+        let new = Recorder::default();
+        session.set_input_sink(Box::new(new.clone()));
+        assert_eq!(released(&old), RELEASES);
+        assert!(session.send(Notice::ControlEnded));
+        assert_eq!(released(&old), RELEASES, "the old sink heard more");
+        assert_eq!(new.seen(), []);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_input_stream_in_one_grant_ends_the_session() {
+        // After the first finished: the grant's one stream is taken.
+        let (mut session, peer, mut input, _) = controlled().await;
+        input.finish().unwrap();
+        let mut second = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the credit of the finished stream")
+            .unwrap();
+        put(&mut second, InputMessage::Motion { x: 3, y: 4 }).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+
+        // Beside the first, which is reset as the second is opened.
+        let (mut session, peer, mut input, _) = controlled().await;
+        input.reset(VarInt::from_u32(1)).unwrap();
+        let mut second = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the credit of the reset stream")
+            .unwrap();
+        put(&mut second, InputMessage::Motion { x: 3, y: 4 }).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_malformed_or_over_long_input_message_ends_the_session() {
         let over_long = [0, MAX_INPUT_LEN as u8 + 1];
         let cases: [&[u8]; 4] = [&over_long, &[0, 1, 9], &[0, 4, 1, 0, 30, 2], &[0, 2, 4, 1]];
