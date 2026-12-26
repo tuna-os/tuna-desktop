@@ -22,6 +22,9 @@
 #               to these two unchanged; a stand-in named tuna-compositor
 #               (tuna-share-identity-stub.py) declares the shell's connection.
 #               Sending is off, and nothing confirms here (see above).
+#
+# tuna-share-prompt-drm-proof sources it too, for the service's helpers: it
+# names its own gate in SP_GATE and replaces sp_shot.
 
 SP_DIR=""
 SP_PROXY_PID=""
@@ -273,6 +276,11 @@ sp_restart_shell() {
     sleep 3
 }
 
+# sp_shot FILE: the screen, of this nested session.
+sp_shot() {
+    scrot -o "$1" >/dev/null
+}
+
 # sp_service_call MEMBER ARG...
 sp_service_call() {
     local member="$1"
@@ -291,7 +299,7 @@ sp_service_stop() {
 # A new service process, which has none of the pauses, once its drive has
 # synced plan.odt.
 sp_service_start() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE state=""
+    local gate="${SP_GATE:-G-CLOUDDRIVE-SHARE-PROMPT-SERVICE}" state=""
     sp_service_stop
     HOME="$SP_DIR/home" XDG_STATE_HOME="$SP_DIR/home/state" XDG_DATA_HOME="$SP_DIR/home/data" \
         "$SP_DIR/tuna-clouddrive" >>"$ARTIFACTS/share-prompt-service.log" 2>&1 &
@@ -310,7 +318,7 @@ sp_service_start() {
 # CONFIRM and a label for each line of TEXTS. Records it in
 # share-prompt-service-NAME.json, the reply in SP_REPLY.
 sp_request() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE name="$1" confirm="$2" texts="$3" member="$4"
+    local gate="${SP_GATE:-G-CLOUDDRIVE-SHARE-PROMPT-SERVICE}" name="$1" confirm="$2" texts="$3" member="$4"
     local found="$ARTIFACTS/share-prompt-service-$1.json" text
     shift 4
     sp_service_start
@@ -328,7 +336,7 @@ sp_request() {
     done
     [ -s "$found" ] ||
         fail "$gate" "no dialog for $member ($name): $(tail -1 "$ARTIFACTS/share-prompt-find.log")"
-    scrot -o "$ARTIFACTS/share-prompt-service-$name.png" >/dev/null
+    sp_shot "$ARTIFACTS/share-prompt-service-$name.png"
     while IFS= read -r text; do
         jq -e --arg text "$text" 'any(.texts[]; . == $text)' "$found" >/dev/null ||
             fail "$gate" "the dialog of $member ($name) does not show '$text': $(jq -c .texts "$found")"
@@ -341,12 +349,12 @@ TEXTS
 sp_unanswered() {
     sleep 1
     kill -0 "$SP_CALL_PID" 2>/dev/null ||
-        fail G-CLOUDDRIVE-SHARE-PROMPT-SERVICE "$1 answered the request: $(cat "$SP_REPLY")"
+        fail "${SP_GATE:-G-CLOUDDRIVE-SHARE-PROMPT-SERVICE}" "$1 answered the request: $(cat "$SP_REPLY")"
 }
 
 # sp_declined WHAT: the caller got Declined.
 sp_declined() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE
+    local gate="${SP_GATE:-G-CLOUDDRIVE-SHARE-PROMPT-SERVICE}"
     for _ in $(seq 1 40); do kill -0 "$SP_CALL_PID" 2>/dev/null || break; sleep 0.25; done
     ! kill -0 "$SP_CALL_PID" 2>/dev/null || fail "$gate" "$1 did not answer the request"
     wait "$SP_CALL_PID" 2>/dev/null || true

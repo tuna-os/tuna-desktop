@@ -60,6 +60,21 @@ class Points(unittest.TestCase):
         self.assertEqual(out.stdout.split(), ["751,464", "529,464"])
 
 
+class Gate(unittest.TestCase):
+    def test_the_helpers_fail_the_gate_that_uses_them(self):
+        # The DRM proof sources them: a failure must name its own gate.
+        for setting, gate in (("", "G-CLOUDDRIVE-SHARE-PROMPT-SERVICE"),
+                              ("SP_GATE=G-OTHER", "G-OTHER")):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = subprocess.run(
+                    ["sh", "-c", '. "$1"; fail() { echo "$1"; exit 1; }; ' + setting + """
+                     SP_REPLY="$2/reply"; echo ok >"$SP_REPLY"; true & SP_CALL_PID=$!
+                     sp_declined Escape""", "sh",
+                     str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"), tmp],
+                    capture_output=True, text=True)
+            self.assertEqual(out.stdout.split(), [gate], out.stderr)
+
+
 class Client(unittest.TestCase):
     def test_find_records_the_card(self):
         client = load_client()
@@ -97,6 +112,27 @@ class Client(unittest.TestCase):
             found = client.find(None, "Remove Access")
         self.assertEqual(found["share"]["path"], "share")
         self.assertEqual(found["texts"], ["Remove Access"])
+
+    def test_focused_fails_unless_the_button_has_focus(self):
+        # #3088: on the DRM backend Tab must have moved focus before Return.
+        client = load_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            found = Path(tmp) / "found.json"
+            found.write_text(json.dumps({"share": {"bus": ":1.1", "path": "/share"},
+                                         "cancel": {"bus": ":1.1", "path": "/cancel"}}))
+
+            def call(_bus, _name, path, *_args):
+                return ([1 << 12 if path == "/cancel" else 0, 0],)
+
+            with mock.patch.object(client, "connect"), mock.patch.object(client, "call", call):
+                with mock.patch.object(sys, "argv",
+                                       ["a11y", "focused", "unix:path=x", str(found), "cancel"]):
+                    client.main()
+                with mock.patch.object(sys, "argv",
+                                       ["a11y", "focused", "unix:path=x", str(found), "share"]):
+                    with self.assertRaises(SystemExit) as failed:
+                        client.main()
+        self.assertTrue(failed.exception.code)
 
     def test_press_fails_unless_the_action_was_performed(self):
         client = load_client()

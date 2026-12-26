@@ -1301,7 +1301,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost scripts/tuna-share-prompt-drm-proof
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_hw_cursor.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -1360,6 +1360,10 @@ jobs:
       # with virgl 3D cannot import them (virtgpu_prime.c), so native-colour
       # proves its virgl GL and capture claims without them.
       - run: scripts/tuna-color-yuv-proof --artifacts drm-smoke-artifacts/colour-yuv --assertions drm-smoke-artifacts/assertions.txt
+      # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088): a yes to a share change from a
+      # uinput keyboard, with the real compositor, shell and cloud drive
+      # service on the vkms card; sending stays off.
+      - run: scripts/tuna-share-prompt-drm-proof --artifacts drm-smoke-artifacts/share-prompt --assertions drm-smoke-artifacts/assertions.txt
       # OV-SWIPE-STACK (#1512): a held three-finger overview swipe keeps the
       # focused window, a fullscreen client committing NV12 DMA-heap buffers,
       # drawn over a later GTK window at progress 0, 0.1, 0.2 and 0.5, and a

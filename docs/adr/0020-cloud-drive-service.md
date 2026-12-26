@@ -786,14 +786,19 @@ service and the GTK shell's prompter are tested together as far as a no
 (`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE`): in a nested shell, with a stand-in
 compositor and server and both executable checks unchanged, each kind of request
 opens the real dialog, a no reaches the caller as `Declined` and the server
-receives no change. **A yes with the real shell is still untested**, and so
-are `ShowLink` and `Warn` between the two. **Sending is implemented and off.** Only a test can turn it on, in
+receives no change. A yes is tested in a DRM session
+(`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): on vkms, with the real compositor declaring
+the shell's prompter, Tab and Return from a uinput keyboard confirm
+`RequestShare` for a person and `RequestShareRemoval` of a public link, the
+caller gets `NoConfirmation` (not the `Declined` that Escape gives), and the
+server is read and receives no change. A yes by pointer or touch is not tested
+with the real shell, and **`ShowLink` and `Warn` are still untested between the
+two**, as they are only called with sending on. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
 code has had its [security review](#review-of-the-services-share-code), which
-says what shows each [condition](#conditions). Sending stays off because no
-test has confirmed a change with the shell's prompter, and turning it on is a
-slice of its own. Turned on, the service sends the
+says what shows each [condition](#conditions). Sending stays off: turning it
+on is a slice of its own. Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
@@ -2550,7 +2555,9 @@ fix below was made with it.
 **Verdict: passed with the fix below, for the service's share code.** This does
 not turn sending on: the shipped service has no switch. At that commit the
 service and the shell's prompter had not been tested together; since then
-`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, not a yes.
+`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, and
+`G-CLOUDDRIVE-SHARE-PROMPT-DRM`, added later, with a yes from a keyboard, with
+sending still off.
 
 #### Covered
 
