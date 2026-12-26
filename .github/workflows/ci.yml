@@ -2677,6 +2677,35 @@ jobs:
             cat "$RUNNER_TEMP/assist/handoff.log"
             exit 1
           fi
+      # The helper's decoder of those frames (#1825, ADR 0028 step 6b), on
+      # frames vp8enc makes of test pictures. Nothing calls it yet.
+      - name: Verify the attended-help video decoder
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist-app --lib -- --exact \
+            decoder::tests::good_frames_decode_to_the_picture_through_a_size_change \
+            decoder::tests::the_largest_width_and_height_are_decoded \
+            decoder::tests::a_length_of_zero_or_over_the_limit_is_refused_from_the_length_alone \
+            decoder::tests::an_oversize_first_or_later_keyframe_is_refused \
+            decoder::tests::a_keyframe_of_zero_width_or_height_is_refused \
+            decoder::tests::a_truncated_header_or_garbage_is_refused \
+            decoder::tests::an_interframe_first_is_refused \
+            decoder::tests::a_pipeline_error_ends_the_decoder_for_good \
+            decoder::tests::the_end_of_the_pipe_is_a_normal_end_also_inside_a_frame \
+            decoder::tests::a_consumer_that_does_not_read_holds_one_picture_the_newest \
+            decoder::tests::a_fast_sender_is_held_up_while_a_frame_is_being_decoded \
+            decoder::tests::dropping_the_decoder_sets_the_pipeline_to_null \
+            decoder::tests::a_frame_that_vp8dec_cannot_decode_ends_the_decoder > "$RUNNER_TEMP/assist/decode.log" 2>&1 \
+            && grep -q '^test result: ok. 13 passed' "$RUNNER_TEMP/assist/decode.log"; then
+            cat "$RUNNER_TEMP/assist/decode.log"
+            printf '%s\n' 'G-ASSIST-DECODE pass VP8 that vp8enc made of test pictures, read as length-prefixed frames, decodes to those pictures in RGBA, through a size change and up to 7680x4320; a length of zero or over 4 MiB is refused from the length, and so are an oversize or zero-size first or later keyframe, a cut or wrong header, an interframe first and a frame vp8dec cannot decode; a pipe that ends inside a frame is a normal end; only the newest picture waits and a decoder that stalls holds up the reader; every ending and dropping the decoder set the pipeline to Null. Nothing shows the pictures' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/decode.log"
+            exit 1
+          fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
       # private bus, and its widgets under X11.
@@ -3071,8 +3100,9 @@ jobs:
       # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
       # sandbox's dbus-talk step. gcr4 (gcr-ssh-agent) and pinentry-gnome3
       # for the keyring prompter's real clients (#2572).
+      # The GStreamer headers are for tuna-assist-app's decoder (#1825).
       - &gtk-shell-apt
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
