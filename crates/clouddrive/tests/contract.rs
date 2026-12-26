@@ -2205,6 +2205,23 @@ fn the_service_process_ends_successfully_with_the_session_bus() {
 }
 
 #[test]
+fn the_service_process_ends_successfully_on_sigterm() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    let process = Process::start(&person, &bus, NO_BUS);
+    wait_for_folder(&client, &person.home.join("Nextcloud"));
+
+    let child = rustix::process::Pid::from_child(&process.0);
+    rustix::process::kill_process(child, rustix::process::Signal::TERM).unwrap();
+    let (status, errors) = process.end();
+    assert!(status.success(), "{status}: {errors}");
+    assert_eq!(errors, "");
+}
+
+#[test]
 fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
     let bus = Bus::start();
     let system = Bus::start();
