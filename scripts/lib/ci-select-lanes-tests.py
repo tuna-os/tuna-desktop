@@ -150,6 +150,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-overview-dash-reference-tests.py",
                      "scripts/lib/tuna-overview-dash-tests.mjs",
                      "tests/gnome-reference/overview-dash.js",
+                     "tests/gnome-reference/overview-dash-reference.json",
                      "scripts/tuna-overview-hover-panel-reference",
                      "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
                      "scripts/lib/tuna-overview-hover-panel-tests.mjs",
