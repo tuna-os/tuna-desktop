@@ -6,6 +6,7 @@ another part defines is "not found" there and its gate can never pass. A
 shared function belongs in scripts/tuna-gtk-shell-proof, which every shard
 loads.
 """
+import json
 import os
 import re
 import subprocess
@@ -135,10 +136,54 @@ cast_region video 2 2 0 0 {td}/out
             self.assertEqual((Path(td) / "out").read_text(), "cccc")
             self.assertEqual([f.name for f in Path(td).iterdir()], ["out"])
 
+    def test_the_differing_area_is_named(self):
+        with tempfile.TemporaryDirectory() as td:
+            still = [111] * 40
+            moved = list(still)
+            for x, y in ((2, 1), (6, 3), (3, 2)):
+                moved[y * 10 + x] = 255
+            (Path(td) / "one").write_bytes(bytes(still))
+            (Path(td) / "other").write_bytes(bytes(moved))
+            script = function("cast_differing_area", PARTS[3]) + \
+                f"cast_differing_area {td}/one {td}/other 10 160"
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.strip(), "x 162..166, y 1..3")
+
+    def open_window(self, after_super_up):
+        """pointer_window_open with the compositor state that far after Super+Up."""
+        with tempfile.TemporaryDirectory() as td:
+            # The unmaximized window already covers the captured area (#3339).
+            state = {"focused": 7, "focused_app_id": "tuna-test-pointer",
+                     "pointer_position": [1, 2],
+                     "windows": [{"app_id": "tuna-test-pointer", "rect": [320, 190, 640, 420]}],
+                     "size_changes": {"last_seq": 0, "in_flight": [], "history": []}}
+            (Path(td) / "state.json").write_text(json.dumps(state))
+            state["size_changes"] = after_super_up
+            (Path(td) / "after.json").write_text(json.dumps(state))
+            script = function("size_change", PARTS[3]) + function("pointer_window_open", PARTS[3]) + f"""
+CSTATE={td}/state.json ARTIFACTS={td} ROOT={td} PY=true SOCKET_NAME=x WIDTH=1280 HEIGHT=800
+fail() {{ echo "$1: $2"; exit 1; }}
+cstate() {{ jq -e "$1" "$CSTATE" >/dev/null; }}
+xdotool() {{ cp {td}/after.json "$CSTATE"; }}
+pointer_window_open G-X
+echo opened
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            return run.stdout.strip()
+
+    def test_the_still_window_has_finished_maximizing(self):
+        record = {"seq": 1, "window": 7}
+        self.assertEqual(self.open_window({"last_seq": 1, "in_flight": [record], "history": []}),
+                         "G-X: the still window did not finish maximizing")
+        self.assertEqual(self.open_window({"last_seq": 1, "in_flight": [], "history": [record]}),
+                         "opened")
+
     def compare(self, on_bytes):
         """pointer_compare with the crop at the pointer of the "on" recording that long."""
         with tempfile.TemporaryDirectory() as td:
-            script = function("cast_differing", PARTS[3]) + function("pointer_compare", PARTS[3]) + f"""
+            script = "".join(function(n, PARTS[3]) for n in
+                             ("cast_differing", "cast_differing_area", "pointer_compare")) + f"""
 cast_w=96 cast_h=80
 fail() {{ echo "$1: $2"; exit 1; }}
 ffprobe() {{ case "$*" in *nb_read_frames*) echo 7 ;; *) echo 96,80 ;; esac; }}
