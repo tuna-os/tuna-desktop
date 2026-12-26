@@ -574,7 +574,9 @@
         "open-fullscreen", true or false; "open-floating", true or false,
         to open them above the columns at the size they choose;
         "open-on-workspace", the name of the workspace they open on, which
-        wins over the key of that name. An app id or title is matched
+        wins over the key of that name; "open-on-output", the connector
+        name of the output whose strip they open on, ignored while that
+        output is not connected. An app id or title is matched
         exactly, or as a regular expression when put between slashes. Each
         setting comes from the last matching rule that sets it; a rule that
         is not valid is skipped. Windows already open stay as they are when

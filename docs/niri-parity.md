@@ -731,8 +731,9 @@ first workspace would shift every name.
 `winprops`: a list of rules, each naming windows and how they open. A rule
 can set the width of a new column (`G-SCROLL-WINDOW-RULES`), open a window
 maximized or fullscreen (`G-SCROLL-WINDOW-RULES-OPEN`), open it floating
-(`G-SCROLL-WINDOW-RULES-FLOATING`) and open it on a named workspace
-(`G-SCROLL-WINDOW-RULES-WORKSPACE`):
+(`G-SCROLL-WINDOW-RULES-FLOATING`), open it on a named workspace
+(`G-SCROLL-WINDOW-RULES-WORKSPACE`) and open it on a named output
+(`G-SCROLL-WINDOW-RULES-OUTPUT`):
 
 ```sh
 gsettings set org.tuna.shell.strip window-rules \
@@ -763,8 +764,14 @@ gsettings set org.tuna.shell.strip window-rules \
   background, as the last column, without focus and without switching
   workspace. The rule wins over the key. If no workspace has the name, none is
   created and the window opens as usual, whatever the key says.
+- `open-on-output`: the connector name of an output, such as `DP-2`. The window
+  opens as a column in that output's strip, which is its home, and takes focus
+  there as usual; with `open-floating` it floats on that output. A name that
+  is not connected, as well as a dialog or the launcher, is ignored. With
+  `workspaces-only-on-primary` on, a window on a secondary output stays in
+  that output's strip, whatever `open-on-workspace` says.
 
-A rule needs at least one of these five settings. For example, this value
+A rule needs at least one of these six settings. For example, this value
 opens every mpv window fullscreen, except the one called "Playlist":
 
 ```
@@ -801,9 +808,9 @@ opened, or one restored by the app's window session, wins over
 `open-on-workspace`, which also leaves windows on all workspaces alone. So does
 your own Super+Ctrl+V by then over `open-floating`.
 
-Still to come in [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007):
-opening on a given output. Every output now has a strip
-([Multiple monitors](#multiple-monitors)), but no rule names one yet.
+The name at the window's first commit decides which output it opens on, once:
+a window that joined a shared column leaves it, and one you moved to another
+output before then stays there.
 
 ## Position in the strip
 
@@ -843,7 +850,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets | done |
 | Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting that Super+Shift+C cycles, with a panel icon (`G-SCROLL-FOCUS-MODE`), and PaperWM's edge focus mode as its `edge` value (`G-SCROLL-FOCUS-EDGE`); no `always-center-single-column` | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671), [#2009](https://github.com/tuna-os/tuna-desktop/issues/2009) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width, gaps, struts (`strut-left`, `-right`, `-top`, `-bottom`; no negative values) and `focus-follows-mouse-max-scroll` (with GNOME's sloppy or mouse `focus-mode`; 0 by default) in `org.tuna.shell.strip` | done |
-| Window rules | `window-rule`: width, floating, maximized, fullscreen, workspace, output and more | `window-rules` in `org.tuna.shell.strip`: default column width, maximized, fullscreen, floating and named workspace by app id and title; no output | [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007) |
+| Window rules | `window-rule`: width, floating, maximized, fullscreen, workspace, output and more | `window-rules` in `org.tuna.shell.strip`: default column width, maximized, fullscreen, floating, named workspace and named output by app id and title | [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007) |
 | Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement, window resize, window open and window close (GNOME's effects by default), with niri's named curves and `cubic-bezier`, plus PaperWM's `animation-time` and `drift-speed` (`G-SCROLL-DRIFT`), in `org.tuna.shell.strip` | done |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |

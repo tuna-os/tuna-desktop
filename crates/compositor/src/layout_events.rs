@@ -51,7 +51,7 @@ pub struct Snapshot {
     /// windows and those on all workspaces.
     pub windows: BTreeSet<u64>,
     /// How often a rule or a restored session, not the user, moved each
-    /// window to another workspace.
+    /// window to another workspace or output.
     pub sent_moves: BTreeMap<u64, u64>,
     /// The windows still opening, whose `window-rules` or client may yet
     /// make their column full width.
@@ -129,6 +129,12 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         .copied()
         .filter(|window| was.contains_key(window))
         .partition(|window| was[window].0 == is[window].0);
+    // One a rule sent to another output, on the same workspace, changed
+    // the columns by itself.
+    let stayed: Vec<u64> = stayed
+        .into_iter()
+        .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
+        .collect();
     let moved: Vec<u64> = moved
         .into_iter()
         .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
@@ -720,6 +726,20 @@ mod tests {
             s.fixed_workspaces = Some(2);
         });
         check(&before, &fewer, &[]);
+    }
+
+    #[test]
+    fn a_window_a_rule_sent_to_another_output_is_no_event() {
+        // Out of a shared column, and into another strip's order.
+        let before = layout(&[&[&[1, 2], &[3]]], 1);
+        let after = layout(&[&[&[1], &[3], &[2]]], 1);
+        let sent = |snapshot: &Snapshot, moves| {
+            with(snapshot.clone(), |s| {
+                s.sent_moves.insert(2, moves);
+            })
+        };
+        check(&sent(&before, 0), &sent(&after, 1), &[]);
+        check(&sent(&before, 1), &sent(&after, 1), &[E::WindowLeftColumn]);
     }
 
     #[test]

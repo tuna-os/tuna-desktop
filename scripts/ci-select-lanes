@@ -201,9 +201,10 @@ CODE_OWNED = [
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
-    # G-SCROLL-WINDOW-RULES-WORKSPACE, G-SCROLL-WINDOW-RULES-FLOATING
-    # (#2007): per-app column widths, and opening maximized, fullscreen, on a
-    # named workspace or in the floating layer.
+    # G-SCROLL-WINDOW-RULES-WORKSPACE, G-SCROLL-WINDOW-RULES-FLOATING,
+    # G-SCROLL-WINDOW-RULES-OUTPUT (#2007): per-app column widths, and
+    # opening maximized, fullscreen, on a named workspace, in the floating
+    # layer or on a named output.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
     ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),

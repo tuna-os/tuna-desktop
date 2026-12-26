@@ -718,6 +718,67 @@ fn restored_workspace_wins(rule: bool) {
     }
 }
 
+/// A session's window stays on the output it opened on, whatever output
+/// a window rule names (#2007), asked for before the window maps or after.
+#[test]
+fn a_restored_session_wins_over_a_window_rules_output() {
+    for (mapped_first, late_app_id) in [(false, false), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+        let id = first_run(&store);
+        let mut run = Session::start(&store);
+        run.manager.set_scroll(&mut run.comp.state, true);
+        let before = run.comp.state.output_slices();
+        run.comp.state.add_output("secondary", None, 1024, 768);
+        run.comp.state.set_output_location("secondary", (1280, 0));
+        run.manager
+            .relocate_for_monitors_changed(&run.comp.state, &before);
+        run.manager.reapply_derived_layouts(&mut run.comp.state);
+        let by = if late_app_id {
+            "app-id': <'app.main"
+        } else {
+            "title': <'main"
+        };
+        let text = format!("[{{'{by}'>, 'open-on-output': <'secondary'>}}]");
+        let rules = gio::glib::Variant::parse(None, &text).unwrap();
+        let (rules, skipped) = WindowRules::from_raw(&rules.get::<Vec<_>>().unwrap());
+        assert!(skipped.is_empty(), "{skipped:?}");
+        run.manager.set_window_rules(rules);
+        let mut peer = run.connect();
+        let session = peer.get_session(xdg_session_manager_v1::Reason::Recover, Some(&id));
+        let (surface, toplevel) = peer.toplevel("main");
+        if mapped_first {
+            run.pump(&mut [&mut peer]);
+        }
+        let handle = session.restore_toplevel(&toplevel, "main".into(), &peer.qh(), "main".into());
+        if late_app_id {
+            toplevel.set_app_id("app.main".into());
+        }
+        surface.commit();
+        run.pump(&mut [&mut peer]);
+        let main = run.id("main");
+        let on = |output: &str| {
+            run.manager
+                .strips_summary()
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|strip| strip["output"] == output)
+                .any(|strip| strip["columns"].to_string().contains(&main.to_string()))
+        };
+        assert!(
+            !on("secondary"),
+            "mapped first {mapped_first}, late app id {late_app_id}"
+        );
+        assert!(
+            on("tuna-0"),
+            "mapped first {mapped_first}, late app id {late_app_id}"
+        );
+        drop(handle);
+        keep_alive(surface, toplevel);
+    }
+}
+
 #[test]
 fn windows_record_their_state_when_they_close_not_when_their_session_goes() {
     let dir = tempfile::tempdir().unwrap();
