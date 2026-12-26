@@ -495,6 +495,10 @@ fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
         // Nextcloud's XML has `1` for true and nothing for false.
         can_edit: text("can_edit") == Some("1"),
         can_delete: text("can_delete") == Some("1"),
+        // `listed_share` has checked that it is a number.
+        can_share_on: text("permissions")
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .is_some_and(|permissions| permissions & 16 != 0),
     })
 }
 
@@ -1265,6 +1269,11 @@ impl Engine for WebDav {
 
     fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
         self.share_list(path, listed_share)
+    }
+
+    fn server_host(&self) -> Option<String> {
+        let (_, host) = self.origin.split_once("://")?;
+        Some(host.to_owned())
     }
 
     fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {

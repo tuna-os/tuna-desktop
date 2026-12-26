@@ -4,11 +4,14 @@
 
 use std::collections::BTreeSet;
 
+use zbus::Variant as Value;
+
 use super::{
     breaks_text, is_invisible, lock, parse, Drive, DriveError, ItemState, MAX_SHARE_ID,
     MAX_SHARE_NAME,
 };
 use crate::engine::{Access, EngineError, ListedShare, Recipient, ShareDetails, ShareKind};
+use crate::service::Values;
 use crate::tree::RelPath;
 
 /// A change that a caller asks for. The access of a new or changed share is
@@ -28,6 +31,78 @@ pub enum ShareRequest<'a> {
     Remove {
         id: &'a str,
     },
+}
+
+/// What a dialog says about a request that passed the rules, from the drive's
+/// records and the server's answers.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    operation: &'static str,
+    path: RelPath,
+    host: Option<String>,
+    kind: ShareKind,
+    /// The display name and id of a person or group.
+    recipient: Option<(String, String)>,
+    new_access: Option<Access>,
+    share: Option<ShareDetails>,
+}
+
+fn wire(access: Access) -> &'static str {
+    match access {
+        Access::View => "view",
+        Access::Edit => "edit",
+    }
+}
+
+impl Asked {
+    /// The `a{sv}` of `Confirm` for the drive of this name, with exactly the
+    /// keys of ADR 0020. `None` without a server to name.
+    pub(crate) fn values(&self, drive: &str) -> Result<Option<Values>, DriveError> {
+        let path = self.path.as_str();
+        let file_name = path.rsplit('/').next().unwrap_or(path);
+        if !is_plain(file_name) || !is_plain(drive) || path.contains(breaks_text) {
+            return Err(DriveError::UnsupportedShare);
+        }
+        let Some(host) = self.host.clone() else {
+            return Ok(None);
+        };
+        let kind = match self.kind {
+            ShareKind::Person => "person",
+            ShareKind::Group => "group",
+            ShareKind::PublicLink => "public-link",
+            ShareKind::Other => return Err(DriveError::UnsupportedShare),
+        };
+        let mut values = Values::from([
+            ("operation", Value::from(self.operation)),
+            ("recipient-kind", Value::from(kind)),
+            ("file-name", Value::from(shown(file_name))),
+            ("path", Value::from(shown(path))),
+            ("drive", Value::from(shown(drive))),
+            ("host", Value::from(host)),
+        ]);
+        if let Some((name, id)) = &self.recipient {
+            values.insert("recipient-name", Value::from(shown(name)));
+            values.insert("recipient-id", Value::from(id.clone()));
+        }
+        if let Some(access) = self.new_access {
+            values.insert("new-access", Value::from(wire(access)));
+        }
+        if let Some(share) = &self.share {
+            let listed = &share.listed;
+            values.insert("access", Value::from(wire(listed.share.access)));
+            values.insert("creator-name", Value::from(shown(&listed.creator)));
+            let creator = share.owner.clone().unwrap_or_default();
+            values.insert("creator-id", Value::from(creator));
+            if self.kind == ShareKind::PublicLink {
+                let label = shown(listed.label.as_deref().unwrap_or_default());
+                values.insert("link-label", Value::from(label));
+                values.insert("created", Value::from(listed.created));
+            } else {
+                values.insert("can-share-on", Value::from(share.can_share_on));
+            }
+        }
+        Ok(Some(values))
+    }
 }
 
 /// `text` as it would be shown to a person.
@@ -54,8 +129,13 @@ fn unusable() -> DriveError {
 
 impl Drive {
     /// Applies every rule that refuses a request without asking the person.
-    /// Success changes nothing and is no permission to change anything.
-    pub fn check_share_request(&self, path: &str, request: ShareRequest) -> Result<(), DriveError> {
+    /// Success gives what to ask the person, changes nothing and is no
+    /// permission to change anything.
+    pub(crate) fn check_share_request(
+        &self,
+        path: &str,
+        request: ShareRequest,
+    ) -> Result<Asked, DriveError> {
         parse(path)?;
         // Before anything is asked of the server.
         match request {
@@ -90,39 +170,62 @@ impl Drive {
         if !are_usable(shares.iter().map(|share| &share.listed)) {
             return Err(unusable());
         }
+        let asked = |operation, kind, new_access| Asked {
+            operation,
+            path: path.clone(),
+            host: self.engine.server_host(),
+            kind,
+            recipient: None,
+            new_access,
+            share: None,
+        };
         match request {
             ShareRequest::Add {
-                kind: ShareKind::PublicLink,
+                kind: kind @ ShareKind::PublicLink,
+                access,
                 ..
-            } => Ok(()),
+            } => Ok(asked("share", kind, Some(access))),
             ShareRequest::Add {
-                kind, recipient, ..
+                kind,
+                recipient,
+                access,
             } => {
                 let found = self.sharees(recipient)?;
                 let listed = |sharee: &Recipient| sharee.kind == kind && sharee.id == recipient;
-                if found.iter().any(listed) {
-                    Ok(())
-                } else {
-                    Err(DriveError::UnsupportedShare)
-                }
+                let found = found.into_iter().find(listed);
+                let found = found.ok_or(DriveError::UnsupportedShare)?;
+                Ok(Asked {
+                    recipient: Some((found.name, found.id)),
+                    ..asked("share", kind, Some(access))
+                })
             }
-            ShareRequest::Change { id, .. } => {
-                self.check_listed(&shares, file.as_deref(), id, |share| share.can_edit)
+            ShareRequest::Change { id, access } => {
+                let share =
+                    self.check_listed(&shares, file.as_deref(), id, |share| share.can_edit)?;
+                Ok(existing(
+                    asked("change", share.listed.share.kind, Some(access)),
+                    share,
+                ))
             }
             ShareRequest::Remove { id } => {
-                self.check_listed(&shares, file.as_deref(), id, |share| share.can_delete)
+                let share =
+                    self.check_listed(&shares, file.as_deref(), id, |share| share.can_delete)?;
+                Ok(existing(
+                    asked("remove", share.listed.share.kind, None),
+                    share,
+                ))
             }
         }
     }
 
     /// The rules for which shares a change or a removal takes.
-    fn check_listed(
+    fn check_listed<'s>(
         &self,
-        shares: &[ShareDetails],
+        shares: &'s [ShareDetails],
         file: Option<&str>,
         id: &str,
         allowed: fn(&ShareDetails) -> bool,
-    ) -> Result<(), DriveError> {
+    ) -> Result<&'s ShareDetails, DriveError> {
         let share = shares.iter().find(|share| share.listed.id == id);
         let share = share.ok_or(DriveError::NoShare)?;
         let (Some(file), Some(of)) = (file, share.file.as_deref()) else {
@@ -175,7 +278,7 @@ impl Drive {
                 }
             }
         }
-        Ok(())
+        Ok(share)
     }
 
     /// The path of a file whose shares can be asked for.
@@ -188,6 +291,18 @@ impl Drive {
             return Err(DriveError::NotFound);
         }
         Ok(path)
+    }
+}
+
+/// `asked` about a share that the server has, one of a person or group by the
+/// server's name and id.
+fn existing(asked: Asked, share: &ShareDetails) -> Asked {
+    let name = share.listed.share.name.clone().unwrap_or_default();
+    let recipient = share.recipient.clone().map(|id| (name, id));
+    Asked {
+        recipient,
+        share: Some(share.clone()),
+        ..asked
     }
 }
 
@@ -225,5 +340,25 @@ mod tests {
         }
         assert_eq!(shown("Zoë 山田 🎈"), "Zoë 山田 🎈");
         assert!(is_clean_id("zoë@example.test"));
+    }
+
+    #[test]
+    fn a_file_or_drive_name_that_breaks_text_is_not_shown() {
+        let asked = |path: &str| Asked {
+            operation: "share",
+            path: parse(path).unwrap(),
+            host: Some("cloud.example".into()),
+            kind: ShareKind::PublicLink,
+            recipient: None,
+            new_access: Some(Access::View),
+            share: None,
+        };
+        let long = "x".repeat(MAX_SHARE_NAME + 1);
+        for path in ["a\nb", "a\u{2028}/b", &long] {
+            assert!(asked(path).values("Drive").is_err(), "{path:?}");
+        }
+        assert!(asked("a").values("Dr\u{2029}ive").is_err());
+        let values = asked("d\u{200b}/a").values("Drive").unwrap().unwrap();
+        assert_eq!(values["path"], Value::from("d\u{fffd}/a"));
     }
 }

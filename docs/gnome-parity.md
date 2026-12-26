@@ -157,6 +157,16 @@ Two differences remain, both recorded in the ledger row,
   with no follow-up planned: at most the 150 ms exit animation is lost, and
   neither the answer nor input is affected.
 
+### Notifications (P-NT-03)
+
+`scripts/tuna-gnome-reference --notifications` captures GNOME 51's banners
+(`26-notify-collapsed`, `26b-notify-force-expanded`, `26c-notify-critical`) and
+lock screen (`27-notify-lock`, `27b-notify-lock-details`,
+`27c-notify-lock-excluded`) for the two apps of
+`scripts/lib/tuna-notify-capture-client.py`. The `gnome-reference-capture`
+workflow runs it with mode `notifications`. The Tuna Desktop side and the
+comparison are not built yet (#3278).
+
 ### Keyring dialog (P-SY-19)
 
 `25-keyring-unlock`, `25b-keyring-wrong` and `25c-keyring-new` are captured on
