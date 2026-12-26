@@ -180,9 +180,10 @@ Tuna Desktop keeps a notification after its sender leaves, unlike GNOME, so its
 capture closes each banner with `CloseNotification`.
 
 The pair was captured on 2026-12-26 in run
-[51894403467](https://github.com/tuna-os/tuna-desktop/actions/runs/51894403467)
-(#3278). The run passed, with banner and lock-screen differences, none of them
-accepted; [the P-NT-03 entry](parity/P-NT-03.md) lists them.
+[51930145907](https://github.com/tuna-os/tuna-desktop/actions/runs/51930145907)
+(#3331). It confirms the fixes for the lock-screen box width, the critical fill,
+the banner header and the banner actions; smaller differences remain, none of
+them accepted. [The P-NT-03 entry](parity/P-NT-03.md) lists them.
 
 ### Keyring dialog (P-SY-19)
 
