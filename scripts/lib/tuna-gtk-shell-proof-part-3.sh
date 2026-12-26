@@ -6627,7 +6627,8 @@ pointer_window_open() {
     cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
         fail "$1" "the still window never took focus"
     # The unmaximized window already covers the area below: wait for the
-    # transition itself, or the screen is frozen mid-animation (#3339).
+    # transition itself, or the screen can be frozen mid-animation (a possible
+    # cause of #3339, not confirmed from its pictures).
     size_change super+Up pointer-window ||
         fail "$1" "the still window did not finish maximizing"
     cast_x=$((WIDTH * 3 / 8))

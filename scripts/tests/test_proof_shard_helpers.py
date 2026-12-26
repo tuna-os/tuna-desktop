@@ -153,7 +153,7 @@ cast_region video 2 2 0 0 {td}/out
     def open_window(self, after_super_up):
         """pointer_window_open with the compositor state that far after Super+Up."""
         with tempfile.TemporaryDirectory() as td:
-            # The unmaximized window already covers the captured area (#3339).
+            # The unmaximized window already covers the captured area.
             state = {"focused": 7, "focused_app_id": "tuna-test-pointer",
                      "pointer_position": [1, 2],
                      "windows": [{"app_id": "tuna-test-pointer", "rect": [320, 190, 640, 420]}],
