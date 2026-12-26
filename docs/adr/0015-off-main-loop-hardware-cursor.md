@@ -110,7 +110,7 @@ the thread's boundary runs.
       on. Partly covered. The flag-on performance run passed and was read
       ([as read](#as-read-the-flag-on-performance-run)). Still open: the DRM
       lanes that run without the flag, the `marlin-vm` legs other than
-      integration and colour (lifecycle, autotz, explicit-sync, references,
+      integration, colour and explicit-sync (lifecycle, autotz, references,
       fresh-accounts), and CI's confirmation of
       `D-CURSOR-PLANE-LANES` ([as built](#as-built-the-flag-on-proof-passes)),
       which no run has recorded yet.
@@ -256,8 +256,8 @@ passes; until it has passed them, they are no evidence.
 - Added on 2026-12-26: the integration leg of `marlin-vm` (artifact
   `marlin-vm-integration`) runs its Tuna session with `TUNA_HW_CURSOR=1`.
   Only its image layer, `packaging/marlin/vm-lane/Containerfile.protocol-clients`,
-  sets it, in the session's `environment.d`; the lifecycle, autotz,
-  explicit-sync and reference legs and the fresh-accounts boot do not. The
+  sets it, in the session's `environment.d`; the lifecycle, autotz
+  and reference legs and the fresh-accounts boot do not. The
   app-integration boot's `app-hw-cursor` probe reads the session's flag, the
   compositor's `tuna-input` thread and the journal's cursor plane lines. With
   the flag, V-PROTOCOL-CLIENTS, the last gate, fails unless the thread exists
@@ -278,6 +278,24 @@ passes; until it has passed them, they are no evidence.
   require a cursor plane in use, since virgl or virtio-vga may offer none.
   Without the flag the leg is unchanged. It adds no gate to
   `D-CURSOR-PLANE-LANES`.
+- Added on 2026-12-26: the explicit-sync leg of `marlin-vm` (artifact
+  `native-explicit-sync`) runs with `TUNA_HW_CURSOR=1` too, in both of its
+  compositors. Only its image layer,
+  `packaging/marlin/vm-lane/Containerfile.explicit-sync`, sets it, the same way
+  as the colour leg, and the guest helper passes it on to the second compositor
+  it launches on the virtio-gpu device. After the cases,
+  `scripts/lib/explicit_sync_vm.py` calls the helper's `hw-cursor` action
+  (`scripts/lib/tuna-explicit-sync-guest.py`), which reads, for each
+  compositor, the flag from its environment, its `tuna-input` thread and its
+  cursor plane lines: the boot journal's for the display compositor, the proof
+  compositor's own log for the second. With the flag, the leg fails unless both
+  have the thread, and the proof compositor, on virtio-gpu, logged no refused
+  plane call. The display compositor runs on std VGA (`bochs-drm`), which has
+  no cursor plane, so its refused plane call is the composited cursor taking
+  over: the receipt lists it under `refused` and does not fail on it.
+  `explicit-sync/hw-cursor.json` is the receipt. It does not require a cursor
+  plane in use. Without the flag the leg is unchanged. It adds no gate to
+  `D-CURSOR-PLANE-LANES`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
@@ -285,13 +303,13 @@ passes; until it has passed them, they are no evidence.
 Which lanes build a DRM backend, and so can read the flag at all:
 
 - With the flag, in these passes: `drm-smoke`, `hotplug`, `colour-native` and
-  the integration and colour legs of `marlin-vm`, as above. Other
+  the integration, colour and explicit-sync legs of `marlin-vm`, as above. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
   `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours). The hotplug
   storm and the idle wakeup and scroll parity proofs run both ways. The
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
 - Without it: the rest of `scripts/tuna-drm-smoke`, the other legs of
-  `marlin-vm` (lifecycle, autotz, explicit-sync, references, fresh-accounts),
+  `marlin-vm` (lifecycle, autotz, references, fresh-accounts),
   the other colour-native passes, and the performance samples
   (`.github/workflows/performance-baseline.yml`) unless dispatched with
   `hw_cursor`.

@@ -100,13 +100,16 @@ def colour_receipt(environ, pid, log, label, proc="/proc"):
     return {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD, "problems": found}
 
 
-def guest_receipt(sample, label):
+def guest_receipt(sample, label, refusals_expected=False):
     """The flag-on check of marlin-vm's integration leg (#1931), as a receipt
     for its artifacts; None unless the guest's session has the flag. `sample`
     is what the guest probe `app-hw-cursor` read: the session's TUNA_HW_CURSOR
     (or None), the PID of its one tuna-compositor (or None), that process's
     thread names, and the journal's lines about the cursor plane. No plane
-    need be in use: the guest's virtual GPU may offer none."""
+    need be in use: the guest's virtual GPU may offer none. `refusals_expected`
+    is for a compositor on a GPU with no cursor plane at all (std VGA): its
+    refused plane call is the fallback working, so the receipt lists those
+    lines under "refused" instead of failing on them."""
     if not flag_on({FLAG: sample.get("flag")}):
         return None
     pid = sample.get("pid")
@@ -114,8 +117,14 @@ def guest_receipt(sample, label):
         found = ["the session has no single tuna-compositor process"]
     else:
         found = thread_problems(sample.get("threads") or [])
-    found += refusals(sample.get("log") or "")
-    return {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD, "problems": found}
+    refused = refusals(sample.get("log") or "")
+    receipt = {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD}
+    if refusals_expected:
+        receipt["refused"] = refused
+    else:
+        found += refused
+    receipt["problems"] = found
+    return receipt
 
 
 def descendant(pid, argv0, proc="/proc"):
