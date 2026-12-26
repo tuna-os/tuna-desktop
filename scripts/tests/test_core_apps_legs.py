@@ -528,8 +528,44 @@ class LegBudget(unittest.TestCase):
             desktop.close = lambda current: None
             desktop.result(actor, 'operation', {}, ime_applicability='x')
         self.run_leg(journey)
-        self.assertEqual(self.printed, f'native Core: {self.APP} started at 1 s\n'
-                                       f'native Core: {self.APP} completed at 60 s\n')
+        printed = [line for line in self.printed.splitlines() if line.startswith('native Core: ')]
+        self.assertEqual(printed, [f'native Core: {self.APP} started at 1 s',
+                                   f'native Core: {self.APP} completed at 60 s'])
+
+    def test_an_exhausted_leg_says_where_its_time_went(self):
+        def journey(desktop):
+            desktop._dismiss_welcome = Mock(side_effect=InterruptedError)
+            desktop.guest('data', 'dav-start')
+            with contextlib.suppress(InterruptedError):
+                desktop.start(self.APP, 'label')
+            for _ in range(3):
+                desktop.guest('desktop', 'tree')
+            self.spend(10)
+            with contextlib.suppress(InterruptedError):
+                desktop.start('org.gnome.Contacts', 'label')
+            desktop.guest('data', 'eds')
+            self.spend()
+            desktop.guest('data', 'eds')
+        self.run_leg(journey)
+        profile = self.evidence['core-apps-time-profile']
+        self.assertEqual(profile['applications'], [
+            {'app': 'setup', 'seconds': 2, 'guest_calls': 2, 'guest_seconds': 2, 'kinds': [
+                {'kind': 'guest-data-dav-start', 'calls': 1, 'seconds': 1},
+                {'kind': 'guest-desktop-prepare', 'calls': 1, 'seconds': 1}]},
+            {'app': self.APP, 'seconds': 13, 'guest_calls': 3, 'guest_seconds': 3, 'kinds': [
+                {'kind': 'guest-desktop-tree', 'calls': 3, 'seconds': 3}]},
+            {'app': 'org.gnome.Contacts', 'seconds': 1 + core_apps.LEG_BUDGET_SECONDS, 'guest_calls': 1,
+             'guest_seconds': 1, 'kinds': [{'kind': 'guest-data-eds', 'calls': 1, 'seconds': 1}]}])
+        self.assertIn(f'native Core time: {self.APP} 13 s, of which 3 s in 3 guest calls\n', self.printed)
+        self.assertIn(f'native Core time: {self.APP} guest-desktop-tree: 3 calls, 3 s\n', self.printed)
+        # Evidence keeps the files up to the incomplete matrix first.
+        order = list(self.evidence)
+        self.assertLess(order.index('core-apps-time-profile'), order.index('incomplete-core-apps-matrix'))
+
+    def test_a_passing_leg_records_its_time_profile(self):
+        self.assertIsNone(self.run_leg(self.complete))
+        self.assertEqual([row['app'] for row in self.evidence['core-apps-time-profile']['applications']],
+                         ['setup'])
 
 
 class Receipt(unittest.TestCase):

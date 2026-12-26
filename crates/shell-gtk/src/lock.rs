@@ -2606,6 +2606,11 @@ mod auth_transport_ui_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/write_executable.rs"
+    ));
+
     #[derive(Default)]
     struct Calls {
         next: Cell<u64>,
@@ -4120,7 +4125,6 @@ mod auth_transport_ui_tests {
     #[test]
     fn actual_gtk_polkit_dialog_on_the_lock_screen() {
         use gtk::gdk::Key;
-        use std::os::unix::fs::PermissionsExt;
         if std::env::var("TUNA_REQUIRE_LOCK_POLKIT").as_deref() != Ok("1") {
             eprintln!("lock polkit GTK test: needs TUNA_REQUIRE_LOCK_POLKIT=1, skipped");
             return;
@@ -4128,13 +4132,11 @@ mod auth_transport_ui_tests {
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("helper");
-        std::fs::write(
+        write_executable(
             &helper,
             "#!/bin/sh\nread c\necho \"PAM_PROMPT_ECHO_OFF Password: \"\nread p\n\
              [ \"$p\" = right ] && echo SUCCESS || echo FAILURE\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::env::set_var("TUNA_POLKIT_HELPER", &helper);
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(

@@ -103,6 +103,10 @@ fi
 if [ "$GREF_SCRIPT" = desktop-motion.js ] || [ "$GREF_SCRIPT" = shield-motion.js ]; then
     rm -f /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gnome.service
 fi
+# notifications.js: its two apps, where GNOME Shell reads them.
+if [ "$GREF_SCRIPT" = notifications.js ]; then
+    python3 -I /proof-lib/tuna-notify-capture-client.py apps /root/.local/share/applications
+fi
 # settings-scenes.js: the providers, apps and icon theme its scenes use, where
 # GNOME Shell reads them.
 if [ "$GREF_SCRIPT" = settings-scenes.js ]; then

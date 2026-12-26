@@ -125,6 +125,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [upstream-reports/bazaar-launcher-entry.md](upstream-reports/bazaar-launcher-entry.md)
   — why install progress on Bazaar's dock icon is left to Bazaar (#1712),
   with the issue and merge request drafts to file there. Not filed yet.
+- [upstream-reports/pipewire-gst-src-silent-disconnect.md](upstream-reports/pipewire-gst-src-silent-disconnect.md)
+  — `pipewiresrc` stops without a bus error when the daemon goes away
+  (#3289). Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame

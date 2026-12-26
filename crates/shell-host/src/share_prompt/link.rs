@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use url::Url;
 
+use super::{DialogContent, Line};
+
 /// The offer closes after this long.
 pub const OFFER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
@@ -24,6 +26,22 @@ pub struct LinkOffer {
     pub drive: String,
     pub address: String,
     pub(super) expires: Instant,
+}
+
+impl LinkOffer {
+    /// What the offer shows, never the address. `confirm` labels the button
+    /// that copies it.
+    pub fn content(&self) -> DialogContent {
+        DialogContent {
+            title: "Copy Public Link",
+            confirm: "Copy Link",
+            lines: vec![
+                Line::Field("File", self.file_name.clone()),
+                Line::Field("Drive", self.drive.clone()),
+                Line::Text("Anyone with the link can open the file."),
+            ],
+        }
+    }
 }
 
 /// An address that `GetWebUrl` would give: an absolute `https` address with a
@@ -84,6 +102,9 @@ mod tests {
             ("plan.odt", "Nextcloud", URL)
         );
         assert!(gate.show_link(SERVICE, URL, now).is_err(), "only once");
+        let content = gate.link_offer(now).unwrap().content();
+        assert_eq!(content.confirm, "Copy Link");
+        assert!(!format!("{content:?}").contains(URL), "never shown");
     }
 
     #[test]

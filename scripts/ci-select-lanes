@@ -578,6 +578,9 @@ OWNED = [
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
     # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
     ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
+    # P-NT-03's notification frames.
+    ("tests/gnome-reference/notifications.js", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notify-capture-client.py", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
     ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),

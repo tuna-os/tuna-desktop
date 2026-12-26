@@ -161,6 +161,8 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-close-dialog-compare",
                      "tests/gnome-reference/keyring-prompt.js",
                      "scripts/lib/tuna-keyring-prompt-compare",
+                     "tests/gnome-reference/notifications.js",
+                     "scripts/lib/tuna-notify-capture-client.py",
                      "tests/gnome-reference/settings-scenes.js",
                      "tests/gnome-reference/settings-fixtures.py",
                      "scripts/tuna-settings-scenes-reference",
