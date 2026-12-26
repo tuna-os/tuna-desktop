@@ -39,6 +39,18 @@ pub const HOVER_TIMEOUT_MS: u64 = 300;
 /// widgets/_dash.scss:105): the label's gap above the item.
 pub const LABEL_Y_OFFSET: i32 = 8;
 
+/// The room the drag placeholder's child asks for, (width, height), at
+/// 64 px icons: the icon's size by half of it along the dash
+/// (`this.iconSize`, `this.iconSize / 2`, dash.js `handleDragOver`),
+/// turned for a dock down a side.
+pub fn placeholder_size(vertical: bool) -> (i32, i32) {
+    if vertical {
+        (32, 64)
+    } else {
+        (64, 32)
+    }
+}
+
 /// One eased value on the animation clock, ease-out-quad unless said
 /// otherwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1215,6 +1227,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GNOME 51.2's dash drag placeholder shown and hidden (run
+    /// 51915584814, artifact gnome51-overview-dash, image
+    /// `8bcb8cb669a7283fab1fc92795bd4db1a99b9ec52e6f93e6fe744700056dd273`):
+    /// scale and opacity over 200 ms `EASE_OUT_QUAD`, `since_ms` and delay
+    /// 0. Its frames show only the dash in the slot: `_dash.scss`'s
+    /// `.placeholder` has no background.
+    #[test]
+    fn the_placeholder_matches_the_gnome_51_capture() {
+        const TIMES: [u64; 6] = [0, 50, 100, 125, 150, 200];
+        struct Gnome {
+            shown: bool,
+            scale: [f64; 6],
+            opacity: [f64; 6],
+            /// The placeholder's drawn width (its rectangle's).
+            drawn: [f64; 6],
+            /// The left edges of the items before and after the slot
+            /// (Calculator, 80 px wide, and Text Editor).
+            before: [i32; 6],
+            after: [i32; 6],
+        }
+        let show = Gnome {
+            shown: true,
+            scale: [0.0, 0.4375, 0.75, 0.8594, 0.9375, 1.0],
+            opacity: [0.0, 111.0, 191.0, 219.0, 239.0, 255.0],
+            drawn: [0.0, 12.25, 36.0, 47.2656, 56.25, 64.0],
+            before: [560, 546, 536, 532, 530, 528],
+            after: [640, 654, 664, 667, 670, 672],
+        };
+        let hide = Gnome {
+            shown: false,
+            scale: [1.0, 0.5625, 0.25, 0.1406, 0.0625, 0.0],
+            opacity: [255.0, 143.0, 63.0, 35.0, 15.0, 0.0],
+            drawn: [64.0, 20.25, 4.0, 1.2656, 0.25, 0.0],
+            before: [528, 542, 552, 555, 558, 560],
+            after: [672, 658, 648, 644, 642, 640],
+        };
+        let size = placeholder_size(false).0;
+        for gnome in [show, hide] {
+            let shown = gnome.shown;
+            let from = if shown { 0.0 } else { 1.0 };
+            let (scale, opacity) = item_tweens((from, from), shown, true, ms(0), FULL);
+            for tween in [scale, opacity] {
+                assert_eq!(
+                    (tween.duration_ms, tween.curve, tween.start),
+                    (200.0, Curve::OutQuad, ms(0))
+                );
+            }
+            for (i, t) in TIMES.into_iter().enumerate() {
+                let at = format!("shown {shown}, {t} ms");
+                let ours = scale.at(ms(t)).0;
+                assert!((ours - gnome.scale[i]).abs() <= 1e-4, "{at}: scale {ours}");
+                let level = opacity.at(ms(t)).0 * 255.0;
+                assert!(
+                    (level - gnome.opacity[i]).abs() <= 1.0,
+                    "{at}: opacity {level}, GNOME {}",
+                    gnome.opacity[i]
+                );
+                let width = scaled_size(size, ours);
+                if gnome.scale[i] > 0.0 {
+                    let room = gnome.drawn[i] / gnome.scale[i];
+                    assert!(
+                        (f64::from(width) - room).abs() <= 1.0,
+                        "{at}: width {width}, GNOME {room}"
+                    );
+                }
+                let gap = gnome.after[i] - (gnome.before[i] + 80);
+                assert!(
+                    (width - gap).abs() <= 1,
+                    "{at}: width {width}, GNOME's gap {gap}"
+                );
+            }
+        }
+        // A placeholder moved to another slot (`show(false)`) is there at
+        // once.
+        let (scale, opacity) = item_tweens((0.0, 0.0), true, false, ms(0), FULL);
+        assert_eq!(
+            (scale.at(ms(0)), opacity.at(ms(0))),
+            ((1.0, true), (1.0, true))
+        );
+        // And nothing is painted in the slot.
+        assert!(
+            !include_str!("style.css").contains(".dash-placeholder"),
+            "GNOME 51 draws no placeholder fill"
+        );
     }
 
     /// The same capture's frames: the glyph of the started app's 64 px

@@ -2328,12 +2328,9 @@ popover.tuna-dock-previews button.preview-close:hover {
   background-color: rgba(255, 255, 255, 0.06);
 }
 
-/* The dash's drag placeholder (_dash.scss `.placeholder`): a faint,
-   rounded slot where the dragged app would pin. */
-.overview-dash .dash-placeholder {
-  border-radius: 8px;
-  background-color: rgba(250, 250, 251, 0.12);
-}
+/* The dash's drag placeholder has no rule here: GNOME 51's `.placeholder`
+   (_dash.scss) paints nothing, the gap alone shows where the app would
+   pin. */
 
 /* GNOME 51's screenshot UI: the panel (#2e2e33, 32px corners, 18px of
    padding, 12px at the bottom), mode buttons (89x76, 14px corners,

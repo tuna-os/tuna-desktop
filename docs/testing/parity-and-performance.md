@@ -246,6 +246,10 @@ all ease-out-quad with 0 ms delay; both label directions recorded
 `items_match_the_gnome_51_capture` and `labels_match_the_gnome_51_capture`
 (`crates/shell-gtk/src/dash_motion.rs`) compare Tuna with copies of its values;
 they do not read the file.
+Run 51915584814 also sampled the drag placeholder (200 ms ease-out-quad on
+scale and opacity, delay 0, shown and hidden);
+`the_placeholder_matches_the_gnome_51_capture` holds copies of those values,
+and no file of that run is committed.
 
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a

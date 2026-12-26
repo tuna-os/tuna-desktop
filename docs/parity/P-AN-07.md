@@ -85,6 +85,7 @@
 - cargo:dash_motion::tests::a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it
 - cargo:the_window_drag_dash_fade_matches_the_gnome_51_capture
 - cargo:dash_motion::tests::items_match_the_gnome_51_capture
+- cargo:dash_motion::tests::the_placeholder_matches_the_gnome_51_capture
 - cargo:dash_motion::tests::icons_match_the_gnome_51_frames
 - cargo:dash_motion::tests::an_icon_box_ends_at_nothing_and_at_rest_is_whole
 - cargo:dash_motion::tests::labels_match_the_gnome_51_capture
@@ -116,7 +117,7 @@ a label shown again while fading out fades in from its drawn opacity where `show
 an app re-added while animating out zooms back in where GNOME's `_redisplay` lets it finish leaving;
 a redisplay during the overview's own open/close animation still animates (GNOME checks `animationInProgress`).
 Not implemented: `_adjustIconSize` (the overview dash does not adapt its default 64 px icons to available space; Dash to Dock can choose a size, but changes are not animated).
-Dash drag-and-drop placeholders are implemented in `overview.rs`: the row inserts one at the computed slot, animates it in and out with `DashItem`, and removes it when the drag leaves or ends. G-DASH-PIN-DND exercises real app pinning, favorite reordering, and unpinning and checks the placeholder slot. It does not compare the placeholder's intermediate frames with GNOME 51; that visual qualification remains open.
+Dash drag-and-drop placeholders are implemented in `overview.rs`: the row inserts one at the computed slot, animates it in and out with `DashItem`, and removes it when the drag leaves or ends. G-DASH-PIN-DND exercises real app pinning, favorite reordering, and unpinning and checks the placeholder slot. Its transitions are compared with GNOME 51 (below).
 The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms, dimming ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), the restore ease-in-quad as GNOME's, verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
 `opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's: within 0.5 px at every sample, on x, y, width and height (the worst is 0.49 px, whole-pixel rounding).
@@ -212,12 +213,11 @@ As a drag begins GNOME places the preview from its scale's `new-frame` handler, 
 `the_window_drag_dash_fade_matches_the_gnome_51_capture` holds the GTK shell's dash opacity to the capture within one byte level, both ways; the restore was ease-out-quad and is now ease-in-quad, as GNOME's.
 The capture's values are written into those two tests; no reference file is committed.
 Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
-The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the drag placeholder and of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- the dash's drag placeholder frames (the capture samples them but has not been run, below);
 - window previews inside the card during the picker/app-grid swap;
 - hover growth of a portrait or square preview;
 - a held swipe's card corner radius and shadow;
@@ -244,5 +244,15 @@ Tuna's dash icon is now drawn in a `(80 * scale - 16) * scale` box for 64 px ico
 `icons_match_the_gnome_51_frames` holds that box times 60/64 to those widths within 1 px, `an_icon_box_ends_at_nothing_and_at_rest_is_whole` covers scale 0, scale 1 and a removal, and G-DASH-MOTION reads the size GTK draws the image at on the frozen clock, 100 ms into an add and a removal and once settled.
 The run's file is `tests/gnome-reference/overview-dash-reference.json`; those two tests hold copies of its values and do not read it.
 Not compared: Tuna's pixels (no pixel comparison of Tuna with GNOME), the neighbours' own positions (they depend on where each shell lays out its dash, and GNOME's inner neighbours round by up to 1 px more), the label's rectangle and the hover timeout.
-The placeholder frames are not in that run's file.
-The `overview-dash` capture now also samples the dash's drag placeholder as it is shown and hidden (`placeholder-show`, `placeholder-hide`), but it has not been run since, so there are no GNOME values and the comparison remains open ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The dash's drag placeholder is captured as it is shown and hidden (the same capture mode, run 51915584814, image `8bcb8cb669a7283fab1fc92795bd4db1a99b9ec52e6f93e6fe744700056dd273`, GNOME 51.2, 64 px icons):
+
+- shown and hidden: scale-x, scale-y and opacity, 200 ms ease-out-quad, delay 0;
+- scale at 0, 50, 100, 125, 150 and 200 ms: 0, 0.4375, 0.75, 0.8594, 0.9375, 1 shown, and 1 less those hidden;
+- opacity, of 255: 0, 111, 191, 219, 239, 255 shown, and 255, 143, 63, 35, 15, 0 hidden;
+- the placeholder's rectangle: 64 px wide at rest (its drawn width is 64 x scale x scale), and the gap between its neighbours 64 x scale.
+
+`the_placeholder_matches_the_gnome_51_capture` holds Tuna's tweens to that duration, delay, mode, scale (four decimals) and opacity (within one byte level) both ways, and the width it asks for to GNOME's within 1 px.
+It also holds a moved placeholder to appearing at once, as dash.js `handleDragOver` does (`show(false)`); the capture does not sample a move.
+One difference was found and fixed: the capture's frames show nothing in the slot, and `.placeholder` in gnome-shell 51.0's `_dash.scss` has `background-image: none`, while Tuna drew a rounded 12% white box there.
+The base style no longer paints it; the Blur my Shell overview component styles (`blur.rs`), which follow that extension and were not captured, still tint it.
+Not compared: Tuna's pixels, the neighbours' own positions, the placeholder's height (nothing is drawn in it), and a dock down a side, which GNOME's dash does not have.
