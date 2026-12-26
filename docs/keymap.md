@@ -60,6 +60,7 @@ bridge yet.
 | Super+[ / Super+] | Strip mode: slide the view without moving focus (PaperWM drift); hold to keep sliding |
 | Super+Shift+[ / Super+Shift+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: select the column left / right (plus Shift or Ctrl: move the column) |
+| Super+Ctrl+Shift+arrows | Strip mode: move the focused column to the neighbouring monitor, focus following (niri `move-column-to-monitor-left` / `-right` / `-up` / `-down`) |
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, at the nearest edge, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
