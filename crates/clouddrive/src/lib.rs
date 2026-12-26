@@ -7,7 +7,8 @@
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
-//! - [`mount::mount`] mounts a drive read-only at its public root, with
+//! - [`mount::mount`] mounts a drive at its public root, for reading and
+//!   writing, with
 //!   online-only files that download when opened.
 //! - [`guard`] keeps programs from downloading all of a mounted drive.
 //! - [`service`] serves drives as `org.tuna.CloudDrive1`, and syncs them by
