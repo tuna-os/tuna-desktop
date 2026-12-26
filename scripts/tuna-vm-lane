@@ -1144,7 +1144,7 @@ def report_verdicts():
     print("\n".join(report_only_lines(verdicts, 900)), flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
-        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+        print(annotation(level, "Report-only gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
 
 
 def finish(results, *, tour, video, serial, reached, ok, timeout):
@@ -5022,9 +5022,11 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
                                                             tuna_greeter=tuna_greeter)
         log_in_again(qmp, agent, out, serial_path, "restart")
-        # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
+        # Records V-SOUND-PROFILE-RESTART and never raises: the first new session
+        # since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
-        run_sound_profile_restart(qmp, agent, out)
+        run_sound_profile_restart(qmp, agent, out, record)
+        reconnect()  # a probe that timed out must not fail the gates below
         persistence("before")
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
