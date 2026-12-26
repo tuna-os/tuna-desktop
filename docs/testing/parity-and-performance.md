@@ -232,8 +232,9 @@ capture mode exists, but no reference has been taken or compared yet.
 
 `scripts/tuna-gnome-reference --overview-dash`
 (`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a
-favorite, and moves a virtual pointer onto a favorite and off it, sampling the
-dash item or its label, and the neighbouring items, the same way.
+favorite, moves a virtual pointer onto a favorite and off it, and drags a
+favorite's icon to another place and off the dash, sampling the dash item, its
+label or the drag placeholder, and the neighbouring items, the same way.
 `scripts/tuna-overview-dash-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-dash`. Where
 pointer motion starts no label fade, the sampler sets the item's hover and
