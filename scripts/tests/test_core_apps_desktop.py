@@ -1964,6 +1964,52 @@ class ServiceRestart(unittest.TestCase):
                           ('retain', 'software-service-quit')])
 
 
+class YelpRestart(unittest.TestCase):
+    """Run 51925733203: Yelp has no quit accelerator, so Ctrl+Q left it
+    running past the departure wait. The installed help: handler had also
+    opened a second Help window (76) beside the original (70)."""
+
+    def restart(self, app_id, extra_windows=()):
+        calls = []
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        actor = {'id': app_id, 'window_id': 70, 'pid': 1, 'start_ticks': 1, 'exe': 'e',
+                 'exe_sha256': 'h', 'package': 'p', 'version': 'v', 'desktop_sha256': 'd'}
+        windows = [{'id': 70, 'app_id': app_id}] + [{'id': row, 'app_id': app_id} for row in extra_windows]
+        focused = [70]
+        def keys(*keys):
+            calls.append(('keys',) + keys)
+            windows[:] = [row for row in windows if row['id'] != focused[0]]
+        def select(current):
+            focused[0] = current['window_id']
+        def guest(domain, operation, **arguments):
+            calls.append((domain, operation))
+            if operation == 'discover':
+                return dict(actor, window_id=arguments['window_id'])
+            return {'original_process_departed': not windows or app_id != 'org.gnome.Yelp'}
+        desktop.select = select
+        desktop.keys = keys
+        desktop.state = lambda: {'windows': list(windows)}
+        desktop.guest = guest
+        desktop.await_state = lambda label, read, predicate, timeout=10: (
+            read() if predicate(read()) else (_ for _ in ()).throw(TimeoutError(label)))
+        desktop.start = lambda app_id, search: dict(actor, pid=2)
+        self.assertEqual(desktop.restart(actor, 'Help')['pid'], 2)
+        return calls
+
+    def test_closes_the_window_then_waits_for_departure(self):
+        calls = self.restart('org.gnome.Yelp')
+        self.assertEqual([row for row in calls if row[0] == 'keys'], [('keys', 'ctrl', 'w')])
+        self.assertIn(('desktop', 'departed'), calls)
+
+    def test_closes_every_help_window(self):
+        calls = self.restart('org.gnome.Yelp', extra_windows=(76,))
+        self.assertEqual([row for row in calls if row[0] == 'keys'], [('keys', 'ctrl', 'w')] * 2)
+
+    def test_app_without_a_special_case_still_gets_quit(self):
+        calls = self.restart('org.gnome.Characters')
+        self.assertEqual([row for row in calls if row[0] == 'keys'], [('keys', 'ctrl', 'q')])
+
+
 class ClickRefusal(unittest.TestCase):
     """A target gone from the click's own read sends no pointer input, and
     says so in its type: only that refusal may be read again (#1881)."""
