@@ -1656,9 +1656,26 @@ wire_motions() { tail -n "+$((m + 1))" "$LOG" | grep -cE 'wl_pointer[#@][0-9]+\.
 xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
 sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
+# The window-level pointer trace since the hover began: what GTK dispatched
+# and the widgets it picked (#3241).
+pointer_seen() {
+    tail -n "+$((m + 1))" "$LOG" | sed -n 's/^tuna-greeter: greeter pointer //p' | tail -6 | tr '\n' ';'
+}
+# Fail the gate with what was seen. Then, for diagnosis only, free the
+# animation clock and hover again: the gate has failed either way.
+tooltip_never_mapped() {
+    why="the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen); wl_pointer.motion received: $(wire_motions); GTK dispatched: $(pointer_seen); unanswered frame callbacks: $("$PY" "$ROOT/scripts/lib/tuna-wire-frames.py" "$LOG")"
+    rm -f "$TUNA_ANIMATION_CLOCK"
+    m="$(mark)"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+    sleep 1
+    xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
+    retry="no tooltip"
+    cstate "($tip_count) == 1" 20 && retry="the tooltip mapped"
+    fail G-GREETER-TOOLTIP-CLOSE "$why; with the clock freed, a second hover: $retry; the greeter saw:$(hover_seen); GTK dispatched: $(pointer_seen)"
+}
 # GTK waits 500 ms of hover, then a loaded host takes its time to map it.
-cstate "($tip_count) == 1" 20 ||
-    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen); wl_pointer.motion received: $(wire_motions)"
+cstate "($tip_count) == 1" 20 || tooltip_never_mapped
 twait "$m" "greeter a11y tooltip query" 5 >/dev/null ||
     fail G-GREETER-TOOLTIP-CLOSE "the tooltip mapped with no traced query; the greeter saw:$(hover_seen)"
 tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"

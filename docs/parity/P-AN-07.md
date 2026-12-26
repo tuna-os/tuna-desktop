@@ -22,6 +22,7 @@
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:overview::tests::card_shadows_do_not_scale_with_the_card
 - cargo:overview::tests::app_grid_cards_are_square_over_the_gnome_51_shadow
+- cargo:overview::tests::the_shadow_fills_the_picker_cards_rounded_corners_as_gnome_51
 - cargo:overview::tests::the_app_grid_card_radius_matches_the_gnome_51_capture
 - cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
@@ -121,7 +122,8 @@ the workspace box is interpolated at a whole pixel height, its width is the work
 A workspace scroll held part way and the scroll-mode column still blend the two rests.
 The morph to the app grid derives its cards from GNOME's boxes (below).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
-The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): GNOME's `rounded_clip_radius` is 30 px x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output, never with the card.
+The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): GNOME's `rounded_clip_radius` is 30 px x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2) scales with the output, never with the card.
+Its shape's corners are square although the node's `border-radius` is 30 px (below).
 `opening_and_closing_match_the_gnome_51_capture` compares that radius property and the shadow parameters at every sample, both ways (radius within 0.05 px).
 The radius is applied to the background before it is scaled into the card (mutter 51.0 `meta-background-content.c`), so the drawn radius is that property x card width / work area width x output scale: 21.6 px, not 30, in the window picker on 1280x800.
 Toward the app grid the background's state is `(1 - p)^2` (gnome-shell 51.0 `workspacesView.js` `_updateWorkspacesState`, `workspace.js` `_updateBorderRadius`), so GNOME's grid cards are square.
@@ -130,13 +132,14 @@ A held swipe uses the same function; no GNOME frame of one is measured.
 G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe, and G-OV-APPGRID that it is 0 in the grid.
 No pixels of Tuna's are compared with GNOME's.
 The app grid keeps that shadow at its full size under its square cards.
-Run 51590356307's frames were sampled outward from the card's bottom, left and top edges and diagonally from its left corners: the picker card (922 px wide), the grid card (192 px) and every show and hide frame between them with a card on screen have the same profile within one or two levels, reaching about 25 px, where a card-scaled shadow would be gone within 4 px.
+Run 51590356307's frames were sampled outward from the card's edges, and in a 5 x 5 grid (0 to 12 px) past all four corners of the settled picker and grid cards and of `overview-app-grid-show-0000`, `-0050`, `-0100`, `hide-0200` and `hide-settled`: the picker card (922 px wide), the grid card (192 px) and the frames between them have the same profile within one or two levels, reaching about 25 px, where a card-scaled shadow would be gone within 4 px.
 The neighbouring card's bottom edge matches too, so it is drawn the same.
-`app_grid_cards_are_square_over_the_gnome_51_shadow` holds Tuna's computed shadow (not its rendered pixels) to the settled picker and grid profiles within two 8-bit levels, three below left of the card.
-There a difference remains, the same in the picker and the grid: GNOME is up to three levels darker than Tuna's shadow with 30 px corners, and a square-cornered shadow would match both left corners within one level.
-Tuna's picker is unchanged, so the shadow's corners stay 30 px; St's drawing of them was not read from source.
+At the corners, a shadow shape with square corners fits within one 8-bit level everywhere sampled, where 30 px corners were up to three levels light below the card (radii of 0, 8, 15, 22 and 30 px before the 4 px spread were fitted; Tuna draws 0 with the spread's 4 px corners, which fits alike), so Tuna draws the shape square, reaching under the picker card's curve.
+gnome-shell 51.0 St explains it: a silhouette with 30 px corners is blurred with 16 px of padding (`_st_create_shadow_pipeline`) and nine-sliced as if the padding were 24 px (`st_theme_node_paint_sliced_shadow`), which stretches it by about 1.13 past the CSS shape.
+Modelling that stretch outside Tuna fits the same frames about as well as the square shape; Tuna keeps the CSS y offset, blur, spread and alpha and does not reproduce the stretch.
+`app_grid_cards_are_square_over_the_gnome_51_shadow` holds Tuna's computed shadow (not its rendered pixels) to the settled picker and grid profiles within two 8-bit levels at every sampled edge and corner, and `the_shadow_fills_the_picker_cards_rounded_corners_as_gnome_51` to the pixels inside the picker card's rounded corners.
 `search_fades_match_the_gnome_51_capture` also holds the card's corner radius during the search fade: the frames fit 21.75 px at both top corners wherever the card stands at least 27 levels off the background (search show to 100 ms, search clear from 50 ms); the fainter frames do not tell.
-If the clip shader does not compile, the card is drawn as before, corner and shadow baked into one scaled picture.
+If the clip shader does not compile, the card is drawn as before, corner and shadow (square corners too) baked into one scaled picture.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
 GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
 `the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card, on x, y, width and height within 0.9 px at every sample both ways (the worst measured is 0.86 px, on y; x, width and height stay under 0.5 px).
@@ -207,3 +210,14 @@ The capture's values are written into those two tests; no reference file is comm
 Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
 Paired GNOME 51 captures of the dash's other transitions and of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
+
+Remaining differences that need a new GNOME 51 capture, dash first:
+
+- the dash's item add and remove frames;
+- the dash's hover label fade in and out;
+- the dash's drag placeholder frames;
+- window previews inside the card during the picker/app-grid swap;
+- hover growth of a portrait or square preview;
+- a held swipe's card corner radius and shadow;
+- the app grid's fade back in as a search is cleared from Show Apps;
+- the revert of an accepted drop that changes nothing (750 ms).

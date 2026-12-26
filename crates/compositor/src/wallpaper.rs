@@ -2306,6 +2306,7 @@ impl Wallpaper {
                     rendered.h as u32,
                     30.0 * scale,
                     tuna_wallpaper::Shadow {
+                        corner: 0.0,
                         dy: 4.0 * scale,
                         blur: 16.0 * scale,
                         spread: 4.0 * scale,
@@ -3795,6 +3796,7 @@ mod tests {
             28,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -3824,6 +3826,7 @@ mod tests {
             553,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -3954,6 +3957,7 @@ mod tests {
             rendered.h as u32,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -4028,6 +4032,7 @@ mod tests {
     /// 1280x800 output.
     fn flat_card(uri: &str, w: i32, h: i32, top: i32) -> CardCache {
         let shadow = tuna_wallpaper::Shadow {
+            corner: 0.0,
             dy: 1.0,
             blur: 2.0,
             spread: 1.0,

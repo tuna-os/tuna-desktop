@@ -1144,7 +1144,7 @@ def report_verdicts():
     print("\n".join(report_only_lines(verdicts, 900)), flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
-        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+        print(annotation(level, "Report-only gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
 
 
 def finish(results, *, tour, video, serial, reached, ok, timeout):
@@ -1548,7 +1548,7 @@ def require_public_speech_window(start, end, before, after, samples):
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
     labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
-              "run a command", "log out", "cancel", "password"}
+              "run a command", "log out", "cancel", "password", "lock screen"}
     import re
     found = set()
     for entry in entries:
@@ -2896,6 +2896,13 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 # fixture's password is "tuna".
                 def prove_unlock_speech():
                     def raise_prompt():
+                        # The lock window's title is spoken when it takes
+                        # focus, so lock inside the capture.
+                        qmp.keys("meta_l", "l")
+                        await_state(lambda state: state["state"]["locked"])
+                        await_keyboard("unlock-speech-locked", lambda keyboard: keyboard["locked"])
+                        # Let the lock screen settle before raising the prompt.
+                        time.sleep(1)
                         qmp.keys("ret")
                         return public_focus("Password", locked=True)
 
@@ -2907,10 +2914,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     session = running_session()
                     before = agent.run("orca-read")
                     try:
-                        qmp.keys("meta_l", "l")
-                        await_state(lambda state: state["state"]["locked"])
-                        await_keyboard("unlock-speech-locked", lambda keyboard: keyboard["locked"])
-                        public_capture("orca-unlock-prompt", "password", raise_prompt)
+                        public_capture("orca-unlock-prompt", "password", raise_prompt, "lock screen")
                         # Let the prompt's own speech finish before typing.
                         time.sleep(2)
                         typed = public_capture("orca-unlock-typing", None, type_password,
@@ -2937,7 +2941,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                             pam_unlock()
                     restore_input()
                     record("V-ORCA-SHELL-UNLOCK", True,
-                           "physical Super+L, then Return focuses the Password entry, spoken by the original reader; "
+                           "physical Super+L speaks the lock screen's title 'Lock Screen', then Return focuses the "
+                           "Password entry, spoken by the original reader; "
                            "typing 4 characters speaks 4 bullets and no plaintext; Enter unlocks through PAM; "
                            "same session, shell and reader")
 
@@ -5017,9 +5022,11 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
                                                             tuna_greeter=tuna_greeter)
         log_in_again(qmp, agent, out, serial_path, "restart")
-        # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
+        # Records V-SOUND-PROFILE-RESTART and never raises: the first new session
+        # since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
-        run_sound_profile_restart(qmp, agent, out)
+        run_sound_profile_restart(qmp, agent, out, record)
+        reconnect()  # a probe that timed out must not fail the gates below
         persistence("before")
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
