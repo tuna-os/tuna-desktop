@@ -623,6 +623,28 @@ sides of that change; measuring the `check` split needs a run with that time as
 wait for the check jobs, is measured by dispatching the workflow with `split`
 set to that change's merge time and `post=false`.
 
+Measured 2026-12-26, from `ci-evidence-measure` run 51993819215 (split
+2026-12-23T15:40:57Z, the #2509 merge; 3-day windows, 200 of 1565 runs sampled
+before and 200 of 2923 after, so job figures are estimates or lower bounds as
+marked; failure and cancel counts cover every run). Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per run (mean) | 151.3 → 52.7 (-65.2%) | 169.9 → 47.0 (-72.3%) |
+| Job-minutes per day (est.) | 78,903.6 → 51,344.6 (-34.9%) | 48,933.5 → 22,457.1 (-54.1%) |
+| Jobs per run (mean) | 17.8 → 10.0 | 22.0 → 11.6 |
+| Failure rate (of decided runs) | 33.9% → 19.1% | 44.5% → 17.9% |
+| Cancelled runs | 389 → 483 (of 1565 and 2923 runs) | 217 → 78 (of 864 and 1432 runs) |
+| Queue wait p50 / p90, min | 1.4 / 29.2 → 0.1 / 2.2 | 2.6 / 28.6 → 0.1 / 2.3 |
+| Wall time median / p90, min | 27.9 / 87.4 → 15.1 / 22.1 | 32.0 / 82.6 → 15.0 / 20.1 |
+| Peak concurrent jobs (lower bound) | ≥ 40 → ≥ 24 | ≥ 34 → ≥ 24 |
+
+Job-minutes per run and the failure rate both went down, overall and on pull
+requests. Overall, the number of cancelled runs rose (389 → 483) while the
+cancelled share of runs fell (24.9% → 16.5%); on pull requests it fell on both
+counts. The windows also differ in other changes, so this is not attributed to
+#2509 alone.
+
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
 Figures from a sample are marked as estimates or lower bounds.

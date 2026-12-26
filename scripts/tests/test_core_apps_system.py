@@ -635,6 +635,20 @@ class WriteEntryFocusControls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
             core_apps_system._write_entry(desktop, actor, entry, "tcsel")
 
+    # Run 51950852837: Nautilus's location bar completes a typed directory
+    # path with a trailing slash, so Baobab's picker entry read ".../scanned/".
+    def test_directory_write_accepts_the_completed_trailing_slash(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        desktop.type_ascii = lambda value: entry.update(text=value + "/")
+        result = core_apps_system._write_entry(desktop, actor, entry, "/tmp/scanned", directory=True)
+        self.assertEqual(result["text"], "/tmp/scanned/")
+
+    def test_plain_write_still_refuses_an_appended_slash(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        desktop.type_ascii = lambda value: entry.update(text=value + "/")
+        with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
+            core_apps_system._write_entry(desktop, actor, entry, "/tmp/scanned")
+
 
 class MonitorProcessRowControls(unittest.TestCase):
     """System Monitor's GtkTreeView rows are located under the Name header."""
@@ -1044,6 +1058,78 @@ class BaobabContextMenu(unittest.TestCase):
         with self.assertRaises(self.Copied):
             core_apps_system._baobab(desktop)
         self.assertEqual(state["clicked"], [[2]])
+
+    def test_picker_path_copy_survives_the_asynchronous_trailing_slash(self):
+        # The slash lands after the write's read (1), or before it (0): the
+        # write needs directory=True for the second, the copy for the first.
+        for slash_after_reads in (1, 0):
+            with self.subTest(slash_after_reads=slash_after_reads):
+                self.picker_path_copy(slash_after_reads)
+
+    def picker_path_copy(self, slash_after_reads):
+        # Run 51950852837: Nautilus completes the typed location with a
+        # trailing slash. The write's first read can still see the bare
+        # path and the slash lands before the copy: the copy must accept
+        # either state of the same path, and the write must use directory=True.
+        path = "/tmp/owned/scanned"
+        fixture = {"scanned": {"path": path, "recursive_allocated_bytes": 6300000},
+                   "unscanned": {"path": "/tmp/owned/other"}}
+        baobab = {"id": "org.gnome.baobab", "pid": 10}
+        picker = {"id": "org.gnome.Nautilus", "pid": 20}
+        state = {"menu": False, "text": "", "typed": False, "picker_reads": 0, "clipboard": b"", "closed": False}
+
+        def node(path, role, name, **extra):
+            return {"path": path, "role": role, "name": name, "showing": True, "sensitive": True, **extra}
+
+        def tree(actor):
+            if actor is picker:
+                if state["typed"]:
+                    state["picker_reads"] += 1
+                text = state["text"] + ("/" if state["picker_reads"] > slash_after_reads else "")
+                return {"nodes": [node([0], "text", "Location", editable=True, focused=True, text=text)]}
+            nodes = [node([0], "tree table", ""), node([0, 0], "table row", "nested", focused=True, selected=True),
+                     node([1], "label", "scanned 6.3 MB")]
+            if state["menu"]:
+                nodes.append(node([2], "menu item", "Copy Path to Clipboard"))
+            return {"nodes": nodes}
+
+        def type_ascii(value):
+            state.update(text=value, typed=True, picker_reads=0)
+
+        def keys(*chord):
+            if chord == ("compose",):
+                state["menu"] = True
+            elif chord == ("ctrl", "c"):
+                state["clipboard"] = (state["text"] + "/").encode()
+
+        def click_path(actor, node_path):
+            state["clipboard"] = (path + "/nested").encode()
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(3):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        def close(desktop_, actor, *names, **kwargs):
+            if names == ("Close",):
+                state["closed"] = True
+                raise self.Copied
+
+        desktop = SimpleNamespace(
+            guest=lambda domain, operation: fixture, start=lambda *a: baobab,
+            open_file=lambda *a, **k: {}, tree=tree, keys=keys, await_state=await_state,
+            observe=lambda *a: {}, click_path=click_path, file_picker=lambda actor: picker,
+            ime=lambda *a, **k: {}, type_ascii=type_ascii,
+            clipboard=lambda: {"base64": base64.b64encode(state["clipboard"]).decode()})
+        with mock.patch.multiple(core_apps_system, _click_entry=mock.DEFAULT, _clear_entry=mock.DEFAULT), \
+                mock.patch.object(core_apps_system, "_click", close), \
+                self.assertRaises(self.Copied):
+            core_apps_system._baobab(desktop)
+        # The copy ran against the completed text, then the picker closed.
+        self.assertTrue(state["closed"])
+        self.assertEqual(state["clipboard"], (path + "/").encode())
 
 
 class SearchBarReopenControls(unittest.TestCase):

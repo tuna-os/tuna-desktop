@@ -28,6 +28,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
 
+import drm_hw_cursor
 from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
                               MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
                               picture_color)
@@ -3799,6 +3800,24 @@ class Lane:
             self.save("viewporter.json", steps)
         return failures
 
+    def run_hw_cursor(self):
+        """TUNA_HW_CURSOR=1 (#1931, ADR 0015): where the integration leg's
+        image sets it for the Tuna session, the compositor must have run on
+        the input thread, and the journal of the whole boot must show no
+        refused plane call. No plane need be in use: virtio-vga may offer
+        none. Nothing is checked or written without the flag."""
+        try:
+            sample = self.app("app-hw-cursor")
+        except AppError as error:
+            return [f"the compositor's cursor thread and plane calls could not be read: {error}"]
+        receipt = drm_hw_cursor.guest_receipt(sample, "app-integration")
+        if receipt is None:
+            return []
+        self.save("hw-cursor.json", receipt)
+        if not receipt["problems"]:
+            return []
+        return ["TUNA_HW_CURSOR=1 did not reach the compositor: " + "; ".join(receipt["problems"])]
+
     def run_protocol_clients(self):
         """Every protocol-probe check as a client of the login session. No
         input is sent: idle-inhibit needs a quiet session."""
@@ -5398,6 +5417,9 @@ def run(qmp, connect, out, record, display_bus):
                "scanned-out frame; the window goes with its client (app-integration/viewporter.json, viewporter.ppm)")
         # Last: its activation probe leaves a notification.
         clients = lane.run_protocol_clients()
+        # After every gate that hotplugs, rotates or locks an output, so the
+        # journal it reads covers them. Empty without the flag.
+        clients = [*clients, *lane.run_hw_cursor()]
         record("V-PROTOCOL-CLIENTS", not clients,
                "; ".join(clients)[:900] if clients else
                "protocol-probe, run as the session user on the installed login compositor (virtual GPU): xdg-foreign "

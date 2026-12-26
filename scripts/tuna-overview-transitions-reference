@@ -6,7 +6,8 @@ Usage: tuna-overview-transitions-reference [--capture DIR] [--out FILE] [--publi
 DIR is the output of `scripts/tuna-gnome-reference --overview-transitions`
 (overview-transitions.json, its frames and image.txt; default
 target/gnome-reference-overview-transitions). For each direction (app grid
-shown and hidden, search shown and cleared) the reference keeps the transitions
+shown and hidden, search shown and cleared, on the window picker and on the app
+grid, where the app display is visible as the search fades it) the reference keeps the transitions
 GNOME ran and, as one list per value with an entry per sample time, the overview
 state and the card, app display, thumbnails and search results. An actor GNOME
 did not have is null. The app grid is shown and hidden a second time with windows
@@ -44,6 +45,8 @@ DIRECTIONS = {
     "app-grid-hide": (GRID_TIMES, ("card", "app_display"), 1, False),
     "search-show": (SEARCH_TIMES, ("card", "search_results"), 1, True),
     "search-clear": (SEARCH_TIMES, ("card", "search_results"), 1, False),
+    "search-show-app-grid": (SEARCH_TIMES, ("app_display", "search_results"), 2, True),
+    "search-clear-app-grid": (SEARCH_TIMES, ("app_display", "search_results"), 2, False),
     "app-grid-show-windows": (GRID_TIMES, ("card", "app_display"), 2, False),
     "app-grid-hide-windows": (GRID_TIMES, ("card", "app_display"), 1, False),
 }
