@@ -3,9 +3,11 @@
 
 use std::cell::RefCell;
 
-use adw::Page;
 use adw::prelude::*;
+use adw::{ButtonLayout, Page, Preferences};
+use gio::prelude::SettingsExt;
 use rune::{AppSpec, Titlebar, WindowHandle, WindowSpec};
+use tuna_shell_control::gsettings::settings;
 
 use crate::layout_tour::PRACTICE_TEXT;
 
@@ -36,13 +38,25 @@ impl Practice {
     }
 }
 
-struct Paper(String);
+struct Paper {
+    title: String,
+    buttons: ButtonLayout,
+}
 
 impl App for Paper {
+    /// Dark in every style, as the shell is.
+    fn preferences(&self, system: Preferences) -> Preferences {
+        Preferences {
+            dark: true,
+            buttons: self.buttons,
+            ..system
+        }
+    }
+
     fn view(&self, _: &ViewCx) -> Window<Self> {
         let text = Label::new(PRACTICE_TEXT).centered();
         let page = vbox(0.0).margin(12.0, 12.0).centered().expand().child(text);
-        Window::new(Page::content(self.0.clone(), page))
+        Window::new(Page::content(self.title.clone(), page))
     }
 }
 
@@ -68,6 +82,13 @@ pub fn show(wanted: &[(u64, String)]) {
     });
 }
 
+/// The window buttons that the user wants.
+fn buttons() -> ButtonLayout {
+    settings("org.gnome.desktop.wm.preferences").map_or_else(ButtonLayout::default, |s| {
+        ButtonLayout::parse(&s.string("button-layout"))
+    })
+}
+
 fn window(id: u64, title: &str) -> WindowHandle {
     let spec = AppSpec {
         families: adw::FONTS,
@@ -77,7 +98,11 @@ fn window(id: u64, title: &str) -> WindowHandle {
             s.view(cx)
         })
     };
-    let app = rune::App::new(spec).with_state(adw::Shell::new(Paper(title.to_owned())));
+    let paper = Paper {
+        title: title.to_owned(),
+        buttons: buttons(),
+    };
+    let app = rune::App::new(spec).with_state(adw::Shell::new(paper));
     let window = WindowSpec::from_app(format!("practice-{id}"), app)
         .app_id("org.tuna.Shell")
         .titlebar(Titlebar::new(TITLE_BAR).controls(false).own_frame(true));
@@ -97,14 +122,48 @@ mod tests {
         assert_eq!(practice.all(), [(2, "Practice Window 1".to_owned())]);
     }
 
+    fn paper(buttons: &str) -> Paper {
+        Paper {
+            title: "Practice Window 1".into(),
+            buttons: ButtonLayout::parse(buttons),
+        }
+    }
+
+    fn read(paper: Paper) -> String {
+        let app = adw::Shell::new(paper);
+        let mut ui = rune::Runtime::new(app, |s, cx| s.view(cx), SIZE, rune::Env::new(true, 1.0));
+        ui.frame(0.0);
+        ui.accessibility_json().to_string()
+    }
+
     #[test]
     fn it_says_what_it_is_for() {
-        let paper = adw::Shell::new(Paper("Practice Window 1".into()));
-        let mut ui = rune::Runtime::new(paper, |s, cx| s.view(cx), SIZE, rune::Env::new(true, 1.0));
-        ui.frame(0.0);
-        let read = ui.accessibility_json().to_string();
+        let read = read(paper("appmenu:close"));
         for part in ["Practice Window 1", PRACTICE_TEXT, "Close"] {
             assert!(read.contains(part), "{part} is missing from {read}");
         }
+        assert!(!read.contains("Minimize"), "{read}");
+    }
+
+    #[test]
+    fn it_has_the_buttons_the_user_wants() {
+        let read = read(paper(":minimize,maximize,close"));
+        for part in ["Minimize", "Maximize", "Close"] {
+            assert!(read.contains(part), "{part} is missing from {read}");
+        }
+    }
+
+    #[test]
+    fn it_is_dark_in_the_light_style() {
+        let system = Preferences {
+            dark: false,
+            high_contrast: true,
+            accent: adw::Accent::Blue.color(),
+            text_scale: 1.0,
+            reduced_motion: false,
+            buttons: ButtonLayout::default(),
+        };
+        let own = paper("appmenu:close").preferences(system);
+        assert!(own.dark && own.high_contrast);
     }
 }
