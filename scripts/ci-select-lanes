@@ -926,6 +926,7 @@ OWNED = [
     # packages build and install it.
     ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    ("scripts/tuna-assist-viewer-proof", ["gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),

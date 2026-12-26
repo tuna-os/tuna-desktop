@@ -4536,6 +4536,65 @@ mod tests {
         }
     }
 
+    /// Tuna's computed shadow profile around `card` (levels of the blue
+    /// channel over a background of 38) against `measured`, within two
+    /// levels: outward from the bottom, left and top edges, then along the
+    /// diagonal past the top corners and the bottom corners. `measured`
+    /// holds, in that order, the bottom, left and top edges, the top
+    /// corners and the bottom corners (distances in pixels past an edge,
+    /// or past both edges of a corner, 0 being the pixel next to it).
+    fn assert_shadow_profile(
+        name: &str,
+        layout: &OverviewLayout,
+        card: &WorkspaceCard,
+        measured: [&[i32]; 5],
+    ) {
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size as i32, template.margin as i32);
+        let middle = margin + template.inner as i32;
+        let edges = [0, 4, 8, 12, 16, 20, 24];
+        let corners = [0, 2, 4, 8, 12];
+        let factor = layout.card_style(card, 1.0).factor;
+        // The template's pixel `d` output pixels before or after the
+        // card, as drawn `factor` times its size.
+        let step = |d: i32| ((f64::from(d) + 0.5) / factor) as i32;
+        let before = |d: i32| margin - 1 - step(d);
+        let after = |d: i32| size - margin + step(d);
+        let level = |x: i32, y: i32| {
+            let alpha = if (0..size).contains(&x) && (0..size).contains(&y) {
+                template.pixels[((y * size + x) * 4 + 3) as usize]
+            } else {
+                0
+            };
+            (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
+        };
+        let edge = [
+            edges.map(|d| level(middle, after(d))).to_vec(),
+            edges.map(|d| level(before(d), middle)).to_vec(),
+            edges[..6]
+                .iter()
+                .map(|&d| level(middle, before(d)))
+                .collect(),
+        ];
+        let corner = [
+            (corners.map(|d| level(before(d), before(d))), measured[3]),
+            (corners.map(|d| level(after(d), before(d))), measured[3]),
+            (corners.map(|d| level(before(d), after(d))), measured[4]),
+            (corners.map(|d| level(after(d), after(d))), measured[4]),
+        ];
+        let drawn = edge
+            .into_iter()
+            .zip(measured)
+            .chain(corner.map(|(drawn, measured)| (drawn.to_vec(), measured)));
+        for (drawn, measured) in drawn {
+            assert_eq!(drawn.len(), measured.len());
+            assert!(
+                drawn.iter().zip(measured).all(|(a, b)| (a - b).abs() <= 2),
+                "{name}: drawn {drawn:?}, GNOME {measured:?}"
+            );
+        }
+    }
+
     /// GNOME's app grid cards are square, under the picker's shadow at
     /// its full size. Measured from the pixels of GNOME 51.2's
     /// `overview-app-grid-show-settled.png` and `-0000.png` (run
@@ -4551,12 +4610,7 @@ mod tests {
     fn app_grid_cards_are_square_over_the_gnome_51_shadow() {
         let picker = layout(output(), 32, &[0], 0, &[]);
         let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
-        let template = card_shadow_template(1.0);
-        let (size, margin) = (template.size as i32, template.margin as i32);
-        let middle = margin + template.inner as i32;
         // Distances in pixels past an edge, or past both edges of a corner.
-        let edges = [0, 4, 8, 12, 16, 20, 24];
-        let corners = [0, 2, 4, 8, 12];
         // Below, left, above, above left and right, below left and right.
         let grid_measured: [&[i32]; 5] = [
             &[31, 32, 33, 34, 35, 36, 37],
@@ -4577,45 +4631,7 @@ mod tests {
             ("picker", &picker, picker_measured),
         ] {
             for card in &layout.cards {
-                let factor = layout.card_style(card, 1.0).factor;
-                // The template's pixel `d` output pixels before or after
-                // the card, as drawn `factor` times its size.
-                let step = |d: i32| ((f64::from(d) + 0.5) / factor) as i32;
-                let before = |d: i32| margin - 1 - step(d);
-                let after = |d: i32| size - margin + step(d);
-                let level = |x: i32, y: i32| {
-                    let alpha = if (0..size).contains(&x) && (0..size).contains(&y) {
-                        template.pixels[((y * size + x) * 4 + 3) as usize]
-                    } else {
-                        0
-                    };
-                    (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
-                };
-                let edge = [
-                    edges.map(|d| level(middle, after(d))).to_vec(),
-                    edges.map(|d| level(before(d), middle)).to_vec(),
-                    edges[..6]
-                        .iter()
-                        .map(|&d| level(middle, before(d)))
-                        .collect(),
-                ];
-                let corner = [
-                    (corners.map(|d| level(before(d), before(d))), measured[3]),
-                    (corners.map(|d| level(after(d), before(d))), measured[3]),
-                    (corners.map(|d| level(before(d), after(d))), measured[4]),
-                    (corners.map(|d| level(after(d), after(d))), measured[4]),
-                ];
-                let drawn = edge
-                    .into_iter()
-                    .zip(measured)
-                    .chain(corner.map(|(drawn, measured)| (drawn.to_vec(), measured)));
-                for (drawn, measured) in drawn {
-                    assert_eq!(drawn.len(), measured.len());
-                    assert!(
-                        drawn.iter().zip(measured).all(|(a, b)| (a - b).abs() <= 2),
-                        "{name}: drawn {drawn:?}, GNOME {measured:?}"
-                    );
-                }
+                assert_shadow_profile(name, layout, card, measured);
             }
         }
         let rest = grid.card_style(&grid.cards[0], 2.0);
@@ -4697,6 +4713,116 @@ mod tests {
                     (radius - measured).abs() <= 0.75,
                     "{name} {t} ms: radius {radius}, GNOME {measured}"
                 );
+            }
+        }
+    }
+
+    /// GNOME 51.2's `swipe-overview-return-held-{0,1}.png` (run
+    /// 51628801683, image 526d2a699eb5498dd165a1b6d662ac103d9b1f2fb1beeb250fa2903febbdc053,
+    /// 1280x800, scale 1): a three-finger swipe up from the desktop held at
+    /// state 0.2 and 0.4 over a fixture of two workspaces with a window each
+    /// and GNOME's trailing empty one. Per frame: the travel in touchpad
+    /// units, GNOME's card (x, y, width, height), the radius of circles fitted
+    /// to its top corners (the area they cut off the card's corner pixels
+    /// gives 5.66 and 10.67 px, the row-by-row fit 5.8 and 10.8; the two top
+    /// corners agree within 0.01), and the blue channel's shadow profile over
+    /// a background of 38 (see [`assert_shadow_profile`]; the bottom, left,
+    /// right and top edges and both top and bottom corners read the same
+    /// along their length). The pixels inside the rounded corners that the
+    /// card's curve leaves, diagonally from each corner pixel, are 35 (top)
+    /// and 33 (bottom), the shadow's own; the bottom-left corner of
+    /// frame 0 lies on a lighter wallpaper and is not read.
+    #[allow(clippy::type_complexity)]
+    const HELD_SWIPE_FRAMES: [(f64, [i32; 4], f64, [&[i32]; 5], &[i32], &[i32]); 2] = [
+        (
+            60.0,
+            [43, 56, 1194, 716],
+            5.75,
+            [
+                &[31, 31, 32, 34, 35, 36, 37],
+                &[32, 32, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35],
+            &[33],
+        ),
+        (
+            120.0,
+            [86, 80, 1108, 664],
+            10.75,
+            [
+                &[31, 31, 32, 34, 35, 36, 37],
+                &[32, 32, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 35, 37, 38],
+            ],
+            &[35, 35, 34],
+            &[33, 33, 34],
+        ),
+    ];
+
+    /// A swipe held between the desktop and the window picker draws the
+    /// card as GNOME 51.2 does: its rectangle, the corner radius (the
+    /// function of the state `the_app_grid_card_radius_matches_the_gnome_51_capture`
+    /// holds on the way to the grid, here at 0.2 and 0.4 of the way up) and
+    /// the shadow, which does not follow the card's size. Pixels of Tuna's
+    /// are not compared, nor a held swipe between the picker and the app
+    /// grid, which `swipe-motion.js` does not hold.
+    #[test]
+    fn a_held_swipe_draws_the_card_as_the_gnome_51_capture() {
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
+        let open = layout(output(), 32, &[0, 1], 0, &windows);
+        assert_eq!(open.cards.len(), 2, "the strip's three workspaces");
+        assert_eq!(open.thumbnails.len(), 3);
+        for (travel, rect, radius, profile, inside_above, inside_below) in HELD_SWIPE_FRAMES {
+            let mut motion = OverviewMotion::default();
+            motion.swipe_begin(0, false);
+            motion.swipe_update(10, travel, 300.0);
+            let state = travel / 300.0;
+            assert!((motion.progress() - state).abs() < 1e-9);
+            let scene = motion.scene(&open, None, AWAY, output(), 32, &windows);
+            assert_eq!(scene.thumbnails.len(), 3);
+            let card = scene.cards.iter().find(|c| c.active).unwrap();
+            let name = format!("held at {state}");
+            let drawn = [
+                card.rect.loc.x,
+                card.rect.loc.y,
+                card.rect.size.w,
+                card.rect.size.h,
+            ];
+            assert_eq!(drawn, rect, "{name}");
+            let style = scene.card_style(card, 1.0);
+            assert!(
+                (style.radius - radius).abs() <= 0.75,
+                "{name}: radius {}, GNOME {radius}",
+                style.radius
+            );
+            assert_eq!(style.corner_radius, 0.0, "{name}");
+            assert_shadow_profile(&name, &scene, card, profile);
+            // The shadow's square corner fills what the curve leaves.
+            let template = card_shadow_template(1.0);
+            let (size, margin) = (template.size, template.margin);
+            let level = |x: u32, y: u32| {
+                let alpha = template.pixels[((y * size + x) * 4 + 3) as usize];
+                (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
+            };
+            for (k, (above, below)) in (0..).zip(inside_above.iter().zip(inside_below.iter())) {
+                let (near, far) = (margin + k, size - margin - 1 - k);
+                for (x, y, gnome) in [
+                    (near, near, above),
+                    (far, near, above),
+                    (near, far, below),
+                    (far, far, below),
+                ] {
+                    assert!(
+                        (level(x, y) - gnome).abs() <= 2,
+                        "{name}: {k} px in at {x},{y}: drawn {}, GNOME {gnome}",
+                        level(x, y)
+                    );
+                }
             }
         }
     }

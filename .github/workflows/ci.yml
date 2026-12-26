@@ -614,6 +614,7 @@ jobs:
       - run: python3 scripts/tests/test_core_apps_system.py
       - run: python3 scripts/tests/test_core_apps_web.py
       - run: python3 scripts/tests/test_core_apps_autotz.py
+      - run: python3 scripts/tests/test_geoclue_fixture.py
       - run: python3 scripts/tests/test_core_apps_legs.py
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       # The Tailscale extension's Nautilus plugin against a fake LocalAPI;
@@ -998,7 +999,7 @@ jobs:
           printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'attended-help service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'attended-help service: D-Bus activation OK (org.tunaos.Assist1 owned, no UDP socket)' "$RUNNER_TEMP/identity-deb/clean-install.log"
-          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted and /usr/bin/tuna-assist-app are root-owned files that group and others cannot write, the activation file and user unit name the service, nothing enables it, the desktop file of the app runs it and keeps it out of the app grid, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted and /usr/bin/tuna-assist-app are root-owned files that group and others cannot write, the activation file and user unit name the service, nothing enables it, the desktop file of the app runs it and does not hide it from the app grid, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -2756,6 +2757,50 @@ jobs:
             cat "$RUNNER_TEMP"/assist/app*.log
             exit 1
           fi
+      # The helper's side of that app (#1825, ADR 0028 step 6c): its state
+      # logic, its client and decoder against a stand-in org.tunaos.Assist1
+      # that sends vp8enc frames over a real pipe, and its widgets under X11.
+      - name: Verify the attended-help helper viewer's logic
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist-app --lib -- --exact \
+            model::tests::the_helper_opens_the_pipe_before_listing_and_never_picks_a_host \
+            model::tests::hosts_changed_updates_the_list_and_a_pair_uses_the_chosen_host_and_code \
+            model::tests::the_code_stays_out_of_debug_output_in_every_helper_type \
+            model::tests::a_pairing_gives_the_host_and_its_pipe_once_and_a_failed_one_keeps_both \
+            model::tests::a_session_that_ended_before_pair_returned_is_never_viewed \
+            model::tests::a_session_that_ends_while_viewed_stops_the_search_and_says_why \
+            model::tests::end_calls_end_and_then_stops_the_search \
+            model::tests::cancel_while_browsing_or_pairing_stops_the_search_and_drops_the_pipe \
+            model::tests::the_decoder_ending_or_the_service_leaving_ends_the_view \
+            model::tests::the_reason_of_a_session_that_ended_after_its_pipe_is_said \
+            model::tests::an_early_end_of_a_lost_search_does_not_end_the_next_one \
+            model::tests::each_failure_to_start_looking_is_said_and_a_failed_pipe_stops_the_search > "$RUNNER_TEMP/assist/viewer.log" 2>&1 \
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/viewer.log" \
+            && cargo test --locked -p tuna-assist-app --test bus -- --exact \
+            the_helper_lists_hosts_from_one_connection_and_picks_none \
+            the_pipes_frames_are_decoded_shown_and_cleared_when_the_session_is_ended \
+            a_session_that_ended_before_pair_returned_is_never_shown \
+            a_session_that_ends_in_the_service_clears_the_picture \
+            a_frame_that_is_refused_clears_the_picture_and_says_so > "$RUNNER_TEMP/assist/viewer-bus.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/viewer-bus.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test window -- --exact \
+              the_helper_chooses_a_host_and_types_a_code_before_connecting > "$RUNNER_TEMP/assist/viewer-window.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-window.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test window -- --exact \
+              the_picture_is_drawn_and_cleared_with_the_screen > "$RUNNER_TEMP/assist/viewer-picture.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/viewer-picture.log"; then
+            cat "$RUNNER_TEMP"/assist/viewer*.log
+            printf '%s\n' 'G-ASSIST-VIEWER-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the helper app opens the frame pipe before it lists hosts and picks none, calls Pair only for the host and code the person chose, never views a session that ended before Pair returned, decodes the vp8enc frames of the pipe into pictures and clears the picture when the session ends or a frame is refused; the code stays out of Debug output; on an X display Connect is insensitive until a host is chosen and a code typed, a contested host has a warning, the picture is drawn in a gtk4::Picture and cleared with the screen. No real service or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/assist/viewer*.log
+            exit 1
+          fi
       # The same pairing by two built tuna-assisted binaries on an isolated
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
@@ -3463,6 +3508,19 @@ jobs:
           mkdir -p "$out"
           cargo build --locked -p tuna-assist-app
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-host-app-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
+      # The helper's viewer (#1825, ADR 0028 step 6c): the built app, driven
+      # through AT-SPI against a stand-in org.tunaos.Assist1 that sends
+      # vp8enc frames over OpenFrames, not the real tuna-assisted.
+      - name: Prove the attended-help viewer through accessibility
+        if: matrix.shard == 1
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/assist-app
+        run: |
+          out=gtk-shell-artifacts/assist-viewer
+          mkdir -p "$out"
+          cargo build --locked -p tuna-assist-app
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-viewer-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -6643,6 +6701,7 @@ jobs:
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
             --assertions ledger-in/gtk-shell/assist-host-app/assertions.txt \
+            --assertions ledger-in/gtk-shell/assist-viewer/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

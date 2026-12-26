@@ -319,6 +319,8 @@ fn network_prompt(app: &adw::Application) -> Surface {
             password: true,
             editable: true,
             stored: false,
+            pin: false,
+            validator: None,
         }],
     );
     window("network prompt", "tuna-network-agent", vec![Box::new(ui)])
