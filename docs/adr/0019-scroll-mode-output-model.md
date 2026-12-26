@@ -360,8 +360,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      an unplug and replug, after unplugging everything, and after a scale
      change and back. A primary change moves no column between outputs.
      Implemented.
-   - Lane: `H-SCROLL-REPLUG`. The `strips` list is the same before and after
-     an unplug and replug of B, and of every connector.
+   - Lane: `H-SCROLL-REPLUG`. The `strips` list has the same entries before
+     and after an unplug and replug of B, and of every connector.
 5. **The focused output.**
    - Add `focused_output` and its rules. Keys, wheel, swipes and new windows
      use the output they should.
