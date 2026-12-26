@@ -1,4 +1,5 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
+import errno
 import importlib.util
 import json
 from types import SimpleNamespace
@@ -956,6 +957,52 @@ class CameraProcessEvidence(unittest.TestCase):
             {"tid": 9, "comm": "pw-data (loop)", "state": "D", "wchan": "v4l2_ioctl"}])
         self.assertEqual(seen["journal"], "Bus Error from None\n")
         self.assertIn("_PID=7", c.command.call_args.args[0])
+
+    def consumer(self, scratch):
+        for tid in ("7", "9"):
+            task = Path(scratch) / "7" / "task" / tid
+            task.mkdir(parents=True)
+            (task / "comm").write_text("snapshot\n")
+            (task / "stat").write_text("%s (snapshot) S 1 1\n" % tid)
+            (task / "wchan").write_text("do_sys_poll")
+        c = mock.Mock()
+        c.command.return_value = mock.Mock(stdout="last words\n")
+        return c
+
+    def test_a_thread_that_ends_while_read_keeps_the_rest(self):
+        # An already open /proc file of an ended thread reads as ESRCH, not ENOENT.
+        read_text = Path.read_text
+
+        def ended(path, *args, **kwargs):
+            if path.parent.name == "7" and path.parent.parent.name == "task":
+                raise ProcessLookupError(errno.ESRCH, "No such process")
+            return read_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            c = self.consumer(scratch)
+            with mock.patch.object(Path, "read_text", ended):
+                seen = guest._camera_process(c, 7, proc=Path(scratch))
+        self.assertEqual([row["tid"] for row in seen["threads"]], [9])
+        self.assertEqual(seen["journal"], "last words\n")
+
+    def test_an_exited_consumer_still_returns_its_journal(self):
+        for error in (None, ProcessLookupError(errno.ESRCH, "No such process")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as scratch:
+                c = self.consumer(scratch)
+                if error:
+                    with mock.patch.object(Path, "iterdir", side_effect=error):
+                        seen = guest._camera_process(c, 7, proc=Path(scratch))
+                else:
+                    seen = guest._camera_process(c, 8, proc=Path(scratch))
+                self.assertEqual(seen, {"threads": [], "journal": "last words\n"})
+
+    def test_an_unreadable_journal_keeps_the_threads(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            c = self.consumer(scratch)
+            c.command.side_effect = RuntimeError("journalctl timed out")
+            seen = guest._camera_process(c, 7, proc=Path(scratch))
+        self.assertEqual([row["tid"] for row in seen["threads"]], [7, 9])
+        self.assertIn("journalctl timed out", seen["journal"])
 
 
 class CameraStreamLossEvidence(unittest.TestCase):
