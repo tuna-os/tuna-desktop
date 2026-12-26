@@ -652,8 +652,12 @@ after B is unplugged and plugged back, and after all three connectors are.
 scroll mode on, presses on the empty B and opens the client again with the
 pointer back on A: its column must be on B.
 
-`H-SCROLL-ORIGIN`, `H-SCROLL-CLIP`, `H-SCROLL-OUTPUTS`, `H-SCROLL-REPLUG` and
-`H-SCROLL-FOCUSED-OUTPUT`
+`H-SCROLL-DRAG` plugs B to the right of A, turns scroll mode on and Super+drags
+A's client to B: its column must be in B's strip, in A's once B is unplugged,
+and in B's again after the replug. A second drag brings it back to A.
+
+`H-SCROLL-ORIGIN`, `H-SCROLL-CLIP`, `H-SCROLL-OUTPUTS`, `H-SCROLL-REPLUG`,
+`H-SCROLL-FOCUSED-OUTPUT` and `H-SCROLL-DRAG`
 each leave A the only connected output, whether they pass or fail.
 
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
