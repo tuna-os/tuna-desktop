@@ -552,6 +552,8 @@ jobs:
       - run: python3 scripts/tests/test_tuna_tour_scrolling.py
       # What G-GREETER-TOOLTIP-CLOSE says about frame callbacks (#3241).
       - run: python3 scripts/tests/test_greeter_wire_frames.py
+      # What the keyring gates say when the dialog lacks a text (#3338).
+      - run: python3 scripts/tests/test_keyring_dialog_failure.py
       # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
       - run: python3 scripts/tests/test_search_provider_settings.py
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
