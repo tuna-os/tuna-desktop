@@ -449,6 +449,24 @@ class Observer(unittest.TestCase):
         self.assertEqual([(r["repeat"], r["desktop"]) for r in result["refused_sessions"]], [(2, "gnome")])
         self.assertEqual(result["refused_sessions"][0]["problems"], ["kernel observer refused its acquisition"])
 
+    def test_hardware_cursor_run_is_labelled_and_never_proposed(self):
+        def flag_on(session):
+            report = json.loads((session / "report.json").read_text())
+            (session / "report.json").write_text(json.dumps({**report, "meta": ["observer_hw_cursor=true"]}))
+        for mutate, expected in ((flag_on, True), (lambda session: None, False)):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                tree(root / "artifacts" / "stock")
+                mutate(root / "artifacts" / "stock" / "repeat-2" / "tuna")
+                path, out, summary = root / "budgets.json", root / "gate.json", root / "summary.md"
+                path.write_text(json.dumps(budgets(**{"cpu.overview.total.mean": budget(99)})))
+                args = ["--artifacts", str(root / "artifacts"), "--budgets", str(path)]
+                self.assertEqual(run_gate(["check", *args, "--out", str(out), "--markdown", str(summary)]), 0)
+                self.assertIs(json.loads(out.read_text())["hw_cursor"], expected)
+                self.assertEqual("Hardware cursor run" in summary.read_text(), expected)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(run_gate(["propose", *args]), 2 if expected else 0)
+
     def test_host_cpu_model_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             session = Path(directory)
