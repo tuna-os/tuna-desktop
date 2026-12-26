@@ -902,9 +902,12 @@ OWNED = [
     # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
     # against the real portal (ADR 0028 step 3).
     ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
-    # The host's app for attended help (step 5a): G-ASSIST-HOST-APP-LOGIC
-    # in desktop-proofs. No package installs it yet.
-    ("crates/assist-app/*", ["journey", "desktop-proofs"]),
+    # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
+    # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
+    # packages build and install it.
+    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
     # The installed-package check those lanes and fedora-package run.

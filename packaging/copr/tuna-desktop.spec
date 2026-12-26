@@ -95,16 +95,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -121,6 +121,8 @@ install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userun
 # Attended help pairing (#1825, ADR 0023): D-Bus activated, nothing enables it.
 install -Dpm0644 share/systemd/user/tuna-assisted.service %{buildroot}%{_userunitdir}/tuna-assisted.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.Assist1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Assist1.service
+# The host's app for it (ADR 0028 step 5b), hidden from the app grid.
+install -Dpm0644 share/applications/org.tunaos.AssistApp.desktop %{buildroot}%{_datadir}/applications/org.tunaos.AssistApp.desktop
 # The cloud drive service (#1977, ADR 0020): nothing enables or starts it.
 install -Dpm0644 share/systemd/user/tuna-clouddrive.service %{buildroot}%{_userunitdir}/tuna-clouddrive.service
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
@@ -210,6 +212,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-identityd.service
 %{_userunitdir}/tuna-assisted.service
 %{_datadir}/dbus-1/services/org.tunaos.Assist1.service
+%{_datadir}/applications/org.tunaos.AssistApp.desktop
 %{_userunitdir}/tuna-clouddrive.service
 %{_userunitdir}/tuna-crash-agent.service
 %{_userunitdir}/tuna-portal-accounts.service
