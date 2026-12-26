@@ -1657,6 +1657,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/overview-thumbnails.js
           node --input-type=module --check < tests/gnome-reference/overview-drag.js
+          node --input-type=module --check < tests/gnome-reference/overview-dash.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
@@ -3090,7 +3091,8 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -o -m1 'NOTIFY-LINK-A11Y pass .*' "$out/output.txt" >"$out/assertions.txt"
       # The share confirmation dialog (ADR 0020, #3175) on real GTK widgets:
-      # what confirms it, what cancels it and what it refuses to show.
+      # what confirms it, what cancels it and what it refuses to show. Then
+      # the link offer and the warning, on the stand-in surface.
       - name: Prove the share confirmation dialog's rules
         if: matrix.shard == 1
         timeout-minutes: 5
@@ -3105,6 +3107,11 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, dated by the event and not by when it was handled, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
+          cat "$out/link.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -q '^test result: ok. 17 passed' "$out/link.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-LINK pass The shell offers to copy only a public link just confirmed for the calling connection, never shows its address, closes the offer on copy, close or after 2 minutes and refuses Confirm meanwhile, hides it and holds warnings while the session is locked or inactive, and shows one offer or warning at a time' >>"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus

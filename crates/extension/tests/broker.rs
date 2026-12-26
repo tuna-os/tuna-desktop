@@ -23,6 +23,10 @@ use tuna_extension::Capability;
 const BROKER: &str = env!("CARGO_BIN_EXE_tuna-extension-broker");
 const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
 const ID: &str = "org.tuna.extensions.Hello";
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
 
 /// A temporary directory with mode 0700 whatever the umask, as the
 /// broker requires of its reconnect socket's directory.
@@ -39,16 +43,14 @@ fn manifest(dir: &std::path::Path) -> PathBuf {
 fn manifest_for(dir: &std::path::Path, id: &str, executable: &str) -> PathBuf {
     let pid_file = dir.join("extension.pid");
     let wrapper = dir.join("hello-wrapper");
-    std::fs::write(
+    write_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\necho $$ > '{}'\nexec '{}'\n",
             pid_file.display(),
             executable
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     manifest_with_exec(dir, id, wrapper.to_str().unwrap())
 }
 
@@ -227,15 +229,13 @@ fn broker_restarts_an_extension_that_never_sends_hello() {
     let dir = tempdir().unwrap();
     let pid_file = dir.path().join("extension.pid");
     let wrapper = dir.path().join("never-hello");
-    std::fs::write(
+    write_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\necho $$ >> '{}'\nexec sleep 3600\n",
             pid_file.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
     let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
@@ -636,15 +636,13 @@ fn broker_notices_an_exit_that_leaves_the_socket_open() {
     let pid_file = dir.path().join("extension.pid");
     let wrapper = dir.path().join("orphan");
     // The script exits at once; `sleep` outlives it, still holding the socket.
-    std::fs::write(
+    write_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\necho $$ >> '{}'\nsleep 8 <&0 &\n",
             pid_file.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
     let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
@@ -1169,15 +1167,13 @@ fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
     let pid_file = dir.path().join("extension.pid");
     let wrapper = dir.path().join("malformed");
     // One frame of one byte that is no JSON, on the broker's socket.
-    std::fs::write(
+    write_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\necho $$ >> '{}'\nprintf '\\000\\000\\000\\001x' >&0\nexec sleep 60\n",
             pid_file.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
     let socket_path = dir.path().join("broker.sock");
     let (_broker, mut shell_end) = empty_broker(&socket_path);

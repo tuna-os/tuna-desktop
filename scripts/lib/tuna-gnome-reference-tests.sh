@@ -219,6 +219,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-dash ]; then
+                    printf 'script %s\nGREF overview dash done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-dash-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"dash-add","error":"fake dash boom"}\n' >"${arg%:/out:Z}/overview-dash.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel ]; then
                     printf 'script %s\nGREF overview hover panel done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -928,6 +940,29 @@ node "$ROOT/scripts/lib/tuna-overview-drag-tests.mjs" \
 echo 'image fake' >"$TMP/fake-drag/image.txt"
 "$ROOT/scripts/tuna-overview-drag-reference" --capture "$TMP/fake-drag" \
     --out "$TMP/fake-drag/reference.json" >/dev/null
+
+# --overview-dash likewise.
+mkdir -p "$TMP/overview-dash"
+TUNA_GREF_TEST_MODE=overview-dash TUNA_GREF_TEST_DIR="$TMP/overview-dash" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-dash --out "$TMP/out-overview-dash" >"$TMP/overview-dash.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-dash.js' "$TMP/out-overview-dash/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-dash
+grep -Fq "capture incomplete (no 'GREF overview dash done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-dash-error \
+    'overview-dash.json: stage=dash-add error=fake dash boom' --overview-dash
+check_annotation overview-dash-error 'overview-dash.js stage=dash-add: fake dash boom'
+[ "$(grep -c 'overview-dash\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-dash runs overview-dash.js' "$TMP/help"
+
+# overview-dash.js itself, against a fake GNOME; the record it saves must
+# satisfy the distiller.
+mkdir "$TMP/fake-dash"
+node "$ROOT/scripts/lib/tuna-overview-dash-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-dash.js" "$TMP/fake-dash"
+echo 'image fake' >"$TMP/fake-dash/image.txt"
+"$ROOT/scripts/tuna-overview-dash-reference" --capture "$TMP/fake-dash" \
+    --out "$TMP/fake-dash/reference.json" >/dev/null
 
 # --overview-hover-panel likewise.
 mkdir -p "$TMP/overview-hover-panel"
@@ -2168,6 +2203,7 @@ python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-thumbnails-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-drag-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-dash-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-hover-panel-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"

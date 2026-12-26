@@ -1,0 +1,245 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 overview dash capture into tests/gnome-reference/overview-dash-reference.json.
+
+Usage: tuna-overview-dash-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --overview-dash`
+(overview-dash.json, its frames and image.txt; default
+target/gnome-reference-overview-dash). For each direction (an app's dash item
+added and removed, a dash label faded in and out) the reference keeps the
+transitions GNOME ran and, as one list per value with an entry per sample time,
+the item or label and the neighbouring items' rectangles. A capture that failed,
+lacks a direction, sample, frame or field, lacks a transition, where the sampled
+actor never fades, the icon size or the neighbours change within a direction, or
+a transition of the
+sampled actor is not finished by the last sample is rejected, so a partial
+capture cannot become the measured reference.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed OVERVIEW-DASH-REFERENCE, and appends it to the step summary. In
+GitHub Actions it adds a notice for the identity and one for each direction; a
+direction too long for one notice continues in further ones, whose texts join to
+its JSON. A rejected capture still fails, after its raw measurements are printed
+on a line prefixed OVERVIEW-DASH-RAW, and emits no notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/overview-dash.js"
+ITEM_TIMES = [0, 50, 100, 125, 150, 200]
+ITEM = ("scale-x", "scale-y", "opacity")
+# Direction: the sampled part, the transitions it cannot lack, the sample times.
+DIRECTIONS = {
+    "dash-add": ("item", ITEM, ITEM_TIMES),
+    "dash-remove": ("item", ITEM, ITEM_TIMES),
+    "label-show": ("label", ("opacity",), [0, 25, 50, 75, 100, 125, 150]),
+    "label-hide": ("label", ("opacity",), [0, 25, 50, 75, 100]),
+}
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 overview dash"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-overview-dash-reference: {message}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def number(where, record, name):
+    if not is_number(record.get(name)):
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def text(where, record, name):
+    if not isinstance(record.get(name), str) or not record[name]:
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def rectangle(where, rect):
+    if not isinstance(rect, list) or len(rect) != 4 or not all(map(is_number, rect)):
+        fail(f"{where}: missing rect")
+    return rect
+
+
+def distil_actor(where, part, actor):
+    if not isinstance(actor.get("visible"), bool):
+        fail(f"{where}: missing visible")
+    names = ("opacity", "paint_opacity") + (("scale_x", "scale_y") if part == "item" else ())
+    return {"visible": actor["visible"], "rect": rectangle(where, actor.get("rect"))} | {
+        name: number(where, actor, name) for name in names}
+
+
+def distil_record(where, part, record, directory, gone=False):
+    """One frame's record; `gone` when the sampled actor must have been destroyed."""
+    path = directory / text(where, record, "png")
+    if not path.is_file() or not path.stat().st_size:
+        fail(f"{where}: frame {record['png']} is missing")
+    if gone:
+        if part not in record or record[part] is not None:
+            fail(f"{where}: the removed item is still there")
+    elif not record.get(part):
+        fail(f"{where}: missing {part}")
+    if not record.get("neighbours"):
+        fail(f"{where}: missing neighbours")
+    return {
+        "icon_size": number(where, record, "icon_size"),
+        part: None if gone else distil_actor(f"{where}: {part}", part, record[part]),
+        "neighbours": {n: rectangle(f"{where}: {n}", r) for n, r in record["neighbours"].items()},
+    }
+
+
+def near(a, b):
+    return all(abs(x - y) <= 1 for x, y in zip(a, b))
+
+
+def distil_direction(direction, directory):
+    name = direction["name"]
+    part, required, times = DIRECTIONS[name]
+    transitions = []
+    for t in direction["transitions"]:
+        where = f"{name}: transition"
+        transitions.append({k: text(where, t, k) for k in ("part", "target", "property", "mode")}
+                           | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")})
+        if not t["duration_ms"] > 0:
+            fail(f"{where} of {t['property']} has no duration")
+    for prop in required:
+        if not any((t["part"], t["property"]) == (part, prop) for t in transitions):
+            fail(f"{name}: GNOME ran no {prop} transition of {part}")
+    for t in transitions:
+        if t["part"] == part and t["since_ms"] + t["delay_ms"] + t["duration_ms"] > times[-1]:
+            fail(f"{name}: the {t['property']} transition ends after the last sample")
+
+    sampled = [s.get("t_ms") for s in direction["samples"]]
+    if sampled != times:
+        fail(f"{name}: samples at {sampled}, expected {times}")
+    samples = [distil_record(f"{name} at {s['t_ms']} ms", part, s, directory) for s in direction["samples"]]
+    if len({s[part]["opacity"] for s in samples}) == 1:
+        fail(f"{name}: the {part} never fades")
+    if len({s["icon_size"] for s in samples}) != 1:
+        fail(f"{name}: the icon size changes")
+    neighbours = list(samples[0]["neighbours"])
+    if any(list(s["neighbours"]) != neighbours for s in samples):
+        fail(f"{name}: the neighbours change")
+
+    if not direction.get("settled"):
+        fail(f"{name}: missing settled")
+    gone = name == "dash-remove"
+    settled = distil_record(f"{name} settled", part, direction["settled"], directory, gone)
+    last = samples[-1][part]
+    if name == "label-hide":
+        if settled[part]["visible"]:
+            fail(f"{name}: the label is still shown")
+    elif not gone and (not near(last["rect"], settled[part]["rect"]) or last["opacity"] != settled[part]["opacity"]):
+        fail(f"{name}: the last sample differs from settled")
+    # One list per value instead of one record per sample, to fit a notice.
+    return {
+        "name": name, "transitions": transitions, "t_ms": times,
+        "icon_size": samples[0]["icon_size"],
+        part: {f: [s[part][f] for s in samples] for f in samples[0][part]},
+        "neighbours": {n: [s["neighbours"][n] for s in samples] for n in neighbours},
+        "settled": settled,
+    }
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "directions"):
+        if capture.get(field) is None:
+            fail(f"capture is missing {field}")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    names = [d.get("name") for d in capture["directions"]]
+    if names != list(DIRECTIONS):
+        fail(f"directions are {names}, expected {list(DIRECTIONS)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "overview_dash_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/dash.js",
+        },
+        "directions": [distil_direction(d, directory) for d in capture["directions"]],
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 4)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def messages(value):
+    """The value's JSON, escaped for a workflow command, in parts under the limit."""
+    parts = [""]
+    for char in compact(value):  # its line breaks are already \\n
+        char = "%25" if char == "%" else char
+        if len(parts[-1]) + len(char) >= NOTICE_LIMIT:
+            parts.append("")
+        parts[-1] += char
+    return parts
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        identity = {k: v for k, v in reference.items() if k != "directions"}
+        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+            parts = messages(value)
+            for i, part in enumerate(parts, 1):
+                suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""
+                print(f"::notice title={title}{suffix}::{part}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"OVERVIEW-DASH-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-overview-dash")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/overview-dash-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "overview-dash.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"OVERVIEW-DASH-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-overview-dash-reference: GNOME {capture['gnome_shell']} overview dash -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])
