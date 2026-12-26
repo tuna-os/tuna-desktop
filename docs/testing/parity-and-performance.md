@@ -201,6 +201,12 @@ GNOME 51 overview transitions on a host with podman
 swap and back, and search shown and cleared. Every transition GNOME starts is
 paused and seeked to the sample time minus its own delay. The sampled search is
 the session's second: GNOME shows the results of the first without a fade.
+The search is also shown and cleared from Show Apps (`search-show-app-grid`,
+`search-clear-app-grid`), because `search-clear` runs on the window picker,
+where the app display is hidden; the app grid's fade back in is measured only
+by `search-clear-app-grid`. These two directions have not been captured yet, so
+the comparison with Tuna waits for the next `gnome-reference-capture` run with
+mode `overview-transitions`.
 `overview-transitions.json` lists each transition's target, property, duration,
 easing and delay, and at each sample and once settled the overview state and the
 opacity and rectangle of the active workspace's card, the app display, the

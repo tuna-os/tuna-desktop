@@ -16,7 +16,12 @@
 // fade; only clearing it leaves the opacity at 0, from where every later search
 // fades in. One unsampled search and clear come first for that reason.
 //
-// The first four directions run with no window open. The app grid is then shown
+// search-show-app-grid and search-clear-app-grid are those two searches started
+// from Show Apps (state 2). search-clear runs on the window picker, where the
+// app display is hidden, so it cannot measure the app grid fading back in as a
+// search is cleared; search-clear-app-grid does. Both run with no window open.
+//
+// The first six directions run with no window open. The app grid is then shown
 // and hidden again with a landscape and a portrait window on the active
 // workspace (app-grid-show-windows, app-grid-hide-windows), sampling each
 // preview's window too, with the pointer off the previews so none is hovered.
@@ -224,6 +229,20 @@ const clearSearch = () => Main.overview.searchEntry.set_text('');
 // GNOME starts searching 150 ms after the text changes.
 const searchResults = () => waitFor(`results for ${QUERY}`,
     () => controls()._searchController._searchResults._scrollView.visible);
+// Shows the app grid and waits for it to settle, unsampled.
+async function appGrid() {
+    showApps(true)();
+    await waitFor('the app grid', () => controls()._stateAdjustment.value === 2 &&
+        !controls()._stateAdjustment.get_transition('value'));
+    await Scripting.sleep(1500);
+}
+// Back on the window picker, unsampled.
+async function windowPicker() {
+    showApps(false)();
+    await waitFor('the window picker', () => controls()._stateAdjustment.value === 1 &&
+        !controls()._stateAdjustment.get_transition('value'));
+    await Scripting.sleep(1500);
+}
 const DIRECTIONS = [
     {name: 'app-grid-show', times: GRID_TIMES, trigger: showApps(true)},
     {name: 'app-grid-hide', times: GRID_TIMES, trigger: showApps(false)},
@@ -233,6 +252,11 @@ const DIRECTIONS = [
         ready: searchResults,
     },
     {name: 'search-clear', times: SEARCH_TIMES, trigger: clearSearch},
+    {
+        name: 'search-show-app-grid', times: SEARCH_TIMES, trigger: showSearch,
+        prepare: appGrid, ready: searchResults,
+    },
+    {name: 'search-clear-app-grid', times: SEARCH_TIMES, trigger: clearSearch},
 ];
 
 const WINDOW_DIRECTIONS = [
@@ -316,9 +340,10 @@ async function firstSearch() {
 }
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample({name, times, trigger, ready, windowed}, result) {
+async function sample({name, times, trigger, prepare, ready, windowed}, result) {
     const measured = () => ({...record(), ...(windowed && {previews: previews()})});
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
+    await prepare?.();
     armed = {held: [], ms: 0};
     trigger();
     await waitFor(`${name}: a transition`, () => armed.held.length > 0);
@@ -373,6 +398,8 @@ export async function run() {
             reference.directions.push(result);
             await sample(direction, result);
         }
+        enter('window picker');
+        await windowPicker();
         enter('window fixture');
         const fixtureWindows = await windowFixture();
         for (const direction of WINDOW_DIRECTIONS) {

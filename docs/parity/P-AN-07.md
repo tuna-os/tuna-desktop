@@ -180,7 +180,8 @@ They are fades, so Reduced Motion keeps them, animations off lands at once and t
 What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
 `the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
 G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with Reduced Motion and animations off.
-The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
+The committed capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
+The capture script now also searches from Show Apps (`search-show-app-grid`, `search-clear-app-grid` in `tests/gnome-reference/overview-transitions.js`), but those directions have not been captured: the comparison waits for a `gnome-reference-capture` run with mode `overview-transitions`.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
 On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity (a part-faded grid comes back to full on the way in and fades out on the way out).
@@ -263,7 +264,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 Remaining GNOME 51 comparisons and captures, dash first:
 
 - a held swipe between the window picker and app grid (card corner radius and shadow);
-- the app grid's fade back in as a search is cleared from Show Apps;
+- the app grid's fade back in as a search is cleared from Show Apps (the capture has the directions now; the comparison waits for the capture run);
 - the revert of an accepted drop that changes nothing (750 ms).
 
 The dash's item add and remove and its hover label are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-dash`, run 51888072513, image `1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988`), at 64 px icons:
