@@ -118,10 +118,11 @@ becomes "moves its columns".
   monitor chord, or joining it to a column, whose home it then takes.
   `strip_output` differs from the home only while the home is disconnected.
   A column has one home. Its windows can be moved to different monitors
-  outside scroll mode, so entering it gives the whole column the home of its
-  first window, connected or not (the output the column lands on, if that
-  window has none). On leaving scroll mode, every window of a column is on
-  the output the column stands on: a floating or restore rectangle on
+  or resized across them outside scroll mode, so entering it gives the whole
+  column one home: its first window's while that output is disconnected, and
+  otherwise the output the column lands on. Tiling a floating window again
+  follows the same rule. On leaving scroll mode, every window of a column is
+  on the output the column stands on: a floating or restore rectangle on
   another connected output is moved there, and the home does not change.
 - **A strip is identified by a key**, `StripKey { output, workspace }`. The
   workspace is `None` for a secondary output while
@@ -133,7 +134,9 @@ becomes "moves its columns".
 - **Order, widths, tabs and heights do not move.** They stay keyed by
   column or window, with order in `stacking`. A strip is the columns in
   that order whose key matches.
-- **Dialogs** follow their parent's column, so they have its output.
+- **Dialogs** follow their parent's column, so they have its output and its
+  home. They keep both on leaving scroll mode, and as a column of their own
+  if they lose their parent.
 
 Entering scroll mode puts each window in the strip of the output it is on,
 or the primary's if it is on none. Leaving restores each window's floating

@@ -2780,9 +2780,11 @@ impl WindowManager {
         // Back from the floating layer, it joins the strip of the output it
         // was floating on.
         let output = self.strip_owner(id).to_owned();
+        let home = self.strip_home_on(self.preferred_output(id), &output);
         if let Some(window) = self.windows.get_mut(&id) {
             if !floating {
                 window.strip_output = output;
+                window.preferred_output = home;
             }
             window.strip_floating = floating;
         }
@@ -3081,6 +3083,16 @@ impl WindowManager {
         }
         let dragged = self.grab.and_then(Self::strip_grab_owner);
         for id in self.scroll_dialogs_by_depth() {
+            // A dialog stands where its column does: a column of its own,
+            // should it lose its parent, stays there.
+            let output = self.strip_owner(id).to_owned();
+            let parents = self.windows.get(&self.strip_anchor(id));
+            let home = parents.and_then(|window| window.preferred_output.as_deref());
+            let home = self.strip_home_on(home, &output);
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.strip_output = output;
+                window.preferred_output = home;
+            }
             if dragged.is_some_and(|owner| self.strip_anchor(id) == owner.id) {
                 continue;
             }
@@ -12689,9 +12701,9 @@ impl WindowManager {
     }
 
     /// Give every window of a column one output, what `choose` says for
-    /// the column's first window, and one home (ADR 0019): that window's,
-    /// kept while it is disconnected, else the output itself. Homes differ
-    /// after windows were moved outside scroll mode.
+    /// the column's first window, and one home (ADR 0019,
+    /// [`Self::strip_home_on`] that window's). Homes differ after windows
+    /// were moved outside scroll mode.
     fn assign_strip_outputs(&mut self, choose: impl Fn(&ManagedWindow) -> Option<String>) {
         let mut columns: HashMap<u64, (String, Option<String>)> = HashMap::new();
         for id in self.stacking.clone() {
@@ -12702,10 +12714,7 @@ impl WindowManager {
                 .entry(window.strip_column)
                 .or_insert_with(|| {
                     let output = self.strip_output_for(choose(window).as_deref());
-                    let home = window
-                        .preferred_output
-                        .clone()
-                        .or_else(|| Some(output.clone()).filter(|name| !name.is_empty()));
+                    let home = self.strip_home_on(window.preferred_output.as_deref(), &output);
                     (output, home)
                 })
                 .clone();
@@ -12714,6 +12723,16 @@ impl WindowManager {
                 window.preferred_output = home;
             }
         }
+    }
+
+    /// The home of a column put on the strip of `output` (ADR 0019): the
+    /// one it had while that is disconnected, else `output`. A home differs
+    /// from the column's output only while it is away, so a replug moves no
+    /// column that stands on a connected one.
+    fn strip_home_on(&self, home: Option<&str>, output: &str) -> Option<String> {
+        home.filter(|home| !self.strip_output_connected(home))
+            .or_else(|| Some(output).filter(|name| !name.is_empty()))
+            .map(str::to_owned)
     }
 
     /// `workspaces-only-on-primary` changed under the strip: no column
@@ -15459,17 +15478,12 @@ impl WindowManager {
         // The selection appears on the focused column, never springs in.
         self.selection = None;
         self.taken.clear();
-        // The output each column and floating window stands on, read before
-        // leaving scroll mode forgets it.
-        let strip_owners: Vec<(u64, String)> = self
+        // The output each window stands on, a dialog's being its column's,
+        // read before leaving scroll mode forgets it.
+        let strip_owners: HashMap<u64, String> = self
             .windows
             .keys()
-            .filter(|id| {
-                !scroll
-                    && self.mode == SessionMode::Scroll
-                    && !self.is_launcher(**id)
-                    && !self.scroll_attached(**id)
-            })
+            .filter(|id| !scroll && self.mode == SessionMode::Scroll && !self.is_launcher(**id))
             .map(|id| (*id, self.strip_owner(*id).to_owned()))
             .collect();
         self.mode = if scroll {
@@ -15533,19 +15547,34 @@ impl WindowManager {
                     self.restore_window(id);
                 }
             }
-            self.move_to_strip_owners(state, strip_owners);
-            let work = Self::work_area(state);
+            // Columns first: a dialog opened mid-scroll is centered on its
+            // parent's final place, and each parent moves before its dialogs.
+            for (id, owner) in &strip_owners {
+                if !self.scroll_dialogs.contains(id) {
+                    self.move_to_strip_owner(state, *id, owner);
+                }
+            }
             for id in self.scroll_dialogs_by_depth() {
+                let work = self.strip_owner_work_area(state, id);
                 let Some(window) = self.windows.get_mut(&id) else {
                     continue;
                 };
-                if window.layout != WindowLayout::Floating {
-                    continue;
+                if window.layout == WindowLayout::Floating {
+                    match window.restore.take() {
+                        Some(restore) => window.geometry = restore,
+                        // Opened mid-scroll: back over its parent.
+                        None => self.center_on_parent(id, work),
+                    }
                 }
-                match window.restore.take() {
-                    Some(restore) => window.geometry = restore,
-                    // Opened mid-scroll: back over its parent.
-                    None => self.center_on_parent(id, work),
+                if let Some(owner) = strip_owners.get(&id) {
+                    self.move_to_strip_owner(state, id, owner);
+                }
+                // Its parent's home, that of a floating one too.
+                let parent = self.application_window(id);
+                let home = parent.and_then(|parent| self.preferred_output(parent));
+                let home = home.map(str::to_owned);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.preferred_output = home;
                 }
             }
             self.scroll_dialogs.clear();
@@ -15567,27 +15596,25 @@ impl WindowManager {
         true
     }
 
-    /// Move the floating or restore rectangle of each window that lies on
-    /// another connected output than the one its column stood on there
-    /// (ADR 0019). Its home stays, connected or not.
-    fn move_to_strip_owners(&mut self, state: &State, owners: Vec<(u64, String)>) {
+    /// Move the floating or restore rectangle of `id` to `owner`, the
+    /// output it stood on in scroll mode, if it lies on another connected
+    /// one (ADR 0019). Its home stays, connected or not.
+    fn move_to_strip_owner(&mut self, state: &State, id: u64, owner: &str) {
         let outputs = state.output_slices();
-        for (id, owner) in owners {
-            let Some(window) = self.windows.get(&id) else {
-                continue;
-            };
-            let elsewhere = Self::output_of(floating_rect(window), &outputs)
-                .is_some_and(|(name, _)| *name != owner);
-            if !elsewhere || !outputs.iter().any(|(name, _)| *name == owner) {
-                continue;
-            }
-            let home = window.preferred_output.clone();
-            self.move_to_output(state, id, &owner);
-            if let Some(window) = self.windows.get_mut(&id) {
-                window.preferred_output = home;
-            }
-            self.configure(id, self.model.focused() == Some(id));
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let elsewhere =
+            Self::output_of(floating_rect(window), &outputs).is_some_and(|(name, _)| name != owner);
+        if !elsewhere || !outputs.iter().any(|(name, _)| name == owner) {
+            return;
         }
+        let home = window.preferred_output.clone();
+        self.move_to_output(state, id, owner);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.preferred_output = home;
+        }
+        self.configure(id, self.model.focused() == Some(id));
     }
 
     /// Put the stacking order saved when scroll mode was left back, so

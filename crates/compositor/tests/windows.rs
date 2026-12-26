@@ -29299,6 +29299,223 @@ fn a_column_leaving_scroll_mode_keeps_its_disconnected_home() {
     }
 }
 
+/// A mapped dialog of `parent` on the connection of the window `owner`, its
+/// id and the objects that keep it alive.
+fn map_dialog3(
+    f: &mut ThreeFixture,
+    owner: u64,
+    parent: Option<&XdgToplevel>,
+    title: &str,
+) -> (u64, (WlSurface, XdgSurface, XdgToplevel)) {
+    let (conn, queue, client) = if owner == f.id_a {
+        (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+    } else if owner == f.id_b {
+        (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+    } else {
+        (&f.conn_c, &mut f.queue_c, &mut f.client_c)
+    };
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let base = client.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title(title.to_owned());
+    top.set_parent(parent.or(client.toplevel.as_ref()));
+    surface.commit();
+    sync_client(&mut f.comp, conn, queue, client);
+    f.manager.reconcile(&mut f.comp.state);
+    let found = f.manager.model().windows().find(|w| w.title == title);
+    (found.unwrap().id, (surface, xdg, top))
+}
+
+/// The connected output the middle of window `id` is on.
+fn output_at(f: &ThreeFixture, id: u64) -> String {
+    let rect = f.manager.geometry(id).unwrap();
+    let middle = rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2));
+    let outputs = f.comp.state.output_slices();
+    let found = outputs.iter().find(|(_, o)| o.contains(middle));
+    found.map(|(name, _)| name.clone()).unwrap_or_default()
+}
+
+fn add_tertiary(f: &mut ThreeFixture) {
+    strip_hotplug(f, |state| {
+        state.add_output("tertiary", None, 1024, 768);
+        state.set_output_location("tertiary", (2304, 0));
+    });
+}
+
+/// ADR 0019: leaving scroll mode keeps dialogs, nested ones too, on their
+/// parent's output and with its home.
+#[test]
+fn dialogs_leave_scroll_mode_with_their_parents_column() {
+    for only_on_primary in [false, true] {
+        for moved in [0, 1] {
+            let case = format!("{only_on_primary} moved {moved}");
+            let (mut f, column) = mixed_column(only_on_primary, moved);
+            let parent = column[moved];
+            let (dialog, objects) = map_dialog3(&mut f, parent, None, "dialog");
+            let (nested, _nested) = map_dialog3(&mut f, parent, Some(&objects.2), "nested");
+            scroll_round_trip(&mut f);
+            for id in [dialog, nested] {
+                assert_eq!(output_at(&f, id), output_at(&f, parent), "{case} {id}");
+                assert_eq!(
+                    f.manager.preferred_output(id),
+                    f.manager.preferred_output(parent),
+                    "{case} {id}"
+                );
+            }
+            let rects =
+                |f: &ThreeFixture| [parent, dialog, nested].map(|id| f.manager.geometry(id));
+            let before = rects(&f);
+            add_tertiary(&mut f);
+            assert_eq!(rects(&f), before, "{case}");
+        }
+    }
+}
+
+/// The same for a window floating over the strip, resized across the edge
+/// so that its home is not the output it is on.
+#[test]
+fn a_floating_windows_dialog_leaves_scroll_mode_with_its_home() {
+    let mut f = two_output_windows();
+    f.manager.set_motion_allowed(false);
+    let id = f.id_c;
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+    drag_right_edge_across(&mut f, id);
+    let (dialog, _objects) = map_dialog3(&mut f, id, None, "dialog");
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.preferred_output(id), Some("tuna-0"));
+    assert_eq!(f.manager.preferred_output(dialog), Some("tuna-0"));
+}
+
+/// A dialog opened in scroll mode leaves it over its parent, on an output
+/// above the primary too.
+#[test]
+fn a_dialog_opened_in_scroll_mode_leaves_it_on_its_parents_output() {
+    let mut f = two_output_windows();
+    f.comp.state.set_output_location("secondary", (0, -768));
+    strip_hotplug(&mut f, |_| {});
+    let parent = f.id_c;
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        parent,
+        tuna_shell_control::WindowAction::MoveToMonitor {
+            direction: tuna_shell_control::Direction::Up,
+        },
+    ));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (dialog, _objects) = map_dialog3(&mut f, parent, None, "dialog");
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(output_at(&f, parent), "secondary");
+    assert_eq!(output_at(&f, dialog), "secondary");
+    assert_eq!(f.manager.preferred_output(dialog), Some("secondary"));
+}
+
+/// Put window `id` at the right of `tuna-0` and drag its right edge
+/// 1300 px, onto `secondary`.
+fn drag_right_edge_across(f: &mut ThreeFixture, id: u64) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveTo {
+            place: tuna_shell_control::WindowPlace::East,
+        },
+    ));
+    let edge = wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::Right;
+    let pos = client_resize(f, id, (100, 100), edge);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x + 1300.0, pos.y).into(), 9_000);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 9_001);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Window C with its home on `tuna-0`, at its right, dragged by its right
+/// edge until most of it is on `secondary`.
+fn resized_across_the_edge() -> ThreeFixture {
+    let mut f = two_output_windows();
+    f.manager.set_motion_allowed(false);
+    let id = f.id_c;
+    for direction in [
+        tuna_shell_control::Direction::Right,
+        tuna_shell_control::Direction::Left,
+    ] {
+        assert!(f.manager.window_action(
+            &mut f.comp.state,
+            id,
+            tuna_shell_control::WindowAction::MoveToMonitor { direction },
+        ));
+    }
+    drag_right_edge_across(&mut f, id);
+    assert_eq!(output_at(&f, id), "secondary");
+    assert_eq!(f.manager.preferred_output(id), Some("tuna-0"));
+    f
+}
+
+fn sorted_strips(f: &ThreeFixture) -> Vec<serde_json::Value> {
+    let mut strips = f.manager.strips_summary().as_array().unwrap().clone();
+    strips.sort_by_key(|s| (s["output"].to_string(), s["workspace"].as_u64()));
+    strips
+}
+
+fn replug_primary(f: &mut ThreeFixture) {
+    strip_hotplug(f, |state| assert!(state.remove_output("tuna-0")));
+    strip_hotplug(f, |state| {
+        state.add_output("tuna-0", None, 1280, 800);
+        state.set_output_location("tuna-0", (0, 0));
+        assert!(state.set_primary("tuna-0"));
+    });
+}
+
+/// ADR 0019: a column standing on another output than its connected home
+/// takes that output as home, so a replug leaves it there.
+#[test]
+fn a_column_resized_onto_another_output_takes_it_as_home() {
+    for only_on_primary in [false, true] {
+        // Entering scroll mode, and tiling a floating window again.
+        for floated in [false, true] {
+            let case = format!("{only_on_primary} floated {floated}");
+            let mut f = resized_across_the_edge();
+            set_only_on_primary(&mut f, only_on_primary);
+            let id = f.id_c;
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            if floated {
+                assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+                assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+            }
+            strip_hotplug(&mut f, |_| {});
+            assert!(
+                output_columns(&f, "secondary").contains(&vec![id]),
+                "{case}"
+            );
+            assert_eq!(f.manager.preferred_output(id), Some("secondary"), "{case}");
+            let before = sorted_strips(&f);
+            replug_primary(&mut f);
+            assert_eq!(sorted_strips(&f), before, "{case}");
+        }
+    }
+}
+
+/// A dialog that loses its parent becomes a column on the output of its
+/// home, where a replug leaves it.
+#[test]
+fn a_dialog_losing_its_parent_becomes_a_column_of_its_home() {
+    let mut f = two_output_windows();
+    let parent = f.id_c;
+    move_right(&mut f, parent);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (dialog, objects) = map_dialog3(&mut f, parent, None, "dialog");
+    objects.2.set_parent(None);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.preferred_output(dialog), Some("secondary"));
+    assert!(output_columns(&f, "secondary").contains(&vec![dialog]));
+    let before = sorted_strips(&f);
+    replug_primary(&mut f);
+    assert_eq!(sorted_strips(&f), before);
+}
+
 /// A disconnected output's views are kept only while a window has its home
 /// there.
 #[test]
