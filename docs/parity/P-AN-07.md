@@ -87,6 +87,7 @@
 - cargo:grid_slide::tests::a_hide_never_raises_the_opacity
 - cargo:layer::tests::a_surface_with_an_open_menu_stacks_above_the_dash
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
+- cargo:search_fade::tests::the_search_fades_over_show_apps_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
 - cargo:overview::grid_search_tests::clearing_mid_fade_brings_the_still_visible_grid_back
