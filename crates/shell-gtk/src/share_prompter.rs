@@ -1235,6 +1235,8 @@ mod tests {
     use tuna_shell_host::share_prompt::Request;
     use tuna_shell_host::share_prompt::CONFIRM_DELAY;
 
+    mod a11y;
+
     const SERVICE: &str = ":1.7";
 
     /// What the stand-in surface was asked, and the open dialog's answer.

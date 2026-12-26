@@ -3143,8 +3143,23 @@ jobs:
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
-          grep -q '^test result: ok. 17 passed' "$out/link.txt"
+          grep -q '^test result: ok. 18 passed' "$out/link.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-LINK pass The shell offers to copy only a public link just confirmed for the calling connection, never shows its address, closes the offer on copy, close or after 2 minutes and refuses Confirm meanwhile, hides it and holds warnings while the session is locked or inactive, and shows one offer or warning at a time' >>"$out/assertions.txt"
+      # ADR 0020 condition 2, the accessibility half (#3088): the real dialog
+      # on a real AT-SPI bus, and a client behind xdg-dbus-proxy with
+      # Flatpak's rules. XTEST, the other half, is not tested.
+      - name: Prove a sandboxed client cannot reach the share confirmation
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/share-prompt-dialog
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GTK_A11Y=atspi TUNA_REQUIRE_SHARE_A11Y=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests::a11y::share_prompter_dialog_is_out_of_reach_of_a_sandboxed_client -- --exact --test-threads=1 --nocapture >"$out/a11y.txt" 2>&1 || status=$?
+          cat "$out/a11y.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/a11y.txt"
+          grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus

@@ -232,5 +232,5 @@ The first two are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overvi
 These durations are the ones `dash_motion::tests::gnome_51_dash_durations` and the text above claim.
 The capture does not record the 300 ms hover timeout.
 While the item is added, the started app's window preview also scales over 250 ms ease-out-cubic; it is not part of the dash.
-The dash is now measured on GNOME, but Tuna has not yet been compared against it, and the run's `overview-dash-reference.json` is not yet in `tests/gnome-reference/`.
+The dash is now measured on GNOME, and the run's file is `tests/gnome-reference/overview-dash-reference.json`, but Tuna has not yet been compared against it.
 The placeholder frames are not in that capture ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
