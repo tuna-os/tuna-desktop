@@ -82,11 +82,19 @@ expected comes from the image: when its payload hashes include
 `/usr/bin/tuna-greeter` (tunaOS#6203), the boot also requires
 `V-GREETER-TUNA`, the return to the greeter after logout and reboot must be
 Tuna's, and `V-LOCK-USER-SWITCH` runs; an older image keeps GNOME Shell's
-greeter. This applies once the harness that qualifies the image (its release
-tag, or `published-harness`) contains it. The bare `marlin:tuna` tag moves
-only when stable promotion runs after the soak, so it still points to a
-GNOME Shell greeter image until then. To qualify the Tuna greeter before
-promotion, dispatch with the digest of `marlin:tuna-testing`
+greeter. This applies only when the harness that qualifies the image (its release
+tag, or the `published-harness` pin for its package) contains it, which
+starts at main commit e6b86789e. Today neither does: the `v1.0.0-beta.4`
+tag predates it and the `1.0.0beta.3` pin (458287cd) predates it too, so a
+dispatch with the `marlin:tuna-testing` digest runs the old harness, which
+accepts either greeter and does not record `V-GREETER-TUNA`; it does not
+qualify the Tuna greeter. Pinning the package to a later main commit is
+not free: main's lane asserts features merged after that release and failed
+the beta.3 image before, so the pin must be changed in a PR that shows a
+dispatch passing on the image. The bare `marlin:tuna` tag moves only when
+stable promotion runs after the soak, so it still points to a GNOME Shell
+greeter image until then. To qualify the Tuna greeter before promotion, once
+such a harness exists, dispatch with the digest of `marlin:tuna-testing`
 (`sha256:e6547100553f0b3e5dfca05b630baafbca4c49dccd6b7684a5f2befe750d386b`,
 tunaOS build 51820131911, 2026-12-25, also `marlin:tuna-20261225`); the
 scheduled run keeps the bare tag. Each boot then
