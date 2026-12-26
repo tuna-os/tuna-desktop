@@ -16,11 +16,16 @@ import secrets
 import time
 import tomllib
 
+import drm_hw_cursor  # scripts/lib, on the router's sys.path
+
 GPU_PROFILE = 'std-vga-plus-virtio-gl-render-v4'
 CASES = ('ordering', 'destroy', 'unmap', 'disconnect', 'surface-exists', 'invalid-timeline',
          'no-surface', 'unsupported-buffer', 'no-buffer', 'no-acquire', 'no-release', 'conflicting-points',
          'failed-dmabuf', 'invalid-dmabuf', 'invalid-dmabuf-destroy-params', 'destroy-sync-shm',
          'legacy-v3', 'mixed-modifiers-v3', 'mixed-modifiers-v5')
+# The guest's journal read (timeout in tuna-explicit-sync-guest) plus the
+# agent's retirement grace has to fit, or a slow journal poisons the transport.
+HW_CURSOR_BUDGET = 30
 CHECKPOINTS = ('red-presented', 'green-blocked', 'green-presented', 'blue-presented')
 ARTIFACTS = ('events.jsonl', 'stderr.log', 'default-format-table.bin', 'surface-format-table.bin',
              'producer-red.ppm', 'producer-green.ppm', 'producer-blue.ppm', 'producer-legacy-v3-red.ppm')
@@ -118,10 +123,10 @@ def run(qmp, agent_factory, out, image, inventory, vm):
         if vm.poll() is not None:
             raise RuntimeError('original owned native VM exited')
 
-    def invoke(operation, *, bounded=True, **arguments):
+    def invoke(operation, *, bounded=True, timeout=7, **arguments):
         nonlocal transport_safe
         alive()
-        end = time.monotonic() + 7
+        end = time.monotonic() + timeout
         if bounded:
             end = min(end, deadline)
         if end <= time.monotonic():
@@ -327,6 +332,18 @@ def run(qmp, agent_factory, out, image, inventory, vm):
                 raise TimeoutError('native explicit-sync case deadline: ' + case)
         if not latest.get('complete') or set(latest['cases']) != set(CASES):
             raise RuntimeError('actual native timeline/dmabuf acceptance incomplete')
+        # Without the flag the guest answers with it alone and nothing is checked.
+        sample = invoke('hw-cursor', bounded=False, timeout=HW_CURSOR_BUDGET)
+        display = drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display')
+        proof = drm_hw_cursor.guest_receipt(sample['proof'], 'native-explicit-sync-proof')
+        if display is not None or proof is not None:
+            found = [] if display is None else display['problems']
+            found += [] if proof is None else ['proof compositor: ' + problem for problem in proof['problems']]
+            if display is not None and proof is None:
+                found.append('proof compositor did not inherit the flag')
+            (destination / 'hw-cursor.json').write_text(json.dumps({'display': display, 'proof': proof}, indent=2) + '\n')
+            if found:
+                raise RuntimeError('TUNA_HW_CURSOR=1 did not reach the compositor: ' + '; '.join(found))
         receipt['behavior_complete'] = True
     except BaseException as error:
         receipt['failure'] = type(error).__name__ + ': ' + str(error)

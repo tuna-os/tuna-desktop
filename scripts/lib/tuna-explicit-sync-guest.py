@@ -47,7 +47,7 @@ INVENTORY_FILE = 'explicit-sync-drm-inventory.json'
 PROOF_LOGS = ('proof-compositor.log', 'seatd.log', INVENTORY_FILE)
 SCHEMAS = {'init': {'nonce', 'pid', 'start_ticks', 'uid', 'sha256'},
            'start': {'nonce', 'case'}, 'state': {'nonce'}, 'finish': {'nonce'}, 'cleanup': {'nonce'},
-           'file': {'nonce', 'case', 'name', 'offset'}}
+           'file': {'nonce', 'case', 'name', 'offset'}, 'hw-cursor': {'nonce'}}
 
 
 def digest(path):
@@ -562,6 +562,8 @@ def initialize(value):
             'TUNA_INTROSPECT_FILE': str(proof_dirs['runtime'] / 'introspect.json'),
             'TUNA_COMPOSITOR_STATE': str(proof_dirs['runtime'] / 'compositor-state.json'),
         }
+        if hw_cursor_flag(owner['pid']) == '1':
+            comp_env['TUNA_HW_CURSOR'] = '1'
         with open(directory / 'proof-compositor.log', 'wb') as plog:
             proof_comp = subprocess.Popen(
                 ['/usr/bin/tuna-compositor', '--backend', 'drm',
@@ -1005,6 +1007,9 @@ def dispatch(action, value):
                 return probe_proof_ready(directory, state)
             check_proof_alive(state)
             return state
+        if action == 'hw-cursor':
+            check_proof_alive(state)
+            return hw_cursor(directory, state)
         if action == 'start':
             check_proof_alive(state)
             return start(directory, state, value['case'])
@@ -1013,6 +1018,49 @@ def dispatch(action, value):
                 raise RuntimeError('native artifacts require worker retirement')
             return artifact(directory, value)
     return retire(directory, state, action == 'cleanup')
+
+
+def hw_cursor_flag(pid):
+    environment = dict(part.split(b'=', 1) for part in Path('/proc', str(pid), 'environ').read_bytes().split(b'\0') if b'=' in part)
+    return environment.get(b'TUNA_HW_CURSOR', b'').decode(errors='replace') or None
+
+
+def hw_cursor_threads(pid):
+    threads = set()
+    for comm in Path('/proc', str(pid), 'task').glob('*/comm'):
+        try:
+            threads.add(comm.read_text().strip())
+        except OSError:
+            pass  # The thread ended while being read.
+    return sorted(threads)
+
+
+def hw_cursor_lines(text):
+    return '\n'.join([line[:400] for line in text.splitlines() if ': cursor plane ' in line][-50:])
+
+
+def hw_cursor(directory, state):
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): for each compositor, the flag as it
+    holds it and, only then, its thread names and its lines about the cursor
+    plane, for scripts/lib/drm_hw_cursor.py to judge. The display compositor's
+    lines come from the boot journal, the proof compositor's from its log."""
+    result = {}
+    for role, pid in (('display', state['compositor']['pid']), ('proof', state['proof_instance']['compositor']['pid'])):
+        flag = hw_cursor_flag(pid)
+        if flag != '1':
+            result[role] = {'flag': flag}
+            continue
+        if role == 'display':
+            journal = subprocess.run(['journalctl', '--boot', '--no-pager', '--output=cat', '--grep', 'cursor plane '],
+                                     capture_output=True, text=True, errors='replace', timeout=10)
+            # --grep exits 1 when nothing matches: the healthy boot.
+            if journal.returncode not in (0, 1):
+                raise RuntimeError('journalctl failed: ' + journal.stderr[-200:])
+            text = journal.stdout
+        else:
+            text = (directory / 'proof-compositor.log').read_text(errors='replace')
+        result[role] = {'flag': flag, 'pid': pid, 'threads': hw_cursor_threads(pid), 'log': hw_cursor_lines(text)}
+    return result
 
 
 def failure_record(error):

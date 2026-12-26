@@ -22,3 +22,9 @@ RUN sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && test -x /usr/libexec/tuna-vm-explicit-sync
 LABEL org.opencontainers.image.title="marlin-tuna-native-explicit-sync-fixture" \
       org.opencontainers.image.description="Required DEV virgl timelines and dmabuf on a second compositor bound to the virtio render device; no physical-GPU or signed-release claim"
+# The Tuna session of this leg, and the second compositor it launches, run with
+# the off-main-loop hardware cursor (#1931, ADR 0015): scripts/lib/explicit_sync_vm.py
+# requires a tuna-input thread in each and no refused plane call, read by
+# tuna-explicit-sync-guest's `hw-cursor`. The other legs build no such layer and
+# run without the flag. Revert by deleting this.
+RUN printf 'TUNA_HW_CURSOR=1\n' >> /usr/share/tuna-vm/environment.conf

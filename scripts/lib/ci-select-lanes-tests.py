@@ -627,6 +627,8 @@ class Selection(unittest.TestCase):
         # ... and in its colour leg.
         for path in ("packaging/marlin/vm-lane/Containerfile.colour", "packaging/marlin/vm-lane/tuna-vm-colour"):
             self.assertIn("marlin-vm", pr(path, size=0), path)
+        # ... and in its explicit-sync leg.
+        self.assertIn("marlin-vm", pr("scripts/lib/tuna-explicit-sync-guest.py", size=0))
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),

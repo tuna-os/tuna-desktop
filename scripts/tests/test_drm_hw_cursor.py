@@ -318,14 +318,14 @@ class InstalledVmTest(unittest.TestCase):
         self.assertEqual(len(got["problems"]), 1, got)
         self.assertIn("tuna-compositor process", got["problems"][0])
 
-    def test_only_the_integration_and_colour_legs_set_the_flag(self):
+    def test_only_the_integration_colour_and_explicit_sync_legs_set_the_flag(self):
         lane = ROOT / "packaging/marlin/vm-lane"
-        flagged = ("Containerfile.protocol-clients", "Containerfile.colour")
+        flagged = ("Containerfile.protocol-clients", "Containerfile.colour", "Containerfile.explicit-sync")
         for name in flagged:
             self.assertRegex((lane / name).read_text(),
                              r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf", name)
         others = [path for path in sorted(lane.glob("Containerfile*")) if path.name not in flagged]
-        self.assertGreater(len(others), 4)
+        self.assertGreater(len(others), 3)
         for other in others:
             self.assertFalse("TUNA_HW_CURSOR" in other.read_text(), other.name)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -466,6 +466,103 @@ class ColourLegTest(unittest.TestCase):
             with self.subTest(operation=operation):
                 calls, _ = self.lifecycle("colour", operation, "{}")
                 self.assertEqual(calls[0][0][:2], ["/usr/libexec/tuna-vm-colour", operation])
+
+
+class ExplicitSyncLegTest(unittest.TestCase):
+    """The flag-on check of marlin-vm's explicit-sync leg (#1931): the guest
+    helper's `hw-cursor` action reads both compositors, explicit_sync_vm.py
+    judges them."""
+
+    HELPER = ROOT / "scripts/lib/tuna-explicit-sync-guest.py"
+
+    @classmethod
+    def helper(cls):
+        return runpy.run_path(str(cls.HELPER), run_name="helper")
+
+    def probe(self, environs, threads, journal, proof_log, returncode=None):
+        """`environs` and `threads` map the display (pid 7) and proof (pid 8)
+        compositors to their /proc data."""
+        namespace = self.helper()
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root, "proc")
+            for pid, environ in environs.items():
+                task = proc / str(pid)
+                task.joinpath("task").mkdir(parents=True)
+                task.joinpath("environ").write_bytes(environ)
+                for number, name in enumerate(threads[pid]):
+                    task.joinpath("task", str(number)).mkdir()
+                    task.joinpath("task", str(number), "comm").write_text(name + "\n")
+            directory = Path(root, "nonce")
+            directory.mkdir()
+            directory.joinpath("proof-compositor.log").write_text(proof_log)
+            real_path = namespace["Path"]
+            matched = "cursor plane " in journal
+            run = types.SimpleNamespace(stdout=journal if matched else "", stderr="boom",
+                                        returncode=(0 if matched else 1) if returncode is None else returncode)
+            state = {"compositor": {"pid": 7}, "proof_instance": {"compositor": {"pid": 8}}}
+            with mock.patch.dict(namespace["hw_cursor"].__globals__, {
+                    "Path": lambda *parts: real_path(proc, *parts[1:]) if parts[:1] == ("/proc",) else real_path(*parts)}), \
+                    mock.patch.object(namespace["subprocess"], "run", return_value=run):
+                return namespace["hw_cursor"](directory, state)
+
+    ON = b"TUNA_HW_CURSOR=1\0"
+
+    def test_without_the_flag_the_guest_reads_nothing_more(self):
+        got = self.probe({7: b"A=b\0", 8: b"TUNA_HW_CURSOR=0\0"}, {7: THREADS, 8: THREADS},
+                         "x: cursor plane y\n", "x: cursor plane y\n")
+        self.assertEqual(got, {"display": {"flag": None}, "proof": {"flag": "0"}})
+        for sample in got.values():
+            self.assertIsNone(hw.guest_receipt(sample, "native-explicit-sync-display"))
+
+    def test_the_display_log_is_the_journal_and_the_proof_log_is_its_file(self):
+        got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: ["tuna-compositor"]},
+                         "noise\n" + REFUSAL + "\n", "noise\n")
+        self.assertEqual((got["display"]["pid"], got["display"]["threads"], got["display"]["log"]), (7, THREADS, REFUSAL))
+        self.assertEqual(hw.guest_receipt(got["display"], "native-explicit-sync-display")["problems"], [REFUSAL])
+        self.assertEqual((got["proof"]["pid"], got["proof"]["log"]), (8, ""))
+        self.assertEqual(len(hw.guest_receipt(got["proof"], "native-explicit-sync-proof")["problems"]), 1)
+        got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, "noise\n", REFUSAL + "\n")
+        self.assertEqual(hw.guest_receipt(got["display"], "native-explicit-sync-display")["problems"], [])
+        self.assertEqual(hw.guest_receipt(got["proof"], "native-explicit-sync-proof")["problems"], [REFUSAL])
+
+    def test_an_empty_grep_is_a_healthy_boot_and_a_failed_journalctl_is_not(self):
+        got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, "noise\n", "")
+        self.assertEqual(got["display"]["log"], "")
+        with self.assertRaisesRegex(RuntimeError, "journalctl failed: boom"):
+            self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, "noise\n", "", returncode=2)
+
+    def test_the_proof_compositor_inherits_the_flag_the_display_compositor_holds(self):
+        guest = self.HELPER.read_text()
+        self.assertIn("if hw_cursor_flag(owner['pid']) == '1':\n            comp_env['TUNA_HW_CURSOR'] = '1'", guest)
+
+    def test_the_host_budget_outlasts_the_guest_journal_read_and_the_grace(self):
+        import explicit_sync_vm
+        import vm_guest_agent
+        guest = int(re.search(r"errors='replace', timeout=(\d+)\)", self.HELPER.read_text()).group(1))
+        self.assertGreater(explicit_sync_vm.HW_CURSOR_BUDGET, guest + vm_guest_agent.GuestAgent.RETIREMENT_GRACE)
+        self.assertIn("timeout=HW_CURSOR_BUDGET", (ROOT / "scripts/lib/explicit_sync_vm.py").read_text())
+
+    def test_the_layer_the_action_and_the_host_check_agree(self):
+        helper = self.HELPER.read_text()
+        self.assertIn("'hw-cursor': {'nonce'}", helper)
+        host = (ROOT / "scripts/lib/explicit_sync_vm.py").read_text()
+        self.assertIn("drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display')", host)
+        self.assertIn("drm_hw_cursor.guest_receipt(sample['proof'], 'native-explicit-sync-proof')", host)
+        self.assertIn("'hw-cursor.json'", host)
+        self.assertIn("'--grep', 'cursor plane '", helper)
+        self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", host)
+        self.assertNotIn("D-CURSOR", host)
+
+    def test_every_operation_the_host_and_the_helper_know_passes_the_lifecycle_allowlist(self):
+        import ast
+        schemas = next(node.value for node in ast.walk(ast.parse(self.HELPER.read_text()))
+                       if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SCHEMAS")
+        operations = {key.value for key in schemas.keys}
+        host = (ROOT / "scripts/lib/explicit_sync_vm.py").read_text()
+        self.assertEqual(operations, set(re.findall(r"invoke\('([a-z-]+)'", host)))
+        lifecycle = (ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        allowed = re.search(r'elif action == "explicit-sync":\n\s+if len\(sys.argv\) != 4 or sys.argv\[2\] not in \{([^}]*)\}', lifecycle)
+        self.assertEqual(set(re.findall(r'"([a-z-]+)"', allowed.group(1))), operations)
 
 
 class HotplugStormTest(unittest.TestCase):
