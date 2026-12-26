@@ -25,8 +25,12 @@
 use smithay::{
     delegate_layer_shell,
     desktop::PopupManager,
+    input::pointer::CursorImageStatus,
     output::Output,
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    reexports::wayland_server::{
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        Resource,
+    },
     utils::{Logical, Rectangle, Size},
     wayland::{
         compositor,
@@ -37,7 +41,7 @@ use smithay::{
     },
 };
 
-use crate::State;
+use crate::{ClientState, State};
 
 /// The layer a [`PanelSurface`] was created on.
 ///
@@ -52,6 +56,8 @@ pub use smithay::wayland::shell::wlr_layer::Layer;
 /// Shared with the shell-host: both the compositor and shell read these
 /// from the same source to prevent drift.
 pub use tuna_shell_control::{BANNER_NAMESPACE, OVERVIEW_NAMESPACE, PANEL_HEIGHT, PANEL_NAMESPACE};
+
+use tuna_shell_control::SHARE_PROMPT_NAMESPACE;
 
 /// Whether a native connection's peer is the supervised shell: its pid is
 /// the shell child the runtime holds. An unknown pid on either side (no
@@ -499,6 +505,42 @@ impl WlrLayerShellHandler for State {
 
 delegate_layer_shell!(State);
 
+/// What the share confirmation, link offer and warning (ADR 0020) keep
+/// from being drawn over them. The confirmation's delay starts again only
+/// when it loses focus, so no client may cover it while it keeps focus.
+impl State {
+    /// Whether the shell has one of them up. Only the supervised shell can
+    /// place a layer surface, so the namespace is its own.
+    pub(crate) fn share_prompt_open(&self) -> bool {
+        self.panel_surfaces
+            .iter()
+            .any(|record| record.namespace == SHARE_PROMPT_NAMESPACE)
+    }
+
+    /// The drag icon to draw over the scene: none over a share prompt.
+    pub fn drawn_dnd_icon(&self) -> Option<WlSurface> {
+        self.dnd_icon().filter(|_| !self.share_prompt_open())
+    }
+
+    /// The pointer image to draw when a client asked for `image`. A cursor
+    /// surface is of any size, and a held button keeps the pointer, and so
+    /// the image, with its client; over a share prompt only the shell's
+    /// is drawn, and the default arrow replaces any other.
+    pub fn drawn_cursor_image(&self, image: &CursorImageStatus) -> CursorImageStatus {
+        let foreign = |surface: &WlSurface| {
+            !surface.client().is_some_and(|client| {
+                ClientState::privileged(&client, |data| data.supervised_shell)
+            })
+        };
+        match image {
+            CursorImageStatus::Surface(surface) if self.share_prompt_open() && foreign(surface) => {
+                CursorImageStatus::default_named()
+            }
+            image => image.clone(),
+        }
+    }
+}
+
 /// Where a layer surface belongs in the render stack.
 fn layer_order(layer: Layer) -> u8 {
     match layer {
@@ -547,14 +589,37 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     placed.retain(|(surface, _, _, fullscreen)| {
         !((*fullscreen || bars_hidden) && is_top_bar_surface(state, surface))
     });
-    // Stable: equal ranks keep creation order.
-    placed.sort_by_cached_key(|(surface, _, layer, _)| {
-        let namespace = state
+    let namespace_of = |surface: &WlSurface| {
+        state
             .panel_surfaces
             .iter()
             .find(|record| &record.surface == surface)
-            .map_or("", |record| record.namespace.as_str());
-        stack_rank(*layer, namespace, has_menu(state, surface))
+            .map_or("", |record| record.namespace.as_str())
+    };
+    // What can take the keyboard from a share prompt, the prompt itself
+    // included: not a banner, which any app can fill, or an OSD.
+    let contends = |surface: &WlSurface, layer: Layer| {
+        layer == Layer::Overlay
+            && (namespace_of(surface) == SHARE_PROMPT_NAMESPACE
+                || wants_exclusive_keyboard(surface) && !state.is_banner_surface(surface))
+    };
+    // The prompt is kept on top only while it is the newest of those. Under
+    // a newer dialog it has lost the keyboard, which it notices, and what
+    // types into that dialog (the on-screen keyboard, an input method's
+    // candidates) must be able to go over it.
+    let prompt_on_top = placed
+        .iter()
+        .rev()
+        .find(|(surface, _, layer, _)| contends(surface, *layer))
+        .is_some_and(|(surface, ..)| namespace_of(surface) == SHARE_PROMPT_NAMESPACE);
+    // Stable: equal ranks keep creation order.
+    placed.sort_by_cached_key(|(surface, _, layer, _)| {
+        let rank = stack_rank(*layer, namespace_of(surface), has_menu(state, surface));
+        if prompt_on_top && contends(surface, *layer) {
+            (rank.0, 4)
+        } else {
+            rank
+        }
     });
     placed
         .into_iter()

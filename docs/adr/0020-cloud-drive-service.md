@@ -779,13 +779,18 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
 (`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
-warning are on screen one at a time, in that order of precedence. Nothing in the
-service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
-have not been tested together: each is tested with stand-ins. **Sending is not
-implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
-service sends only reading requests. The list of the account's shares is read but
-not yet used. Also missing in the service are the checks after sending and public
-link handling. Limits of the dialog as it is: confirming is tested only with
+warning are on screen one at a time, in that order of precedence. The service and
+the GTK shell's prompter have not been tested together: each is tested with
+stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
+process; the shipped service has no switch, so there an unchanged request with a
+yes is also `NoConfirmation` and only reading requests are sent. This is because
+[conditions](#conditions) 4 and 5 are not met. Turned on, the service sends the
+one confirmed request, makes the checks after sending, removes what the table
+under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
+public link to edit (`UnsupportedShare`), as
+[measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
+without the password or expiry that it enforces. `Warn` goes only to the
+prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
 stand-ins, not in a nested shell; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
@@ -796,10 +801,11 @@ no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; its
 accessibility half is also tested on the GTK widgets under Xvfb
 (`G-CLOUDDRIVE-SHARE-A11Y`). Condition 4 for the service and the security review
 of the sending code are missing. A dialog that does not fit on the smallest
-screen is refused rather than scrolled; and being covered by a surface that does
-not take the keyboard focus does not restart the delay. Code that creates,
-changes or removes a share needs its own security review, and must meet the
-review's
+screen is refused rather than scrolled, and a press does not confirm once it no
+longer fits; and blanking the screen without locking it does not restart the
+delay. The shell prompter has had its
+[security review](#review-of-the-shell-prompter). Code that creates, changes or
+removes a share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -1013,6 +1019,16 @@ change access, remove access), with:
   something else does not confirm. The second starts again whenever the dialog
   was covered or hidden or lost focus. A click or key press that began before the
   delay ended does not count.
+- The dialog learns that it is covered only by losing the focus, so the
+  compositor lets nothing cover it that leaves it the focus. While it, the link
+  offer or a warning is up, shell surfaces that take no keyboard (notification
+  banners, the OSD) stay below it, and no client's drag icon, cursor surface or
+  switcher thumbnail is drawn over it. A shell dialog that takes the keyboard
+  still goes above, and the delay starts again when it has gone. While such a
+  dialog is above, the prompt does not have the keyboard, so shell surfaces
+  stack as without a prompt: the on-screen keyboard and the input method's
+  candidates can go over that dialog. They go below the prompt again when it
+  gets the keyboard back.
 
 The confirming button has no accelerator and is not an action exported on D-Bus
 (`org.gtk.Actions`), and no bus member, control command, variable or option
@@ -1511,8 +1527,8 @@ Nextcloud accounts, which follow GOA while the service runs, and the service bin
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser, Copy Link, Version History and a
-read-only Sharing view. Shares can be listed, but not created, changed or
-removed.
+read-only Sharing view. Shares can be listed, but the shipped service does not
+create, change or remove them.
 The packages ship the service binary and its user unit, but nothing enables or
 starts it. The packages install the plugin too, so its items appear only while
 someone runs the service, and it has not been tested inside a running Nautilus.
@@ -2273,8 +2289,9 @@ be met, the code must refuse the change.
 Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
 the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
 pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
-only: there is no share code yet, so what the service does with these answers is
-still untested, and condition 4 is **not yet met**.
+only: the service's share code, which is off, is tested against a test server
+shaped by these answers and not against Nextcloud, so condition 4 is
+**not yet met**.
 
 | Case | Answer |
 | --- | --- |
@@ -2312,3 +2329,88 @@ and `libseat`; no real Nextcloud server was used.
 
 **Outcome: passed with required changes**, which are now in the design above.
 The conditions above stay, and ADR 0010 stays Proposed.
+
+### Review of the shell prompter
+
+Claude, an AI agent, did this review on 2026-12-26 on the maintainer's delegated
+authority, for [#3175](https://github.com/tuna-os/tuna-desktop/issues/3175)
+(condition 5). It is **not an independent audit by a person**. It reviewed the
+code at
+[`71ef99bbb`](https://github.com/tuna-os/tuna-desktop/commit/71ef99bbb), and the
+fixes below were made with it.
+
+**Verdict: passed with the fixes below, for the shell prompter only.** The
+service's sending code did not exist at the reviewed commit. It was merged
+since, turned off, and this review does not cover it. It still needs its own
+review and conditions 1 to 4. **Condition 4 (the real Nextcloud measurements
+against the service) is not met.**
+
+#### Covered
+
+- `crates/shell-host/src/share_prompt.rs` and `share_prompt/` (the caller check,
+  the request and its text, the delay, pauses and link offer), and
+  `crates/shell-gtk/src/share_prompter.rs`.
+- Their wiring: the lock state and logind's `Active` in the shell, the
+  connection declared with `DeclareBusName` and which control sessions the
+  compositor publishes names of, and what the compositor draws over a layer
+  surface. Layer surfaces and the session lock are the supervised shell's only,
+  and input-method popups the IBus bridge's only (`lib.rs`, `protocols.rs`).
+  X11 override-redirect windows are drawn below the Overlay layer
+  (`runtime.rs`, `scene_elements`).
+
+**Not covered:** the service and any sending code; a session on real hardware; a
+real Flatpak sandbox; the RemoteDesktop portal and libei; the clipboard on the
+Tuna compositor; monitors plugged in while a dialog is open; GTK,
+gtk4-layer-shell and Smithay themselves. What the compositor leaves out is tested
+by the stacking order, by which pointer a frame chooses and by the elements the
+drag icon and switcher renderers return, not by comparing drawn pixels.
+
+No finding: the caller check refuses on every missing fact; `Cancel` and
+`ShowLink` work only for the connection concerned; an unknown lock or session
+state counts as locked, also while the shell reconnects to the compositor;
+names reach plain-text labels only and the address never reaches the screen or
+a log; and no action, bus member, control command, variable or option confirms.
+
+#### Findings
+
+| # | Finding | Disposition |
+| --- | --- | --- |
+| 1 | The documented limit (a surface that takes no focus does not restart the delay) was open to ordinary and sandboxed clients: a drag icon, and a cursor surface while a button is held, are of any size and drawn over every layer surface | Fixed in the compositor: neither is drawn over a share prompt (`layer.rs`, `drawn_dnd_icon`, `drawn_cursor_image`), for the pointer and a tablet tool's cursor |
+| 2 | A notification banner, whose text any app chooses, or the OSD, mapped after the dialog, was drawn over it | Fixed: while the prompt has the keyboard, only a surface that takes it goes above (`layer_layout`); under a newer dialog, surfaces stack as without a prompt, so the on-screen keyboard can type into it |
+| 3 | The switcher's window images, if it was open, are drawn over every layer | Fixed: not drawn while a share prompt is up (`a_share_prompt_leaves_out_the_switchers_window_images`) |
+| 4 | Whether the card fits was checked only when it was built, so a press could confirm after the screen shrank and pushed lines out of view | Fixed: checked again at the press |
+| 5 | Owed tests were missing for long names that fit, for focus lost by the real widgets, and for an `exe` link that reads as the installed path | Added |
+| 6 | Blanking the screen without locking it does not restart the delay | Accepted limit: it takes a press on a button the person cannot see, within the dialog's 2 minutes |
+| 7 | A key meant for something else can close the link offer or a warning, which have no delay | Accepted: it shares nothing; the link stays listed in Sharing |
+| 8 | A warning that no longer fits after an unlock is held unshown | Accepted: it follows a `Confirm` dialog that fit and showed more |
+| 9 | With the visual bell on, any client can flash the screen over the dialog | Accepted: a flat colour, no content of the client's |
+
+A native program of the same user can still cover or forge the dialog
+([above](#accepted-native-programs-of-the-same-user)).
+
+#### Tests owed by the shell
+
+`share_prompt_*` are in `crates/shell-host`, `share_prompter_*` in
+`crates/shell-gtk`. "Widgets" is `share_prompter_dialog_on_real_widgets`.
+
+| Requirement | Tests |
+| --- | --- |
+| The caller check refuses; also another inode behind an `exe` link that reads as the installed path, and a bus without `ProcessFD` | `share_prompt_caller_refuses_a_sender_that_does_not_own_the_name`, `…_another_inode`, `…_an_exe_link_that_reads_as_the_installed_path`, `…_without_a_pidfd`, `share_prompter_refuses_a_caller_that_fails_the_check` |
+| `Cancel` or `ShowLink` from another connection, a second `ShowLink`, one after no confirmation | `share_prompter_ignores_cancel_and_leaving_of_another_connection`, `share_prompter_refuses_a_link_not_confirmed_twice_or_with_a_bad_address`, `share_prompt_allows_no_link_offer_without_that_confirmation` |
+| Every address `GetWebUrl` refuses | `share_prompt_takes_only_an_https_address_without_a_user` |
+| `Busy` for 10 seconds after each way of closing | `share_prompt_pauses_after_every_way_of_closing`, `share_prompter_replies_to_each_way_of_closing` |
+| 10 minutes after 3 without a yes; a yes resets | `share_prompt_pauses_long_after_three_dialogs_without_a_yes` |
+| `Busy` while a dialog or link offer is open, also for a restarted service | `share_prompter_ignores_cancel_and_leaving_of_another_connection`, `share_prompt_is_busy_while_a_link_offer_is_open_for_two_minutes` |
+| The offer names the confirmed file; its 2 minutes | `share_prompt_allows_one_link_offer_after_a_confirmed_public_link`, `share_prompter_is_busy_while_the_link_offer_is_open_for_two_minutes` |
+| Locked: `ShowLink` fails, `Warn` is held, an offer is hidden, nothing drawn | `share_prompter_hides_the_link_offer_while_locked_or_inactive`, `share_prompter_holds_a_warning_until_unlock_and_dismissal` |
+| Lock and inactive session | `share_prompt_declines_unless_unlocked_and_active`, `share_prompter_shows_nothing_unless_unlocked_and_active`, `share_prompter_counts_as_active_only_if_logind_says_so` |
+| Missing, unknown or wrongly typed field: no dialog | `share_prompt_refuses_missing_unknown_and_wrongly_typed_fields`, `share_prompter_refuses_bad_and_oversized_requests_without_a_dialog` |
+| Names with control characters, separators, over 1024 bytes; zero-width shown as `�` | `share_prompt_refuses_control_characters_and_long_names`, `share_prompt_shows_invisible_characters_and_refuses_them_in_ids` |
+| Person or group; "after" text losing the right to share on; change and removal wording; all fixed text the shell's | `share_prompt_shows_who_and_what_access_in_the_shells_words`, `share_prompt_words_a_removal_as_the_end_of_one_share`, `share_prompt_writes_each_dialog_line_for_line`, `share_prompt_warns_in_the_shells_words` |
+| An id in full; one that does not fit refused | `share_prompt_shows_invisible_characters_and_refuses_them_in_ids`, widgets |
+| What it shows, focus, Escape, timeout | Widgets |
+| Long names leave every field and both buttons visible | Widgets |
+| The delay: only on screen with focus, again after focus is lost, not for an earlier press | `share_prompt_delay_counts_only_on_screen_with_focus`, `share_prompter_press_counts_only_if_it_began_after_the_delay`, `share_prompter_dates_a_press_by_its_event`, widgets |
+| Again after the dialog was covered | `only_what_takes_the_keyboard_covers_the_share_prompt`, `a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor`, `a_share_prompt_leaves_out_the_drag_icon`, `a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor`, `a_share_prompt_leaves_out_the_switchers_window_images` (`crates/compositor`), widgets (focus) |
+| No exported action presses the button | Widgets; `G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` for accessibility and XTEST |
+| A headless compositor does not take the name | `nested_headless_and_greeter_compositors_do_not_take_the_name` |

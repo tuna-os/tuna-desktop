@@ -2381,10 +2381,15 @@ log_wait "$dash_mark" "dash item $delta_key show start from=0.0000,0.0000 ms=200
 dash_after 100
 log_wait "$dash_mark" "dash item $delta_key frame scale=0.7500 opacity=0.7500" ||
     fail G-DASH-MOTION "100 ms in, the new item was not at ease-out-quad 75% size and opacity"
+# The icon as GTK draws it: GNOME's (80 * 0.75 - 16) * 0.75, not 64 * 0.75.
+log_wait "$dash_mark" "dash item $delta_key icon drawn=33.0x33.0 scale=0.7500" ||
+    fail G-DASH-MOTION "100 ms in, the new item's icon was not drawn at GNOME's size"
 scrot "$ARTIFACTS/dash-add-100ms.png" >/dev/null
 dash_after 100
 log_wait "$dash_mark" "dash item $delta_key settle scale=1.0000 opacity=1.0000" ||
     fail G-DASH-MOTION "the new item did not settle 200 ms in"
+log_wait "$dash_mark" "dash item $delta_key icon drawn=64.0x64.0 scale=1.0000" ||
+    fail G-DASH-MOTION "the settled item's icon was not drawn whole"
 # Its hover label, above it.
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dash-motion.json" 20 ||
     fail G-DASH-MOTION "accessibility dump failed"
@@ -2455,6 +2460,8 @@ log_wait "$dash_mark" "dash item $delta_key hide start from=1.0000,1.0000 ms=200
 dash_after 100
 log_wait "$dash_mark" "dash item $delta_key frame scale=0.2500 opacity=0.2500" ||
     fail G-DASH-MOTION "100 ms out, the item was not at ease-out-quad 25%"
+log_wait "$dash_mark" "dash item $delta_key icon drawn=1.0x1.0 scale=0.2500" ||
+    fail G-DASH-MOTION "100 ms out, the leaving item's icon was not drawn at GNOME's size"
 dash_after 100
 log_wait "$dash_mark" "dash item $delta_key settle scale=0.0000 opacity=0.0000" ||
     fail G-DASH-MOTION "the closed app's item did not leave in 200 ms"
@@ -2496,7 +2503,7 @@ motion_policy Full
 real_clock || fail G-DASH-MOTION "removing the clock file did not resume real time"
 xdotool key Escape
 cstate '.overview_open | not' "dash overview closed" || fail G-DASH-MOTION "the overview would not close"
-pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
+pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, their icons drawn at GNOME's size, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
 
 # GNOME 51's dash dims to opacity 128/255 over 125 ms ease-out-quad while
 # a window preview is dragged and restores ease-in-quad

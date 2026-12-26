@@ -75,6 +75,12 @@ struct State {
     /// sharing app.
     sharees: Option<String>,
     log: Vec<Received>,
+    /// The method, address and body of each request that would change a share.
+    changes: Vec<String>,
+    /// Replaced in every share that is then made or changed.
+    made: Vec<(String, String)>,
+    /// Stops listening before it answers the next request.
+    hang_up: bool,
     rule: Option<Rule>,
 }
 
@@ -175,9 +181,18 @@ impl DavServer {
         let shared = Arc::clone(&state);
         // Ends with the test process.
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
+            loop {
+                let (stream, _) = listener.accept().unwrap();
                 // The client may hang up at any time.
-                let _ = serve(stream.unwrap(), &shared);
+                let Ok(answer) = serve(&stream, &shared) else {
+                    continue;
+                };
+                if shared.lock().unwrap().hang_up {
+                    drop(listener);
+                    let _ = (&stream).write_all(&answer);
+                    break;
+                }
+                let _ = (&stream).write_all(&answer);
             }
         });
         let server = Self { address, state };
@@ -381,19 +396,43 @@ impl DavServer {
         state.log.iter().map(line).collect()
     }
 
+    /// Each request so far that would create, change or remove a share: the
+    /// method, the address and the body.
+    pub fn changes(&self) -> Vec<String> {
+        self.lock().changes.clone()
+    }
+
+    /// From now on a share that is made or changed has `to` where it would
+    /// have `from`, as a server might that does otherwise than asked.
+    pub fn make_otherwise(&self, from: &str, to: &str) {
+        self.lock().made.push((from.to_owned(), to.to_owned()));
+    }
+
+    /// Makes and changes shares as asked again.
+    pub fn make_as_asked(&self) {
+        self.lock().made.clear();
+    }
+
+    /// Answers the next request that this is called for, and is then gone:
+    /// no later connection is taken.
+    pub fn hang_up(&self) -> impl Fn() + Send + 'static {
+        let state = Arc::downgrade(&self.state);
+        move || state.upgrade().unwrap().lock().unwrap().hang_up = true
+    }
+
     /// Checks each request so far.
     pub fn each_request(&self, check: impl FnMut(&Received)) {
         self.lock().log.iter().for_each(check);
     }
 }
 
-fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
+fn serve(stream: &TcpStream, state: &Mutex<State>) -> std::io::Result<Vec<u8>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut lines = Vec::new();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
-            return Ok(());
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         match line.trim_end() {
             "" => break,
@@ -421,29 +460,39 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             answer
         })
     };
+    let changes = request.target.starts_with(SHARES) && request.method != "GET";
+    let mut sent = Vec::new();
     let answer = match answer {
         Some(answer) => {
             // Closing with the body unread resets the connection and can cut the answer short.
             if request.header("expect") != Some("100-continue") {
                 let length = request.header("content-length");
                 let length = length.map_or(0, |length| length.parse().unwrap());
-                std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink())?;
+                reader.by_ref().take(length).read_to_end(&mut sent)?;
             }
             answer
         }
         None => {
             if request.header("expect") == Some("100-continue") {
-                (&stream).write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+                let mut stream = stream;
+                stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
             }
             let length = request.header("content-length");
             let length = length.map_or(0, |length| length.parse().unwrap());
             let mut body = vec![0; length];
             reader.read_exact(&mut body)?;
+            sent.clone_from(&body);
             handle(&request, body, &mut state.lock().unwrap())
         }
     };
-    state.lock().unwrap().log.push(request);
-    (&stream).write_all(&answer)
+    let mut state = state.lock().unwrap();
+    if changes {
+        let body = String::from_utf8_lossy(&sent);
+        let line = format!("{} {} {body}", request.method, request.target);
+        state.changes.push(line.trim_end().to_owned());
+    }
+    state.log.push(request);
+    Ok(answer)
 }
 
 /// An answer of Nextcloud's OCS API, version 2.
@@ -511,11 +560,86 @@ fn sharees(request: &Received, state: &State) -> Vec<u8> {
     }
 }
 
+/// A `POST`, `PUT` or `DELETE` of the sharing API, answered as Nextcloud
+/// 35.0.4 does (ADR 0020, *Measured against Nextcloud 35.0.4*).
+fn change_share(request: &Received, query: &str, body: &[u8], state: &mut State) -> Vec<u8> {
+    if request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    let form: BTreeMap<String, String> = url::form_urlencoded::parse(body).into_owned().collect();
+    let made = state.made.clone();
+    let alter = |element: String| {
+        let made = made.iter();
+        made.fold(element, |element, (from, to)| element.replace(from, to))
+    };
+    let answer = |element: &str| {
+        let data = element.strip_prefix("<element>").unwrap();
+        ocs("200 OK", 200, data.strip_suffix("</element>").unwrap())
+    };
+    let file = state.file_id.clone().unwrap_or_default();
+    let Some(shares) = &mut state.shares else {
+        return ocs("404 Not Found", 998, "");
+    };
+    if request.method == "POST" && query.is_empty() {
+        let id = |one: &str| one.split_once("<id>")?.1.split_once('<')?.0.parse().ok();
+        let elements = shares.values().flat_map(|all| all.split("</element>"));
+        let last: u32 = elements.filter_map(id).max().unwrap_or(6);
+        let kind = form["shareType"].as_str();
+        let mut permissions: u32 = form["permissions"].parse().unwrap();
+        let recipient = form.get("shareWith").map_or("", String::as_str);
+        let mut link = String::new();
+        if kind == "3" {
+            // The right to share on, and the expiry of a server's default.
+            permissions |= 16;
+            link = "<token>NewLinkToken1</token><url>https://elsewhere.example/s/other</url>\
+                    <expiration>2030-01-01 00:00:00</expiration>"
+                .to_owned();
+        }
+        let element = alter(format!(
+            "<element><id>{}</id><share_type>{kind}</share_type><stime>784111888</stime>\
+             <displayname_owner>Alice</displayname_owner><permissions>{permissions}</permissions>\
+             <item_type>file</item_type><share_with>{recipient}</share_with>\
+             <file_source>{file}</file_source><uid_owner>alice-id</uid_owner>\
+             <uid_file_owner>alice-id</uid_file_owner><can_edit>1</can_edit>\
+             <can_delete>1</can_delete>{link}</element>",
+            last + 1
+        ));
+        let path = form["path"].trim_matches('/').to_owned();
+        shares.entry(path).or_default().push_str(&element);
+        return answer(&element);
+    }
+    let start = format!("<element><id>{}</id>", query.trim_start_matches('/'));
+    for all in shares.values_mut() {
+        let Some(at) = all.find(&start) else {
+            continue;
+        };
+        let end = at + all[at..].find("</element>").unwrap() + "</element>".len();
+        let mut element = all[at..end].to_owned();
+        if request.method == "DELETE" {
+            all.replace_range(at..end, "");
+            return ocs("200 OK", 200, "");
+        }
+        let (before, rest) = element.split_once("<permissions>").unwrap();
+        let (_, after) = rest.split_once('<').unwrap();
+        let mut permissions: u32 = form["permissions"].parse().unwrap();
+        if element.contains("<share_type>3<") {
+            permissions |= 16;
+        }
+        element = alter(format!("{before}<permissions>{permissions}<{after}"));
+        all.replace_range(at..end, &element);
+        return answer(&element);
+    }
+    ocs("404 Not Found", 404, "")
+}
+
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     if request.target.starts_with(SHAREES) {
         return sharees(request, state);
     }
     if let Some(query) = request.target.strip_prefix(SHARES) {
+        if request.method != "GET" {
+            return change_share(request, query, &body, state);
+        }
         return shares(request, query, state);
     }
     let decoded = percent_decode_str(&request.target).decode_utf8().unwrap();

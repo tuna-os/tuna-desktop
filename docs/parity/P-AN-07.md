@@ -85,6 +85,8 @@
 - cargo:dash_motion::tests::a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it
 - cargo:the_window_drag_dash_fade_matches_the_gnome_51_capture
 - cargo:dash_motion::tests::items_match_the_gnome_51_capture
+- cargo:dash_motion::tests::icons_match_the_gnome_51_frames
+- cargo:dash_motion::tests::an_icon_box_ends_at_nothing_and_at_rest_is_whole
 - cargo:dash_motion::tests::labels_match_the_gnome_51_capture
 - cargo:the_window_drag_matches_the_gnome_51_capture
 - cargo:overview_window_drag_follows_window_attention_and_round_trips
@@ -215,8 +217,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- the dash icon's drawn size while its item is added or removed (a measured difference, below);
-- the dash's drag placeholder frames;
+- the dash's drag placeholder frames (the capture samples them but has not been run, below);
 - window previews inside the card during the picker/app-grid swap;
 - hover growth of a portrait or square preview;
 - a held swipe's card corner radius and shadow;
@@ -237,9 +238,11 @@ While the item is added, the started app's window preview also scales over 250 m
 It also holds the width an item asks for to GNOME's within 1 px (whole-pixel rounding): to the item's own (its captured rectangle's width over its scale), and to how much the row grew from its first item to its last.
 `labels_match_the_gnome_51_capture` does the same for the label's opacity, 0 to 150 ms in and 0 to 100 ms out.
 These show no difference.
-The capture's frames do show one, not fixed yet: GNOME lays the item's button out in the scaled width and then scales it again, so the icon shrinks faster than the item.
-Measured in the frames, the started app's icon is 7, 30, 43 and 52 px wide at 50, 100, 125 and 150 ms and 60 px at rest, which fits `(80 * scale - 16) * scale` for the 64 px icon;
-`DashItem::size_allocate` gives the child its whole size and scales it once, so Tuna's icon is `64 * scale` (28 px, not 8, at 50 ms).
+The capture's frames showed one more: GNOME lays the item's button out in the scaled width and then scales it again, so the icon shrinks faster than the item.
+The started app's glyph (60/64 of the icon box) is 7, 30, 43 and 52 px wide at 50, 100, 125 and 150 ms and 60 px at rest.
+Tuna's dash icon is now drawn in a `(80 * scale - 16) * scale` box for 64 px icons, by a transform (`dash_motion::IconScale`) that leaves the item's and row's widths as they were.
+`icons_match_the_gnome_51_frames` holds that box times 60/64 to those widths within 1 px, `an_icon_box_ends_at_nothing_and_at_rest_is_whole` covers scale 0, scale 1 and a removal, and G-DASH-MOTION reads the size GTK draws the image at on the frozen clock, 100 ms into an add and a removal and once settled.
 The run's file is `tests/gnome-reference/overview-dash-reference.json`; those two tests hold copies of its values and do not read it.
-Not compared: Tuna's pixels, the neighbours' own positions (they depend on where each shell lays out its dash, and GNOME's inner neighbours round by up to 1 px more), the label's rectangle and the hover timeout.
-The placeholder frames are not in that capture ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+Not compared: Tuna's pixels (no pixel comparison of Tuna with GNOME), the neighbours' own positions (they depend on where each shell lays out its dash, and GNOME's inner neighbours round by up to 1 px more), the label's rectangle and the hover timeout.
+The placeholder frames are not in that run's file.
+The `overview-dash` capture now also samples the dash's drag placeholder as it is shown and hidden (`placeholder-show`, `placeholder-hide`), but it has not been run since, so there are no GNOME values and the comparison remains open ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).

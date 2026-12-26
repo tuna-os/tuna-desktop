@@ -1903,10 +1903,10 @@ impl NotifyUi {
         *self.lock_changed.borrow_mut() = Some(Box::new(f));
     }
 
-    /// What the lock screen shows now (unlockDialog.js
-    /// `NotificationsBox`), by the live policy: per source its name,
-    /// icon, unseen count and, only where details are allowed, titles
-    /// and bodies.
+    /// The lock screen's sources now (unlockDialog.js
+    /// `NotificationsBox`), by the live policy: per source whether it
+    /// shows, its name, icon, unseen count and, only where details are
+    /// allowed, titles and bodies.
     pub fn lock_entries(&self) -> Vec<LockEntry> {
         let Ok(center) = self.center.lock() else {
             return Vec::new();
@@ -1920,6 +1920,8 @@ impl NotifyUi {
                     let newest = center.history().iter().find(|n| n.id == s.newest)?;
                     let (title, icon) = source_of(newest);
                     Some(LockEntry {
+                        key: s.key.clone(),
+                        visible: s.visible,
                         title,
                         icon: icon
                             .and_then(|i| gio::prelude::IconExt::to_string(&i).map(Into::into)),

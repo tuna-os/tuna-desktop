@@ -2,6 +2,8 @@
 //! 0020, *Confirming a share change*). Everything here only reads: nothing
 //! creates, changes or removes a share.
 
+mod send;
+
 use std::collections::BTreeSet;
 
 use zbus::Variant as Value;
@@ -104,6 +106,22 @@ impl Asked {
             }
         }
         Ok(Some(values))
+    }
+
+    /// Whether this would let a public link that is there edit the file.
+    /// Nextcloud does so without the password or expiry that it enforces on a
+    /// new link (ADR 0020), so this is never sent.
+    pub(crate) fn changes_link_to_edit(&self) -> bool {
+        self.share.is_some()
+            && self.kind == ShareKind::PublicLink
+            && self.new_access == Some(Access::Edit)
+    }
+
+    /// The `a{sv}` of `Warn`.
+    pub(crate) fn warning(&self) -> Values {
+        let path = self.path.as_str();
+        let file_name = path.rsplit('/').next().unwrap_or(path);
+        Values::from([("file-name", Value::from(shown(file_name)))])
     }
 
     /// The request that this was asked for.

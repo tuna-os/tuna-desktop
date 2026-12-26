@@ -558,6 +558,181 @@ fn a_drag_icon_draws_its_subsurfaces_on_either_side_of_it() {
     assert_eq!(ids(&elements), [above, icon_id, below]);
 }
 
+/// The shell maps its share confirmation (ADR 0020), full screen.
+fn map_share_prompt(s: &mut Session) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    let surface = s.shell.surface();
+    let prompt = s
+        .shell
+        .globals
+        .layer_shell
+        .as_ref()
+        .unwrap()
+        .get_layer_surface(
+            &surface,
+            None,
+            Layer::Overlay,
+            tuna_shell_control::SHARE_PROMPT_NAMESPACE.to_owned(),
+            &s.shell.qh,
+            (),
+        );
+    prompt.set_size(64, 48);
+    surface.commit();
+    s.roundtrip();
+    assert!(s.comp.state.share_prompt_open());
+    (surface, prompt)
+}
+
+fn close_share_prompt(s: &mut Session, (surface, prompt): (WlSurface, ZwlrLayerSurfaceV1)) {
+    prompt.destroy();
+    surface.destroy();
+    s.roundtrip();
+    assert!(!s.comp.state.share_prompt_open());
+}
+
+/// ADR 0020: a drag icon is drawn over every layer and takes no keyboard,
+/// so none is drawn while the share confirmation is up.
+#[test]
+fn a_share_prompt_leaves_out_the_drag_icon() {
+    let mut s = Session::new();
+    let icon = s.app.surface();
+    s.app.subsurfaces(&icon);
+    s.roundtrip();
+    s.comp.state.dnd_icon = Some(s.app.server_surface(&s.comp, &icon));
+    let drawn = |s: &Session| {
+        let view = View {
+            offset: (0, 0),
+            scale: 1.0,
+        };
+        dnd_icon_elements(&mut DummyRenderer, &s.comp.state, view, (9.0, 9.0).into()).len()
+    };
+    assert_eq!(drawn(&s), 3);
+    let prompt = map_share_prompt(&mut s);
+    assert_eq!(drawn(&s), 0);
+    close_share_prompt(&mut s, prompt);
+    assert_eq!(drawn(&s), 3, "the drag goes on");
+}
+
+/// ADR 0020: a cursor surface can be of any size. While the share
+/// confirmation is up, neither the pointer nor a tablet tool draws a
+/// client's; the shell's own stays.
+#[test]
+fn a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor() {
+    use crate::cursor::Pointer;
+    use smithay::input::pointer::{CursorIcon, CursorImageStatus, MotionEvent};
+
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    let (_, _, window, _xdg) = s.window();
+    let own = s.shell.surface();
+    s.shell.draw(&own, 16, 16);
+    s.roundtrip();
+    let app = s.app.server_surface(&s.comp, &window);
+    let shell = s.shell.server_surface(&s.comp, &own);
+    // Pointer focus on a client, so that its cursor request is in force.
+    let pointer = s.comp.state.seat.get_pointer().unwrap();
+    pointer.motion(
+        &mut s.comp.state,
+        Some((app.clone(), (0.0, 0.0).into())),
+        &MotionEvent {
+            location: (1.0, 1.0).into(),
+            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+            time: 1,
+        },
+    );
+    let tool = smithay::backend::input::TabletToolDescriptor {
+        tool_type: smithay::backend::input::TabletToolType::Pen,
+        hardware_serial: 1,
+        hardware_id_wacom: 0,
+        capabilities: smithay::backend::input::TabletToolCapabilities::empty(),
+    };
+    // What the pointer and the tool draw for a cursor surface.
+    let drawn =
+        |s: &mut Session,
+         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+            let image = CursorImageStatus::Surface(surface.clone());
+            s.comp.state.cursor_image = image.clone();
+            s.comp.state.tablet_cursor = None;
+            let session = unlocked_pointer(&s.comp.state, &s.manager, false, false);
+            let frame = frame_pointer(&s.comp.state, &s.manager, false, true, false, false);
+            assert_eq!(frame, (session.clone(), None));
+            s.comp.state.tablet_cursor = Some((tool.clone(), (5.0, 5.0).into()));
+            s.comp
+                .state
+                .tablet_cursor_images
+                .insert(tool.clone(), image);
+            let (tablet, at) = frame_pointer(&s.comp.state, &s.manager, false, true, false, false);
+            assert_eq!(at, Some((5.0, 5.0).into()));
+            (session, tablet)
+        };
+    let theirs = Pointer::Surface(app.clone());
+    assert_eq!(drawn(&mut s, &app), (theirs.clone(), theirs.clone()));
+    let prompt = map_share_prompt(&mut s);
+    let replaced = drawn(&mut s, &app);
+    assert!(
+        matches!(replaced.0, Pointer::Named(CursorIcon::Default, _)),
+        "{replaced:?}"
+    );
+    assert!(
+        matches!(replaced.1, Pointer::Named(CursorIcon::Default, _)),
+        "{replaced:?}"
+    );
+    let ours = Pointer::Surface(shell.clone());
+    assert_eq!(drawn(&mut s, &shell), (ours.clone(), ours));
+    close_share_prompt(&mut s, prompt);
+    assert_eq!(drawn(&mut s, &app), (theirs.clone(), theirs));
+}
+
+/// ADR 0020: the switcher's window images are drawn over every layer and
+/// show a client's content, so none are while the share confirmation is up.
+#[cfg(feature = "drm")]
+#[test]
+fn a_share_prompt_leaves_out_the_switchers_window_images() {
+    let Some(mut renderer) = headless_renderer() else {
+        // G-CLOUDDRIVE-SHARE-PROMPT-COVER must not pass on a skip.
+        assert_ne!(
+            std::env::var("TUNA_REQUIRE_SHARE_PROMPT").as_deref(),
+            Ok("1"),
+            "no surfaceless EGL"
+        );
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    s.window();
+    let window = s.manager.window_ids().next().unwrap();
+    let thumbnails = [tuna_shell_control::SwitcherThumbnail {
+        window,
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 24,
+        opacity: 255,
+    }];
+    let drawn = |s: &Session, renderer: &mut GlesRenderer| {
+        let view = View {
+            offset: (0, 0),
+            scale: 1.0,
+        };
+        switcher_elements(
+            renderer,
+            &mut Default::default(),
+            &s.comp.state,
+            &s.manager,
+            view,
+            &thumbnails,
+            &HashSet::new(),
+        )
+        .len()
+    };
+    let shown = drawn(&s, &mut renderer);
+    assert!(shown > 0);
+    let prompt = map_share_prompt(&mut s);
+    assert_eq!(drawn(&s, &mut renderer), 0);
+    close_share_prompt(&mut s, prompt);
+    assert_eq!(drawn(&s, &mut renderer), shown);
+}
+
 /// A surfaceless GL renderer, or `None` on a machine without EGL (the
 /// test skips, as the other GL tests do).
 #[cfg(feature = "drm")]
