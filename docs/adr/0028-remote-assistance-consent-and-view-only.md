@@ -1,6 +1,6 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a and 4b-i are built. There is no app, so nothing calls
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i and 4b-ii are built. There is no app, so nothing calls
   `Allow` for a person yet. Nothing captures the screen yet, and no screen content is read or
   sent. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
@@ -181,7 +181,7 @@ would be asked for (`no-lock-state`), and so does losing it after that.
 its own. Ending it closes the pending request and the portal session, then that connection: the
 portal drops what a client that left the bus asked for, so a late reply cannot leave a grant. A
 cancelled or failed request, the session's `Closed`, and the portal frontend leaving the bus end
-the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4b-ii adds it.
+the session (`portal`). `OpenPipeWireRemote` was added by step 4b-ii.
 
 ### As built (step 4a)
 
@@ -221,6 +221,27 @@ screen yet, and the service sends no frame and no `viewing`.
 - The end of the session, of the source, a pipeline error, or dropping the encoder sets the
   pipeline to Null.
 - A helper's `keyframe` message does not reach the encoder yet.
+
+### As built (step 4b-ii)
+
+- After `Start`, [`portal.rs`](../../crates/assisted/src/portal.rs) accepts exactly one stream,
+  refuses one whose `source_type` is not a monitor, and calls `OpenPipeWireRemote`. Anything else
+  ends the session (`portal`).
+- The source is `pipewiresrc` with that descriptor and node. It is never left to connect to the
+  default PipeWire daemon. The service owns the descriptor and closes it after the pipeline.
+- [`service.rs`](../../crates/assisted/src/service.rs) sends `viewing` once the encoder has
+  started. Frames go through the session's `FrameSender`, so none is written before the path check
+  has passed.
+- A missing element ends the session with `no-video`, a failed pipeline with `video`. A stream the
+  portal takes away breaks the pipeline too, so the portal or the lock is given 500 ms to say why
+  first.
+- The helper's service takes the frames and discards them: there is no viewer (step 6).
+- The packages require the PipeWire GStreamer plugin.
+- The encoder drops a raw frame when the link is busy. If the screen then stays still, the helper
+  keeps the older picture until it changes. Step 6 is to decide whether that needs a resend.
+- A helper's `keyframe` message still does not reach the encoder.
+- `G-ASSIST-VIEW` is the real-portal gate. It is skipped on pull requests and **has not run** until
+  a full run on main.
 
 ## Threats
 
@@ -302,7 +323,7 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 3 (built) | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
 | 4a (built) | The frame stream, fed with bytes. No capture, encoder or new dependency | Over loopback: a frame arrives intact; an over-long one ends the session; a stalled receiver does not grow the queue; no frame arrives after an ending; control messages still pass | `G-ASSIST-FRAMES`, `desktop-proofs` | Yes |
 | 4b-i (built) | The encoder, sending to a test receiver; the package dependencies. No capture | Over loopback: a frame decodes to the test picture; a stalled receiver drops raw frames; no frame after the session ends; an oversize source is refused; the install checks | `G-ASSIST-ENCODE`, `desktop-proofs`; `G-ASSIST-INSTALL` | Yes |
-| 4b-ii | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
+| 4b-ii (built) | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
 | 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
@@ -358,7 +379,7 @@ non-test changes to [`session.rs`](../../crates/assisted/src/session.rs), and
 is bounded, the frame stream is reset on ending, and only a session's helper accepts a
 unidirectional stream. No finding needs a code change. This review does not cover step 4b.
 
-Steps 1 to 4b-i send no screen content. Each step also adds its rows to
+Steps 1 to 4b-i send no screen content; step 4b-ii does. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
 
 ## Consequences

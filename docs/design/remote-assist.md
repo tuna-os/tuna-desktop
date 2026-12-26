@@ -290,7 +290,9 @@ requires.
    (`G-ASSIST-SERVICE-SESSION`, `G-ASSIST-NET-SESSION`). The path check does not see a migrated
    path. So is its step 3: the portal request after `Allow` and its withdrawal (`G-ASSIST-CONSENT`).
    So is step 4a: the frame stream, fed with bytes (`G-ASSIST-FRAMES`).
-   This slice is partial: there is no app, and no screen content is read or sent.
+   So is step 4b-ii: after the portal grant the screen is sent to the paired helper, view only
+   (`G-ASSIST-VIEW`).
+   This slice is partial: there is no app and no viewer, so nobody can see that picture.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

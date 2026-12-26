@@ -15,8 +15,9 @@
 //! allow, the ScreenCast portal is asked for the screen, and the grant is
 //! withdrawn when the session ends (step 3). A host's [`Session`] can carry
 //! frames to the helper's (step 4a), and an [`Encoder`] turns a video source
-//! into such frames (step 4b-i). Nothing captures the screen yet: nothing gives
-//! the encoder a source outside tests, and the service sends no frame.
+//! into such frames (step 4b-i). Once the portal has granted the screen, the
+//! service gives the encoder that stream as its source and sends the frames
+//! (step 4b-ii). There is no viewer: the helper's service discards them.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]

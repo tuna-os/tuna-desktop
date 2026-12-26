@@ -2,7 +2,7 @@
 //! stream, from the host to the helper. Each frame is a four-byte big-endian
 //! length, then that many bytes of one encoded frame.
 //!
-//! Nothing here captures or encodes: a frame is whatever bytes the host's
+//! Nothing in this module captures or encodes: a frame is whatever bytes the host's
 //! user, such as an [`Encoder`](crate::Encoder), gives a [`FrameSender`].
 
 use std::future::pending;

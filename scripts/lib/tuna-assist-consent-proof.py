@@ -1,11 +1,14 @@
 #!/usr/bin/python3
-"""G-ASSIST-CONSENT (ADR 0028 step 3, #1825): an allowed attended-help session
-against the installed GNOME portal.
+"""G-ASSIST-CONSENT and G-ASSIST-VIEW (ADR 0028 steps 3 and 4b-ii, #1825): an
+allowed attended-help session against the installed GNOME portal.
 
 The host is the candidate's tuna-assisted on the desktop's session bus. The
 helper is a second one on a bus of its own. Both are driven through the built
 `assist-net-proof-side` example, which is also each bus's stand-in
 org.tunaos.Identity1. They find each other over mDNS on the stage's veth pair.
+In the cases that grant the screen, the helper is the driver itself, which
+decodes the frames it is sent; only Cancel uses the helper's service. The
+pointer is kept moving so that the screen keeps changing.
 
 Usage: tuna-assist-consent-proof.py OUT TUNA_ASSISTED DRIVER
 """
@@ -17,6 +20,7 @@ import re
 import select
 import subprocess
 import sys
+import threading
 import time
 
 # Each of these is to remove the node within this long.
@@ -24,6 +28,11 @@ WITHDRAWN = 2.0
 # Any one answer of a side.
 ANSWER = 45.0
 NODE = "tuna-screen-cast"
+# The stage's address, which assist-consent-run.sh gives lan0.
+LAN = ("10.232.0.2", "24")
+# The monitor the compositor is started with, and a window on it.
+MONITOR = ("1280", "800")
+MAGENTA = ("255", "0", "255")
 LIB = Path(__file__).resolve().parent
 
 
@@ -103,10 +112,13 @@ class Process:
 class Pair:
     """A paired host and helper, each with its own service and client."""
 
-    def __init__(self, proof):
+    def __init__(self, proof, viewer=False):
         self.proof, self.processes = proof, []
+        self.moving = threading.Event()
+        self.mover = None
         sides = []
-        for name, env in (("host", proof.host_env), ("helper", proof.helper_env)):
+        services = [("host", proof.host_env), ("helper", proof.helper_env)]
+        for name, env in services[:1 if viewer else 2]:
             log = f"journey-assist-{name}.log"
             service = self.start([proof.assisted], env, log)
             client = self.start([proof.driver, "client"], env, log)
@@ -114,8 +126,17 @@ class Pair:
             until(lambda: "org.tunaos.Assist1.Error" in client.ask("state")[1][0],
                   f"the {name}'s tuna-assisted")
             sides.append((service, client))
-        (self.host_service, self.host), (_, self.helper) = sides
+        self.host_service, self.host = sides[0]
         code, label = self.host.call("start")
+        if viewer:
+            self.helper = self.start([proof.driver, "view", *LAN], proof.helper_env,
+                                     "journey-assist-viewer.log")
+            self.helper.line()
+            self.helper.call("pair", label, code)
+            until(lambda: self.host.call("state")[0] == "paired",
+                  "the host to report the pairing")
+            return
+        self.helper = sides[1][1]
         self.helper.call("browse")
 
         def listed():
@@ -131,7 +152,27 @@ class Pair:
         self.processes.append(process)
         return process
 
+    def frames(self):
+        """Whether the helper was told it is viewing, the frames it has, and
+        the age of the last in seconds."""
+        viewing, count, age = self.helper.call("frames")
+        return viewing == "1", int(count), int(age) / 1000
+
+    def move(self):
+        """Keeps the screen changing until the pair stops."""
+        def run():
+            step = 0
+            while not self.moving.wait(0.1):
+                step = (step + 1) % 20
+                subprocess.run(["xdotool", "mousemove", str(100 + 10 * step), "700"],
+                               env=self.proof.host_env, check=False)
+        self.mover = threading.Thread(target=run, daemon=True)
+        self.mover.start()
+
     def stop(self):
+        self.moving.set()
+        if self.mover:
+            self.mover.join()
         for process in self.processes:
             process.stop()
 
@@ -185,6 +226,11 @@ class Proof:
         before = self.calls()
         self.quiet(before, f"{label}: no portal call and no node before Allow")
         pair.host.call("allow")
+        if pair.mover is None and label != "cancel":
+            # The portal now waits for the person.
+            time.sleep(2)
+            check(pair.frames() == (False, 0, -0.001),
+                  f"{label}: no frame and no viewing before the grant")
         with (self.out / f"journey-consent-{label}.log").open("w") as log:
             subprocess.run(
                 [sys.executable, str(LIB / "tuna-portal-consent.py"),
@@ -194,19 +240,35 @@ class Proof:
               f"{label}: Allow asked the portal")
 
     def granted(self, label):
-        pair = Pair(self)
+        pair = Pair(self, viewer=True)
         self.allow(pair, "grant", label)
         until(self.nodes, f"{label}: the screen cast node")
         check(pair.host.call("state")[0] == "paired", f"{label}: the screen is granted")
+        pair.move()
+        until(lambda: pair.frames()[0] and pair.frames()[1], f"{label}: a frame")
+
+        def pictured():
+            ok, fields = pair.helper.ask("colour", *MAGENTA)
+            return ok and tuple(fields[:2]) == MONITOR and int(fields[2]) >= 50 and fields
+
+        width, height, share = until(pictured, f"{label}: the picture of the monitor")
+        check(True, f"{label}: a decoded frame is {width}x{height}, {share}/1000 the window")
+        count = pair.frames()[1]
+        until(lambda: pair.frames()[1] > count, f"{label}: frames go on")
         return pair
 
-    def withdraws(self, label, act):
+    def withdraws(self, label, act, pair):
         began = time.monotonic()
         act()
         until(lambda: not self.nodes(), f"{label}: the node to go", WITHDRAWN + 3)
         elapsed = time.monotonic() - began
         print(f"measured: {label} removed the node in {elapsed:.2f} s", flush=True)
         check(elapsed <= WITHDRAWN, f"{label} removes the node within two seconds")
+        time.sleep(max(0, began + WITHDRAWN + 1 - time.monotonic()))
+        _, _, age = pair.frames()
+        last = time.monotonic() - age - began
+        print(f"measured: {label}: the last frame arrived {last:.2f} s after it", flush=True)
+        check(last <= WITHDRAWN, f"{label}: no frame more than two seconds after it")
 
     def cancel(self):
         pair = Pair(self)
@@ -238,25 +300,26 @@ class Proof:
 
         pair = self.granted("indicator")
         button = until(lambda: find(Atspi.get_desktop(0)), "the Stop Screen Sharing button")
-        self.withdraws("Stop Screen Sharing", lambda: button.get_action_iface().do_action(0))
+        self.withdraws("Stop Screen Sharing", lambda: button.get_action_iface().do_action(0),
+                       pair)
         check(pair.host.call("ended") == ["host", "portal"],
               "Stop Screen Sharing ends the session")
         pair.stop()
 
     def end(self):
         pair = self.granted("end")
-        self.withdraws("End", lambda: pair.host.call("end"))
+        self.withdraws("End", lambda: pair.host.call("end"), pair)
         check(pair.host.call("ended") == ["host", "ended"], "End ends the session")
         pair.stop()
 
     def caller_loss(self):
         pair = self.granted("caller-loss")
-        self.withdraws("caller loss", pair.host.stop)
+        self.withdraws("caller loss", pair.host.stop, pair)
         pair.stop()
 
     def killed(self):
         pair = self.granted("killed-service")
-        self.withdraws("a killed service", pair.host_service.stop)
+        self.withdraws("a killed service", pair.host_service.stop, pair)
         pair.stop()
 
     def lock(self):
@@ -268,7 +331,7 @@ class Proof:
             ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
              "--object-path", "/org/gnome/ScreenSaver",
              "--method", "org.gnome.ScreenSaver.SetActive", "true"],
-            stdout=subprocess.DEVNULL)))
+            stdout=subprocess.DEVNULL)), pair)
         check(calls[0].wait(timeout=20) == 0, "the screen locked")
         who, why = pair.host.call("ended")
         check(who == "host" and why in ("portal", "locked"), "a lock ends the session: " + why)
@@ -285,8 +348,11 @@ class Proof:
             log = self.calls_path.read_text()
             (self.out / "app-ids.json").write_text(json.dumps(app_ids(log)) + "\n")
             print("measured: app ids the backend was given: " + json.dumps(app_ids(log)))
-            check("OpenPipeWireRemote" not in screen_calls(log),
-                  "the PipeWire remote is never opened")
+            # Cancel grants nothing; the other five cases are granted. The
+            # frontend's call and its own to the backend are not both counted:
+            # the backend has no such method.
+            opened = screen_calls(log).count("OpenPipeWireRemote")
+            check(opened == 5, f"the PipeWire remote is opened once per grant: {opened}")
         finally:
             self.monitor.kill()
             self.monitor.wait()
@@ -302,7 +368,12 @@ def main():
         "tuna-assisted asks for no screen before Allow; Cancel ends the session with no "
         "PipeWire node; after a grant, Stop Screen Sharing, End, the caller leaving, a "
         "killed service and a lock each remove the node within two seconds; the PipeWire "
-        "remote is never opened\n")
+        "remote is opened only after a grant\n"
+        "G-ASSIST-VIEW pass Through the installed GNOME 51 portal, the packaged "
+        "tuna-assisted sends its paired helper no frame before the grant; after it, a frame "
+        "decoded with vp8dec has the size of the monitor and shows the window on it; after "
+        "Stop Screen Sharing, End, the caller leaving, a killed service and a lock, no frame "
+        "arrives more than two seconds later\n")
 
 
 if __name__ == "__main__":

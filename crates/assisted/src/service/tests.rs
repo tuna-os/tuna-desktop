@@ -21,6 +21,7 @@ use tuna_assist::{Invitation, InvitationCode, Paired, PairingError, Role, Signin
 use zbus::{MatchRule, MessageStream};
 
 use super::*;
+use crate::session::Notice;
 use crate::{
     label, pair_session, FoundHost, HostError, HostEvent, HostList, IdentitySigner, LanBrowser,
     PairingHost, RunError, SignError, Subnet,
@@ -28,7 +29,7 @@ use crate::{
 
 mod screen;
 
-use screen::{Desk, Portal};
+use screen::{Desk, Portal, Video};
 
 const WAIT: Duration = Duration::from_secs(30);
 const HELPER_ID: &str = "@helper:example.org";
@@ -175,6 +176,7 @@ impl Mdns {
             answer: ANSWER,
             timing: Timing::default(),
             screen_bus: Arc::new(|| Box::pin(zbus::Connection::session())),
+            source: Video::default().source(),
             browse: Box::new(move |subnets| {
                 let (send, mut events) = mpsc::unbounded_channel();
                 *browser.events.lock().unwrap() = Some(send);
@@ -279,6 +281,8 @@ struct Desktop {
     /// The stand-ins for the ScreenCast portal and the screen saver.
     portal: Portal,
     saver: Desk,
+    /// The stand-in for `pipewiresrc`.
+    video: Video,
     /// Whether the next screen connection fails.
     bus_fails: Arc<AtomicBool>,
     /// The service's own connection, which owns its name.
@@ -358,6 +362,8 @@ impl Desktop {
                     .await
             })
         });
+        let video = Video::default();
+        lan.source = video.source();
         lan.answer = answer;
         lan.timing = timing;
         let served = service.clone();
@@ -370,6 +376,7 @@ impl Desktop {
             service,
             portal,
             saver,
+            video,
             bus_fails,
             served,
             _identity: identity,
@@ -1306,6 +1313,7 @@ async fn only_the_caller_that_invited_may_answer_and_end_the_session() {
         assert!(again.starts_with(&error("Failed")), "{again}");
     }
     // Nothing is granted: the helper is not told it is viewing.
+    assert_eq!(session.event().await, SessionEvent::Viewing);
     lasts(&mut session, Duration::from_millis(500)).await;
     for client in [&caller, &other] {
         let busy = client.start().await.unwrap_err();
@@ -1380,6 +1388,7 @@ async fn an_allowed_session_outlasts_the_answer_timeout() {
     let (_, mut session) = claimed(&desktop, &caller).await;
     assert_eq!(caller.signal().await.0, "paired");
     caller.allow().await.unwrap();
+    assert_eq!(session.event().await, SessionEvent::Viewing);
     lasts(&mut session, Duration::from_secs(3)).await;
     assert_eq!(caller.state().await.unwrap().0, "paired");
 }
@@ -1429,6 +1438,30 @@ async fn helping(client: &mut Client, desktop: &Desktop, host: Hosting) -> (Stri
     client.pair(&id, &host.code).await.unwrap();
     let (_, session) = timeout(WAIT, host.waiting).await.unwrap().unwrap().unwrap();
     (id, session)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_with_no_viewer_takes_every_frame() {
+    let desktop = Desktop::start().await;
+    let mut client = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, session) = helping(&mut client, &desktop, host).await;
+    assert!(session.send(Notice::Viewing));
+    let frames = session.frame_sender().unwrap();
+    // Far more than the stream's window, the queues and the send window hold.
+    timeout(WAIT, async {
+        for _ in 0..200 {
+            loop {
+                if let Some(place) = frames.reserve() {
+                    assert!(place.send(vec![0; 64 * 1024]));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await
+    .expect("the helper takes them all");
 }
 
 #[tokio::test(flavor = "multi_thread")]
