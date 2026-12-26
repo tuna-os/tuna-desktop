@@ -40,7 +40,8 @@ _ledger_loader.exec_module(ledger)
 
 COMMIT, IMAGE, PACKAGE, RUN = 'a' * 40, 'sha256:' + 'b' * 64, 'c' * 64, '4242'
 MATRIX_IDS = {'V-CORE-APPS', 'V-CORE-APPS-BASIC', 'V-CORE-APPS-DATA', 'V-CORE-APPS-MEDIA',
-              'V-CORE-APPS-SYSTEM', 'V-CORE-APPS-WEB', 'V-CORE-APPS-AUTOTZ'}
+              'V-CORE-APPS-SYSTEM', 'V-CORE-APPS-WEB',
+              'V-CORE-APPS-CALENDAR', 'V-CORE-APPS-AUTOTZ'}
 
 
 def metadata(**changes):
@@ -135,7 +136,20 @@ class Partition(unittest.TestCase):
         for leg, share in shares.items():
             self.assertEqual(share, sorted(legs.LEGS[leg]['apps']))
         self.assertEqual({leg: len(share) for leg, share in shares.items()},
-                         {'basic': 5, 'data': 5, 'media': 5, 'system': 6, 'web': 7})
+                         {'basic': 5, 'data': 4, 'calendar': 1, 'media': 5, 'system': 6, 'web': 7})
+
+    def test_calendar_has_its_own_boot_of_the_data_domain(self):
+        # Run 51881180048: Calendar alone took over 1223 of the leg's 2400 s,
+        # more than Files, Text Editor and Console together (1170 s).
+        self.assertEqual(legs.LEGS['calendar'], {'domains': ('data',), 'apps': ('org.gnome.Calendar',)})
+        self.assertEqual(legs.LEGS['data'], {'domains': ('data',), 'apps': (
+            'org.gnome.Nautilus', 'org.gnome.TextEditor', 'org.gnome.Console', 'org.gnome.Contacts')})
+
+    def test_only_the_data_domain_may_run_in_two_legs(self):
+        table = copy.deepcopy(legs.LEGS)
+        table['media']['domains'] = ('media', 'basic')
+        with self.assertRaisesRegex(ValueError, 'every native Core domain'):
+            legs.owners(table)
 
     def test_unknown_installed_application_fails(self):
         with self.assertRaisesRegex(ValueError, 'no native Core leg: org.gnome.Unknown'):
@@ -219,13 +233,14 @@ class LegRun(unittest.TestCase):
         return desktop
 
     @staticmethod
-    def own(domain):
-        return next(spec['apps'] for spec in legs.LEGS.values() if spec['domains'][0] == domain)
+    def own(leg):
+        """What `leg`'s domain modules complete: the leg's applications."""
+        return lambda domain: legs.LEGS[leg]['apps']
 
     def test_each_leg_runs_only_its_domains_and_completes_its_share(self):
         for leg, spec in legs.LEGS.items():
             with self.subTest(leg=leg):
-                desktop = self.desktop(leg, self.own)
+                desktop = self.desktop(leg, self.own(leg))
                 with self.modules:
                     result = desktop.run()
                 self.assertEqual(desktop.ran, list(spec['domains']))
@@ -240,21 +255,22 @@ class LegRun(unittest.TestCase):
                 self.assertEqual(desktop.calls[-1], ('desktop', 'finish'))
 
     def test_leg_missing_one_of_its_applications_fails(self):
-        desktop = self.desktop('system', lambda domain: self.own(domain)[:-1])
+        desktop = self.desktop('system', lambda domain: legs.LEGS['system']['apps'][:-1])
         with self.modules, self.assertRaisesRegex(RuntimeError, 'Core matrix incomplete'):
             desktop.run()
         self.assertIn('incomplete-core-apps-matrix', desktop.retained)
         self.assertNotIn('core-apps-component-results', desktop.retained)
 
     def test_leg_completing_an_application_twice_or_outside_its_share_fails(self):
-        for complete in (lambda domain: (*self.own(domain), self.own(domain)[0]),
-                         lambda domain: (*self.own(domain), 'org.gnome.Maps')):
+        apps = legs.LEGS['basic']['apps']
+        for complete in (lambda domain: (*apps, apps[0]),
+                         lambda domain: (*apps, 'org.gnome.Maps')):
             desktop = self.desktop('basic', complete)
             with self.modules, self.assertRaisesRegex(RuntimeError, 'Core matrix incomplete'):
                 desktop.run()
 
     def test_failed_leg_names_its_cause_and_the_applications_it_left_open(self):
-        desktop = self.desktop('data', self.own)
+        desktop = self.desktop('data', self.own('data'))
         cause = 'actual readiness absolute deadline expired: normal-launch-org.gnome.TextEditor;\n last read'
 
         def stop(current):
@@ -267,7 +283,7 @@ class LegRun(unittest.TestCase):
         message = str(raised.exception)
         self.assertIn('Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
                       'normal-launch-org.gnome.TextEditor; last read', message)
-        self.assertIn('1 of 5 applications completed', message)
+        self.assertIn('1 of 4 applications completed', message)
         self.assertIn('opened but not completed: org.gnome.TextEditor', message)
         # One bounded assertions.txt row.
         self.assertNotIn('\n', message)
@@ -275,7 +291,7 @@ class LegRun(unittest.TestCase):
 
     def incomplete(self, observation=None):
         """The leg's row for a readiness timeout that last saw `observation`."""
-        desktop = self.desktop('web', self.own)
+        desktop = self.desktop('web', self.own('web'))
         failure = TimeoutError('actual readiness absolute deadline expired: clocks-real-alarm-config')
         if observation is not None:
             failure.last_observation = observation
@@ -320,7 +336,7 @@ class LegRun(unittest.TestCase):
                 self.assertEqual(self.incomplete(observation), self.PLAIN + self.RETAINED)
 
     def test_leg_that_fails_before_its_assignment_says_so(self):
-        desktop = self.desktop('data', self.own)
+        desktop = self.desktop('data', self.own('data'))
         desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
         with self.modules, self.assertRaisesRegex(
                 RuntimeError, 'observers differ from admitted image/source.*'
@@ -330,7 +346,7 @@ class LegRun(unittest.TestCase):
     def test_failed_restoration_names_the_operation_and_its_cause(self):
         for stopped in (False, True):
             with self.subTest(consumer_failed_first=stopped):
-                desktop = self.desktop('data', (lambda domain: ()) if stopped else self.own)
+                desktop = self.desktop('data', (lambda domain: ()) if stopped else self.own('data'))
                 answer = desktop.guest
                 evidence = {}
 
@@ -353,7 +369,7 @@ class LegRun(unittest.TestCase):
                 self.assertIn('fixture still mounted', errors[0]['failure_message'])
 
     def test_leg_that_leaves_an_application_out_names_what_it_owed_and_completed(self):
-        desktop = self.desktop('system', lambda domain: self.own(domain)[:-1])
+        desktop = self.desktop('system', lambda domain: legs.LEGS['system']['apps'][:-1])
         with self.modules, self.assertRaises(RuntimeError) as raised:
             desktop.run()
         owed, completed = str(raised.exception).split('; completed ')
@@ -439,7 +455,7 @@ class LegBudget(unittest.TestCase):
         message = self.run_leg(journey)
         self.assertRegex(message, 'incomplete: LegBudgetExhausted: native Core leg budget of 2400 s exhausted '
                                   'after 240[01] s, before readiness eds-event; last operation: guest-data-eds')
-        self.assertIn('0 of 5 applications completed, opened but not completed: ' + self.APP, message)
+        self.assertIn('0 of 4 applications completed, opened but not completed: ' + self.APP, message)
         self.assertEqual(self.actions[-6:], ['guest-data-service-restore', 'guest-data-dav-stop',
                          'guest-desktop-retire-frontends', 'guest-basic-cleanup', 'guest-web-stop-endpoint',
                          'guest-desktop-finish'])
@@ -696,7 +712,7 @@ class Join(unittest.TestCase):
         self.failed(all_receipts(media={'run_id': '4241'}), '^media: receipt belongs to another run$')
         self.failed(all_receipts(), 'receipt belongs to another run', run_id='')
         rows = all_receipts()
-        rows[2]['identity']['commit'] = None
+        rows[list(legs.LEGS).index('media')]['identity']['commit'] = None
         self.failed(rows, 'media: source, package, image or installed-inventory identity incomplete')
 
     def test_absent_skipped_cancelled_or_failed_jobs_fail(self):
@@ -895,8 +911,8 @@ class Evidence(unittest.TestCase):
                 self.assertGreater(len(written), 10)
                 self.assertEqual(timeline['omitted']['files'], 199 - (len(written) - 1))
                 self.assertEqual(len(timeline['omitted']['failed_files']), timeline['omitted']['files'])
-        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4000)
-        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 480 * 1024 * 1024)
+        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4800)
+        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 576 * 1024 * 1024)
 
     def test_symlinks_and_special_files_are_refused(self):
         secret = self.root / 'outside.json'

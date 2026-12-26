@@ -362,8 +362,8 @@ That run also measured the budget: 10 min 46 s of setup, 68 s to a logged-in
 session, then 139 s, 86 s and 173 s for the three completed applications.
 At that pace 28 applications need about 63 minutes, more than the 60-minute
 job allows after setup, so a single boot could not pass even with every
-application working. The consumer now runs as five parallel boots of one
-admitted image, split by domain, and a join job recomputes completeness from
+application working. The consumer now runs as six parallel boots of one
+admitted image, split by domain (the data domain in two), and a join job recomputes completeness from
 their receipts before `V-CORE-APPS` is written
 ([Required native Core applications](../vm-lifecycle.md#required-native-core-applications)).
 The partition, the per-leg share and the join verdict are covered by
@@ -392,7 +392,7 @@ platform data, which resets GTK's startup id. Calendar then presents with
 a token it mints while unfocused, which Mutter and Tuna refuse
 (`meta-wayland-activation.c` `token_can_activate`): the window demands
 attention and the shell posts "“<window title>” is ready" under
-"Calendar" (`windowAttentionHandler.js`). The data leg asserts that focus
+"Calendar" (`windowAttentionHandler.js`). The calendar leg asserts that focus
 stayed on Files while the compositor state flags Calendar's window
 (`windows[].demands_attention`), moves the pointer onto the banner as it
 shows (it holds the banner past its four seconds), reads the title and
@@ -461,7 +461,7 @@ service it stays 3 minutes after its last window
 (`gcal-application.c`: inactivity timeout `3 * 60 * 1000`); Ctrl+Q only
 destroys the window (`gcal_application_quit`). Run 46251591807 saw the
 process outlive the 30-second departure wait, so a relaunch would have
-reused it. After Ctrl+Q has closed the window, the data leg runs
+reused it. After Ctrl+Q has closed the window, the calendar leg runs
 `gnome-calendar --quit`, which the running instance handles by quitting
 (`gcal_application_command_line`), and the new process must differ from the
 original.
@@ -477,7 +477,7 @@ then quit), and the new process must differ from the original.
 
 Calendar's editor deletes through its Delete Event row, an `AdwButtonRow`
 at the bottom of the editor's scrolled page
-(`gcal-event-editor-dialog.blp`). The data leg scrolls it into view with
+(`gcal-event-editor-dialog.blp`). The calendar leg scrolls it into view with
 the wheel and clicks it, as a user does; an accessible press of the row
 failed in run 46285973263, and it lay below the pane's visible part. For an
 event without recurrence the editor closes with no confirmation and the
