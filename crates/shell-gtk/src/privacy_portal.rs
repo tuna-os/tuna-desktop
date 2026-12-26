@@ -19,9 +19,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk4::prelude::*;
+use gio::prelude::*;
 
-use crate::services::{self, WatchBus};
+use crate::bus_names::{self, WatchBus};
 use tuna_shell_host::lockdown::{LockdownBus, LOCKDOWN_NAME};
 use tuna_shell_host::settings::{
     SettingsBackend, DISABLE_CAMERA_KEY, DISABLE_MICROPHONE_KEY, DISABLE_SOUND_OUTPUT_KEY,
@@ -36,14 +36,11 @@ const KEYS: [&str; 3] = [
     DISABLE_SOUND_OUTPUT_KEY,
 ];
 
-pub fn start(app: &libadwaita::Application) {
+/// Starts the worker. Calling what this returns ends it.
+pub fn start() -> impl Fn() {
     let context = glib::MainContext::new();
     let main_loop = glib::MainLoop::new(Some(&context), false);
     let (quit_context, quit_loop) = (context.clone(), main_loop.clone());
-    app.connect_shutdown(move |_| {
-        let quit_loop = quit_loop.clone();
-        quit_context.invoke(move || quit_loop.quit());
-    });
     std::thread::Builder::new()
         .name("tuna-privacy-portal".into())
         .spawn(move || {
@@ -52,6 +49,10 @@ pub fn start(app: &libadwaita::Application) {
                 .expect("privacy portal worker could not acquire its GLib context");
         })
         .unwrap_or_else(|error| panic!("privacy portal worker failed: {error}"));
+    move || {
+        let quit_loop = quit_loop.clone();
+        quit_context.invoke(move || quit_loop.quit());
+    }
 }
 
 /// The installed privacy schema on the default backend, or `None` when it
@@ -145,7 +146,7 @@ fn run(main_loop: &glib::MainLoop, address: Option<&str>, settings: Option<gio::
     };
     let flags = gio::BusNameWatcherFlags::NONE;
     let watch = match address {
-        None => Some(services::bus_watch_name(
+        None => Some(bus_names::bus_watch_name(
             WatchBus::Type(gio::BusType::Session),
             LOCKDOWN_NAME,
             flags,
@@ -161,7 +162,7 @@ fn run(main_loop: &glib::MainLoop, address: Option<&str>, settings: Option<gio::
         )
         .ok()
         .map(|connection| {
-            services::bus_watch_name(
+            bus_names::bus_watch_name(
                 WatchBus::Connection(&connection),
                 LOCKDOWN_NAME,
                 flags,

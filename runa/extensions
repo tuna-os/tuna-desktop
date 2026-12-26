@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# Runa as the host of extensions, in a headless session with stand-ins for what they are about.
+#
+# Usage: runa/extensions GTK_BIN_DIR RUNA_BINARY EXTENSION_BIN_DIR
+#
+# The four extensions Ohio ships switched on (Valent, Custom Command Menu, BudsLink, Tailscale),
+# searching, the tray, a crash of the shell, and extensions that hang, flood, crash or send what
+# they may not. EXTENSION_BIN_DIR has tuna-extension-hello and the tuna-ext-* programs. Takes
+# three minutes.
+set -euo pipefail
+[ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+exts=$(realpath "$3")
+dir=$(mktemp -d)
+mkdir "$dir/bin" "$dir/schemas" "$dir/ts" "$dir/ts/inbox"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+# shellcheck source=runa/data/extension-tree.sh
+. "$root/runa/data/extension-tree.sh"
+cp "$root"/share/tuna/extensions/schemas/*.gschema.xml "$dir/schemas/"
+glib-compile-schemas "$dir/schemas"
+
+name=runa-extensions-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() {
+    local cmd=$1; shift
+    "$python" "$dir/tree/scripts/tuna-agent" "$cmd" --name "$name" "$@"
+}
+children=()
+stop() {
+    [ -z "${KEEP:-}" ] || cp -r "$dir" "$KEEP"
+    agent stop >/dev/null 2>&1 || true
+    [ ${#children[@]} = 0 ] || kill "${children[@]}" 2>/dev/null || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() {
+    echo "FAIL: $1" >&2
+    agent snapshot >&2 || true
+    list >&2 || true
+    exit 1
+}
+check() {
+    local what=$1 i; shift
+    for i in $(seq 60); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.25; done
+    fail "$what"
+}
+# Closes what is open: a menu inside of another first.
+escape() { local i; for i in 1 2; do agent key Escape >/dev/null; sleep 0.3; done; }
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+logged() { grep -qx -- "$1" "$dir/$2"; }
+list() {
+    agent run "$python" -c '
+from gi.repository import Gio
+name = "org.tuna.Shell.Extensions"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+print(bus.call_sync(name, "/org/tuna/Shell/Extensions", name, "List", None, None, 0, 2000,
+                    None).unpack()[0])'
+}
+# field ID KEY TEXT: what the shell says of an extension.
+field() { list | jq -e --arg i "$1" --arg k "$2" --arg v "$3" 'any(.[]; .id == $i and (.[$k] // "" | contains($v)))'; }
+enable() { agent run gsettings set org.tuna.shell.extensions enabled-extensions "$1" >/dev/null; }
+# before A B: the control A comes before B.
+before() {
+    local all a b
+    all=$(agent snapshot | grep -n '"')
+    a=$(grep -F -m1 "\"$1\"" <<<"$all" | cut -d: -f1)
+    b=$(grep -F -m1 "\"$2\"" <<<"$all" | cut -d: -f1)
+    [ "$a" -lt "$b" ]
+}
+# port ID PROGRAM ENV...: the manifest of one of Tuna's, started with what points it at stand-ins.
+port() {
+    local id=org.tuna.extensions.$1 program=$2; shift 2
+    printf '#!/bin/sh\nexport GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR="%s"\n%s\nexec "%s"\n' \
+        "$dir/schemas" "${1:+export $*}" "$exts/$program" >"$dir/$program"
+    chmod +x "$dir/$program"
+    sed -e "s|^exec = .*|exec = \"$dir/$program\"|" \
+        -e "s|^fs-read = \[|&\"$dir\", \"$exts\", \"$home\", |" \
+        "$root/share/tuna/extensions/$id.toml" >"$manifests/$id.toml.new"
+    mv "$manifests/$id.toml.new" "$manifests/$id.toml"
+}
+# peer NAME MODE CAPABILITIES: one that behaves as MODE says.
+peer() {
+    local id=org.tuna.extensions.$1
+    printf '#!/bin/sh\nexec "%s" "%s" "%s" "%s" "%s"\n' "$(command -v "$python")" \
+        "$root/scripts/lib/tuna-extension-peer.py" "$2" "Peer $1" "$dir/peers" >"$dir/peer-$1"
+    chmod +x "$dir/peer-$1"
+    printf 'id = "%s"\nname = "%s"\nexec = "%s"\napi = 1\ncapabilities = [%s]\n' \
+        "$id" "$1" "$dir/peer-$1" "$3" >"$manifests/$id.toml.new"
+    mv "$manifests/$id.toml.new" "$manifests/$id.toml"
+}
+
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+home=$(agent run printenv HOME)
+state=$(agent run printenv TUNA_COMPOSITOR_STATE)
+config=$(agent run printenv XDG_CONFIG_HOME)
+
+# Valent
+mkdir -p "$home/.local/share/applications"
+printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
+    >"$home/.local/share/applications/org.tunaos.valent.desktop"
+touch "$dir/valent"
+agent run "$python" "$root/scripts/lib/tuna-valent-mock.py" "$dir/valent" >"$dir/valent.out" 2>&1 &
+children+=($!)
+check "the stand-in for Valent is there" grep -q owns "$dir/valent.out"
+port Valent tuna-ext-valent
+enable "['org.tuna.extensions.Valent']"
+check "Valent runs" field org.tuna.extensions.Valent state running
+agent click menu:System >/dev/null
+check "its toggle is in quick settings" shows '"Valent"'
+check "and names the connected device" shows 'Pixel 8'
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/valent.png" >/dev/null
+agent click "Valent Menu" >/dev/null
+for row in Devices "Pixel 8" "64% (charging)" Ring "Send Files…" "Share Clipboard" Messages \
+    "Browse Files" Ping "Galaxy Tab" "Pair New Device…" "Valent Settings"; do
+    check "its menu has $row" shows "$row"
+done
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/valent-menu.png" >/dev/null
+valent() {
+    agent click "$1" >/dev/null
+    check "$1 reaches Valent" logged "$2" valent
+}
+valent "Ring" "device phone findmyphone.ring"
+valent "Share Clipboard" "device phone clipboard.push"
+valent "Send Files…" "app share-dialog"
+valent "Pair New Device…" "app window main"
+valent "Valent Settings" "app preferences"
+agent run gsettings --schemadir "$dir/schemas" set org.tuna.extensions.valent show-indicators true
+escape
+check "a connected device can have a button in the bar" shows 'menu "Pixel 8"'
+agent run gsettings --schemadir "$dir/schemas" set org.tuna.extensions.valent show-indicators false
+check "and lose it again" hides 'menu "Pixel 8"'
+
+# Custom Command Menu
+port CommandMenu tuna-ext-command-menu
+commands() {
+    agent run gsettings --schemadir "$dir/schemas" set \
+        org.gnome.shell.extensions.custom-command-list "$1" "$2" >/dev/null
+}
+commands menuoptions-setting 0
+commands menulocation-setting 1
+commands menuposition-setting 0
+commands command1 "('Terminal', 'touch $dir/ran', 'utilities-terminal-symbolic', true)"
+commands command2 "('Developer Tools', '', 'applications-engineering-symbolic', true)"
+commands command3 "('*Containers', 'true', '', true)"
+commands command4 "('Show Apps', '##showapplications', 'view-app-grid-symbolic', true)"
+enable "['org.tuna.extensions.CommandMenu']"
+check "the command menu is in the bar" shows 'Commands'
+check "ahead of Activities" before Commands Activities
+check "Valent's toggle went with Valent" hides '"Valent"'
+agent click menu:Commands >/dev/null
+check "a press opens it" shows Terminal
+check "and not the overview" jq -e '.overview_open | not' "$state"
+check "its submenu is closed" hides Containers
+agent click "Developer Tools" >/dev/null
+check "until it is opened" shows Containers
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/commands.png" >/dev/null
+agent click Terminal >/dev/null
+check "a command runs" test -e "$dir/ran"
+check "and closes the menu" hides Terminal
+agent click menu:Commands >/dev/null
+agent click "Show Apps" >/dev/null
+check "one shows the apps" shows 'button "Calculator"'
+escape
+check "Activities is still where the compositor thinks" shows 'button "Activities"'
+agent click Activities >/dev/null
+check "and opens the overview" jq -e .overview_open "$state"
+agent click Activities >/dev/null
+commands menulocation-setting 2
+check "the menu moves past the clock" before "Date and Time" Commands
+
+# BudsLink
+agent run "$python" "$root/scripts/lib/tuna-budslink-mock.py" >"$dir/buds.out" 2>&1 &
+children+=($!)
+check "the stand-in for BudsLink is there" grep -q owns "$dir/buds.out"
+# BlueZ is on the system bus. This is the session's, as the extension may see it.
+port BudsLink tuna-ext-budslink 'DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"'
+enable "['org.tuna.extensions.BudsLink']"
+check "earbuds have a button in the bar" shows 'Pixel Buds Pro 80%'
+agent click "Pixel Buds Pro 80%" >/dev/null
+for row in "Noise Cancellation" "Ambient Level" "Conversation Awareness" "Left, Left 80%"; do
+    check "its menu has $row" shows "$row"
+done
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/buds.png" >/dev/null
+escape
+check "Escape closes it" hides "Ambient Level"
+
+# Tailscale
+fixtures=$root/crates/extension-ports/src/tailscale/fixtures
+cp "$fixtures/status.json" "$dir/ts/status.json"
+jq --arg u "$(id -un)" '.OperatorUser = $u' "$fixtures/prefs.json" >"$dir/ts/prefs.json"
+printf '[]' >"$dir/ts/profiles.json"
+mkdir -p "$dir/Downloads" "$config/gtk-3.0"
+printf 'XDG_DOWNLOAD_DIR="%s"\n' "$dir/Downloads" >"$config/user-dirs.dirs"
+sock=$dir/ts/sock
+"$python" "$root/scripts/lib/tuna-tailscale-mock.py" "$sock" "$dir/ts" >"$dir/ts.out" 2>&1 &
+children+=($!)
+check "the stand-in for Tailscale is there" grep -q listening "$dir/ts.out"
+port Tailscale tuna-ext-tailscale "TUNA_TAILSCALE_SOCKET='$sock' USER='$(id -un)'"
+enable "['org.tuna.extensions.Tailscale']"
+check "Tailscale is among the system's icons" shows Tailscale
+hides "Tailscale exit node" || fail "there is no exit node yet"
+jq '.ExitNodeID = "nHome000000CNTRL"' "$dir/ts/prefs.json" >"$dir/ts/new"
+mv "$dir/ts/new" "$dir/ts/prefs.json"
+check "an exit node has its own" shows "Tailscale exit node"
+agent click menu:System >/dev/null
+check "the toggle is in quick settings" shows "Tailscale Menu"
+agent click "Tailscale Menu" >/dev/null
+check "with its menu" shows "Devices"
+agent click "Accept Routes" >/dev/null
+check "a choice in it reaches Tailscale" jq -e .RouteAll "$dir/ts/prefs.json"
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/tailscale.png" >/dev/null
+escape
+printf 'hello' >"$dir/ts/inbox/note.txt"
+check "a file that was sent is fetched" test -s "$dir/Downloads/note.txt"
+check "and the user hears of it" shows "note.txt"
+
+# Search
+cat >"$manifests/org.tuna.extensions.Search.toml" <<EXT
+id = "org.tuna.extensions.Search"
+name = "Search sample"
+exec = "$exts/tuna-extension-hello"
+api = 1
+capabilities = ["add-indicator", "add-search-provider"]
+search-prefix = "hi "
+EXT
+enable "['org.tuna.extensions.Search']"
+check "one that searches heard nothing yet" shows 'searches=0 last= chosen='
+agent key super >/dev/null
+agent type "wor hi wor" >/dev/null
+sleep 2
+hides "Greet wor" || fail "it was asked without its word"
+escape
+check "and hears nothing without its word" shows 'searches=0 last= chosen='
+agent key super >/dev/null
+agent type "hi wor" >/dev/null
+check "with it, it answers" shows "Greet wor"
+check "under its own name" shows "Search sample"
+[ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/search.png" >/dev/null
+agent click "Greet wor" >/dev/null
+check "and hears what was chosen, and no more than was meant for it" shows 'last=wor chosen=greet'
+agent key super >/dev/null
+agent type "hi bye" >/dev/null
+check "it answers again" shows "Greet bye"
+enable "[]"
+check "until it is switched off" hides "Greet bye"
+escape
+
+# The tray
+touch "$dir/tray"
+agent run gsettings set org.tuna.shell.tray enabled true
+agent run "$python" "$root/scripts/lib/tuna-tray-item-stub.py" "$dir/tray" >"$dir/tray.out" 2>&1 &
+children+=($!)
+check "a program is in the tray" shows "Tuna Desktop Tray Probe"
+cat >"$manifests/org.tuna.extensions.Hello.toml" <<EXT
+id = "org.tuna.extensions.Hello"
+name = "Hello"
+exec = "$exts/tuna-extension-hello"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+[[supersedes-tray-item]]
+title = "Tuna Desktop Tray Probe"
+EXT
+enable "['org.tuna.extensions.Hello']"
+check "an extension can stand for it" hides "Tuna Desktop Tray Probe"
+check "with its own button" shows 'button "Hello"'
+agent click button:Hello >/dev/null
+check "a press reaches it" shows "Hello ×1"
+enable "[]"
+check "the program comes back" shows "Tuna Desktop Tray Probe"
+
+# What an extension may not
+peer Good good '"add-indicator"'
+bad() {
+    local label=$1 mode=$2 why=$3
+    peer "$label" "$mode" '"add-indicator"'
+    enable "['org.tuna.extensions.Good', 'org.tuna.extensions.$label']"
+    check "$mode: the shell sees it ($why)" field "org.tuna.extensions.$label" error "$why"
+    check "$mode: and turns it off in the end" field "org.tuna.extensions.$label" state failed
+    check "$mode: nothing of it stays" hides "Peer $label"
+    check "$mode: the user hears of it" shows "“$label” was turned off"
+    check "$mode: the others stay" shows "Peer Good"
+    # A banner stays while nobody does anything, and the next one waits for it.
+    agent click button:Close >/dev/null
+    enable "['org.tuna.extensions.Good']"
+}
+bad Undeclared undeclared "which its manifest does not declare"
+bad Stranger stranger "introduced itself as a different extension"
+bad Garbage garbage "malformed message"
+bad Huge huge "exceeds the limit"
+bad Flood flood "too many messages"
+bad Crash crash "stopped"
+# These are noticed by the time they take: once is enough.
+slow() {
+    local label=$1 mode=$2 why=$3 i
+    peer "$label" "$mode" '"add-indicator"'
+    enable "['org.tuna.extensions.Good', 'org.tuna.extensions.$label']"
+    for i in $(seq 30); do
+        field "org.tuna.extensions.$label" error "$why" >/dev/null 2>&1 && break
+        sleep 1
+    done
+    check "$mode: the shell sees it ($why)" field "org.tuna.extensions.$label" error "$why"
+    check "$mode: the others stay" shows "Peer Good"
+    enable "['org.tuna.extensions.Good']"
+    check "$mode: nothing of it stays" hides "Peer $label"
+}
+slow Hang hang "stopped responding"
+slow Silent silent "did not start in time"
+starts() { test "$(grep -c "^$1 " "$dir/peers")" = "$2"; }
+starts good 1 || fail "one that behaves was restarted for the others"
+echo "ok: one that behaves was never restarted"
+# Its socket, its output, and Python's own log.
+if grep '^good ' "$dir/peers" | grep -Eo ' [0-9]+=[^ ]+' | grep -Ev ' [0-2]=|/peers$|/proc/'; then
+    fail "an extension got descriptors of the shell's"
+fi
+echo "ok: extensions get none of the shell's descriptors"
+
+# A shell that dies with one of them on the screen
+sed -e 's/Hello"/Ticker"/' -e '/supersede/,$d' "$manifests/org.tuna.extensions.Hello.toml" \
+    >"$manifests/org.tuna.extensions.Ticker.toml"
+echo 'capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]' \
+    >>"$manifests/org.tuna.extensions.Ticker.toml"
+enable "['org.tuna.extensions.Good', 'org.tuna.extensions.Ticker']"
+check "one that never rests runs" field org.tuna.extensions.Ticker state running
+sleep 3
+shell_pid() { list_pid=$(agent run gdbus call --session --dest org.freedesktop.DBus --object-path / --method org.freedesktop.DBus.GetConnectionUnixProcessID org.tuna.Shell.Extensions); grep -o '[0-9]*,' <<<"$list_pid" | tr -d ,; }
+pid=$(shell_pid)
+kill -KILL "$pid"
+check "the shell comes back after a crash" shows "Peer Good"
+check "without the one that was on the screen" field org.tuna.extensions.Ticker state quarantined
+check "and with the other" field org.tuna.extensions.Good state running
+agent run gdbus call --session --dest org.tuna.Shell.Extensions --object-path \
+    /org/tuna/Shell/Extensions --method org.tuna.Shell.Extensions.Restart \
+    org.tuna.extensions.Ticker >/dev/null
+check "until the user starts it" field org.tuna.extensions.Ticker state running
+enable "[]"
+check "all of them can be switched off" hides "Peer Good"
+
+agent logs --problems | grep -v SIGKILL | grep -iq 'panic' && fail "a clean log"
+echo "ok: nothing panicked"

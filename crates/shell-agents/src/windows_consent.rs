@@ -270,4 +270,24 @@ mod tests {
         service.ask("one", "One");
         assert!(!service.dismiss());
     }
+
+    #[test]
+    fn neither_grant_is_the_other() {
+        use crate::clipboard_consent as clipboard;
+        let Some(settings) = memory_settings() else {
+            return;
+        };
+        write_verdict(Some(&settings), "org.tunaos.compass", true);
+        assert_eq!(clipboard::read_clients(Some(&settings)), (vec![], vec![]));
+        let app = vec!["org.tunaos.compass"];
+        settings
+            .set_strv(clipboard::ALLOWED_KEY, app.as_slice())
+            .unwrap();
+        write_verdict(Some(&settings), "org.tunaos.compass", false);
+        assert_eq!(
+            read_clients(Some(&settings)),
+            (vec![], vec!["org.tunaos.compass".to_owned()])
+        );
+        assert_eq!(clipboard::read_clients(Some(&settings)).0, app);
+    }
 }

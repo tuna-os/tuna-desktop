@@ -1,12 +1,8 @@
 name: Runa
-# Runa Tuna's checks and its pixel comparison with the GTK shell (#2566). Runa is a proof of concept
-# on a branch of its own, claude/upbeat-dirac-m6jn8d. Only this file is on main, and it checks that
-# branch out: GitHub starts by hand only workflows that are on main.
+# Runa Tuna's checks and its pixel comparison with the GTK shell (#2566), on main and on Runa's branch.
 #
 #   gh workflow run runa.yml --ref main
 #   gh workflow run runa.yml --ref main -f prove_limits=true   # the comparison must fail
-#
-# The push trigger works once that branch has merged main, and with it this file.
 on:
   workflow_dispatch:
     inputs:
@@ -14,16 +10,17 @@ on:
         description: Branch or commit to test
         required: false
         type: string
-        default: claude/upbeat-dirac-m6jn8d
+        default: main
       prove_limits:
         description: Set every parity limit to 0, to show that the comparison fails
         required: false
         type: boolean
         default: false
   push:
-    branches: [claude/upbeat-dirac-m6jn8d]
+    branches: [main, claude/upbeat-dirac-m6jn8d]
     paths:
       - 'runa/**'
+      - '!runa/vm/**'
       - 'crates/shell-host/**'
       - 'crates/shell-control*/**'
       - 'crates/background/**'
@@ -47,7 +44,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-      - run: test -x runa/parity || { echo "::error::The tested ref has no runa/parity. Pass the Runa branch as the ref input."; exit 1; }
+      - run: test -x runa/parity || { echo "::error::The tested ref has no runa/parity. Pass one that has as the ref input."; exit 1; }
       - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform

@@ -31,7 +31,7 @@ pub fn start(app: &gtk::Application) -> Rc<Prompter> {
         KeyringDialog::new(&app, on_event) as Rc<dyn Surface>
     }));
     let owner = me.clone();
-    match crate::services::private_session_bus() {
+    match crate::bus_names::private_session_bus() {
         Ok(conn) => owner.own(&conn),
         Err(e) => eprintln!("tuna-shell-gtk: keyring prompter: no session bus: {e}"),
     }

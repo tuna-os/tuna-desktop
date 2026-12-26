@@ -12,8 +12,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gtk4::{gio, glib};
-
 pub const NAME: &str = "org.gnome.SettingsDaemon.Smartcard";
 pub const PATH: &str = "/org/gnome/SettingsDaemon/Smartcard";
 pub const TOKEN: &str = "org.gnome.SettingsDaemon.Smartcard.Token";
@@ -213,7 +211,7 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk4::glib::prelude::*;
+    use glib::prelude::*;
 
     #[test]
     fn managed_objects_name_their_token_state() {

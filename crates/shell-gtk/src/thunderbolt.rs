@@ -226,7 +226,7 @@ impl<D> EnrollQueue<D> {
     }
 }
 
-pub use runtime::Thunderbolt;
+pub use runtime::{open_panel, Show, Thunderbolt};
 
 mod runtime {
     use super::*;
@@ -234,11 +234,7 @@ mod runtime {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    use gtk4::prelude::*;
-    use gtk4::{gio, glib};
-
-    use crate::notify::NotifyUi;
-    use tuna_shell_host::notifications::Urgency;
+    use gio::prelude::*;
 
     const BOLT_NAME: &str = "org.freedesktop.bolt";
     const BOLT_PATH: &str = "/org/freedesktop/bolt";
@@ -247,8 +243,6 @@ mod runtime {
     const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
     const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
     const AUTHORITY_IFACE: &str = "org.freedesktop.PolicyKit1.Authority";
-    /// GNOME's system notification source (`messageTray.js` `getSystemSource`).
-    const SYSTEM_SOURCE: &str = "System";
 
     /// What the robot keeps of a `BoltDeviceProxy`.
     struct Device {
@@ -256,9 +250,20 @@ mod runtime {
         name: String,
     }
 
+    /// Posts a notice in place of the previous one: the new one's id.
+    type Post = dyn Fn(Option<u64>, &Notice) -> Option<u64>;
+
+    /// How a shell shows what the client has to say.
+    pub struct Show {
+        /// The panel's status icon, or none.
+        pub indicator: Box<dyn Fn(Option<&'static str>)>,
+        /// Posts a notice from the System source at high urgency in place
+        /// of the previous one; activating it calls [`open_panel`].
+        pub notice: Box<Post>,
+    }
+
     pub struct Thunderbolt {
-        notify: Rc<NotifyUi>,
-        indicator: gtk4::Image,
+        show: Show,
         conn: RefCell<Option<gio::DBusConnection>>,
         manager: RefCell<Option<gio::DBusProxy>>,
         lock: Cell<SessionLock>,
@@ -272,13 +277,12 @@ mod runtime {
     }
 
     impl Thunderbolt {
-        /// Start the client, robot and permission; `indicator` is the
-        /// panel's status icon, hidden until boltd probes.
-        pub fn start(notify: Rc<NotifyUi>, indicator: gtk4::Image) -> Rc<Self> {
-            indicator.set_visible(false);
+        /// Start the client, robot and permission; there is no icon until
+        /// boltd probes.
+        pub fn start(show: Show) -> Rc<Self> {
+            (show.indicator)(None);
             let me = Rc::new(Self {
-                notify,
-                indicator,
+                show,
                 conn: RefCell::new(None),
                 manager: RefCell::new(None),
                 lock: Cell::new(SessionLock::default()),
@@ -321,15 +325,7 @@ mod runtime {
                 .and_then(|m| m.cached_property("Probing"))
                 .and_then(|v| v.get::<bool>())
                 .unwrap_or(false);
-            match indicator_icon(self.lock.get().unlocked(), probing) {
-                Some(icon) => {
-                    if self.indicator.icon_name().as_deref() != Some(icon) {
-                        self.indicator.set_icon_name(Some(icon));
-                    }
-                    self.indicator.set_visible(true);
-                }
-                None => self.indicator.set_visible(false),
-            }
+            (self.show.indicator)(indicator_icon(self.lock.get().unlocked(), probing));
         }
 
         /// `Client._getProxy`.
@@ -499,25 +495,8 @@ mod runtime {
 
         /// `Indicator._notify`: replaces the previous notice.
         fn post(self: &Rc<Self>, notice: Notice) {
-            if let Some(previous) = self.notice.take() {
-                self.notify.remove_notification(previous);
-            }
-            // Activating the notification opens the Thunderbolt panel.
-            let actions = [("default".to_owned(), String::new())];
-            let Some(id) = self.notify.post_with_actions(
-                SYSTEM_SOURCE,
-                ICON,
-                notice.title(),
-                &notice.body(),
-                &actions,
-                Urgency::High,
-                None,
-            ) else {
-                return;
-            };
-            self.notify
-                .on_notification_action(id, "default", Rc::new(open_panel));
-            self.notice.set(Some(id));
+            let id = (self.show.notice)(self.notice.take(), &notice);
+            self.notice.set(id);
         }
 
         /// `_createPermission`, kept current on the authority's `Changed`.
@@ -602,7 +581,7 @@ mod runtime {
 
     /// `lookup_app('gnome-thunderbolt-panel.desktop')?.activate()`
     /// (gio 0.22 has no `DesktopAppInfo`, so scan the installed apps).
-    fn open_panel() {
+    pub fn open_panel() {
         let Some(app) = gio::AppInfo::all()
             .into_iter()
             .find(|app| app.id().as_deref() == Some(PANEL_APP))

@@ -4,13 +4,20 @@ pass of the DRM pointer proofs (#1931, ADR 0015 slice (d)(ii)): the check
 that keeps such a pass from passing vacuously, the cursor planes its vkms
 devices need, and the D-CURSOR-PLANE-LANES gate made of all the passes.
 """
+import argparse
+import contextlib
+import io
 import os
 from pathlib import Path
 import re
+import runpy
+import socket
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts/lib/drm_hw_cursor.py"
@@ -236,6 +243,86 @@ class CiWiringTest(unittest.TestCase):
         self.assertIn("--assertions ledger-in/hw-cursor-lanes/assertions.txt", ci)
         self.assertNotIn("--assertions ledger-in/hotplug/dock-monitors-hw-cursor", ci)
         self.assertNotIn("--assertions ledger-in/drm-smoke/dual-hw-cursor", ci)
+
+
+class HotplugStormTest(unittest.TestCase):
+    """The hotplug storm's second run, with the flag."""
+
+    CI = (ROOT / ".github/workflows/ci.yml").read_text()
+    STRESS = (ROOT / "scripts/tuna-hotplug-stress").read_text()
+
+    def test_the_gate_needs_a_plane_in_use_and_a_live_session(self):
+        self.assertEqual(dict(hw.PASSES)["tuna-hotplug-stress"], (hw.GATE, "H-LIVE"))
+
+    def test_the_hotplug_job_runs_the_storm_again_with_the_flag(self):
+        job = self.CI[self.CI.index("\n  hotplug:\n"):self.CI.index("\n  desktop-proofs:\n")]
+        self.assertRegex(job, r'if: \$\{\{ !cancelled\(\) \}\}\n        env:\n          TUNA_HW_CURSOR: "1"\n'
+                              r"        run: scripts/tuna-hotplug-stress --rounds 4 "
+                              r"--out hotplug-artifacts/stress-hw-cursor\n")
+
+    def test_combine_takes_the_passes_in_order_and_the_ledger_only_the_one_gate(self):
+        call = self.CI[self.CI.index("drm_hw_cursor.py combine "):]
+        paths = call[:call.index("- env:")].split()[3:]
+        self.assertEqual(len(paths), len(hw.PASSES))
+        self.assertEqual(paths[2], "ledger-in/hotplug/stress-hw-cursor/assertions.txt")
+        self.assertEqual([name for name, _ in hw.PASSES][2], "tuna-hotplug-stress")
+        self.assertNotIn("--assertions ledger-in/hotplug/stress-hw-cursor", self.CI)
+
+    def test_only_the_flag_on_storm_has_cursor_planes_and_the_gate(self):
+        self.assertIn("hw_cursor = drm_hw_cursor.flag_on(os.environ)\n", self.STRESS)
+        self.assertIn("Vkms(cursor_planes=hw_cursor)", self.STRESS)
+        # The plane is checked once every output has been unplugged and
+        # replugged, and before the tablet proof's pointer is placed.
+        gate = self.STRESS.index("        if hw_cursor:\n            try:\n                "
+                                 "assertions[drm_hw_cursor.GATE]")
+        self.assertLess(self.STRESS.index('check(f"{label}: replugged"'), gate)
+        self.assertLess(gate, self.STRESS.index('counts["all_unplugs"] += 1'))
+        self.assertIn("drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(),", self.STRESS)
+        self.assertIn("drm_hw_cursor.refusals(text)", self.STRESS)
+
+
+class HotplugStormRuntimeDirTest(unittest.TestCase):
+    """A unix socket path holds 107 bytes, and the compositor exits when its
+    control socket, in XDG_RUNTIME_DIR, does not fit: the storm's runtime
+    directory must not grow with --out."""
+
+    def test_the_sockets_fit_under_a_deep_out_and_the_directory_is_removed(self):
+        stress = runpy.run_path(str(ROOT / "scripts/tuna-hotplug-stress"))
+        made, bound = [], []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp(*args, **kwargs):
+            made.append(Path(real_mkdtemp(*args, **kwargs)))
+            return str(made[-1])
+
+        class NoHardware:
+            """Stops the run where it would first need vkms, after binding
+            the compositor's control socket."""
+
+            def __init__(self, **_):
+                self.names = []
+
+            def create(self):
+                for runtime in made:
+                    with socket.socket(socket.AF_UNIX) as listener:
+                        listener.bind(str(runtime / f"tuna-{stress['SOCKET']}.control"))
+                        bound.append(runtime)
+                raise RuntimeError("no vkms here")
+
+            def destroy(self):
+                pass
+
+        commands = types.SimpleNamespace(
+            run=lambda *a, **k: types.SimpleNamespace(returncode=1),
+            check_output=lambda *a, **k: "x\n")
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory, "d" * 100, "stress-hw-cursor")
+            with mock.patch.dict(stress["run"].__globals__, {"subprocess": commands, "Vkms": NoHardware}), \
+                    mock.patch("tempfile.mkdtemp", mkdtemp), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises((SystemExit, RuntimeError)):
+                stress["run"](argparse.Namespace(out=str(out), rounds=1, heaptrack=False))
+        self.assertEqual(len(bound), 1, "no runtime directory outside --out")
+        self.assertFalse(bound[0].exists(), "the runtime directory is left behind")
 
 
 class SmokeWiringTest(unittest.TestCase):

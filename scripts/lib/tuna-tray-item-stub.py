@@ -1,14 +1,15 @@
 #!/usr/bin/python3
 """A StatusNotifierItem with a dbusmenu, for tray proofs.
 
-Usage: tuna-tray-item-stub.py MARKER
+Usage: tuna-tray-item-stub.py MARKER [submenu]
 
 Registers with org.kde.StatusNotifierWatcher (retrying until the shell
 owns it) by its unique name and object path, KStatusNotifierItem-style,
 titled "Tuna Desktop Tray Probe" with one menu row "Open Probe". Each
 call appends one line to MARKER: firing the row "clicked 1", Activate
 "activated", SecondaryActivate "secondary", Scroll "scroll DELTA
-ORIENTATION".
+ORIENTATION". With "submenu" a second row "More Probes" opens a menu of one
+row, "Inner Probe" (2).
 """
 import sys
 
@@ -75,7 +76,13 @@ def menu_call(conn, sender, path, iface, method, params, invocation):
     if method == "GetLayout":
         row = GLib.Variant("(ia{sv}av)", (1, {"label": GLib.Variant("s", "Open Probe"),
                                               "enabled": GLib.Variant("b", True)}, []))
-        root = (0, {"children-display": GLib.Variant("s", "submenu")}, [row])
+        rows = [row]
+        if "submenu" in sys.argv[2:]:
+            inner = GLib.Variant("(ia{sv}av)", (2, {"label": GLib.Variant("s", "Inner Probe")}, []))
+            rows.append(GLib.Variant("(ia{sv}av)", (3, {
+                "label": GLib.Variant("s", "More Probes"),
+                "children-display": GLib.Variant("s", "submenu")}, [inner])))
+        root = (0, {"children-display": GLib.Variant("s", "submenu")}, rows)
         invocation.return_value(GLib.Variant("(u(ia{sv}av))", (1, root)))
     elif method == "Event":
         item_id, event, _, _ = params.unpack()

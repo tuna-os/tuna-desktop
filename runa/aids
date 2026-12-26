@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Checks the aids of the pointer, the keyboard and the screen, and what sensors and an input method
+# offer, in a headless session: by what they do, not by what Runa says it asked for.
+#
+# Usage: runa/aids GTK_BIN_DIR RUNA_BINARY
+#
+# Hover click with its kinds of click and its progress, Sticky Keys by the keyboard and the question
+# about it, a keyboard focus that stays, automatic brightness and the battery's gauge with stand-ins
+# for their services, and the menu of an input method of IBus's own daemon. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+lib=$root/scripts/lib
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-aids-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+children=()
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    [ ${#children[@]} = 0 ] || kill "${children[@]}" 2>/dev/null || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$bins/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$bins"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+aids = s["input_aids"]
+layer = lambda name: any(l["namespace"] == name for l in s["layers"])
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+# pixels COLOUR LEFT WIDTH: how many of the bar's pixels there are green, yellow or red.
+pixels() {
+    agent screenshot "$bins/shot.png" >/dev/null
+    "$python" - "$bins/shot.png" "$@" <<'END'
+import sys
+from PIL import Image
+file, colour, left, width = sys.argv[1:]
+is_a = {
+    "green": lambda r, g, b: g > 150 and g > r + 60 and g > b + 40,
+    "yellow": lambda r, g, b: r > 180 and g > 150 and b < 110,
+    "red": lambda r, g, b: r > 90 and r > 2 * g and r > 2 * b,
+}[colour]
+bar = Image.open(file).convert("RGB").crop((int(left), 0, int(left) + int(width), 32))
+print(sum(is_a(*p) for p in bar.getdata()))
+END
+}
+lit() { [ "$(pixels "$1" 1180 100)" -gt "$2" ]; }
+dark() { [ "$(pixels "$1" 1180 100)" = 0 ]; }
+
+# The services come before the session, as they do at boot.
+mapfile -t bus < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+export DBUS_SYSTEM_BUS_ADDRESS=${bus[0]}
+children+=("${bus[1]}")
+mkdir "$bins/light"
+TUNA_STUB_SERVICES=upower "$python" "$lib/tuna-service-stubs.py" "$bins/light" >/dev/null 2>&1 &
+children+=($!)
+mkdir -p "$bins/backlight/panel0"
+echo 100 >"$bins/backlight/panel0/max_brightness"
+echo 50 >"$bins/backlight/panel0/brightness"
+echo 50 >"$bins/backlight/panel0/actual_brightness"
+echo firmware >"$bins/backlight/panel0/type"
+echo "[]" >"$bins/connectors.json"
+export TUNA_BACKLIGHT_ROOT=$bins/backlight TUNA_BACKLIGHT_TEST_CONNECTORS=$bins/connectors.json
+mkfifo "$bins/sensor"
+"$python" "$lib/tuna-mock-sensor-proxy.py" <"$bins/sensor" >"$bins/sensors" 2>&1 &
+children+=($!)
+exec 9>"$bins/sensor"
+check "the sensors are there" grep -q ready "$bins/sensors"
+echo "light 1" >&9
+power=org.gnome.settings-daemon.plugins.power
+# What this computer's GNOME may be without, as GNOME 51 has it.
+schemas=$bins/share/glib-2.0/schemas
+mkdir -p "$schemas"
+missing() { ! gsettings list-keys "$1" 2>/dev/null | grep -qx "$2"; }
+if missing $power ambient-enabled; then
+    cat >"$schemas/$power.gschema.xml" <<END
+<schemalist><schema id="$power" path="/org/gnome/settings-daemon/plugins/power/">
+<key name="ambient-enabled" type="b"><default>true</default></key>
+</schema></schemalist>
+END
+fi
+if missing org.gnome.desktop.a11y.interface keyboard-focus-visible-timeout; then
+    cp "$root/tests/settings/gnome51-a11y-interface.gschema.xml" "$schemas"
+fi
+glib-compile-schemas "$schemas"
+export XDG_DATA_DIRS=$bins/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+
+# A password of the session's own, as in runa/locks, where libpam-wrapper is installed.
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+with=()
+if [ -n "$wrapper" ] && [ -n "$matrix" ]; then
+    mkdir "$bins/services"
+    echo "$(id -un):open-$$:tuna-lock" >"$bins/passdb"
+    printf '%s required %s passdb=%s\n' auth "$matrix" "$bins/passdb" account "$matrix" "$bins/passdb" \
+        >"$bins/services/tuna-lock"
+    with=(env LD_PRELOAD="$wrapper" PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR="$bins/services")
+fi
+"${with[@]}" "$python" "$root/scripts/tuna-agent" start --name "$name" --bin-dir "$bins" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar has its buttons" shows 'button "Activities"'
+
+mouse=org.gnome.desktop.a11y.mouse
+check "there is no hover click at first" has 'not aids["pointer"]["dwell_click"]'
+check "nor a button for it" hides '"Dwell Click"'
+set_key $mouse dwell-time 60.0
+set_key $mouse dwell-click-enabled true
+check "the setting turns it on" has 'aids["pointer"]["dwell_click"]'
+check "and the bar has its kinds of click" shows '"Dwell Click"'
+agent click "Dwell Click" >/dev/null
+check "all four of them" shows 'Secondary Click'
+agent click "Double Click" >/dev/null
+check "the one picked is the next one" has 'aids["pointer"]["click_type"] == "double"'
+agent click "Dwell Click" >/dev/null
+check "the menu opens again" shows 'Single Click'
+agent click "Single Click" >/dev/null
+check "and picks the usual one" has '"double" not in aids["pointer"]["click_type"]'
+agent hover 640,500 >/dev/null
+set_key $mouse dwell-time 2.0
+check "the time is the user's" has 'aids["pointer"]["dwell_ms"] == 2000'
+agent hover 1250,16 >/dev/null
+check "while the pointer rests, its progress is there" has 'layer("tuna-pointer-a11y")'
+check "then it clicks" shows 'frame "Quick Settings"'
+check "and the progress is gone" has 'not layer("tuna-pointer-a11y")'
+set_key $mouse dwell-click-enabled false
+check "it can be turned off" hides '"Dwell Click"'
+agent key Escape >/dev/null
+check "the menu it opened is closed" hides 'frame "Quick Settings"'
+
+keys=org.gnome.desktop.a11y.keyboard
+five() { local i; for i in 1 2 3 4 5; do agent key Shift_L >/dev/null; done; }
+set_key $keys enable true
+check "the keyboard may switch its aids" has 'aids["shortcuts"]'
+five
+check "Shift five times asks about Sticky Keys" shows 'alert "Sticky Keys Turned On"'
+check "which are on" has 'aids["sticky"]'
+check "in the settings too" is_set $keys stickykeys-enable true
+agent key Return >/dev/null
+check "Enter closes the question" has 'not layer("tuna-kbd-a11y")'
+check "and keeps them on" has 'aids["sticky"]'
+five
+check "Shift five times asks again" shows 'alert "Sticky Keys Turned Off"'
+check "and they are off" has 'not aids["sticky"]'
+check "in the settings too" is_set $keys stickykeys-enable false
+agent key Escape >/dev/null
+check "Escape takes that back" has 'aids["sticky"]'
+check "in the settings too" is_set $keys stickykeys-enable true
+set_key $keys stickykeys-enable false
+set_key $keys enable false
+
+# The bar's focused button is lighter than the bar.
+light() {
+    agent screenshot "$bins/shot.png" >/dev/null
+    "$python" -c 'import sys
+from PIL import Image
+bar = Image.open(sys.argv[1]).convert("L").crop((0, 0, 120, 32))
+print(sum(bar.getdata()))' "$bins/shot.png"
+}
+set_key org.gnome.desktop.a11y.interface keyboard-focus-visible-timeout 1
+agent hover 640,500 >/dev/null
+sleep 1
+plain=$(light)
+agent key ctrl+alt+Tab >/dev/null
+focused() { [ "$(light)" -gt $((plain + 20000)) ]; }
+check "the keyboard's place in the bar can be seen" focused
+sleep 4
+focused || fail "it can be seen for as long as it is there"
+echo "ok: for as long as it is there"
+agent key Escape >/dev/null
+unfocused() { ! focused; }
+check "and no longer" unfocused
+agent run gsettings reset org.gnome.desktop.a11y.interface keyboard-focus-visible-timeout >/dev/null
+
+set_key $power ambient-enabled false
+agent click menu:System >/dev/null
+check "the brightness has a slider" shows '"Brightness"'
+hides 'Open brightness menu' || fail "there is no automatic one until it is asked for"
+set_key org.tuna.shell.quick-settings auto-brightness true
+check "with the option on, it has a menu" shows 'Open brightness menu'
+agent click "Open brightness menu" >/dev/null
+check "which has the switch" shows 'Automatic Screen Brightness'
+agent click "Automatic Screen Brightness" >/dev/null
+check "that sets what the settings daemon follows" is_set $power ambient-enabled true
+echo "light 0" >&9
+check "without a light sensor there is none" hides 'Open brightness menu'
+agent key Escape >/dev/null
+
+battery() {
+    local path=/org/freedesktop/UPower/devices/DisplayDevice device=org.freedesktop.UPower.Device
+    local change
+    for change in "IsPresent <true>" "Percentage <$1>" "State <uint32 $2>"; do
+        gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower \
+            --object-path $path --method org.freedesktop.DBus.Properties.Set \
+            $device "${change%% *}" "${change#* }" >/dev/null
+    done
+}
+battery 60.0 2
+check "the battery says how full it is" shows '60'
+hides 'image "60' || fail "the battery is an icon until a gauge is asked for"
+set_key org.tuna.shell.panel battery-gauge true
+check "the battery can be a gauge, which says how full it is" shows 'image "60'
+check "without a colour of its own" dark green
+battery 60.0 1
+check "charging is green" lit green 20
+battery 15.0 2
+check "low is yellow" lit yellow 5
+battery 8.0 2
+check "very low is a red mark" lit red 10
+mark=$(pixels red 1180 100)
+battery 3.0 2
+check "and when it is nearly empty, all of it is red" lit red $((mark * 2))
+set_key org.tuna.shell.panel battery-gauge false
+check "it is an icon again" hides 'image "3'
+
+ibus() { "$python" -c 'import gi; gi.require_version("IBus", "1.0"); from gi.repository import IBus' 2>/dev/null; }
+if command -v ibus-daemon >/dev/null && ibus; then
+    agent run ibus-daemon --panel disable --config disable --emoji-extension disable >/dev/null 2>&1 &
+    children+=($!)
+    named() { agent logs | grep -q "owns org.freedesktop.IBus.Panel"; }
+    check "the shell is the panel of IBus" named
+    agent run "$python" -u "$lib/tuna-ibus-test-engine.py" >"$bins/engine" 2>&1 &
+    children+=($!)
+    check "an input method is in use" grep -q ready "$bins/engine"
+    agent run "$python" -u "$root/runa/data/ibus-field.py" >/dev/null 2>&1 &
+    children+=($!)
+    check "what it offers gives the bar its button" shows 'menu "Keyboard"'
+    agent click menu:Keyboard >/dev/null
+    check "and what it offers in the menu" shows 'Proof Radio B'
+    hides 'Proof Hidden' || fail "what it hides isn't there"
+    agent click "Proof Radio B" >/dev/null
+    check "it hears what was picked" grep -q "activated proof-radio-b 1" "$bins/engine"
+    agent click menu:Keyboard >/dev/null
+    check "a submenu is closed at first" hides 'Proof Action'
+    agent click "Proof Submenu" >/dev/null
+    check "and opens" shows 'Proof Action'
+    agent click "Proof Action" >/dev/null
+    check "it hears of that too" grep -q "activated proof-action" "$bins/engine"
+    agent key super+l >/dev/null
+    check "the screen is locked" has 's["locked"]'
+    hides 'menu "Keyboard"' || fail "a locked screen shows none of it"
+    echo "ok: which shows none of it"
+    if [ ${#with[@]} != 0 ]; then
+        sleep 1
+        agent type "open-$$" >/dev/null
+        sleep 1
+        agent key Return >/dev/null
+        check "the password unlocks it" has 'not s["locked"]'
+        check "and the input method's button is back" shows 'menu "Keyboard"'
+        agent click menu:Keyboard >/dev/null
+        check "with what it offers" shows 'Proof Radio B'
+    fi
+else
+    echo "skipped: IBus isn't here"
+fi
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

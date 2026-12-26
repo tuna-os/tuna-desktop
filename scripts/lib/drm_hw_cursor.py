@@ -4,7 +4,7 @@
 Usage: drm_hw_cursor.py check PID STATE
        drm_hw_cursor.py refusals LOG
        drm_hw_cursor.py live PID LOG
-       drm_hw_cursor.py combine OUTPUT DUAL DOCK SMOKE IDLE SCROLL
+       drm_hw_cursor.py combine OUTPUT DUAL DOCK STORM SMOKE IDLE SCROLL
 
 The proofs run once without TUNA_HW_CURSOR and again with it set to 1. The
 second pass must not pass for having silently drawn the cursor itself:
@@ -13,15 +13,17 @@ state file STATE lists `cursor_planes`, none refused (tuna-drm-smoke's
 sessions, which do not require a plane in use: some run at a fractional
 scale, where the cursor stays composited). `refusals` fails if the
 compositor log LOG has a refused plane call, which `check`, run as a
-session starts, would not see. The two multi-output proofs call `problems`
-and `refusals` themselves and require a plane in use. `live` is the check of
+session starts, would not see. The two multi-output proofs and
+tuna-hotplug-stress call `problems` and `refusals` themselves and require a
+plane in use. `live` is the check of
 a session with no state file (tuna-idle-wakeups-proof, and
 tuna-scroll-parity-proof through `live_problems`): the thread, and no
 refused plane call in the log so far.
 
-`combine` writes the D-CURSOR-PLANE-LANES line to OUTPUT from the five
+`combine` writes the D-CURSOR-PLANE-LANES line to OUTPUT from the six
 passes' own assertions files (tuna-drm-dual, tuna-dock-monitors-proof,
-tuna-drm-smoke, tuna-idle-wakeups-proof, tuna-scroll-parity-proof). It writes nothing and exits 1 unless each has its last
+tuna-hotplug-stress, tuna-drm-smoke, tuna-idle-wakeups-proof,
+tuna-scroll-parity-proof). It writes nothing and exits 1 unless each has its last
 gates and no failed one. The parity ledger reads OUTPUT, never those files,
 whose gate ids repeat the flag-off runs'.
 """
@@ -32,13 +34,14 @@ import sys
 
 FLAG = "TUNA_HW_CURSOR"
 THREAD = "tuna-input"
-# Each multi-output proof's own line: a plane was in use, and none refused.
+# Each multi-output pass's own line: a plane was in use, and none refused.
 GATE = "D-HW-CURSOR-PLANE"
 LANES_GATE = "D-CURSOR-PLANE-LANES"
 # The passes in `combine`'s order, with gates that show each one ran through.
 PASSES = (
     ("tuna-drm-dual", (GATE, "D-A11Y-DWELL-OUTPUT")),
     ("tuna-dock-monitors-proof", (GATE, "D-DOCK-LIVE")),
+    ("tuna-hotplug-stress", (GATE, "H-LIVE")),
     ("tuna-drm-smoke", ("D-HOT-CORNER", "D-HOT-CORNER-RTL", "D-POINTER-SETTINGS")),
     ("tuna-idle-wakeups-proof", ("D-IDLE-WAKEUPS",)),
     ("tuna-scroll-parity-proof", ("G-SCROLL-PARITY",)),
@@ -149,10 +152,11 @@ def combine(output, paths):
         raise SystemExit(f"drm_hw_cursor: {LANES_GATE} not passed: {'; '.join(errors)}")
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(f"{LANES_GATE} pass with {FLAG}=1 every gate of tuna-drm-dual and tuna-dock-monitors-proof, "
+    out.write_text(f"{LANES_GATE} pass with {FLAG}=1 every gate of tuna-drm-dual, tuna-dock-monitors-proof "
+                   "and the tuna-hotplug-stress storm, "
                    "drm-smoke's hot-corner and pointer-settings sessions, the idle wakeup budget and scroll "
-                   "parity passed on vkms with a tuna-input thread and no refused plane call; both multi-output "
-                   "proofs had a plane in use\n")
+                   "parity passed on vkms with a tuna-input thread and no refused plane call; all three multi-output "
+                   "passes had a plane in use\n")
 
 
 def main():

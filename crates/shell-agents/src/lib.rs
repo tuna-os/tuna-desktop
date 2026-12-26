@@ -3,6 +3,28 @@
 //! Each shell draws its own dialogs. GLib and GIO only; never a toolkit or a
 //! display connection (`.crate-boundaries.toml`).
 
+use std::sync::OnceLock;
+
+/// The shell's name before the lines the agents write to the journal.
+static PROGRAM: OnceLock<&str> = OnceLock::new();
+
+/// The shell that runs the agents, unless it is `tuna-shell-gtk`: their lines
+/// in the journal begin with its name. The first call counts.
+pub fn set_program(name: &'static str) {
+    let _ = PROGRAM.set(name);
+}
+
+/// A line in the journal from the shell that runs the agents.
+macro_rules! log {
+    ($($line:tt)*) => {
+        eprintln!(
+            "{}: {}",
+            crate::PROGRAM.get().unwrap_or(&"tuna-shell-gtk"),
+            format_args!($($line)*)
+        )
+    };
+}
+
 pub mod account;
 pub mod clipboard_consent;
 mod keyring_exchange;

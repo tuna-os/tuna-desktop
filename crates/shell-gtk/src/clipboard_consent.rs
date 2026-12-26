@@ -9,7 +9,6 @@
 //! pending request are `tuna_shell_agents::clipboard_consent`.
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -18,34 +17,9 @@ use gtk4::gio;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_agents::clipboard_consent::{Choice, ClipboardConsent, Question};
 
+use crate::client_grants::{self, detail, display_name, CLIPBOARD};
+
 pub use tuna_shell_agents::clipboard_consent::settings;
-
-fn desktop_id(app: &str) -> String {
-    if app.ends_with(".desktop") {
-        app.to_owned()
-    } else {
-        format!("{app}.desktop")
-    }
-}
-
-/// Resolve an application's display name from XDG desktop entries,
-/// falling back to the app id itself when no desktop file exists.
-pub fn display_name(app: &str, dirs: &[PathBuf]) -> String {
-    let file = desktop_id(app);
-    let stem = file.trim_end_matches(".desktop");
-    let desktop = (!stem.contains('/'))
-        .then(|| dirs.iter().map(|dir| dir.join(&file)).find(|p| p.is_file()))
-        .flatten();
-    desktop
-        .as_deref()
-        .and_then(tuna_shell_host::apps::handler_entry_from_file)
-        .map(|entry| entry.name)
-        .unwrap_or_else(|| app.to_owned())
-}
-
-pub fn title(name: &str) -> String {
-    format!("Allow “{name}” to see and paste your clipboard history?")
-}
 
 pub struct Consent {
     window: gtk::Window,
@@ -87,7 +61,7 @@ impl Consent {
         title.set_max_width_chars(50);
         card.append(&title);
 
-        let hint = gtk::Label::new(Some("You can change this permission in settings."));
+        let hint = gtk::Label::new(Some(detail(CLIPBOARD)));
         hint.add_css_class("message-dialog-description");
         hint.set_wrap(true);
         card.append(&hint);
@@ -113,7 +87,8 @@ impl Consent {
         let weak = Rc::downgrade(&ui);
         ui.service.on_question(move |question| {
             if let Some(ui) = weak.upgrade() {
-                ui.title.set_text(&self::title(&question.name));
+                ui.title
+                    .set_text(&client_grants::title(CLIPBOARD, &question.name));
                 ui.shown.set(question.request);
                 ui.window.present();
             }
@@ -190,36 +165,5 @@ impl Consent {
         if self.service.answer(self.shown.get(), choice) {
             self.window.set_visible(false);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prompt_title_uses_app_name_and_expected_question() {
-        assert_eq!(
-            title("Compass"),
-            "Allow “Compass” to see and paste your clipboard history?"
-        );
-    }
-
-    #[test]
-    fn display_name_reads_desktop_entry_or_falls_back_to_app_id() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("org.tunaos.compass.desktop"),
-            "[Desktop Entry]\nName=Compass\nExec=compass\nType=Application\n",
-        )
-        .unwrap();
-        assert_eq!(
-            display_name("org.tunaos.compass", &[dir.path().to_path_buf()]),
-            "Compass"
-        );
-        assert_eq!(
-            display_name("org.example.Missing", &[dir.path().to_path_buf()]),
-            "org.example.Missing"
-        );
     }
 }

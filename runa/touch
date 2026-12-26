@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Puts a finger on the app grid and on an open folder, in a headless session with a touch screen.
+
+Usage: runa/touch GTK_BIN_DIR RUNA_BINARY
+
+A finger that goes sideways at once turns the page, which follows it. One that rests first carries an
+app or opens its menu, and one that taps starts the app. Then it taps in a menu, on the top bar
+and on the on-screen keyboard. Takes about a minute.
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+for python in ("python3.12", "python3.13", "python3.14", "/usr/bin/python3"):
+    try:
+        import gi  # noqa: F401
+        break
+    except ImportError:
+        if os.environ.get("RUNA_TOUCH") != python:
+            os.environ["RUNA_TOUCH"] = python
+            try:
+                os.execvp(python, [python, *sys.argv])
+            except OSError:
+                pass
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from tuna_agent import Desktop, Session  # noqa: E402
+
+FOLDERS = "org.gnome.desktop.app-folders"
+FOLDER = f"{FOLDERS}.folder:/org/gnome/desktop/app-folders/folders/touch/"
+
+FIELD = """
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Field")
+def start(app):
+    field = Gtk.Entry()
+    field.update_property([Gtk.AccessibleProperty.LABEL], ["Text"])
+    Gtk.ApplicationWindow(application=app, title="Field", child=field, default_width=500).present()
+app.connect("activate", start)
+app.run([])
+"""
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__.split("\n\n")[1])
+    gtk, runa = (Path(p).resolve(strict=True) for p in sys.argv[1:])
+    with tempfile.TemporaryDirectory(prefix="runa-touch-") as folder:
+        folder = Path(folder)
+        bins = folder / "bins"
+        bins.mkdir()
+        (bins / "tuna-compositor").symlink_to(gtk / "tuna-compositor")
+        (bins / "tuna-shell-gtk").symlink_to(runa)
+        # More than a page, and before all others. They say that they were started.
+        apps = folder / "share/applications"
+        apps.mkdir(parents=True)
+        for n in range(42):
+            (apps / f"runa-touch-{n:02}.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName=Aa {n:02}\nIcon=applications-system\n"
+                f"Exec=touch {folder}/started-{n:02}\n")
+        data = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+        os.environ["XDG_DATA_DIRS"] = f"{folder}/share:{data}"
+        os.environ["TUNA_PROOF_SWIPE_INPUT"] = str(folder / "touch.json")
+        session = Session.start(f"runa-touch-{os.getpid()}", (1280, 800), bins)
+        try:
+            Check(session, folder).all()
+            log = (session.dir / "session.log").read_text(errors="replace")
+            assert "panicked" not in log, "a panic is in the log"
+        except AssertionError as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            print(Desktop(session).snapshot(), file=sys.stderr)
+            return 1
+        finally:
+            session.stop()
+    print("ok: nothing crashed")
+    return 0
+
+
+class Check:
+    def __init__(self, session, folder):
+        self.session, self.files, self.desktop = session, folder, Desktop(session)
+        self.touches, self.finger = 0, (0, 0)
+
+    def wait(self, what, check, seconds=15, say=True):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if found := check():
+                    if say:
+                        print(f"ok: {what}", flush=True)
+                    return found
+            except (ValueError, KeyError):
+                pass  # it was being written
+            time.sleep(0.01)
+        raise AssertionError(what)
+
+    def touch(self, phase, arrive=True):
+        self.touches += 1
+        x, y = self.finger
+        new = self.files / "touch.new"
+        new.write_text(json.dumps(dict(phase=f"touch-{phase}", slot=0, x=x, y=y, sequence=self.touches)))
+        new.replace(self.files / "touch.json")
+        if not arrive:
+            return time.sleep(0.05)
+        self.wait("the touch arrives", say=False,
+                  check=lambda: self.session.state().get("proof_swipe_sequence") == self.touches)
+
+    def down(self, at, rest=0.0):
+        """Asking the compositor whether it has the finger takes longer than one that turns pages
+        may stay where it is."""
+        self.finger = at
+        self.touch("down", arrive=rest > 0)
+        time.sleep(rest)
+
+    def go(self, x, y=0, steps=5, rest=0.0):
+        """The finger goes so far, resting after each step."""
+        for _ in range(steps):
+            self.finger = self.finger[0] + x / steps, self.finger[1] + y / steps
+            self.touch("motion")
+            time.sleep(rest)
+
+    def up(self):
+        self.touch("up")
+
+    def tap(self, at):
+        self.down(at)
+        self.up()
+
+    def swipe(self, at, x):
+        self.down(at)
+        self.go(x)
+        self.up()
+
+    def at(self, name, role="button"):
+        """The middle of what can be seen with this name, or None."""
+        found = self.desktop.find(role, name)
+        points = [self.desktop.point(node) for node in found]
+        return next((p for p in points if p), None)
+
+    def there(self, name, role="button"):
+        return self.wait(f"{name} is there", lambda: self.at(name, role), say=False)
+
+    def order(self, *names):
+        """Whether these are beside each other in this order."""
+        places = [self.at(name) for name in names]
+        return all(places) and all(a[0] < b[0] and a[1] == b[1] for a, b in zip(places, places[1:]))
+
+    def started(self, n):
+        return (self.files / f"started-{n:02}").exists()
+
+    def all(self):
+        self.session.run(["gsettings", "set", FOLDER, "name", "Zz Folder"], check=True)
+        inside = [f"runa-touch-{n:02}.desktop" for n in range(30, 42)]
+        self.session.run(["gsettings", "set", FOLDER, "apps", str(inside)], check=True)
+        self.session.run(["gsettings", "set", FOLDERS, "folder-children", "['touch']"], check=True)
+        # With the first finger the compositor says that there is a touch screen.
+        self.down((640, 600))
+        self.up()
+        time.sleep(1)
+        self.desktop.key("super+a")
+        self.wait("the app grid opens", lambda: self.at("Aa 02"))
+        time.sleep(0.6)
+        self.pages()
+        self.apps()
+        self.folder()
+        self.others()
+
+    def pages(self):
+        app, other = self.there("Aa 02"), self.there("Aa 03")
+        bare = (app[0] + other[0]) // 2, app[1]
+        self.down(app)
+        self.go(-200)
+        moved = lambda: app[0] - self.at("Aa 02")[0]  # noqa: E731
+        self.wait("the page goes with the finger", lambda: 195 <= moved() <= 205)
+        self.go(-100)
+        self.wait("and on", lambda: 295 <= moved() <= 305)
+        self.up()
+        self.wait("the next one comes when it lets go", lambda: self.at("Aa 26") and not self.at("Aa 02"))
+        time.sleep(0.6)
+        assert not self.started(2), "the app under the finger was started"
+        self.swipe(bare, 300)
+        self.wait("between two apps it goes back", lambda: self.at("Aa 02") == app)
+        self.down(app)
+        self.go(-60, rest=0.15)
+        self.up()
+        time.sleep(0.6)
+        assert self.at("Aa 02") == app, "a slow short way turned the page"
+        print("ok: a slow short way doesn't turn the page", flush=True)
+
+    def apps(self):
+        self.down(self.there("Aa 20"), 0.8)
+        self.wait("a finger that rests opens the menu",
+                  lambda: self.desktop.find("menu item", "Pin to Dash"))
+        self.up()
+        self.tap(self.there("Pin to Dash", "menu item"))
+        self.wait("a tap there pins the app", lambda: "runa-touch-20" in self.session.run(
+            ["gsettings", "get", "org.gnome.shell", "favorite-apps"]).stdout)
+        time.sleep(0.6)
+        app = self.there("Aa 02")
+        third, fourth = self.there("Aa 03"), self.there("Aa 04")
+        self.down(app, 0.3)
+        self.go((third[0] + fourth[0]) // 2 - app[0], steps=10)
+        time.sleep(0.5)
+        self.up()
+        self.wait("after a short rest it carries the app",
+                  lambda: self.order("Aa 03", "Aa 02", "Aa 04"))
+        time.sleep(0.6)
+        self.tap(self.there("Aa 05"))
+        self.wait("a tap starts an app", lambda: self.started(5))
+        self.wait("and the overview closes", lambda: not self.session.state()["overview_open"])
+
+    def folder(self):
+        self.desktop.key("super+a")
+        app = self.there("Aa 03")
+        time.sleep(0.6)
+        self.swipe(app, -300)
+        self.wait("the folder is on the next page", lambda: self.at("Zz Folder"))
+        time.sleep(0.6)
+        self.tap(self.at("Zz Folder"))
+        app = self.there("Aa 34")
+        time.sleep(0.6)
+        app = self.there("Aa 34")
+        self.swipe(app, -200)
+        self.wait("a folder has pages too", lambda: self.at("Aa 40") and not self.at("Aa 34"))
+        time.sleep(0.6)
+        self.swipe(app, 200)
+        self.wait("in both directions", lambda: self.at("Aa 34") == app)
+        self.desktop.key("Escape")
+        self.desktop.key("super")
+        self.wait("the overview is closed", lambda: not self.session.state()["overview_open"])
+
+    def others(self):
+        """What else fingers press: the bar, and the keys on the screen."""
+        system = self.there("System", "menu")
+        self.tap(system)
+        self.wait("a tap opens quick settings", lambda: self.desktop.find("button", "Lock Screen"))
+        time.sleep(0.6)
+        self.tap(system)
+        self.wait("and closes them", lambda: not self.desktop.find("button", "Lock Screen"))
+        self.session.run(["gsettings", "set", "org.gnome.desktop.a11y.applications",
+                          "screen-keyboard-enabled", "true"], check=True)
+        app = self.files / "field.py"
+        app.write_text(FIELD)
+        self.desktop.open(sys.executable, str(app))
+        self.there("Text", "text box")
+        time.sleep(0.6)
+        self.tap(self.at("Text", "text box"))
+        self.wait("a tap in a text field brings the keyboard", lambda: self.at("Hide Keyboard"))
+        time.sleep(0.8)
+        for key in "ab":
+            self.tap(self.there(key))
+            time.sleep(0.3)
+        self.wait("its keys type", lambda: any(
+            'text box "Text"' in line and ': "ab"' in line
+            for line in self.desktop.snapshot().splitlines()))
+        self.down(self.at("e"), 0.8)
+        self.wait("a finger that rests has more letters", lambda: self.desktop.find(name="é"))
+        self.up()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

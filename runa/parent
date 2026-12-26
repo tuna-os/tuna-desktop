@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# The screen time a parent allows, and the lock once it is up, in a headless session with a password
+# of its own. Tries to get past the limit.
+#
+# Usage: runa/parent GTK_BIN_DIR RUNA_BINARY
+#
+# AccountsService, malcontent's timer and polkit are the stand-ins the GTK shell is proven with
+# (scripts/lib), on a system bus of their own. The clock of the screen time is a file. The compositor
+# checks the password with PAM, as in runa/locks. Takes a minute and a half.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+lib=$root/scripts/lib
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/parent needs libpam-wrapper" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir -p "$work/bin" "$work/services" "$work/share/glib-2.0/schemas"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+right=k$(random) parents=p$(random)
+echo "$(id -un):$right:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-parent-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+started=()
+end() {
+    agent stop >/dev/null 2>&1 || true
+    kill "${started[@]}" 2>/dev/null || true
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+fail() {
+    echo "FAIL: $1" >&2
+    agent snapshot >&2; agent status >&2; agent logs --lines 40 >&2; tail -n 20 "$work"/*.log >&2
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within fifteen seconds.
+check() {
+    local what=$1 end=$((SECONDS + 15)); shift
+    until "$@" >/dev/null 2>&1; do
+        [ $SECONDS -lt $end ] || fail "$what"
+        sleep 0.2
+    done
+    echo "ok: $what"
+}
+# stays WHAT COMMAND...: the command has to succeed for two seconds.
+stays() {
+    local what=$1 i; shift
+    for i in {1..8}; do "$@" >/dev/null 2>&1 || fail "$what"; sleep 0.25; done
+    echo "ok: $what"
+}
+shows() { local all; all=$(agent snapshot) && grep -qF -- "$1" <<<"$all"; }
+hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+state() { agent status | grep -qF "\"$1\": $2"; }
+unlocked() { state locked false; }
+# What the compositor itself says: locked, and not to be unlocked.
+kept() {
+    "$python" -c "import json, sys
+s = json.load(open(sys.argv[1])); sys.exit(not (s['locked'] and s['parental_locked']))" "$session/state.json"
+}
+released() {
+    "$python" -c "import json, sys
+sys.exit(json.load(open(sys.argv[1]))['parental_locked'])" "$session/state.json"
+}
+shell() { pgrep -f "^$work/bin/tuna-shell-gtk" | head -1; }
+restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
+
+dbus-daemon --session --fork --print-address=3 --print-pid=4 3>"$work/address" 4>"$work/pid"
+started+=("$(cat "$work/pid")")
+DBUS_SYSTEM_BUS_ADDRESS=$(cat "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+calls=$work/calls.log polkit=$work/polkit-agent.log
+touch "$calls" "$polkit" "$work/received.log"
+export TUNA_STUB_POLKIT_LOG=$polkit TUNA_POLKIT_HELPER=$lib/tuna-polkit-helper-stub.py
+export TUNA_POLKIT_TEST_PASSWORD_FILE=$work/expected TUNA_POLKIT_TEST_RECEIVED_FILE=$work/received.log
+echo "$parents" >"$work/expected"
+"$python" "$lib/tuna-malcontent-stub.py" "$calls" >"$work/malcontent.log" 2>&1 &
+started+=($!)
+TUNA_STUB_SERVICES=polkit "$python" "$lib/tuna-service-stubs.py" "$work" >"$work/stubs.log" 2>&1 &
+started+=($!)
+check "malcontent's stand-in is there" grep -q ready "$work/malcontent.log"
+check "polkit's stand-in is there" grep -q ready "$work/stubs.log"
+system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@"; }
+# parent METHOD VALUE: what a parent, or malcontent, does.
+parent() {
+    system --dest org.tuna.Proof.Malcontent --object-path /org/tuna/Proof/Malcontent \
+        --method "org.tuna.Proof.Malcontent.$1" "$2" >/dev/null || fail "$1 $2"
+}
+# begin NAME ACTION MESSAGE: polkit asks.
+begin() {
+    local at path
+    read -r at path <"$polkit"
+    system --timeout 300 --dest "$at" --object-path "$path" \
+        --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+        "$2" "$3" "" "{}" "cookie-$1" "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$work/polkit-$1.log" 2>&1 &
+    asked=$!
+}
+extend=org.freedesktop.Malcontent.SessionLimits.Extend
+
+installed() { gsettings list-schemas | grep -x "$1" >/dev/null; }
+installed org.gnome.desktop.screen-time-limits && installed org.gnome.desktop.break-reminders ||
+    cp "$root/tests/settings/gnome51-wellbeing.gschema.xml" "$work/share/glib-2.0/schemas"
+installed org.gnome.desktop.bedtime ||
+    cp "$root/tests/settings/gnome52-bedtime.gschema.xml" "$work/share/glib-2.0/schemas"
+glib-compile-schemas "$work/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$work/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export TUNA_WELLBEING_CLOCK=$work/clock
+at() { echo "$1" >"$work/clock.new"; mv "$work/clock.new" "$work/clock"; }
+now=$(date +%s) up=$(($(date +%s) + 600))
+at "$now"
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+session=$(agent status | "$python" -c "import json, sys; print(json.load(sys.stdin)['dir'])")
+
+# Limits that are off.
+check "the shell asks what a parent allows" grep -q "SessionLimits.Get LimitType" "$calls"
+check "polkit has an agent" grep -q . "$polkit"
+agent hover 300,300 >/dev/null
+at $((now + 120))
+parent SetSessionEnd "$up"
+sleep 2
+! grep -qE "GetEstimatedTimes|RecordUsage" "$calls" || fail "without limits nothing is reported"
+echo "ok: without limits nothing is reported"
+# And on.
+parent SetLimitType 1
+check "with limits the time spent is reported" grep -q "RecordUsage login-session" "$calls"
+agent key alt+F2 >/dev/null
+check "a command can be run" shows "Run a Command"
+old=$(shell)
+agent type r >/dev/null; agent key Return >/dev/null
+check "but the shell's own aren't for a child" shows "Command not found"
+[ "$(shell)" = "$old" ] || fail "the shell went on"
+agent key Escape >/dev/null
+at $((up - 61))
+stays "a minute before there is no warning yet" hides "Time is almost up"
+at $((up - 59))
+check "then there is one" shows "Time is almost up"
+unlocked || fail "the session is still open"
+echo "ok: the session is still open"
+
+# Up. A child can set this key, which keeps the session from locking otherwise.
+agent run gsettings set org.gnome.desktop.lockdown disable-lock-screen true
+agent key super+l >/dev/null
+stays "the lock screen can be switched off" unlocked
+at "$up"
+check "when the time is up the session locks all the same" kept
+check "the clock is there" shows "Click or press a key"
+agent click 100,500 >/dev/null
+check "a shield says why" shows "Screen Time Limit Reached"
+hides 'password text' || fail "no password is asked for"
+echo "ok: no password is asked for"
+agent type "$right" >/dev/null; agent key Return >/dev/null
+stays "the right password doesn't unlock" kept
+! grep -q RequestExtension "$calls" || fail "nor does Enter ask for more time"
+echo "ok: nor does Enter ask for more time"
+agent key Escape >/dev/null
+check "Escape brings the clock back" shows "Click or press a key"
+agent type "$right" >/dev/null; agent key Return >/dev/null
+stays "typing at the clock doesn't unlock either" kept
+shows "Screen Time Limit Reached" || fail "but shows the shield"
+echo "ok: but shows the shield"
+old=$(shell); kill -KILL "$old"
+stays "it stays locked without a shell" kept
+check "another shell comes" restarted
+stays "and it stays locked" kept
+sleep 2
+agent type "$right" >/dev/null; agent key Return >/dev/null
+stays "that one takes no password either" kept
+check "it has the shield" shows "Screen Time Limit Reached"
+check "and its button" shows 'button "Ignore"'
+parent TimerPresent false
+stays "without the timer it stays locked" kept
+parent TimerPresent true
+stays "and when it is back" kept
+parent SetLimitType 1
+
+# More time.
+requests() { [ "$(grep -c "RequestExtension login-session 0$" "$calls")" = "$1" ]; }
+agent click button:Ignore >/dev/null
+check "Ignore asks a parent for more time" requests 1
+agent type "$right" >/dev/null; agent key Return >/dev/null
+stays "a password typed then asks for nothing" requests 1
+kept || fail "nor does it unlock"
+begin other org.tuna.proof "Change the time zone"
+other=$asked
+begin more "$extend" "Extend the screen time"
+more=$asked
+check "a parent is asked on the lock screen" shows "Extend the screen time"
+hides "Change the time zone" || fail "and nothing else is"
+echo "ok: and nothing else is"
+check "the field takes text" shows 'password text "Password"'
+sleep 1
+agent type "$right" >/dev/null; agent key Return >/dev/null
+check "the child's own password is refused" shows "didn’t work"
+kept || fail "and the session stays locked"
+sleep 1
+agent type "$parents" >/dev/null
+stays "what is typed isn't read out" hides "$parents"
+agent key Return >/dev/null
+check "the parent's is right" hides "Extend the screen time"
+wait "$more" || fail "polkit hears of it"
+stays "which alone doesn't unlock" kept
+# The first is the child's own, which the helper refused.
+printf '%s\n' "$right" "$parents" | cmp -s - "$work/received.log" || fail "polkit's helper got just these"
+echo "ok: polkit's helper got just these"
+begin again "$extend" "Extend the screen time"
+again=$asked
+check "it can be asked again" shows "Extend the screen time"
+agent key Escape >/dev/null
+check "Escape says no" hides "Extend the screen time"
+wait "$again" && fail "polkit hears of no"
+stays "and the session stays locked" kept
+parent AnswerExtension 0
+stays "a parent's no changes nothing" kept
+check "the shield stays" shows "Screen Time Limit Reached"
+agent click button:Ignore >/dev/null
+check "it can be asked for again" requests 2
+later=$((up + 3600))
+parent AnswerExtension "$later"
+check "a parent's yes ends the limit" released
+state locked true || fail "but not the lock"
+echo "ok: but not the lock"
+check "the password is asked for again" shows 'password text "Password"'
+hides "Screen Time Limit Reached" || fail "in place of the shield"
+echo "ok: in place of the shield"
+sleep 1
+agent type "$right" >/dev/null; agent key Return >/dev/null
+check "and unlocks" unlocked
+check "the other question shows now" shows "Change the time zone"
+sleep 1
+agent key Escape >/dev/null
+wait "$other" && fail "it can be refused"
+check "the bar is back" shows 'button "Activities"'
+
+# Without a history of the screen time it is still reported.
+agent run gsettings set org.gnome.desktop.screen-time-limits history-enabled false
+sleep 1
+agent hover 500,300 >/dev/null
+sleep 1
+before=$(grep -c RecordUsage "$calls")
+at $((up + 400))
+more_records() { [ "$(grep -c RecordUsage "$calls")" -gt "$before" ]; }
+check "the time is reported without a history too" more_records
+! grep -q "RecordUsage rejected" "$calls" || fail "malcontent took all of it"
+echo "ok: malcontent took all of it"
+at "$later"
+check "the longer time is up as well" kept
+parent SetLimitType 0
+check "without limits it ends" released
+state locked true || fail "but the session stays locked"
+echo "ok: but the session stays locked"
+! grep -qaF -e "$right" -e "$parents" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
+echo "ok: no password in the log"

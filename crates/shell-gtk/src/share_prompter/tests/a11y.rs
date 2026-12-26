@@ -230,9 +230,7 @@ fn share_prompter_dialog_is_out_of_reach_of_a_sandboxed_client() {
     prompter.set_active(true);
     let replies = confirm(&prompter);
     assert!(replies.borrow().is_empty(), "the dialog is open");
-    let content = Request::parse(&values(&request()).unwrap())
-        .unwrap()
-        .content();
+    let content = content();
 
     // The positive control: connected to the bus itself, both buttons are found.
     let direct = connection(&address).expect("the accessibility bus");

@@ -723,9 +723,9 @@ impl Prompter {
             move |conn, _| acquired.serve(&conn),
             move |_, _| {
                 if lost.registration.borrow().is_some() {
-                    eprintln!("tuna-shell-gtk: keyring prompter replaced");
+                    log!("keyring prompter replaced");
                 } else {
-                    eprintln!("tuna-shell-gtk: keyring prompter name owned elsewhere");
+                    log!("keyring prompter name owned elsewhere");
                 }
                 lost.stop();
             },
@@ -740,7 +740,7 @@ impl Prompter {
             .ok()
             .and_then(|node| node.lookup_interface(PROMPTER_IFACE))
         else {
-            eprintln!("tuna-shell-gtk: keyring prompter interface");
+            log!("keyring prompter interface");
             return;
         };
         let calls = self.clone();
@@ -755,7 +755,7 @@ impl Prompter {
                 *self.registration.borrow_mut() = Some(id);
                 *self.conn.borrow_mut() = Some(conn.clone());
             }
-            Err(e) => eprintln!("tuna-shell-gtk: keyring prompter object: {e}"),
+            Err(e) => log!("keyring prompter object: {e}"),
         }
     }
 
@@ -894,7 +894,7 @@ impl Prompter {
                     let target = to.clone();
                     self.call(&to, "PromptReady", &params, move |result| {
                         if let Err(e) = result {
-                            eprintln!("tuna-shell-gtk: keyring prompt callback: {e}");
+                            log!("keyring prompt callback: {e}");
                             let effects = me.core.borrow_mut().ready_failed(&target);
                             me.apply(effects);
                         }

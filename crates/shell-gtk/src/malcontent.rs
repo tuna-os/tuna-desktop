@@ -33,6 +33,8 @@ use crate::malcontent_usage::{
 #[cfg(not(test))]
 use crate::wellbeing::ClockSample;
 use crate::wellbeing::MalcontentTimerSnapshot;
+#[cfg(not(test))]
+use crate::NAME;
 
 #[cfg(not(test))]
 const ACCOUNTS: &str = "org.freedesktop.Accounts";
@@ -477,20 +479,20 @@ impl MalcontentFeed {
             Self::extension_answered,
         );
         let weak = Rc::downgrade(self);
-        crate::services::watch_name(bus, ACCOUNTS, move |owned| {
+        crate::bus_names::watch_name(bus, ACCOUNTS, move |owned| {
             // With limits on, this asks timerd again too.
             if let Some(me) = weak.upgrade().filter(|_| owned) {
                 me.read_limits();
             }
         });
         let weak = Rc::downgrade(self);
-        crate::services::watch_name(bus, TIMER, move |owned| {
+        crate::bus_names::watch_name(bus, TIMER, move |owned| {
             if let Some(me) = weak.upgrade() {
                 if owned {
                     me.read_estimate();
                 } else {
                     if me.extension.borrow_mut().end() {
-                        eprintln!("tuna-shell-gtk: wellbeing: malcontent-timerd left before a parent answered the request for more screen time");
+                        eprintln!("{NAME}: wellbeing: malcontent-timerd left before a parent answered the request for more screen time");
                     }
                     me.timerd_left();
                 }
@@ -611,7 +613,7 @@ impl MalcontentFeed {
             .finish_estimate(request, *reply.as_ref().unwrap_or(&EstimateReply::Failed));
         if let (Err(reason), Some(_), true) = (&reply, change.retry, first_failure) {
             eprintln!(
-                "tuna-shell-gtk: wellbeing: malcontent-timerd did not give an estimate; keeping the last one and asking again: {reason}"
+                "{NAME}: wellbeing: malcontent-timerd did not give an estimate; keeping the last one and asking again: {reason}"
             );
         }
         if let Some(snapshot) = change.apply {
@@ -654,7 +656,7 @@ impl MalcontentFeed {
         };
         Self::call_record_usage(&bus, &batch, |_| {});
         if let Err(e) = bus.flush_sync(gio::Cancellable::NONE) {
-            eprintln!("tuna-shell-gtk: wellbeing: the last usage record was not sent: {e}");
+            eprintln!("{NAME}: wellbeing: the last usage record was not sent: {e}");
         }
     }
 
@@ -709,7 +711,7 @@ impl MalcontentFeed {
         let next = self.usage.borrow_mut().finish_record(outcome);
         if let (Err(e), RecordReply::Invalid) = (&reply, outcome) {
             eprintln!(
-                "tuna-shell-gtk: wellbeing: malcontent-timerd refused a usage record; dropping it: {e}"
+                "{NAME}: wellbeing: malcontent-timerd refused a usage record; dropping it: {e}"
             );
         }
         match next {
@@ -718,7 +720,7 @@ impl MalcontentFeed {
             RecordNext::Retry { delay, first } => {
                 if let (Err(e), true) = (&reply, first) {
                     eprintln!(
-                        "tuna-shell-gtk: wellbeing: malcontent-timerd did not record usage; keeping it and trying again: {e}"
+                        "{NAME}: wellbeing: malcontent-timerd did not record usage; keeping it and trying again: {e}"
                     );
                 }
                 let weak = Rc::downgrade(self);
@@ -742,9 +744,7 @@ impl MalcontentFeed {
     /// Ask a parent for more time, unless they are being asked already.
     pub fn request_extension(self: &Rc<Self>) {
         let Some(bus) = self.bus.borrow().clone() else {
-            eprintln!(
-                "tuna-shell-gtk: wellbeing: no system bus to ask a parent for more screen time"
-            );
+            eprintln!("{NAME}: wellbeing: no system bus to ask a parent for more screen time");
             return;
         };
         let Some(call) = self.extension.borrow_mut().begin() else {
@@ -773,9 +773,7 @@ impl MalcontentFeed {
                 });
                 let current = me.extension.borrow_mut().called(call, cookie);
                 if let (true, Err(e)) = (current, &reply) {
-                    eprintln!(
-                        "tuna-shell-gtk: wellbeing: the request for more screen time failed: {e}"
-                    );
+                    eprintln!("{NAME}: wellbeing: the request for more screen time failed: {e}");
                 }
             },
         );
@@ -789,7 +787,7 @@ impl MalcontentFeed {
         };
         let ours = self.extension.borrow_mut().answered(&cookie);
         if ours && !granted {
-            eprintln!("tuna-shell-gtk: wellbeing: the request for more screen time was refused");
+            eprintln!("{NAME}: wellbeing: the request for more screen time was refused");
         }
     }
 
@@ -855,7 +853,7 @@ impl MalcontentFeed {
     fn log_unreadable(&self, reason: &str) {
         if !self.failure_logged.replace(true) {
             eprintln!(
-                "tuna-shell-gtk: wellbeing: parental session limits could not be read; keeping the last known policy (off until one is read): {reason}"
+                "{NAME}: wellbeing: parental session limits could not be read; keeping the last known policy (off until one is read): {reason}"
             );
         }
     }

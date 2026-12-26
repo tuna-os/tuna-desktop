@@ -215,6 +215,7 @@ Under Reduced Motion nothing travels: the title and close button fade at their h
 The close button's input region and the compositor's hold region (`PreviewInfo::close_button`) are at its settled place.
 The compositor grows the window as GNOME does, so that its longer side gains 5 px a side (windowPreview.js `showOverlay`, `WINDOW_ACTIVE_SIZE_INC`); the published rectangle grows each side by its share, rounded to whole pixels (`preview_hover_growth`, which the shell inverts to find the resting preview), and the close button's hold region follows.
 The capture sampled only a 608x456 preview, so the portrait and square cases rest on the windowPreview.js formula, not on a measured frame.
+Capturing a portrait preview (a 360x560 window, `hover-enter-portrait` and `hover-leave-portrait`) is implemented in the same mode but has not been run.
 
 The thumbnails strip's add and collapse are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-thumbnails`, run 51787792910, image `068dd500ee1916fe27b7d8b64952049b40e9c00cf03773176c8f6a15bb6e15e8`):
 two chained 200 ms ease-out-quad steps.
@@ -243,7 +244,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- hover growth of a portrait or square preview;
+- hover growth of a portrait or square preview (the portrait capture is implemented, not yet run);
 - a held swipe's card corner radius and shadow;
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
@@ -280,3 +281,5 @@ It also holds a moved placeholder to appearing at once, as dash.js `handleDragOv
 One difference was found and fixed: the capture's frames show nothing in the slot, and `.placeholder` in gnome-shell 51.0's `_dash.scss` has `background-image: none`, while Tuna drew a rounded 12% white box there.
 The base style no longer paints it; the Blur my Shell overview component styles (`blur.rs`), which follow that extension and were not captured, still tint it.
 Not compared: Tuna's pixels, the neighbours' own positions, the placeholder's height (nothing is drawn in it), and a dock down a side, which GNOME's dash does not have.
+Runa Tuna has the app grid's slide, its cross-fade with search, the title and close button of a hovered window both ways, the dash's return after a drag and the search entry and dash during a swipe, checked part of the way in a slowed-down session by `runa/motion`, not against GNOME's capture.
+In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).
