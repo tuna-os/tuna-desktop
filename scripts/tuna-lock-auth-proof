@@ -1285,7 +1285,7 @@ SWITCH_ROW="Switch User…"
 switches() { jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG"; }
 # press_row NAME WHAT: AT-SPI's click on a showing control.
 press_row() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$2.json" 20 --press "$1" \
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "$SHELL_NAME" "$ARTIFACTS/a11y-$2.json" 20 --press "$1" \
         >/dev/null 2>"$ARTIFACTS/a11y-$2.err" || fail "$CURRENT_CASE" "'$1' could not be pressed"
     sleep 1
 }
@@ -1308,7 +1308,7 @@ m="$(mark)"
 open_power_menu R-0
 shot R-0-menu
 press_row "$SWITCH_ROW" R-1-row
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: activated login session c5" 10 >/dev/null ||
     fail R-MENU-ROW "the row did not go to the login screen"
 still_locked 0 || fail R-MENU-ROW "the session is not locked after the switch"
 still_locked 1 || fail R-MENU-ROW "the session did not stay locked"
@@ -1322,7 +1322,7 @@ before="$(switches)"
 open_power_menu R-2
 m="$(mark)"
 # The row is found while the compositor runs, and pressed once it does not.
-"$PY" - "$COMPOSITOR_PID" "$SWITCH_ROW" <<'PRESS' || fail R-NO-LOCK "the row could not be pressed"
+"$PY" - "$COMPOSITOR_PID" "$SWITCH_ROW" "$SHELL_NAME" <<'PRESS' || fail R-NO-LOCK "the row could not be pressed"
 import os
 import signal
 import sys
@@ -1341,13 +1341,13 @@ def find(node, name):
     return None
 
 
-shells = [app for app in pyatspi.Registry.getDesktop(0) if app and app.name == "tuna-shell-gtk"]
+shells = [app for app in pyatspi.Registry.getDesktop(0) if app and app.name == sys.argv[3]]
 row = next(filter(None, (find(app, sys.argv[2]) for app in shells)))
 action = row.queryAction()
 os.kill(int(sys.argv[1]), signal.SIGSTOP)
 sys.exit(not action.doAction(0))
 PRESS
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: the session was not locked in time; not switching" 15 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: the session was not locked in time; not switching" 15 >/dev/null ||
     fail R-NO-LOCK "the shell did not give up on a compositor that cannot lock"
 [ "$(switches)" = "$before" ] || fail R-NO-LOCK "the seat was switched without a lock"
 kill -CONT "$COMPOSITOR_PID"
@@ -1364,7 +1364,7 @@ sleep 1
 m="$(mark)"
 open_power_menu R-3
 press_row "$SWITCH_ROW" R-4-row
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: activated login session c5" 10 >/dev/null ||
     fail R-POLICY "the row did not go to the login screen"
 [ "$(switches)" = $((before + 1)) ] || fail R-POLICY "one press did not switch exactly once"
 sleep 1
