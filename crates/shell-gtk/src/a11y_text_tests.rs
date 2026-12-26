@@ -502,12 +502,15 @@ struct Text {
     ellipsized: bool,
 }
 
-/// Whether the text itself is larger: each line is taller. A wrapped
-/// label's whole height can stay the same, when a wider card gives the
-/// larger text fewer lines (#3336).
+/// Whether the text itself is larger: each line is at least a quarter
+/// taller, at a scale of 1.5. A wrapped label's whole height can stay the
+/// same, when a wider card gives the larger text fewer lines (#3336). Less
+/// than that margin can be rounding: heights are whole pixels and lines
+/// need not be, so fewer lines of the same font can round to more each.
 fn grew(old: &Text, new: &Text) -> bool {
-    // Height per line, without dividing.
-    i64::from(new.height) * i64::from(old.lines) > i64::from(old.height) * i64::from(new.lines)
+    // new.height / new.lines >= 1.25 * old.height / old.lines, in integers.
+    4 * i64::from(new.height) * i64::from(old.lines)
+        >= 5 * i64::from(old.height) * i64::from(new.lines)
 }
 
 #[test]
@@ -524,6 +527,39 @@ fn text_that_rewraps_into_fewer_lines_has_grown() {
     assert!(!grew(&text(54, 3), &text(54, 3)));
     assert!(!grew(&text(54, 3), &text(36, 2)));
     assert!(!grew(&text(36, 2), &text(54, 3)));
+    // The same font, whose lines are not whole pixels: measured heights,
+    // where fewer lines round to a little more each.
+    assert!(!grew(&text(39, 2), &text(20, 1)));
+    assert!(!grew(&text(29, 3), &text(20, 2)));
+    assert!(!grew(&text(52, 3), &text(35, 2)));
+    // The smallest growth measured in the mount dialog, 28px to 41px.
+    assert!(grew(&text(28, 1), &text(41, 1)));
+}
+
+/// The label of `large` that is `before[index]`. A title and a button can
+/// read the same, so it is the same one in order among those that do.
+fn same_label<'a>(before: &[Text], index: usize, large: &'a [Text]) -> Option<&'a Text> {
+    let text = &before[index].text;
+    let earlier = before[..index].iter().filter(|old| old.text == *text);
+    large
+        .iter()
+        .filter(|new| new.text == *text)
+        .nth(earlier.count())
+}
+
+#[test]
+fn labels_that_read_the_same_are_each_compared_with_themselves() {
+    let text = |height| Text {
+        text: "Restart".to_owned(),
+        height,
+        lines: 1,
+        ellipsized: false,
+    };
+    // The end-session dialog's title, and a button that stays 20px.
+    let (before, large) = ([text(28), text(20)], [text(41), text(20)]);
+    assert!(grew(&before[0], same_label(&before, 0, &large).unwrap()));
+    assert!(!grew(&before[1], same_label(&before, 1, &large).unwrap()));
+    assert_eq!(same_label(&before, 1, &large[..1]), None);
 }
 
 /// Whether `widget` lies inside `container`, sideways and (with `both`)
@@ -677,10 +713,9 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         fits(&surface, &mut failures);
         set_scale(1.0);
         let after = measure(&surface, 1.0, &mut failures);
-        let shown: Vec<&str> = before.iter().map(|t| t.text.as_str()).collect();
-        eprintln!("text scale {}: {shown:?}", surface.name);
-        for old in &before {
-            match large.iter().find(|new| new.text == old.text) {
+        eprintln!("text scale {}: {before:?} then {large:?}", surface.name);
+        for (index, old) in before.iter().enumerate() {
+            match same_label(&before, index, &large) {
                 Some(new) if !grew(old, new) => failures.push(format!(
                     "{}: {:?} stays {}px in {} lines at text 1.5, from {}px in {}",
                     surface.name, old.text, new.height, new.lines, old.height, old.lines
