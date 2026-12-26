@@ -455,7 +455,7 @@ impl LocationAgent {
         let node = match gio::DBusNodeInfo::for_xml(XML) {
             Ok(n) => n,
             Err(e) => {
-                eprintln!("tuna-shell-gtk: location agent interface: {e}");
+                log!("location agent interface: {e}");
                 return;
             }
         };
@@ -493,7 +493,7 @@ impl LocationAgent {
                 })
                 .build()
         {
-            eprintln!("tuna-shell-gtk: location agent object: {e}");
+            log!("location agent object: {e}");
             return;
         }
         let weak = Rc::downgrade(self);
@@ -570,7 +570,7 @@ impl LocationAgent {
             // pending denies or clamps this reply.
             let lookup_gen = this.generation.get();
             if lookup_gen != start_gen {
-                eprintln!("tuna-shell-gtk: location policy moved mid-lookup, rechecked");
+                log!("location policy moved mid-lookup, rechecked");
             }
             let live_max = this.max_accuracy_level();
             if live_max == ACC_NONE {
@@ -612,9 +612,7 @@ impl LocationAgent {
                             // user may have flipped the switch while
                             // deciding.
                             if this.generation.get() != dialog_gen {
-                                eprintln!(
-                                    "tuna-shell-gtk: location policy moved mid-prompt, rechecked"
-                                );
+                                log!("location policy moved mid-prompt, rechecked");
                             }
                             let live = this.max_accuracy_level();
                             let accuracy = live_grant(level, live);
@@ -704,8 +702,8 @@ impl LocationAgent {
             10_000,
             gio::Cancellable::NONE,
             |res| match res {
-                Ok(_) => eprintln!("tuna-shell-gtk: location agent registered: {AGENT_ID}"),
-                Err(e) => eprintln!("tuna-shell-gtk: location agent not registered: {e}"),
+                Ok(_) => log!("location agent registered: {AGENT_ID}"),
+                Err(e) => log!("location agent not registered: {e}"),
             },
         );
     }
@@ -758,7 +756,7 @@ impl LocationAgent {
         let args = (AGENT_IFACE, changed, Vec::<String>::new()).to_variant();
         if let Err(e) = conn.emit_signal(None, AGENT_PATH, PROPS, "PropertiesChanged", Some(&args))
         {
-            eprintln!("tuna-shell-gtk: location agent signal: {e}");
+            log!("location agent signal: {e}");
         }
     }
 }

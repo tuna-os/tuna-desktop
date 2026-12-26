@@ -214,6 +214,10 @@ pub(crate) struct Protocols {
         smithay::wayland::drm_syncobj::DrmSyncPointSource,
         smithay::reexports::wayland_server::Weak<WlSurface>,
     )>,
+    /// How long this tick has waited for the GPU to finish the shell's own
+    /// frames ([`crate::explicit_sync::SHELL_WAIT`]).
+    #[cfg(feature = "drm")]
+    pub(crate) shell_waited: std::time::Duration,
     pub(crate) activation_state: XdgActivationState,
     /// Tokens committed without the right to activate (a client without
     /// keyboard focus, or no input serial): kept like the rest, so an
@@ -309,6 +313,8 @@ impl Protocols {
             tearing_control: None,
             #[cfg(feature = "drm")]
             acquire_waits: Vec::new(),
+            #[cfg(feature = "drm")]
+            shell_waited: std::time::Duration::ZERO,
             activation_state: XdgActivationState::new::<State>(dh),
             refused_tokens: Default::default(),
             _viewporter: ViewporterState::new::<State>(dh),

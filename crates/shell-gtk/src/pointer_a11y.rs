@@ -17,50 +17,14 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::gsettings::MOUSE_A11Y_SCHEMA;
 use tuna_shell_control::{DwellClick, PointerTimeoutKind};
 
+use crate::input_aid_rules::{
+    chooser_visible, icon_of, pie_angle, pie_fade_in, pie_place, pie_zoom, CLICK_MODES, PIE_BORDER,
+    PIE_DONE_MS, PIE_SIZE,
+};
 use crate::logic::{hex_rgb, lighten};
-
-/// GNOME's pie timer is 60 px across.
-const PIE_SIZE: i32 = 60;
-/// The border around it.
-const PIE_BORDER: f64 = 3.0;
-/// Its success zoom-out.
-const PIE_DONE_MS: u64 = 150;
-
-/// GNOME's chooser entries: label and icon, in its menu order.
-pub const CLICK_MODES: [(DwellClick, &str, &str); 4] = [
-    (
-        DwellClick::Primary,
-        "Single Click",
-        "pointer-primary-click-symbolic",
-    ),
-    (
-        DwellClick::Double,
-        "Double Click",
-        "pointer-double-click-symbolic",
-    ),
-    (DwellClick::Drag, "Drag", "pointer-drag-symbolic"),
-    (
-        DwellClick::Secondary,
-        "Secondary Click",
-        "pointer-secondary-click-symbolic",
-    ),
-];
-
-pub fn icon_of(click: DwellClick) -> &'static str {
-    CLICK_MODES
-        .iter()
-        .find(|(c, _, _)| *c == click)
-        .map(|(_, _, icon)| *icon)
-        .unwrap_or("pointer-primary-click-symbolic")
-}
 
 /// Between a chooser row's icon and label.
 const CHOOSER_SPACING: i32 = 6;
-
-/// The chooser shows only while hover click is on in `window` mode.
-pub fn chooser_visible(enabled: bool, mode: &str) -> bool {
-    enabled && mode == "window"
-}
 
 /// The panel's hover-click chooser.
 pub struct DwellChooser {
@@ -169,40 +133,6 @@ pub fn monitor_for_point(
         .or(if rects.is_empty() { None } else { Some(0) })?;
     let (rx, ry, _, _) = rects[found];
     Some((found, x - rx, y - ry))
-}
-
-/// The pie's angle (0 to a full turn) `elapsed` into `duration`.
-pub fn pie_angle(elapsed: Duration, duration: Duration) -> f64 {
-    if duration.is_zero() {
-        return std::f64::consts::TAU;
-    }
-    (elapsed.as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0) * std::f64::consts::TAU
-}
-
-/// The pie's opacity `elapsed` into `duration`: GNOME fades it in over
-/// the first quarter (ease-in-quad).
-fn pie_fade_in(elapsed: Duration, duration: Duration) -> f64 {
-    let quarter = duration.as_secs_f64() / 4.0;
-    if quarter <= 0.0 {
-        return 1.0;
-    }
-    (elapsed.as_secs_f64() / quarter).min(1.0).powi(2)
-}
-
-/// The scale and opacity `elapsed` into the success zoom: the pie grows
-/// to twice its size while it fades out (ease-out-quad).
-fn pie_zoom(elapsed: Duration) -> (f64, f64) {
-    let t = (elapsed.as_secs_f64() * 1000.0 / PIE_DONE_MS as f64).min(1.0);
-    let eased = 1.0 - (1.0 - t) * (1.0 - t);
-    (1.0 + eased, 1.0 - eased)
-}
-
-/// Along one axis, the margin of the surface (twice the pie) and the
-/// pie's centre in it for a pointer at `at` on the output. The surface
-/// never leaves the output's top or left edge, so near one the centre
-/// moves in the surface instead and the edge clips the pie, as in GNOME.
-fn pie_place(at: i32) -> (i32, f64) {
-    ((at - PIE_SIZE).max(0), f64::from(at.min(PIE_SIZE)))
 }
 
 /// The pie's border and fill for `accent`: `-st-accent-color`, and

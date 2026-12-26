@@ -9,6 +9,9 @@
 #
 # Binaries: $TUNA_PROOF_BIN_DIR when set, else a cargo build of
 # tuna-compositor and tuna-shell-gtk (${CARGO_TARGET_DIR:-target}/debug).
+# Runa Tuna's lock screen goes through the same cases (runa/lock-options):
+# TUNA_PROOF_SHELL is the shell's name in its log and on the accessibility
+# bus, and TUNA_PROOF_PYTHON a Python that has GObject.
 #
 # The real compositor and tuna-shell-gtk run nested on Xvfb with
 # TUNA_LOCK_TRACE=1, a private session bus, AT-SPI bus and XDG dirs. The
@@ -145,7 +148,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,122p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,125p' "$0"; exit 0 ;;
         *) echo "tuna-lock-auth-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -163,8 +166,9 @@ SEAT_LOG="$ARTIFACTS/seat-calls.jsonl"
 : >"$GDM_LOG"
 : >"$SEAT_LOG"
 rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS/pam-smartcard-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
-PY=/usr/bin/python3
+PY=${TUNA_PROOF_PYTHON:-/usr/bin/python3}
 [ -x "$PY" ] || PY=python3
+SHELL_NAME=${TUNA_PROOF_SHELL:-tuna-shell-gtk}
 PAM_WRAPPER_LIB=/usr/lib/x86_64-linux-gnu/libpam_wrapper.so
 PAM_MATRIX=/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so
 ORIG_HOME="$HOME"
@@ -412,14 +416,14 @@ twait_with() {
         sleep 0.2
     done
 }
-twait() { twait_with -Fx "$1" "tuna-shell-gtk: lock auth $2" "${3:-20}"; }
-twaitre() { twait_with -E "$1" "^tuna-shell-gtk: lock auth $2" "${3:-20}"; }
+twait() { twait_with -Fx "$1" "$SHELL_NAME: lock auth $2" "${3:-20}"; }
+twaitre() { twait_with -E "$1" "^$SHELL_NAME: lock auth $2" "${3:-20}"; }
 # No exact line after the mark.
-tnone() { ! tail -n "+$(($1 + 1))" "$LOG" | grep -qFx -- "tuna-shell-gtk: lock auth $2"; }
-tnone_re() { ! tail -n "+$(($1 + 1))" "$LOG" | grep -qE -- "^tuna-shell-gtk: lock auth $2"; }
+tnone() { ! tail -n "+$(($1 + 1))" "$LOG" | grep -qFx -- "$SHELL_NAME: lock auth $2"; }
+tnone_re() { ! tail -n "+$(($1 + 1))" "$LOG" | grep -qE -- "^$SHELL_NAME: lock auth $2"; }
 # The request id of the latest `begin` of SERVICE after the mark.
 begin_id() {
-    tail -n "+$(($1 + 1))" "$LOG" | grep -E "^tuna-shell-gtk: lock auth begin service=$2 request=[0-9]+$" |
+    tail -n "+$(($1 + 1))" "$LOG" | grep -E "^$SHELL_NAME: lock auth begin service=$2 request=[0-9]+$" |
         tail -1 | sed 's/.*request=//' | grep . || echo -1
 }
 # cwait MARK JQ [TIMEOUT]: a compositor `lock conversation` event after
@@ -483,7 +487,7 @@ press() { fp Press "$1" "$2" >/dev/null; }
 # AT-SPI dump of the shell; every dump is taken locked, when exactly one
 # lock window (one monitor) may be on the accessibility tree.
 dump() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 20 \
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "$SHELL_NAME" "$ARTIFACTS/a11y-$1.json" 20 \
         >/dev/null 2>"$ARTIFACTS/a11y-$1.err" || fail "$CURRENT_CASE" "accessibility dump $1 failed"
     frames="$(jq '[.[] | select(.role == "frame" and .name == "Lock Screen" and .showing)] | length' "$ARTIFACTS/a11y-$1.json")"
     [ "$frames" = 1 ] || fail "$CURRENT_CASE" "$frames showing Lock Screen windows on the accessibility tree in $1 (stale lock UI)"
@@ -555,8 +559,8 @@ ACCOUNT_EXPIRED="Your account was given a time limit that’s now passed."
 await_step1() {
     end=$(($(date +%s) + ${1:-20}))
     while :; do
-        last="$(grep -E '^tuna-shell-gtk: lock auth (begin|query|answer|result) service=password' "$LOG" | tail -1 || true)"
-        [ "$last" = "tuna-shell-gtk: lock auth query service=password step=1 secret=true question=Password" ] && return 0
+        last="$(grep -E "^$SHELL_NAME: lock auth (begin|query|answer|result) service=password" "$LOG" | tail -1 || true)"
+        [ "$last" = "$SHELL_NAME: lock auth query service=password step=1 secret=true question=Password" ] && return 0
         [ "$(date +%s)" -ge "$end" ] && return 1
         sleep 0.2
     done
@@ -635,6 +639,9 @@ while True:
 AT_SPI_ADDRESS
 )" || fail SETUP "the private accessibility bus did not start"
     export AT_SPI_BUS_ADDRESS
+    # Runa's toolkit only says what it shows while something listens.
+    gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Set \
+        org.a11y.Status IsEnabled '<true>' >/dev/null
 else
     fail SETUP "at-spi-bus-launcher is required for the accessibility dumps"
 fi
@@ -900,7 +907,7 @@ click_node B-3-code "Back" || fail B-BACK "Back has no on-screen bounds to click
 twait "$m2" "query service=password step=1 secret=true question=Password" 15 >/dev/null ||
     fail B-BACK "Back did not return to the Password step"
 still_locked 1 || fail B-BACK "Back unlocked the session"
-tail -n "+$((m + 1))" "$LOG" | grep -qE '^tuna-shell-gtk: lock auth result service=password request=[0-9]+ applied=true$' &&
+tail -n "+$((m + 1))" "$LOG" | grep -qE "^$SHELL_NAME: lock auth result service=password request=[0-9]+ applied=true$" &&
     fail B-BACK "a password result applied during Back"
 sleep 0.3
 dump B-4-back
@@ -1256,7 +1263,7 @@ jq -es 'any(.[]; .member == "ActivateSessionOnSeat") | not' "$SEAT_LOG" >/dev/nu
 click_node U-1-prompt "$OTHER_USER" || fail U-OTHER-USER "the button has no on-screen bounds to click"
 seat_until '.member == "ActivateSessionOnSeat" and .args == ["c5", "seat0"] and .outcome == "ok"' ||
     fail U-OTHER-USER "the click did not activate GDM's login session on seat0"
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: activated login session c5" 10 >/dev/null ||
     fail U-OTHER-USER "the shell did not report the switch"
 still_locked 1 || fail U-OTHER-USER "switching users unlocked the session"
 dump U-2-switched
@@ -1278,7 +1285,7 @@ SWITCH_ROW="Switch User…"
 switches() { jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG"; }
 # press_row NAME WHAT: AT-SPI's click on a showing control.
 press_row() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$2.json" 20 --press "$1" \
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "$SHELL_NAME" "$ARTIFACTS/a11y-$2.json" 20 --press "$1" \
         >/dev/null 2>"$ARTIFACTS/a11y-$2.err" || fail "$CURRENT_CASE" "'$1' could not be pressed"
     sleep 1
 }
@@ -1301,7 +1308,7 @@ m="$(mark)"
 open_power_menu R-0
 shot R-0-menu
 press_row "$SWITCH_ROW" R-1-row
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: activated login session c5" 10 >/dev/null ||
     fail R-MENU-ROW "the row did not go to the login screen"
 still_locked 0 || fail R-MENU-ROW "the session is not locked after the switch"
 still_locked 1 || fail R-MENU-ROW "the session did not stay locked"
@@ -1315,7 +1322,7 @@ before="$(switches)"
 open_power_menu R-2
 m="$(mark)"
 # The row is found while the compositor runs, and pressed once it does not.
-"$PY" - "$COMPOSITOR_PID" "$SWITCH_ROW" <<'PRESS' || fail R-NO-LOCK "the row could not be pressed"
+"$PY" - "$COMPOSITOR_PID" "$SWITCH_ROW" "$SHELL_NAME" <<'PRESS' || fail R-NO-LOCK "the row could not be pressed"
 import os
 import signal
 import sys
@@ -1334,13 +1341,13 @@ def find(node, name):
     return None
 
 
-shells = [app for app in pyatspi.Registry.getDesktop(0) if app and app.name == "tuna-shell-gtk"]
+shells = [app for app in pyatspi.Registry.getDesktop(0) if app and app.name == sys.argv[3]]
 row = next(filter(None, (find(app, sys.argv[2]) for app in shells)))
 action = row.queryAction()
 os.kill(int(sys.argv[1]), signal.SIGSTOP)
 sys.exit(not action.doAction(0))
 PRESS
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: the session was not locked in time; not switching" 15 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: the session was not locked in time; not switching" 15 >/dev/null ||
     fail R-NO-LOCK "the shell did not give up on a compositor that cannot lock"
 [ "$(switches)" = "$before" ] || fail R-NO-LOCK "the seat was switched without a lock"
 kill -CONT "$COMPOSITOR_PID"
@@ -1357,7 +1364,7 @@ sleep 1
 m="$(mark)"
 open_power_menu R-3
 press_row "$SWITCH_ROW" R-4-row
-twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+twait_with -Fx "$m" "$SHELL_NAME: switch user: activated login session c5" 10 >/dev/null ||
     fail R-POLICY "the row did not go to the login screen"
 [ "$(switches)" = $((before + 1)) ] || fail R-POLICY "one press did not switch exactly once"
 sleep 1
@@ -1513,7 +1520,7 @@ cstate '.locked == false' 20 || fail L-CHOICE-LIST "the session did not unlock"
 if tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-compositor: lock verification backend .*"helper"'; then
     fail L-CHOICE-LIST "the private helper ran in a session GDM started"
 fi
-grep -qE '^tuna-(shell-gtk|compositor): .*cert-[12]' "$LOG" && fail L-CHOICE-LIST "a certificate's key was logged"
+grep -qE "^($SHELL_NAME|tuna-compositor): .*cert-[12]" "$LOG" && fail L-CHOICE-LIST "a certificate's key was logged"
 pass L-CHOICE-LIST "emulated GDM and card: the channel enabled ChoiceList alone; 'Select a certificate' showed both certificates on the lock prompt; Escape stayed locked and selected nothing; Down, Return sent SelectChoice(gdm-smartcard, cert-2) once; the PIN was asked next and unlocked"
 
 # --- W: web login (emulated GDM and SSSD) ----------------------------------
@@ -1720,7 +1727,7 @@ click_node P-1-prompt "Login Options" || fail P-SSSD-SMARTCARD "Login Options is
 sleep 0.5
 dump P-2-options
 shot P-2-options
-[ "$(jq '[.[] | select(.name == "Smartcard" and .showing and .bounds != null and (.role | test("button")))] | length' "$ARTIFACTS/a11y-P-2-options.json")" = 1 ] ||
+[ "$(jq '[.[] | select(.name == "Smartcard" and .showing and .bounds != null and (.role | test("button|menu item")))] | length' "$ARTIFACTS/a11y-P-2-options.json")" = 1 ] ||
     fail P-SSSD-SMARTCARD "Login Options does not list exactly one Smartcard"
 mp="$(mark)"
 click_node P-2-options "Smartcard" || fail P-SSSD-SMARTCARD "Smartcard has no on-screen bounds"

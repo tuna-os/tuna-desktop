@@ -35,14 +35,16 @@ While Dictation (Tuna) is the current input source:
 | F9 | Start listening. The field shows the preedit "Listening…". |
 | F9 again | Stop listening and transcribe ("Transcribing…"). The text is typed at the cursor when the server answers. |
 | Esc, while listening or transcribing | Cancel. The recording is discarded and nothing is typed. |
-| Input source menu → Start/Stop dictation, Cancel dictation | The same, with the mouse. |
+| Input source menu → Start dictation | In Runa, start listening once the menu is closed. In the GTK shell the menu stays open, and closing it cancels. |
 
 Every other key, including Ctrl+F9 and other modified F9 presses, goes to
 the application as usual. The engine has no keyboard layout of its own: it
 types with the first one in your input sources.
 
 Moving focus to another field or window, or switching input source, cancels
-dictation, so text is never typed somewhere you did not start it. A
+dictation, so text is never typed somewhere you did not start it. So does
+opening a menu of the top bar, which takes the keyboard from the field: end
+what you say with F9. A
 recording stops and is transcribed after five minutes. If something goes
 wrong (no server, endpoint refused, recorder failed), the reason appears in
 the input method's auxiliary text and in the journal.
@@ -51,7 +53,7 @@ the input method's auxiliary text and in the journal.
 it is the current input source and a text field has focus. A desktop-wide
 hold-to-talk chord such as Super+Ctrl+D would need the shell's keybinding
 layer, not an engine. F9 is a key few text applications bind; the property
-menu items work without the keyboard. The key is not configurable yet.
+menu's Start works without the keyboard. The key is not configurable yet.
 
 ## Settings
 
@@ -133,6 +135,10 @@ libibus engines do. Tuna's IBus bridge and panel need no changes.
   stub server on 127.0.0.1, and drives a libibus input context. Its gates
   are G-DICTATION-LISTED, -KEYS, -COMMIT, -CANCEL and -REMOTE.
 
-The proof never touches a microphone or a real PipeWire capture, and it
-does not run a real speech model. Check those by hand on a session with a
+- [`runa/dictation`](../runa/dictation) does the same in a session of Runa,
+  through the keyboard menu, Tuna's IBus bridge and a GTK app, with the same
+  two stand-ins.
+
+Neither touches a microphone or a real PipeWire capture, or runs
+a real speech model. Check those by hand on a session with a
 microphone.

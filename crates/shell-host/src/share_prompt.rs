@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub use caller::{may_call, SERVICE_NAME};
 pub use delay::{ConfirmDelay, CONFIRM_DELAY};
 pub use link::{LinkOffer, ShowLinkError, OFFER_TIMEOUT};
-pub use request::{DialogContent, Invalid, Line, Request, Values, CANCEL};
+pub use request::{DialogContent, Invalid, Line, Request, Value, Values, CANCEL};
 
 /// No dialog for this long after any dialog closes.
 pub const PAUSE_AFTER_DIALOG: Duration = Duration::from_secs(10);

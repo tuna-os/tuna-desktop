@@ -1106,6 +1106,7 @@ class Selection(unittest.TestCase):
         # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
         # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.
         for path in ("crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-gtk/src/share_prompter/service.rs",
                      "crates/shell-host/src/share_prompt.rs",
                      "crates/shell-host/src/share_prompt/caller.rs",
                      "scripts/lib/tuna-share-prompt-isolation-proof.sh",
@@ -1498,6 +1499,7 @@ class Selection(unittest.TestCase):
         # (NEEDS: marlin-vm, which needs arch-package).
         # The UI an app's portal request opens also runs V-PORTAL-INTERACTIVE.
         for path, portal in (("crates/shell-gtk/src/screenshot_ui.rs", ["portal-security"]),
+                             ("crates/shell-gtk/src/screenshot_rules.rs", ["portal-security"]),
                              ("crates/shell-gtk/src/screenshot_screens.rs", [])):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):

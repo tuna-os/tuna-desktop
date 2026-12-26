@@ -7638,6 +7638,8 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-lite",
+ "gstreamer",
+ "gstreamer-app",
  "gtk4",
  "libadwaita",
  "serde",
@@ -7669,9 +7671,12 @@ dependencies = [
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
+ "gio",
+ "glib",
  "gtk4",
  "qrcode",
  "tuna-shell-control",
+ "zeroize",
 ]
 
 [[package]]

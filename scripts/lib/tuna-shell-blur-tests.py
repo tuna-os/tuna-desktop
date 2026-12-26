@@ -19,11 +19,11 @@ shell_blur = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shell_blur)
 
 RED, GREEN, GREY = (255, 0, 0), (0, 255, 0), (128, 128, 128)
-BLUR_RS = HERE.parent.parent / "crates/shell-gtk/src/blur.rs"
+BLUR_RS = HERE.parent.parent / "crates/shell-gtk/src/blur_state.rs"
 
 
 def tint(name):
-    """The shell's own colour over the blur, from blur.rs (the parity
+    """The shell's own colour over the blur, from blur_state.rs (the parity
     container mounts scripts/lib alone: then the values it held)."""
     if not BLUR_RS.exists():
         return {"PANEL_TINT": ((0, 0, 0), 0.72), "MENU_TINT": ((54, 54, 58), 0.8)}[name]

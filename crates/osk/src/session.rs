@@ -22,66 +22,13 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::{OskGesturePhase, OskInput, TextFieldFocus};
 
 use crate::layout::Purpose;
-use crate::model::{Effect, Keyboard, Presence};
-use crate::view::{keyboard_height, KeyboardView, Languages, Typing, KEYBOARD_ANIMATION_TIME_MS};
-
-/// `org.gnome.desktop.a11y.applications`, whose [`SHOW_KEYBOARD`] key
-/// enables the keyboard (keyboard.js `A11Y_APPLICATIONS_SCHEMA`).
-pub const A11Y_APPLICATIONS_SCHEMA: &str = "org.gnome.desktop.a11y.applications";
-/// keyboard.js `SHOW_KEYBOARD`.
-pub const SHOW_KEYBOARD: &str = "screen-keyboard-enabled";
-
-/// The session keyboard's typing: GNOME's `KeyboardController` through
-/// the compositor.
-pub fn compositor_input(effect: Effect) -> Vec<OskInput> {
-    match effect {
-        Effect::Commit { text, modifiers } => vec![OskInput::Commit { text, modifiers }],
-        Effect::Keyval(keysym) => vec![
-            OskInput::Keyval {
-                keysym,
-                pressed: true,
-            },
-            OskInput::Keyval {
-                keysym,
-                pressed: false,
-            },
-        ],
-        Effect::KeyvalPress(keysym) => vec![OskInput::Keyval {
-            keysym,
-            pressed: true,
-        }],
-        Effect::KeyvalRelease(keysym) => vec![OskInput::Keyval {
-            keysym,
-            pressed: false,
-        }],
-        Effect::ToggleDelete(enabled) => vec![OskInput::Delete { enabled }],
-        Effect::Hide | Effect::LanguageMenu | Effect::ToggleEmoji => Vec::new(),
-    }
-}
-
-/// `Keyboard.gestureProgress`: how far a bottom-edge drag of `distance`
-/// pixels reveals a keyboard `height` pixels tall, `min(delta, height) /
-/// height` (never negative).
-pub fn gesture_fraction(distance: f64, height: i32) -> f64 {
-    if height <= 0 {
-        return 0.0;
-    }
-    let height = f64::from(height);
-    distance.clamp(0.0, height) / height
-}
-
-/// Whether a bottom-edge drag drives the session keyboard: only while
-/// `KeyboardManager._keyboard` exists (enabled, and not under the lock
-/// screen) and it is hidden (`_bottomDragGesture.enabled = !visible`).
-pub fn gesture_allowed(enabled: bool, locked: bool, visible: bool) -> bool {
-    enabled && !locked && !visible
-}
-
-/// `KeyboardManager._syncEnabled`: `screen-keyboard-enabled`, or the
-/// seat's touch mode while the keyboard shows on touch.
-pub fn keyboard_enabled(setting: bool, touch_auto: bool) -> bool {
-    setting || touch_auto
-}
+use crate::model::{Keyboard, Presence};
+pub use crate::rules::{
+    compositor_input, gesture_allowed, gesture_fraction, keyboard_enabled,
+    A11Y_APPLICATIONS_SCHEMA, SHOW_KEYBOARD,
+};
+use crate::rules::{keyboard_height, KEYBOARD_ANIMATION_TIME_MS};
+use crate::view::{KeyboardView, Languages, Typing};
 
 /// The style of a keyboard partly revealed by the drag: `translation_y`
 /// from a full `height` below its resting place, and `opacity`.
@@ -466,83 +413,12 @@ fn relayout(surface: &Surface) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{KEYVAL_BACKSPACE, KEYVAL_RETURN};
 
     #[test]
-    fn gesture_reveals_by_clamped_fraction_of_height() {
-        assert_eq!(gesture_fraction(0.0, 300), 0.0);
-        assert_eq!(gesture_fraction(150.0, 300), 0.5);
-        assert_eq!(gesture_fraction(450.0, 300), 1.0);
-        assert_eq!(gesture_fraction(-20.0, 300), 0.0);
-        assert_eq!(gesture_fraction(80.0, 0), 0.0);
+    fn a_drag_moves_and_fades_the_keyboard() {
         assert_eq!(
             gesture_css(0.25, 200),
             ".tuna-osk-gesture { transform: translateY(150.0px); opacity: 0.250; }"
         );
-    }
-
-    #[test]
-    fn gesture_only_drives_an_enabled_hidden_unlocked_keyboard() {
-        assert!(gesture_allowed(true, false, false));
-        assert!(!gesture_allowed(false, false, false));
-        assert!(!gesture_allowed(true, true, false));
-        assert!(!gesture_allowed(true, false, true));
-    }
-
-    #[test]
-    fn the_setting_or_touch_mode_enables_the_keyboard() {
-        assert!(!keyboard_enabled(false, false));
-        assert!(keyboard_enabled(true, false));
-        assert!(keyboard_enabled(false, true));
-        assert!(keyboard_enabled(true, true));
-        assert_eq!(SHOW_KEYBOARD, "screen-keyboard-enabled");
-        assert_eq!(
-            A11Y_APPLICATIONS_SCHEMA,
-            "org.gnome.desktop.a11y.applications"
-        );
-    }
-
-    #[test]
-    fn effects_become_compositor_input_like_keyboard_controller() {
-        assert_eq!(
-            compositor_input(Effect::Commit {
-                text: "Q".into(),
-                modifiers: vec![0xffe3],
-            }),
-            vec![OskInput::Commit {
-                text: "Q".into(),
-                modifiers: vec![0xffe3],
-            }]
-        );
-        assert_eq!(
-            compositor_input(Effect::Keyval(KEYVAL_RETURN)),
-            vec![
-                OskInput::Keyval {
-                    keysym: KEYVAL_RETURN,
-                    pressed: true,
-                },
-                OskInput::Keyval {
-                    keysym: KEYVAL_RETURN,
-                    pressed: false,
-                },
-            ]
-        );
-        assert_eq!(
-            compositor_input(Effect::KeyvalPress(KEYVAL_BACKSPACE)),
-            vec![OskInput::Keyval {
-                keysym: KEYVAL_BACKSPACE,
-                pressed: true,
-            }]
-        );
-        // `toggleDelete` runs in the compositor, next to the text.
-        for enabled in [true, false] {
-            assert_eq!(
-                compositor_input(Effect::ToggleDelete(enabled)),
-                vec![OskInput::Delete { enabled }]
-            );
-        }
-        for local in [Effect::Hide, Effect::LanguageMenu, Effect::ToggleEmoji] {
-            assert!(compositor_input(local).is_empty());
-        }
     }
 }

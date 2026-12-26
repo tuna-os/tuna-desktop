@@ -780,7 +780,8 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
-(`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
+(`crates/shell-gtk/src/share_prompter.rs` and `share_prompter/service.rs`).
+[Runa's](#runas-prompter) has the same. A `Confirm` dialog, the offer and a
 warning are on screen one at a time, in that order of precedence. The built
 service and the GTK shell's prompter are tested together as far as a no
 (`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE`): in a nested shell, with a stand-in
@@ -807,8 +808,9 @@ public link to edit (`UnsupportedShare`), as
 without the password or expiry that it enforces. `Warn` goes only to the
 prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming with host input is tested only on
 vkms, by keyboard, for a new share with a person; a press is dated by its event's time, which the
-compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
-otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
+compositor's DRM backend takes from `CLOCK_MONOTONIC`, as it also gives the on-screen keyboard's keys
+since [#3248](https://github.com/tuna-os/tuna-desktop/pull/3248), and input
+stamped otherwise, as by a nested compositor, confirms nothing;
 the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,
 XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
@@ -1067,7 +1069,7 @@ host name is shown in its ASCII (punycode) form.
 | Cancel, Escape or the dialog closed | `Declined` |
 | No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
 | The session is locked or inactive, or becomes so while the dialog is open | No dialog or it closes: `Declined` |
-| No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
+| No prompter, one that fails a check, or no dialog can be shown (another desktop) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
 | The prompter leaves the bus or replies with another type or an error other than `Busy` | `NoConfirmation` |
 | The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
 | Another request is unfinished, a link offer is open, a dialog closed in the last 10 seconds, or the 10 minute pause (below) is running | `Busy`, without a dialog |
@@ -2517,10 +2519,25 @@ a log; and no action, bus member, control command, variable or option confirms.
 A native program of the same user can still cover or forge the dialog
 ([above](#accepted-native-programs-of-the-same-user)).
 
+#### Runa's prompter
+
+Runa's prompter was built after this review, on 2026-12-26, and the review above does not cover it.
+It serves the bus with the GTK shell's code, which moved to `share_prompter/service.rs` for that
+and does what it did, and has its own dialog and its own judgement of a press
+(`runa/src/share_prompt.rs`). Claude, the AI agent that wrote it, checked it against this ADR's
+requirements while building it. That is neither a review by somebody else nor **an independent audit
+by a person**.
+
+Two things differ from the GTK dialog. A press is not dated by its event's time, which Runa's toolkit
+does not give; the button opens later instead, once everything sent before has been handled
+([how](../spec/runa/prompts.md#sharing-from-a-cloud-drive)). And the confirming button offers assistive
+technology no action, where the GTK button has one that does nothing. The table there says which test
+checks what.
+
 #### Tests owed by the shell
 
 `share_prompt_*` are in `crates/shell-host`, `share_prompter_*` in
-`crates/shell-gtk`. "Widgets" is `share_prompter_dialog_on_real_widgets`.
+`crates/shell-gtk`; most of these run in `runa/` as well. "Widgets" is `share_prompter_dialog_on_real_widgets`.
 
 | Requirement | Tests |
 | --- | --- |

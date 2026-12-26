@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# What cloud drives ask, in a headless session with a stand-in for their service.
+#
+# Usage: [RUNA_REQUIRE_SHARE=1] runa/cloud GTK_BIN_DIR RUNA_BINARY
+#
+# The files that are held until the user looks at them, and the folder of an account that is gone:
+# what is told, that nothing is uploaded or removed without a yes to the files that were shown, and
+# that the lock screen has none of it.
+#
+# The question whether to share, the offer of the link and the warning of ADR 0020, with a stand-in
+# beside a copy of the shell that passes the check of the caller: root owns it, for which this needs
+# root or sudo. The bus has to report ProcessFD (dbus-daemon 1.15.8). On an older one everybody is
+# refused, and only that is checked; RUNA_REQUIRE_SHARE=1 makes it fail there. Takes two minutes.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+cp "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-cloud-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+set -- install -o root -g root -m 755 "$(readlink -f "$(command -v "$python")")" "$dir/bin/tuna-clouddrive"
+[ "$(id -u)" = 0 ] || set -- sudo -n "$@"
+"$@"
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+cloud=
+stopped=
+started=()
+stop() {
+    [ -z "$stopped" ] || kill -CONT "$stopped" 2>/dev/null || true
+    [ -z "$cloud" ] || kill "$cloud" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    [ ${#started[@]} = 0 ] || kill "${started[@]}" 2>/dev/null || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+
+work=/home/me/Work
+old="/home/me/Old #1"
+stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive --method "org.tuna.Proof.Fixture.$1" "${@:2}" >/dev/null; }
+# How often the service got this call. What is sent has to be all of it.
+calls() { grep -cF -- " call $1" "$dir/cloud.log" || true; }
+times() { [ "$(calls "$2")" = "$1" ]; }
+never() { sleep 0.7; times 0 "$1" || fail "$2"; echo "ok: $2"; }
+focused() { has "$1\" [ref=" agent snapshot && agent snapshot | grep -F "$1" | grep -qF focused; }
+# Once what it is in has stopped moving, or the click may land beside it.
+press() { sleep 1; agent click "$1" >/dev/null; }
+key() { agent key "$1" >/dev/null; }
+
+# In milliseconds. `date` can't be asked for them everywhere.
+now() { echo $((${EPOCHREALTIME/[.,]/} / 1000)); }
+
+# logind, which has to say that the session is the active one.
+dbus-daemon --session --nofork --print-address=1 >"$dir/address" &
+started+=($!)
+check "there is a system bus" test -s "$dir/address"
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$dir/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+TUNA_STUB_SERVICES=logind TUNA_STUB_LOGIND_GET_SESSION=1 \
+    "$python" "$root/scripts/lib/tuna-service-stubs.py" "$dir" >"$dir/logind.log" 2>&1 &
+started+=($!)
+check "with a stand-in for logind" grep -q ready "$dir/logind.log"
+
+agent start --bin-dir "$dir/bin" >/dev/null
+# The inner shell writes down its own number, which is then the service's.
+agent run sh -c "echo \$\$ >\"\$1\"; shift; exec \"\$@\"" sh "$dir/cloud.pid" \
+    "$dir/bin/tuna-clouddrive" "$root/scripts/lib/tuna-clouddrive-stub.py" "$dir/cloud.log" >/dev/null 2>&1 &
+check "the service is asked" times 1 "GetStatus ()"
+cloud=$(cat "$dir/cloud.pid")
+stand_in Set up-to-date 0 "[('Work', '$work')]"
+
+stand_in Hold "$work" "['$work/a.txt', '$work/b/<b> c.txt']"
+check "held files are told of" shows '2 Files in Work Are Held'
+key super+n
+check "with a button" shows 'button "Review"'
+press button:Review
+check "which asks" shows 'Upload Held Files to Work?'
+check "about these files" shows 'b/<b> c.txt'
+check "Not Now is chosen" focused 'button "Not Now'
+key Return
+check "Enter closes it" hides 'Upload Held Files'
+never AcceptLocalFiles "and sends nothing"
+press menu:System
+press "button:Cloud Drives Menu"
+check "quick settings ask too" shows 'menu item "Review 2 Held Files in Work"'
+press "menu item:Review 2 Held Files in Work"
+check "about the same" shows 'Upload Held Files to Work?'
+key Escape
+check "Escape closes it" hides 'Upload Held Files'
+never AcceptLocalFiles "and sends nothing either"
+
+review() {
+    press menu:System
+    press "button:Cloud Drives Menu"
+    check "$1" shows "menu item \"Review $2"
+    press "menu item:Review $2"
+    check "and asks" shows 'Upload Held Files to Work?'
+}
+review "it is still there" "2 Held Files in Work"
+stand_in Hold "$work" "['$work/a.txt', '$work/new.txt']"
+sleep 0.7
+hides '"new.txt"' || fail "the question stays what it was"
+press button:Upload
+check "what was shown is sent" times 1 "AcceptLocalFiles ('$work', ['$work/a.txt', '$work/b/<b> c.txt'])"
+check "and refused, for the files are others" shows 'Held Files Were Not Uploaded'
+review "the new ones can be looked at" "2 Held Files in Work"
+check "and are there" shows '"new.txt"'
+press button:Upload
+check "a yes to them is sent" times 1 "AcceptLocalFiles ('$work', ['$work/a.txt', '$work/new.txt'])"
+check "each once" times 2 AcceptLocalFiles
+check "nothing is told any more" hides 'Held'
+
+stand_in Unsynced "$old" "int64 -1"
+check "a folder that can't be checked is told of" shows 'Could Not Check Old #1 for Unsynced Files'
+hides 'Remove Folder' || fail "it can't be removed"
+echo "ok: it can't be removed"
+stand_in SetUnsynced "$old" "['$old/x.txt']"
+stand_in Unsynced "$old" "int64 1"
+check "unsynced files are told of" shows '1 File in Old #1 Is Not Synced'
+offered() {
+    shows 'button "Remove Folder…"' || key super+n
+    check "$1" shows 'button "Remove Folder…"'
+    press "button:Remove Folder…"
+    check "which asks first" shows 'Remove the Folder Old #1?'
+}
+offered "the folder can be removed"
+check "about this file" shows '"x.txt"'
+check "Cancel is chosen" focused 'button "Cancel'
+key Escape
+check "Escape closes the question" hides 'Remove the Folder'
+never RemoveFolder "and removes nothing"
+
+stand_in Unsynced "$old" "int64 1"
+offered "it is offered again"
+stand_in SetUnsynced "$old" "['$old/x.txt', '$old/y.txt']"
+press "button:Move to Trash"
+check "a yes sends what was shown" times 1 "RemoveFolder ('$old', ['$old/x.txt'])"
+check "which is refused, for there is more" shows 'Folder Was Not Removed'
+shows 'button "Review Again"' || key super+n
+check "and can be looked at" shows 'button "Review Again"'
+press "button:Review Again"
+check "anew" shows '"y.txt"'
+press "button:Move to Trash"
+check "a yes to that is sent" times 1 "RemoveFolder ('$old', ['$old/x.txt', '$old/y.txt'])"
+check "each once" times 2 RemoveFolder
+check "and nothing is left to tell" hides 'Old #1'
+
+prompter() {
+    agent run gdbus call --session --dest org.tuna.Shell.SharePrompter \
+        --object-path /org/tuna/Shell/SharePrompter \
+        --method "org.tuna.Shell.SharePrompter1.$1" "${@:2}" 2>&1 || true
+}
+as_service() {
+    agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.CallPrompter "$1" 2>&1
+}
+# How often the question got this answer.
+answers() { grep -c " answer Confirm $1\$" "$dir/cloud.log" || true; }
+answered() { [ "$(answers "$2")" = "$1" ]; }
+unanswered() { sleep 1; { answered "$1" "$2" && shows 'button "Share"'; } || fail "$3"; echo "ok: $3"; }
+ask() { stand_in AskConfirm; }
+mapped() { grep -q '"tuna-share-prompt"' "${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json"; }
+has "AccessDenied" prompter Confirm "{'file-name': <'plan.odt'>}" || fail "only the service may ask to share"
+has "AccessDenied" prompter Warn "{'file-name': <'plan.odt'>}" || fail "only the service may warn"
+echo "ok: only the service may ask to share or warn"
+
+if agent run gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetConnectionCredentials org.tuna.CloudDrive | grep -q ProcessFD; then
+    ask
+    check "the service may ask to share" shows 'alert "Share"'
+    check "it says who gets access" shows 'Anyone with the link'
+    check "Cancel is chosen" focused 'button "Cancel'
+    actions=$(agent run "$python" -c "
+import gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+def walk(node):
+    yield node
+    for i in range(node.get_child_count()):
+        yield from walk(node.get_child_at_index(i))
+for node in walk(Atspi.get_desktop(0)):
+    if 'button' in node.get_role_name() and node.get_name() in ('Share', 'Cancel'):
+        print(node.get_name(), node.get_n_actions())")
+    [ "$actions" = $'Cancel 1\nShare 0' ] || fail "assistive technology can cancel and not share: $actions"
+    echo "ok: assistive technology can cancel and not share"
+    # Longer than the delay.
+    sleep 2
+    point=$(agent click button:Share | grep -oE '[0-9]+,[0-9]+')
+    check "a click shares" answered 1 true
+    [ "$(as_service ShowLink)" = "('',)" ] || fail "the link is offered"
+    check "the link is offered" shows 'button "Copy Link"'
+    press "button:Copy Link"
+    check "which closes it" hides 'Copy Public Link'
+    agent run "$python" "$root/scripts/lib/tuna-clipboard-client.py" "$dir/paste" >/dev/null 2>&1 &
+    check "a program can paste" shows 'Clipboard'
+    echo '{"generation": 1, "paste": true}' >"$dir/paste"
+    check "the link" grep -qx 'https://cloud.example/s/proof' "$dir/paste.paste"
+
+    # The shell stands still from before the delay is over until long after it. A click in between
+    # began too early, whenever the shell hears of it.
+    # More refusals would make the shell wait for longer than the next try does.
+    for try in 1 2; do
+        sleep 10.5
+        ask &
+        asking=$!
+        # The last time that it wasn't there yet.
+        before=$(now)
+        for i in $(seq 500); do
+            ! mapped || break
+            before=$(now)
+            sleep 0.02
+        done
+        mapped || fail "it asks before the shell is stopped"
+        # It has the keyboard and counts.
+        sleep 0.3
+        stopped=$(pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1)
+        kill -STOP "$stopped"
+        took=$(($(now) - before))
+        wait "$asking"
+        [ "$took" -ge 1000 ] || break
+        [ "$try" = 1 ] || fail "the shell is stopped within the delay ($took ms)"
+        kill -CONT "$stopped"
+        key Escape
+    done
+    echo "ok: the shell is stopped within the delay ($took ms)"
+    agent click "$point" >/dev/null
+    sleep 3
+    kill -CONT "$stopped"
+    stopped=
+    unanswered 1 true "a click that waited while the shell stood still shares nothing"
+    sleep 2
+    agent click "$point" >/dev/null
+    check "another one does" answered 2 true
+
+    refused=$(answers false)
+    sleep 10.5
+    ask
+    check "it asks again" shows 'alert "Share"'
+    key Return
+    check "Enter cancels" answered $((refused + 1)) false
+    check "and closes it" hides 'alert "Share"'
+    ask
+    check "at once it isn't asked again" answered 1 org.tuna.Shell.SharePrompter1.Error.Busy
+    [ "$(as_service Warn)" = "('',)" ] || fail "the service may warn"
+    check "a warning is shown" shows 'Check Shares on the Server'
+    key Escape
+    check "Escape closes it" hides 'Check Shares on the Server'
+    sleep 10.5
+    ask
+    check "it asks once more" shows 'alert "Share"'
+    key Tab
+    check "Tab goes to the button" focused 'button "Share'
+    sleep 2
+    key Return
+    check "where Enter shares" answered 3 true
+elif [ "${RUNA_REQUIRE_SHARE:-}" = 1 ]; then
+    fail "the bus reports ProcessFD"
+else
+    has "AccessDenied" as_service Confirm || fail "without ProcessFD the service is refused too"
+    echo "ok: without ProcessFD the service is refused too, and nothing else of it is checked here"
+fi
+
+stand_in Unsynced "$old" "int64 2"
+offered "another time"
+if [ "$(answers true)" = 3 ]; then
+    sleep 10.5
+    ask
+    check "a share is asked about over it" shows 'alert "Share"'
+fi
+agent run gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 || true
+check "the lock screen comes" shows '"Lock Screen"'
+check "without the question" hides 'Remove the Folder'
+check "nor the one about the share" hides 'alert "Share"'
+[ "$(answers true)" = 0 ] || check "which is answered with no" answered $((refused + 2)) false
+key Tab
+key Return
+sleep 0.7
+{ times 2 RemoveFolder && [ "$(answers true)" -le 3 ]; } || fail "and no key answers anything there"
+echo "ok: and no key answers anything there"
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

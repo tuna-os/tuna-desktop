@@ -1,7 +1,6 @@
 //! Applying settings and keeping them applied.
 
-use gtk4::gio;
-use gtk4::gio::prelude::*;
+use gio::prelude::*;
 use std::rc::Rc;
 
 /// Runs `apply` now and on every change of `key` (any key when `None`) in
@@ -24,7 +23,6 @@ pub fn watch_and_apply<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk4::glib;
     use std::cell::RefCell;
 
     const KEY: &str = "current-workspace-only";

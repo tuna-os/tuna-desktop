@@ -13,6 +13,9 @@
   [ADR 0012](0012-out-of-process-panel-applet-contract.md) (panel applets),
   [extensions](../extensions.md), [protocols](../protocols.md)
 
+[ADR 0029](0029-runa-tuna-proof-of-concept.md) says what happens to Runa, the
+shell on Rune in this branch.
+
 ## Context
 
 #2353 asks to explore a GUI in "rune 2". No separate product of that name
@@ -112,16 +115,16 @@ measured beside an equivalent GTK applet.
 
 ## The Runa Tuna branch
 
-A proof of concept of the shell on Rune exists on the branch
-`claude/upbeat-dirac-m6jn8d`. It is not part of `main`. Its design is in the
-branch's
+A proof of concept of the shell on Rune was made on the branch
+`claude/upbeat-dirac-m6jn8d`. It is on `main` since [ADR 0027](0027-rune-shell.md),
+in `runa/`. Its design is in its
 [RFC 0001](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/rfc/0001-runa-tuna.md)
 and its
 [own ADR 0023](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/adr/0023-runa-tuna-proof-of-concept.md).
-That record is not `main`'s ADR 0023, which is about remote assistance. If the
-branch ever takes in `main`, its record must take a free number.
+That record is not ADR 0023 of this repository, which is about remote
+assistance: it is [ADR 0029](0029-runa-tuna-proof-of-concept.md) now.
 
-Work on it continues on that branch only, as an experiment (#2569). Two issues
+At the time of this record it was to stay on that branch, as an experiment (#2569). Two issues
 come first, because they could rule Rune out:
 
 - [#2562](https://github.com/tuna-os/tuna-desktop/issues/2562): Orca reads open

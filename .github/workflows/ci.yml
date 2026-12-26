@@ -2681,6 +2681,35 @@ jobs:
             cat "$RUNNER_TEMP/assist/handoff.log"
             exit 1
           fi
+      # The helper's decoder of those frames (#1825, ADR 0028 step 6b), on
+      # frames vp8enc makes of test pictures. Nothing calls it yet.
+      - name: Verify the attended-help video decoder
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assist-app --lib -- --exact \
+            decoder::tests::good_frames_decode_to_the_picture_through_a_size_change \
+            decoder::tests::the_largest_width_and_height_are_decoded \
+            decoder::tests::a_length_of_zero_or_over_the_limit_is_refused_from_the_length_alone \
+            decoder::tests::an_oversize_first_or_later_keyframe_is_refused \
+            decoder::tests::a_keyframe_of_zero_width_or_height_is_refused \
+            decoder::tests::a_truncated_header_or_garbage_is_refused \
+            decoder::tests::an_interframe_first_is_refused \
+            decoder::tests::a_pipeline_error_ends_the_decoder_for_good \
+            decoder::tests::the_end_of_the_pipe_is_a_normal_end_also_inside_a_frame \
+            decoder::tests::a_consumer_that_does_not_read_holds_one_picture_the_newest \
+            decoder::tests::a_fast_sender_is_held_up_while_a_frame_is_being_decoded \
+            decoder::tests::dropping_the_decoder_sets_the_pipeline_to_null \
+            decoder::tests::a_frame_that_vp8dec_cannot_decode_ends_the_decoder > "$RUNNER_TEMP/assist/decode.log" 2>&1 \
+            && grep -q '^test result: ok. 13 passed' "$RUNNER_TEMP/assist/decode.log"; then
+            cat "$RUNNER_TEMP/assist/decode.log"
+            printf '%s\n' 'G-ASSIST-DECODE pass VP8 that vp8enc made of test pictures, read as length-prefixed frames, decodes to those pictures in RGBA, through a size change and up to 7680x4320; a length of zero or over 4 MiB is refused from the length, and so are an oversize or zero-size first or later keyframe, a cut or wrong header, an interframe first and a frame vp8dec cannot decode; a pipe that ends inside a frame is a normal end; only the newest picture waits and a decoder that stalls holds up the reader; every ending and dropping the decoder set the pipeline to Null. Nothing shows the pictures' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/decode.log"
+            exit 1
+          fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
       # private bus, and its widgets under X11.
@@ -3075,8 +3104,9 @@ jobs:
       # xdg-dbus-proxy (with libglib2.0-bin's gdbus) for the extension
       # sandbox's dbus-talk step. gcr4 (gcr-ssh-agent) and pinentry-gnome3
       # for the keyring prompter's real clients (#2572).
+      # The GStreamer headers are for tuna-assist-app's decoder (#1825).
       - &gtk-shell-apt
-        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales
+        run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gcr4 pinentry-gnome3 gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak dbus-daemon xdg-dbus-proxy fonts-noto-cjk ibus-libpinyin gettext locales libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -3384,7 +3414,7 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, also again after another window had the focus, dated by the event and not by when it was handled, not once the screen has become too small for the card, long names that fit are shown in full with both buttons, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
-          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -q '^test result: ok. 18 passed' "$out/link.txt"
@@ -4187,7 +4217,7 @@ jobs:
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
-              ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
+              ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_window::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
@@ -6750,6 +6780,13 @@ jobs:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml
 
+  runa:
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/runa-gpu.yml
+
   ci-gate:
     # Every job's verdict. Push, schedule and dispatch report it as the
     # check "ci-gate" (scripts/tuna-beta-plan and vm_release.py read that
@@ -6770,7 +6807,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools, runa]
     runs-on: *runner-light
     steps:
       - env:

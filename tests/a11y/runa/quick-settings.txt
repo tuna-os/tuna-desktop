@@ -1,0 +1,26 @@
+frame: Top Bar
+toggle button: Activities
+menu: Date and Time
+menu: System
+frame: Quick Settings
+push button: Take Screenshot
+push button: Settings
+push button: Lock Screen
+push button: Power Off Menu
+toggle button: Wi-Fi
+push button: Wi-Fi Menu
+toggle button: Wired
+push button: Wired Menu
+toggle button: Bluetooth
+push button: Bluetooth Menu
+toggle button: Printers
+push button: Printers Menu
+toggle button: Mobile Network
+push button: Mobile Network Menu
+toggle button: Power Mode
+push button: Power Mode Menu
+toggle button: Night Light
+toggle button: Dark Style
+toggle button: Do Not Disturb
+toggle button: Window Layout
+push button: Window Layout Menu

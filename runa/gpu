@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""Measure Runa and Tuna Desktop's GTK shell on a real GPU.
+
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--pacing] [--allow-software]
+
+The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
+Xwayland inside a headless sway on the GPU, so the compositor and both shells use
+the graphics driver, while the input and the states stay the same. No monitor is
+needed. Without a GPU this fails, unless --allow-software is given (to try the
+script itself: its numbers then say nothing).
+
+For each shell and scale: the time until it is ready, its memory, the CPU and GPU
+time it and the compositor take while idle and for ten openings and closings of
+the overview, and screenshots. Then, in a session of its own as it costs time, how far
+apart the frames are that the shell hands over while the overview opens and closes. DIR gets report.md and report.json. Use release
+builds. Needs sway, Xwayland, vulkan-tools and what tuna-agent needs.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from tuna_agent.session import Session  # noqa: E402
+
+SIZE = (1920, 1080)
+IDLE = 10
+ROUNDS = 10
+# Milliseconds: a frame later than this missed its turn at 60 Hz, and after this long a motion is over.
+LATE = 25
+REST = 250
+FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
+CALLBACK = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_surface[#@](\d+)\.(attach|commit)\("
+                      r"|wl_surface[#@](\d+)\.frame\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.(done)\()", re.M)
+TICK = os.sysconf("SC_CLK_TCK")
+
+# tuna-agent takes its programs from one directory, and asks Mesa for software
+# rendering, which this takes back.
+XSERVER = """#!/bin/bash
+# Stands in for Xvfb: Xwayland as a window that fills a headless sway.
+fd= size=1920x1080 display=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -displayfd) fd=$2; shift ;;
+        -screen) size=${3%x*}; shift 2 ;;
+        :*) display=$1 ;;
+    esac
+    shift
+done
+unset LIBGL_ALWAYS_SOFTWARE DISPLAY
+export XDG_RUNTIME_DIR=$(mktemp -d)
+printf 'output HEADLESS-1 resolution %s position 0,0\\ndefault_border none\\n' "$size" >"$XDG_RUNTIME_DIR/config"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$XDG_RUNTIME_DIR/config" &
+trap 'kill $(jobs -p) 2>/dev/null; wait; rm -rf "$XDG_RUNTIME_DIR"' EXIT TERM INT
+for _ in {1..100}; do
+    socket=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* 2>/dev/null | grep -v lock | head -1)
+    [ -n "$socket" ] && break
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$socket Xwayland $display -geometry "$size" -displayfd "$fd" -nolisten tcp &
+wait -n
+"""
+PROGRAM = """#!/bin/bash
+unset LIBGL_ALWAYS_SOFTWARE
+{}
+exec {} "$@"
+"""
+
+
+def vulkan_devices():
+    """(name, driver, is a real GPU) of each."""
+    text = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True).stdout
+    for part in text.split("GPU")[1:]:
+        found = dict(re.findall(r"(\w+)\s+= (.+)", part))
+        if "deviceName" in found:
+            driver = f"{found.get('driverName', '?')} {found.get('driverInfo', '')}".strip()
+            yield found["deviceName"], driver, "CPU" not in found.get("deviceType", "")
+
+
+class Process:
+    def __init__(self, session, program):
+        self.dir = next(
+            p for p in Path("/proc").iterdir()
+            if p.name.isdigit() and self.runs(p, program, str(session.dir).encode()))
+
+    @staticmethod
+    def runs(proc, program, session):
+        with contextlib.suppress(OSError):
+            return Path(os.readlink(proc / "exe")) == program and session in (proc / "environ").read_bytes()
+        return False
+
+    def pss(self):
+        """MiB, with a fair share of what it has in common with others."""
+        found = re.search(r"^Pss:\s+(\d+)", (self.dir / "smaps_rollup").read_text(), re.M)
+        return int(found[1]) / 1024
+
+    def cpu(self):
+        """Seconds so far."""
+        fields = (self.dir / "stat").read_text().rpartition(")")[2].split()
+        return (int(fields[11]) + int(fields[12])) / TICK
+
+    def gpu(self):
+        """Seconds so far on the graphics engine, for drivers that tell (amdgpu, i915, xe)."""
+        clients = {}
+        for path in (self.dir / "fdinfo").iterdir():
+            with contextlib.suppress(OSError):
+                info = dict(re.findall(r"^(drm-[\w-]+):\s+(\S+)", path.read_text(), re.M))
+                busy = info.get("drm-engine-gfx") or info.get("drm-engine-render")
+                if busy:
+                    clients[info.get("drm-client-id")] = int(busy)
+        return sum(clients.values()) / 1e9 if clients else None
+
+    def driver(self):
+        """What it draws with, by the libraries it has loaded."""
+        maps = (self.dir / "maps").read_text()
+        names = {"libvulkan_radeon": "radv", "libGLX_nvidia": "nvidia", "libEGL_nvidia": "nvidia",
+                 "libnvidia-glcore": "nvidia", "libnvidia-eglcore": "nvidia",
+                 "libvulkan_intel": "anv", "libvulkan_lvp": "lavapipe"}
+        found = {name for library, name in names.items() if library in maps}
+        nodes = {os.readlink(fd) for fd in self.fds() if "/dev/dri/" in os.readlink(fd)}
+        return ", ".join(sorted(found | nodes)) or "software"
+
+    def fds(self):
+        for fd in (self.dir / "fd").iterdir():
+            with contextlib.suppress(OSError):
+                os.readlink(fd)
+                yield fd
+
+
+def used(processes, work):
+    """What `work` costs each process, in seconds."""
+    before = {name: (p.cpu(), p.gpu()) for name, p in processes.items()}
+    start = time.monotonic()
+    work()
+    cost = {"seconds": round(time.monotonic() - start, 2)}
+    for name, process in processes.items():
+        cpu, gpu = before[name]
+        cost[f"{name}_cpu"] = round(process.cpu() - cpu, 2)
+        cost[f"{name}_gpu"] = None if gpu is None else round((process.gpu() or 0) - gpu, 3)
+    return cost
+
+
+def between(log):
+    """Milliseconds from one frame of a surface to the next in a log of WAYLAND_DEBUG, where they
+    belong to one motion."""
+    last, drawn, found = {}, set(), []
+    for time_, surface, what in FRAME.findall(log):
+        if what == "attach":
+            drawn.add(surface)
+        elif surface in drawn:
+            drawn.discard(surface)
+            now = float(time_.replace(",", "."))
+            if surface in last and now - last[surface] < REST:
+                found.append(now - last[surface])
+            last[surface] = now
+    return found
+
+
+def turns(log):
+    """How long the compositor takes to ask for another frame after one, and the shell to hand it over."""
+    asked, waiting, drawn, answers, draws = {}, {}, set(), [], []
+    for time_, surface, what, framed, new, callback, done in CALLBACK.findall(log):
+        now = float(time_.replace(",", "."))
+        if framed:
+            asked[new] = framed
+        elif what == "attach":
+            drawn.add(surface)
+        elif what == "commit" and surface in drawn:
+            drawn.discard(surface)
+            told = waiting.get(surface)
+            if told and told[0] == "done" and now - told[1] < REST:
+                draws.append(now - told[1])
+            waiting[surface] = ("commit", now)
+        elif done and (surface := asked.pop(callback, None)):
+            told = waiting.get(surface)
+            if told and told[0] == "commit":
+                answers.append(now - told[1])
+                waiting[surface] = ("done", now)
+
+    def middle(found):
+        found.sort()
+        return [round(found[len(found) * part // 100], 1) for part in (10, 50, 90)] if found else None
+    return {"asked_after": middle(answers), "drawn_after": middle(draws)}
+
+
+def sample(log):
+    """What the shell and the compositor say to each other about the surface that draws most, in one motion."""
+    surfaces = [m.group(2) for m in FRAME.finditer(log) if m.group(3) == "attach"]
+    if not surfaces:
+        return ""
+    most = max(set(surfaces), key=surfaces.count)
+    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done\([1-9]|_point\(|barrier|wl_buffer[#@]\d+\.release")
+    lines = [line[:150] for line in log.splitlines() if said.search(line)]
+    return "\n".join(lines[len(lines) // 2:][:90])
+
+
+def slow(log):
+    """What the compositor did around frames that took two refreshes, from its own trace."""
+    said = re.findall(r"^.*tuna-grid-compositor: phase=(\w+) monotonic_us=(\d+) ?(.*)$", log, re.M)
+    said = [(phase, int(at), more) for phase, at, more in said]
+    ends = [i for i, (phase, _, _) in enumerate(said) if phase == "nested_submit_end"]
+    late = [i for before, i in zip(ends, ends[1:]) if 28000 < said[i][1] - said[before][1] < 40000]
+    apart = [0] * 11
+    for before, i in zip(ends, ends[1:]):
+        apart[min((said[i][1] - said[before][1]) // 5000, 10)] += 1
+    lines = [f"the compositor's own frames, in steps of 5 ms: {apart}"]
+    waits = [int(re.search(r"us=(\d+)", more)[1]) for phase, _, more in said if phase == "acquire"]
+    if waits:
+        waits.sort()
+        lines.append(f"{len(waits)} waits for the shell, {[waits[len(waits) * p // 100] for p in (10, 50, 90)]} us; "
+                     f"{sum(phase == 'held' for phase, _, _ in said)} held")
+    turns = sorted(end[1] - begin[1] for begin, end in zip(said, said[1:]) if end[0] == "shell_turn_end")
+    if turns:
+        lines.append(f"the shell's turns: {len(turns)}, {[turns[len(turns) * p // 100] for p in (50, 90, 98)]} us")
+    if late:
+        middle = late[len(late) // 2]
+        start = max(middle - 260, 0)
+        # A stage that takes no time says nothing.
+        for (_, then, _), (phase, at, more) in zip(said[start:middle + 60], said[start + 1:middle + 60]):
+            if at - then > 300 or phase in ("acquire", "held", "shell_turn_end", "render_end", "nested_submit_end"):
+                lines.append(f"{(at - said[start][1]) / 1000:8.1f} +{(at - then) / 1000:.1f} {phase} {more}")
+    return "\n".join(lines)
+
+
+def frames(name, compositor, shell, scale, settings="", trace=False):
+    with tempfile.TemporaryDirectory() as folder:
+        log = Path(folder) / "frames"
+        told = f"{settings}\nexport WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
+        with started(name, compositor, shell, scale, told, "export TUNA_GRID_TRACE=1" if trace else "") as session:
+            time.sleep(5)
+            for _ in range(2 * ROUNDS):
+                before = log.stat().st_size
+                session.run(["xdotool", "key", "super"], check=True)
+                time.sleep(1)
+            if log.stat().st_size == before:
+                raise RuntimeError("the shell drew nothing")
+            session_log = session.dir / "session.log"
+            traced = slow(session_log.read_text(errors="replace")) if trace else ""
+        text = log.read_text(errors="replace")
+        apart = sorted(between(text))
+    if len(apart) < 20:
+        raise RuntimeError(f"only {len(apart)} frames")
+    slots = [0] * 11
+    for a in apart:
+        slots[min(int(a / 5), 10)] += 1
+    return {**turns(text), "sample": sample(text), "slow": traced, "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
+            "p95": round(apart[len(apart) * 95 // 100], 1),
+            "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
+
+
+@contextlib.contextmanager
+def started(name, compositor, shell, scale, before="", compositor_before=""):
+    """A session with the shell, whose programs run these lines first."""
+    with tempfile.TemporaryDirectory() as bins:
+        bins = Path(bins)
+        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor_before, compositor)),
+                              ("tuna-shell-gtk", PROGRAM.format(before, shell))):
+            (bins / program).write_text(text)
+            (bins / program).chmod(0o755)
+        with contextlib.suppress(Exception):
+            Session.attach(f"gpu-{name}").stop()
+        session = Session.start(f"gpu-{name}", SIZE, bins, scale=scale)
+        try:
+            yield session
+        finally:
+            session.stop()
+
+
+def measure(name, compositor, shell, scale, out):
+    start = time.monotonic()
+    with started(name, compositor, shell, scale) as session:
+        try:
+            result = {"shell": name, "scale": scale, "ready": round(time.monotonic() - start, 2)}
+            processes = {"shell": Process(session, shell), "compositor": Process(session, compositor)}
+
+            def key(*keys):
+                session.run(["xdotool", "key", *keys], check=True)
+
+            def shot(state):
+                time.sleep(1.5)
+                session.run(["scrot", "-o", str(out / f"{name}-{scale}x-{state}.png")], check=True)
+
+            session.run(["xdotool", "mousemove", str(SIZE[0] - 4), str(SIZE[1] - 4)], check=True)
+            shot("desktop")
+            key("super")
+            shot("overview")
+            key("super")
+            session.run(["xdotool", "mousemove", str(SIZE[0] - 30), "16", "click", "1"], check=True)
+            shot("quick-settings")
+            key("Escape")
+            time.sleep(3)
+            result["idle"] = used(processes, lambda: time.sleep(IDLE))
+
+            def overview():
+                for _ in range(2 * ROUNDS):
+                    key("super")
+                    time.sleep(0.6)
+
+            result["overview"] = used(processes, overview)
+            for part, process in processes.items():
+                result[f"{part}_mib"] = round(process.pss(), 1)
+                result[f"{part}_driver"] = process.driver()
+            return result
+        finally:
+            with contextlib.suppress(OSError):
+                shutil.copy(session.dir / "session.log", out / f"{name}-{scale}x.log")
+
+
+def table(devices, results):
+    lines = ["# Runa on a GPU", ""]
+    lines += [f"- {device} ({driver}){'' if real else ': draws with the CPU'}"
+              for device, driver, real in devices]
+    lines += ["", f"{SIZE[0]}x{SIZE[1]}. Idle is {IDLE} s, the overview {ROUNDS} openings and closings. "
+              "Seconds of CPU / GPU; a dash where the driver doesn't tell.", "",
+              "| Shell | Scale | Ready | Shell memory | Shell, idle | Compositor, idle "
+              "| Shell, overview | Compositor, overview | Shell draws with |",
+              "|---|---|---|---|---|---|---|---|---|"]
+
+    def cost(result, when, part):
+        gpu = result[when][f"{part}_gpu"]
+        return f"{result[when][f'{part}_cpu']} / {'–' if gpu is None else gpu}"
+
+    for r in results:
+        costs = " | ".join(cost(r, when, part) for when in ("idle", "overview")
+                           for part in ("shell", "compositor"))
+        lines.append(f"| {r['shell']} | {r['scale']} | {r['ready']} s | {r['shell_mib']} MiB "
+                     f"| {costs} | {r['shell_driver']} |")
+    lines += ["", f"Frames of the shell in {ROUNDS} openings and closings, milliseconds from one to the next. "
+              f"Late is over {LATE} ms.", "",
+              "| Shell | Scale | Frames | Median | 95th percentile | Late |", "|---|---|---|---|---|---|"]
+    for r in results:
+        if f := r.get("frames"):
+            lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
+    lines += ["", "In detail: frames by the time since the last one, in steps of 5 ms, and the 10th, 50th and 90th "
+              "percentile of how soon the compositor asks for the next one and how soon it is there.", ""]
+    for r in results:
+        if f := r.get("frames"):
+            lines.append(f"- {r['shell']} at {r['scale']}: {f['slots']}, asked after {f['asked_after']}, "
+                         f"there after {f['drawn_after']}")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("gtk", type=Path)
+    parser.add_argument("runa", type=Path)
+    parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
+    parser.add_argument("--scales", default="1,2")
+    parser.add_argument("--pacing", action="store_true", help="print how each way to present paces the frames")
+    parser.add_argument("--allow-software", action="store_true")
+    args = parser.parse_args()
+    devices = list(vulkan_devices())
+    if not args.allow_software and not any(real for _, _, real in devices):
+        sys.exit(f"gpu: no Vulkan driver for a GPU here, only {devices}")
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    compositor = (args.gtk / "tuna-compositor").resolve(strict=True)
+    shells = {"gtk": (args.gtk / "tuna-shell-gtk").resolve(strict=True),
+              "runa": args.runa.resolve(strict=True)}
+    results, failures = [], []
+    for scale in map(float, args.scales.split(",")):
+        for name, shell in shells.items():
+            try:
+                result = measure(name, compositor, shell, scale, out)
+                result["frames"] = frames(name, compositor, shell, scale)
+            except Exception as error:  # the others still say something
+                traceback.print_exc()
+                failures.append(f"{name} at {scale}: {error!r}")
+                continue
+            results.append(result)
+            if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
+                if name == "runa":
+                    failures.append(f"runa at {scale} drew with the CPU")
+    for result in results:
+        result["frames"].pop("sample")
+    (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
+    (out / "report.md").write_text(table(devices, results))
+    print(table(devices, results))
+    if args.pacing:
+        for mode in ("", "fifo", "immediate"):
+            for name, shell in shells.items():
+                if name == "gtk" and mode:
+                    continue
+                try:
+                    found = frames(name, compositor, shell, 1.0, f"export RUNE_PRESENT_MODE={mode}" if mode else "", trace=not mode)
+                except Exception as error:
+                    print(f"{name} {mode}: {error!r}")
+                    continue
+                sampled, traced = found.pop("sample"), found.pop("slow")
+                print(f"## {name} {mode or 'as it is'}: {found}\n{traced}\n{sampled if mode == '' else ''}")
+    for failure in failures:
+        print(f"gpu: {failure}", file=sys.stderr)
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

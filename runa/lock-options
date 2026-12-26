@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Every way to answer the lock screen that isn't one password: a second step, a fingerprint, a smart
+# card and its list of certificates, web login and a passkey, each right, wrong and cancelled, and
+# "Log in as another user".
+#
+# Usage: runa/lock-options GTK_BIN_DIR RUNA_BINARY
+#
+# These are the GTK shell's own cases, with its stand-ins for GDM, SSSD, fprintd and the card:
+# scripts/tuna-lock-auth-proof says what each one is. KEEP=DIR keeps the pictures and logs.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '6p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+mkdir "$work/bin"
+for program in "$(realpath "$1")"/*; do
+    [ ! -x "$program" ] || [ -d "$program" ] || ln -s "$program" "$work/bin/"
+done
+ln -sf "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi, pyatspi' 2>/dev/null && break
+done
+export TUNA_PROOF_BIN_DIR=$work/bin TUNA_PROOF_PYTHON TUNA_PROOF_SHELL=runa-tuna
+TUNA_PROOF_PYTHON=$(command -v "$python")
+"$root/scripts/tuna-lock-auth-proof" --artifacts "${KEEP:-$work/out}"

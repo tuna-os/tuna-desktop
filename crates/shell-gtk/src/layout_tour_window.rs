@@ -15,84 +15,10 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
-    may_offer, Desktop, DesktopEvent, Guide, Reported, Request, Swipes, PRACTICE_PREFIX,
-    PRACTICE_TITLES,
+    card_title, may_offer, progress, windows_note, words, Desktop, DesktopEvent, Guide, Reported,
+    Request, Swipes, Words, PRACTICE_PREFIX, PRACTICE_TEXT, PRACTICE_TITLES, SKIP_PART,
 };
 use crate::shortcuts_overlay::{entries, Watched};
-
-/// What a layout's tour and its offer say.
-struct Words {
-    /// The heading, which is also the surface's accessible name.
-    title: &'static str,
-    /// The Skip button's accessible name.
-    skip: &'static str,
-    /// What the offer asks.
-    offer: &'static str,
-    /// The accessible name of the offer's "Take the tour" button.
-    take: &'static str,
-    /// The note with no empty workspace to practise on.
-    own_windows: &'static str,
-    /// The note otherwise.
-    practice_windows: &'static str,
-}
-
-const WHOLE_TOUR: &str = "Tuna Tour";
-/// Goes on to the whole tour's next part.
-const SKIP_PART: &str = "Skip This Part";
-
-/// What the card says of where the tour is: the step, and in the whole tour
-/// the part it is in.
-fn progress(layout: Layout, part: Option<(usize, usize)>, (step, total): (usize, usize)) -> String {
-    let Some((part, parts)) = part else {
-        return format!("Step {step} of {total}");
-    };
-    let name = match layout {
-        Layout::Windowed => "Desktop",
-        layout => layout.label(),
-    };
-    format!("Part {part} of {parts}: {name}, step {step} of {total}")
-}
-
-fn words(layout: Layout) -> Words {
-    match layout {
-        Layout::Mosaic => Words {
-            title: "Mosaic Tour",
-            skip: "Skip the Mosaic Tour",
-            offer: "Would you like a short tour of Mosaic?",
-            take: "Start the Mosaic Tour",
-            own_windows: "The Mosaic tour uses your own open windows.",
-            practice_windows: "The Mosaic tour opens two practice windows on an empty workspace.",
-        },
-        // The whole tour: the welcome dialog makes its offer.
-        Layout::Windowed => Words {
-            title: WHOLE_TOUR,
-            skip: "End Tour",
-            offer: "Would you like a tour of Tuna?",
-            take: "Start the Tuna Tour",
-            own_windows: "Scrolling and Mosaic come next. Skip any part you like.",
-            practice_windows: "Scrolling and Mosaic come next. Skip any part you like.",
-        },
-        Layout::Scrolling => Words {
-            title: "Scrolling Tour",
-            skip: "Skip the Scrolling Tour",
-            offer: "Would you like a short tour of Scrolling?",
-            take: "Start the Scrolling Tour",
-            own_windows: "This tour uses your own open windows.",
-            practice_windows: "This tour opens two practice windows on an empty workspace.",
-        },
-    }
-}
-
-/// What a practice window says.
-const PRACTICE_TEXT: &str = "A window to practise on. It closes when the tour ends.";
-/// The heading of a tour's card.
-fn card_title(layout: Layout, part: Option<(usize, usize)>) -> &'static str {
-    if part.is_some() {
-        WHOLE_TOUR
-    } else {
-        words(layout).title
-    }
-}
 
 const WIDTH: i32 = 300;
 /// Between the card and the screen's edge.
@@ -130,15 +56,6 @@ impl Card {
         let (_, height, _, _) = self.body.measure(gtk::Orientation::Vertical, width);
         self.window.set_default_size(width, height);
         self.window.present();
-    }
-}
-
-/// Which windows `layout`'s tour uses, for its card.
-fn windows_note(guide: &Guide, layout: Layout) -> &'static str {
-    if guide.uses_practice_windows() {
-        words(layout).practice_windows
-    } else {
-        words(layout).own_windows
     }
 }
 
@@ -606,21 +523,5 @@ impl LayoutTourWindow {
         card.note.set_label(words(card.layout).practice_windows);
         card.present();
         self.card.replace(Some(card));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_card_says_which_part_of_the_whole_tour_it_is_in() {
-        assert_eq!(progress(Layout::Mosaic, None, (2, 5)), "Step 2 of 5");
-        assert_eq!(
-            progress(Layout::Windowed, Some((1, 3)), (1, 4)),
-            "Part 1 of 3: Desktop, step 1 of 4"
-        );
-        assert_eq!(card_title(Layout::Scrolling, Some((2, 3))), "Tuna Tour");
-        assert_eq!(card_title(Layout::Scrolling, None), "Scrolling Tour");
     }
 }
