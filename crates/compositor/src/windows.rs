@@ -4868,6 +4868,8 @@ impl WindowManager {
         // as in GNOME; otherwise the pre-overview window would win.
         if self.overview_held.is_some() {
             self.focus_parked(Some(id));
+            // Parked as activated, so the call below sees a reassertion.
+            self.focus_output_of(id);
         }
         self.focus_raise_keeping_grab(state, Some(id), true);
     }
@@ -5040,6 +5042,12 @@ impl WindowManager {
         if self.overview_held.is_some() {
             if self.pre_overview_focus == Some(id) {
                 self.focus_parked(previous);
+            }
+            // The overview has the keyboard. A window keeping the model's
+            // focus would be stranded there, and the replacement picked for
+            // it would take the focused output along.
+            if self.model.focused() == Some(id) {
+                self.model.set_focused(None);
             }
         } else if self.model.focused() == Some(id) {
             self.keeping_focused_output(state, |manager, state| {
@@ -12637,6 +12645,7 @@ impl WindowManager {
         } else {
             match self.chrome_at(state, pos) {
                 // An X11 menu takes no keyboard: its client keeps it.
+                #[cfg(feature = "xwayland")]
                 Some((_, _, Chrome::Unmanaged)) => return,
                 Some((_, _, Chrome::Layer)) => None,
                 None => self.window_at(pos),
@@ -12709,10 +12718,13 @@ impl WindowManager {
         let columns = self.strip_columns_on(&self.active_strip_key());
         let hidden = self.hidden_by_minimize();
         let last = columns.iter().rev();
+        // A dialog counts for its parent's column, and stays itself.
         self.strip_recent()
-            .map(|id| self.strip_anchor(id))
             .chain(last.flat_map(|(_, members)| members.iter().rev().copied()))
-            .find(|id| !hidden.contains(id) && Self::strip_locate(&columns, *id).is_some())
+            .find(|id| {
+                !hidden.contains(id)
+                    && Self::strip_locate(&columns, self.strip_anchor(*id)).is_some()
+            })
     }
 
     /// The output of the active strip: the one of the window a strip drag

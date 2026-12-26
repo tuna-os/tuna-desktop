@@ -157,6 +157,8 @@ struct Client {
     configure_states: Vec<Vec<u8>>,
     /// Whether the server asked this client to close.
     close_requested: bool,
+    /// The toplevels asked to close, to tell a dialog from its parent.
+    closed_toplevels: Vec<XdgToplevel>,
     gestures: Option<ZwpPointerGesturesV1>,
     swipe: Option<ZwpPointerGestureSwipeV1>,
     /// Touchpad swipe events in arrival order: 'b' begin (with its
@@ -447,7 +449,7 @@ wayland_client::delegate_noop!(Client: ignore wayland_client::protocol::wl_outpu
 impl Dispatch<XdgToplevel, ()> for Client {
     fn event(
         state: &mut Self,
-        _: &XdgToplevel,
+        toplevel: &XdgToplevel,
         event: <XdgToplevel as wayland_client::Proxy>::Event,
         _: &(),
         _: &Connection,
@@ -464,6 +466,7 @@ impl Dispatch<XdgToplevel, ()> for Client {
             }
             wayland_protocols::xdg::shell::client::xdg_toplevel::Event::Close => {
                 state.close_requested = true;
+                state.closed_toplevels.push(toplevel.clone());
             }
             _ => {}
         }
@@ -30205,4 +30208,119 @@ fn hovering_back_over_the_focused_window_brings_the_focused_output_back() {
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
     f.manager.reconcile(&mut f.comp.state);
     assert!(f.manager.hidden_by_minimize().contains(&c));
+}
+
+/// ADR 0019 slice 5: a dialog opened while the overview is up, by a window on
+/// the other output, takes the focused output with the keyboard.
+#[test]
+fn a_dialog_opened_in_the_overview_takes_its_output_along() {
+    const H_KEYCODE: u32 = 35;
+    let mut f = two_output_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    let _overview = map_overview(&mut f);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.overview_focus_held());
+    let (d, ..) = map_strip_dialog(&mut f, "prompt");
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(d));
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.hidden_by_minimize().contains(&d));
+}
+
+/// ADR 0019 slice 5: a window opened in the overview and then sent to its
+/// named workspace leaves the focused output alone.
+#[test]
+fn a_window_sent_away_from_the_overview_keeps_the_focused_output() {
+    let mut f = opening_on_mail();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    for pressed in [true, false] {
+        f.manager
+            .pointer_motion(&mut f.comp.state, (1800.0, 400.0).into(), 1);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, 2);
+    }
+    let (conn, mut queue, mut shell) = connect_shell(&mut f.comp);
+    let qh = queue.handle();
+    let surface = shell.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = shell.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        Layer::Top,
+        OVERVIEW_NAMESPACE.to_owned(),
+        &qh,
+        (),
+    );
+    layer.set_size(0, 200);
+    layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    surface.commit();
+    shell.overview_layer = Some(layer);
+    shell.synced = false;
+    conn.display().sync(&qh, ());
+    pump(&mut f.comp, &mut queue, &mut shell, |c| c.synced);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.overview_focus_held());
+
+    let mail = open_app(&mut f, None, false);
+    name_app(&mut f, &mail, "app.mail");
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    let next = open_app(&mut f, None, false);
+    assert!(f.manager.geometry(next.id).unwrap().loc.x >= 1280);
+}
+
+/// ADR 0019 slice 5: after a press elsewhere, the keys on that output act on
+/// the dialog focused last there, not on its parent.
+#[test]
+fn keys_after_a_press_act_on_the_dialog_not_its_parent() {
+    for modal in [false, true] {
+        let mut f = two_output_strips();
+        click_at(&mut f, SECONDARY_EMPTY, 100);
+        let ((conn, mut queue, mut client), parent) = open_titled(&mut f, "delta");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg = base.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_title("prompt".into());
+        top.set_parent(client.toplevel.as_ref());
+        let _dialog = modal.then(|| {
+            let dialogs = client.dialogs.as_ref().unwrap();
+            let dialog = dialogs.get_xdg_dialog(&top, &qh, ());
+            dialog.set_modal();
+            dialog
+        });
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let dialog = f.manager.model().focused().unwrap();
+        assert_ne!(dialog, parent);
+
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+        // Above the dialog, which would otherwise take the press itself.
+        click_at(&mut f, (1281.0, 60.0), 200);
+        assert_eq!(f.manager.model().focused(), Some(f.id_c));
+        chord3(&mut f, &[ALT_LEFT_KEYCODE, F4_KEYCODE]);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        assert_eq!(client.closed_toplevels, [top], "modal {modal}");
+    }
 }
