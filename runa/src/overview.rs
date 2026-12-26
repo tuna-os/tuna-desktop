@@ -532,6 +532,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     let going = |at: usize| {
         d.places.going(at).map(|app| {
             let picture = shell::app_icon(s.icon(s.app(app)), look.icon);
+            let picture = shell::dash_place_icon(picture, look, false);
             let item = shell::dash_item(
                 look,
                 &format!("dash-{app}"),
@@ -568,6 +569,8 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
                 },
             ),
         };
+        let there = d.places.there(&item.app);
+        let picture = shell::dash_place_icon(picture, look, there);
         let spoken = accessible_name(name, badge.map_or(0, |_| said.count));
         let windows = item.windows.len();
         let marks = dock.map_or((Mark::Dot, windows.min(1)), |d| d.prefs.marked(windows));
@@ -580,7 +583,6 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }
         let icon = dash::item(icon, &item.app, name, i, d);
-        let there = d.places.there(&item.app);
         all.push(shell::dash_place(icon, look, there).key(format!("place-of-{}", item.app)));
     }
     all.extend(going(count));
