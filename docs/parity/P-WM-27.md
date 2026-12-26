@@ -150,4 +150,4 @@ Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down m
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer card does not take the keyboard as it appears, by decision, so that it never interrupts typing: the Window Layout menu and the shortcuts overlay are the keyboard routes to each tour, and no keyboard access to the offer's buttons is added.
-Runa Tuna has the same steps and offer, checked in a session by `runa/scrolling`.
+Runa Tuna has the same tours, offers and practice windows; `runa/tours` takes every step of the whole tour in a session, and `runa/scrolling` answers Scrolling's offer.

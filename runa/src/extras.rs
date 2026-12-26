@@ -619,12 +619,14 @@ fn layout(current: Layout, after: Layout) -> Quick {
         cmd: Some(extra(Extra::Layout(l))),
         ..QuickRow::default()
     };
-    let tour = QuickRow {
-        label: layout_mode::TOUR_TITLE.into(),
-        apart: true,
-        cmd: Some(Cmd::LayoutTour(Answer::Take)),
+    let tour = |title: &str, apart, layout| QuickRow {
+        label: title.into(),
+        apart,
+        cmd: Some(Cmd::LayoutTour(Answer::Take(layout))),
         ..QuickRow::default()
     };
+    let scrolling = tour(layout_mode::TOUR_TITLE, true, Layout::Scrolling);
+    let mosaic = tour(layout_mode::MOSAIC_TOUR_TITLE, false, Layout::Mosaic);
     let more = QuickRow {
         label: layout_mode::SETTINGS_TITLE.into(),
         cmd: Some(extra(Extra::LayoutSettings)),
@@ -643,7 +645,7 @@ fn layout(current: Layout, after: Layout) -> Quick {
             rows: Layout::ALL
                 .map(row)
                 .into_iter()
-                .chain([tour, more])
+                .chain([scrolling, mosaic, more])
                 .collect(),
             ..QuickMenu::default()
         }),
@@ -838,7 +840,9 @@ mod tests {
         let rows = q.menu.unwrap().rows;
         assert_eq!(rows.iter().filter(|r| r.checked).count(), 1);
         assert_eq!(rows.last().unwrap().label, layout_mode::SETTINGS_TITLE);
-        assert_eq!(rows[3].cmd, Some(Cmd::LayoutTour(Answer::Take)));
+        let tour = |layout| Some(Cmd::LayoutTour(Answer::Take(layout)));
+        assert_eq!(rows[3].cmd, tour(Layout::Scrolling));
+        assert_eq!(rows[4].cmd, tour(Layout::Mosaic));
     }
 
     #[test]

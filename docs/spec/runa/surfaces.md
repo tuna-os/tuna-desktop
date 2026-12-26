@@ -16,9 +16,10 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
-| [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held; the tour | |
+| [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held | |
+| [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?), with the [tours](#tours); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
@@ -40,18 +41,30 @@ The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK s
 
 ## Scrolling layout
 
-What it shows, and when, are the GTK shell's own files: `strip_view.rs`, `strip_minimap_layout.rs`,
-`workspace_names.rs` and `layout_tour.rs`. `runa/scrolling` checks it in a session.
+What it shows, and when, are the GTK shell's own files: `strip_view.rs`, `strip_minimap_layout.rs`
+and `workspace_names.rs`. `runa/scrolling` checks it in a session.
 
 - A named workspace has its name in the top bar, with its colour, its picture as the wallpaper and
   its folder for the programs that start on it. The lock screen keeps the desktop's picture.
 - The position bar is there for two columns or more. The wheel over the top bar goes from column to
   column. The strip isn't mirrored in languages that are read from right to left.
 - The compositor says when the map shows, which takes no input.
-- The tour is offered once, to a user who turns the layout on, and can be taken again from Window
-  Layout in quick settings. Only the scrolling layout has one: neither shell has steps for Mosaic.
 - The coding agent's key does nothing until an agent is chosen
   ([default-agent.md](../../default-agent.md)), as in the GTK shell.
+
+## Tours
+
+The steps, the words and when a tour is offered are the GTK shell's `layout_tour.rs`;
+`runa/src/layout_guide.rs` draws the card. `runa/tours` takes every step in a session.
+
+- The scrolling layout and Mosaic each have a tour. It is offered once, to a user who turns the
+  layout on, and can be taken from Window Layout in quick settings and from the list of shortcuts,
+  whose search finds it. The whole tour, from that list, has the desktop as its first part.
+- A tour practises on an empty workspace, on windows of its own (`runa/src/practice.rs`). The key
+  for a new window of the app opens another of those, also in Mosaic, which has no such key
+  otherwise.
+- When a tour ends, those windows go, and the layout, the workspace and the focus are the user's
+  again. Locking the screen ends it.
 
 ## Tray icons
 

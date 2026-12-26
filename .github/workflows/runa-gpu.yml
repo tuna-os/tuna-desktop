@@ -336,13 +336,20 @@ jobs:
           mkdir -p session-report; s=0
           runa/parent bin bin/runa-tuna >session-report/parent.log 2>&1 || s=$?
           cat session-report/parent.log; exit "$s"
-      - name: The scrolling layout, its tour, and the coding agent's key
+      - name: The scrolling layout and the coding agent's key
         if: '!cancelled()'
         env: *programs
         run: |
           mkdir -p session-report; s=0
           runa/scrolling bin bin/runa-tuna >session-report/scrolling.log 2>&1 || s=$?
           cat session-report/scrolling.log; exit "$s"
+      - name: The tours of the desktop and its layouts
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/tours bin bin/runa-tuna >session-report/tours.log 2>&1 || s=$?
+          cat session-report/tours.log; exit "$s"
       - name: A finger on the app grid
         if: '!cancelled()'
         env: *programs

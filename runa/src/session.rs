@@ -436,8 +436,11 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The scrolling layout.
     pub strip: crate::strip::Strip,
-    /// Its tour.
+    /// The tours of the desktop and its layouts: the card, and the windows to practise on.
     pub layout_tour: Option<crate::layout_guide::Card>,
+    pub practice: Vec<(u64, String)>,
+    /// The list of shortcuts offers them.
+    pub tours: bool,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
     /// The dash outside of the overview, when the user has turned that on.
@@ -866,6 +869,8 @@ pub enum Cmd {
     Column(i32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
+    /// The same, and takes a layout's tour once the list is gone.
+    TourFromShortcuts(crate::layout_mode::Layout),
     /// Shows the app grid (opening the overview) or goes back to the windows.
     AppGrid(bool),
     /// The search entry has text in it.

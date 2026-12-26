@@ -143,8 +143,8 @@ fn does(action: Action) -> Does {
 }
 
 /// The keys to ask the compositor for, and what each does. Those of GNOME's settings daemon are
-/// left to it while it runs.
-pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does>) {
+/// left to it while it runs. `opens` keeps the scrolling layout's key for a new window in others.
+pub fn keys(daemon: bool, own: &[Binding], opens: bool) -> (Vec<(String, u32, u32)>, Vec<Does>) {
     let mut all = keybindings::bindings(
         keybindings::settings().as_ref(),
         keybindings::wm_settings().as_ref(),
@@ -155,7 +155,7 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
     );
     all.extend_from_slice(own);
     let scrolling = layout().is_some_and(|s| s.string(LAYOUT) == "scrolling");
-    keybindings::add_scroll_bindings(&mut all, scrolling);
+    keybindings::add_scroll_bindings(&mut all, scrolling || opens);
     keybindings::resolve_layout_actions(&mut all, scrolling);
     all.into_iter()
         .filter_map(|b| {
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_key_opens_the_coding_agent() {
         let agent = |own: &[Binding]| {
-            let (keys, does) = keys(true, own);
+            let (keys, does) = keys(true, own, false);
             let at = does.iter().position(|d| *d == Does::Agent);
             at.map(|i| keys[i].0.clone())
         };
@@ -308,11 +308,19 @@ mod tests {
         assert_eq!(agent(&[own]).as_deref(), Some("<Super>c"));
     }
 
+    /// Without any settings the layout is not the scrolling one.
+    #[test]
+    fn mosaics_tour_has_the_key_for_a_new_window() {
+        let opens = |tour| keys(true, &[], tour).1.contains(&Does::NewWindow);
+        assert!(!opens(false));
+        assert!(opens(true));
+    }
+
     /// The daemon's own keys show their level once: by the daemon.
     #[test]
     fn the_settings_daemon_keeps_its_keys() {
         let volume = |daemon| {
-            let (keys, does) = keys(daemon, &[]);
+            let (keys, does) = keys(daemon, &[], false);
             assert_eq!(keys.len(), does.len());
             does.iter().any(|d| matches!(d, Does::Volume(..)))
         };

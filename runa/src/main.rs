@@ -312,6 +312,7 @@ mod pictures;
 mod pie;
 mod popups;
 mod power;
+mod practice;
 mod programs;
 mod prompt;
 mod prompts;

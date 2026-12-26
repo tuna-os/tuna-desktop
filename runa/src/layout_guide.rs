@@ -1,90 +1,158 @@
-//! The card of the scrolling layout's tour: the one offer of it, or what to try next on the user's
-//! own windows. When it comes and what it asks for is the GTK shell's [`layout_tour`]. That has
-//! tours of the desktop and of Mosaic too, which are not drawn here and so are not offered.
+//! The card of the layouts' tours: the one offer of a tour, or what to try next. When it comes, what
+//! it asks for and what it says is the GTK shell's [`layout_tour`]; the windows to practise on are in
+//! [`crate::practice`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::shell;
 use gio::prelude::*;
 use rune::{Cx, El, col, el};
 use tuna_shell_control::gsettings::settings;
+use tuna_shell_host::model::ShellModel;
 
 use crate::layout_mode::{self, Layout};
-use crate::layout_tour::{Guide, Reported, Swipes, may_offer};
+use crate::layout_tour::{
+    Desktop, DesktopWindow, Guide, PRACTICE_PREFIX, PRACTICE_TITLES, Reported, Request, SKIP_PART,
+    Swipes, card_title, may_offer, progress, windows_note, words,
+};
 use crate::popups::Popup;
+use crate::practice::Practice;
 use crate::session::Cmd;
 use crate::shortcuts_overlay::Entry;
 use crate::words::tr;
 
-pub const TITLE: &str = "Scrolling Tour";
-const OWN_WINDOWS: &str = "This tour uses your own open windows.";
-const OFFER: &str = "Would you like a short tour of Scrolling?";
-const TAKE: &str = "Start the Scrolling Tour";
-const SKIP: &str = "Skip the Scrolling Tour";
 /// Between the card and the edge of the screen.
 pub const MARGIN: f32 = 12.0;
 
-/// What is on screen.
+/// What is on screen. `note` says which windows the tour uses.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Card {
-    Offer,
-    Step { step: String, prompt: String },
+    Offer {
+        layout: Layout,
+        note: &'static str,
+    },
+    Step {
+        layout: Layout,
+        /// The whole tour's part, if it is that one.
+        part: Option<(usize, usize)>,
+        step: String,
+        prompt: String,
+        note: &'static str,
+    },
 }
 
 impl Card {
-    /// What a screen reader says when it comes.
-    pub fn words(&self) -> String {
+    pub fn title(&self) -> &'static str {
         match self {
-            Self::Offer => format!("{TITLE}. {OFFER} {OWN_WINDOWS}"),
-            Self::Step { step, prompt } => format!("{step}. {prompt}"),
+            Self::Offer { layout, .. } => words(*layout).title,
+            Self::Step { layout, part, .. } => card_title(*layout, *part),
+        }
+    }
+
+    fn note(&self) -> &'static str {
+        match self {
+            Self::Offer { note, .. } | Self::Step { note, .. } => note,
+        }
+    }
+
+    /// What a screen reader says when it comes after `before`.
+    pub fn words(&self, before: Option<&Card>) -> String {
+        let (title, note) = (self.title(), self.note());
+        match self {
+            Self::Offer { layout, .. } => format!("{title}. {} {note}", words(*layout).offer),
+            Self::Step { step, prompt, .. } => {
+                let said = before.is_some_and(|b| matches!(b, Self::Step { .. }))
+                    && before.is_some_and(|b| (b.title(), b.note()) == (title, note));
+                match said {
+                    true => format!("{step}. {prompt}"),
+                    false => format!("{title}. {step}. {prompt}. {note}"),
+                }
+            }
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Answer {
-    /// Takes the tour, from its start.
-    Take,
+    /// Takes this layout's tour, from its start. Windowed's is the whole one.
+    Take(Layout),
     /// Doesn't want what is offered.
     Decline,
     /// Ends the one under way.
     Skip,
+    /// Goes on to the whole tour's next part.
+    NextPart,
 }
+
+/// Sends a workspace or a window to the compositor to focus. Says the command's number.
+type Focus = Box<dyn Fn(Request) -> Option<u64>>;
 
 pub struct Tour {
     guide: Guide,
     strip: Option<gio::Settings>,
     /// The first welcome is up, over which nothing is offered.
     welcoming: Cell<bool>,
+    practice: Rc<RefCell<Practice>>,
+    /// What was heard since the windows were last looked at.
+    events: RefCell<Vec<Reported>>,
+    results: RefCell<Vec<(u64, bool)>>,
 }
 
 impl Tour {
     /// `changed` runs whenever the card may be another one. `None` with settings that are too old.
-    pub fn start(changed: impl Fn() + 'static) -> Option<Rc<Self>> {
+    pub fn start(
+        focus: impl Fn(Request) -> Option<u64> + 'static,
+        changed: impl Fn() + 'static,
+    ) -> Option<Rc<Self>> {
         let class = std::env::var("XDG_SESSION_CLASS").ok();
         let strip = settings("org.tuna.shell.strip");
-        Some(Self::with(layout_mode::settings()?, strip, class, changed))
+        let layout = layout_mode::settings()?;
+        Some(Self::with(layout, strip, class, Box::new(focus), changed))
     }
 
     fn with(
         layout: gio::Settings,
         strip: Option<gio::Settings>,
         class: Option<String>,
+        focus: Focus,
         changed: impl Fn() + 'static,
     ) -> Rc<Self> {
         let changed = Rc::new(changed);
+        let practice = Rc::new(RefCell::new(Practice::default()));
+        let guide = Guide::new(layout.clone());
+        let windows = practice.clone();
+        guide.set_host(move |request| {
+            match request {
+                Request::Focus(_) | Request::Activate(_) => return focus(request),
+                Request::Open => {
+                    let mut windows = windows.borrow_mut();
+                    PRACTICE_TITLES
+                        .iter()
+                        .for_each(|t| windows.open((*t).into()));
+                }
+                Request::OpenAnother => {
+                    let mut windows = windows.borrow_mut();
+                    let number = windows.all().len() + 1;
+                    windows.open(format!("{PRACTICE_PREFIX}{number}"));
+                }
+                Request::Close => windows.borrow_mut().close(),
+            }
+            None
+        });
         let tour = Rc::new(Self {
-            guide: Guide::new(layout.clone()),
+            guide,
             strip,
             welcoming: Cell::default(),
+            practice,
+            events: RefCell::default(),
+            results: RefCell::default(),
         });
         let (weak, again) = (Rc::downgrade(&tour), changed.clone());
-        layout.connect_changed(Some(layout_mode::KEY), move |layout, _| {
+        layout.connect_changed(Some(layout_mode::KEY), move |_, _| {
             if let Some(tour) = weak.upgrade() {
                 // One held back stays to be made later.
-                let may = layout_mode::scrolling(layout)
-                    && may_offer(tour.welcoming.get(), class.as_deref());
+                let may = may_offer(tour.welcoming.get(), class.as_deref());
                 tour.guide.layout_changed(may);
                 again();
             }
@@ -99,35 +167,87 @@ impl Tour {
 
     pub fn answer(&self, answer: Answer) {
         match answer {
-            Answer::Take => self.guide.start(Layout::Scrolling),
+            Answer::Take(layout) => self.guide.start(layout),
             Answer::Decline => self.guide.decline(),
             Answer::Skip => self.guide.skip(),
+            Answer::NextPart => self.guide.next_part(),
         }
     }
 
-    /// The user did something the compositor tells of.
+    /// The user did something, which the tour hears of with the windows as they are then.
     pub fn did(&self, event: impl Into<Reported>) {
-        self.guide.handle(event);
+        self.events.borrow_mut().push(event.into());
+    }
+
+    /// The compositor answered a command.
+    pub fn result(&self, id: u64, applied: bool) {
+        self.results.borrow_mut().push((id, applied));
+    }
+
+    /// Goes on with what happened, in the GTK shell's order. It may ask the compositor for
+    /// something.
+    pub fn follow(&self, desktop: Option<Desktop>, locked: bool, welcoming: bool) {
+        self.welcoming.set(welcoming);
+        if let Some(desktop) = desktop {
+            self.guide.observe(desktop);
+        }
+        self.guide.set_locked(locked);
+        for event in self.events.take() {
+            self.guide.handle(event);
+        }
+        for (id, applied) in self.results.take() {
+            self.guide.command_result(id, applied);
+        }
+    }
+
+    /// Opens a practice window for the "new window" key; false when that is the focused app's.
+    pub fn new_window(&self) -> bool {
+        self.guide.new_window()
+    }
+
+    /// Whether Mosaic's tour runs, which needs the scrolling layout's "new window" key.
+    pub fn needs_window_key(&self) -> bool {
+        self.guide.tour_layout() == Some(Layout::Mosaic)
+    }
+
+    /// The practice windows that are to be open.
+    pub fn windows(&self) -> Vec<(u64, String)> {
+        self.practice.borrow().all().to_vec()
     }
 
     /// What to show now. `entries` are all the shortcuts, which only a step needs.
-    pub fn follow(
-        &self,
-        locked: bool,
-        welcoming: bool,
-        entries: impl FnOnce() -> Vec<Entry>,
-    ) -> Option<Card> {
-        self.welcoming.set(welcoming);
-        self.guide.set_locked(locked);
-        if self.guide.offering().is_some() {
-            return Some(Card::Offer);
+    pub fn card(&self, entries: impl FnOnce() -> Vec<Entry>) -> Option<Card> {
+        if let Some(layout) = self.guide.offering() {
+            let note = windows_note(&self.guide, layout);
+            return Some(Card::Offer { layout, note });
         }
-        let (step, total) = self.guide.step()?;
+        let (layout, part) = (self.guide.tour_layout()?, self.guide.part());
         let swipes = Swipes::read(self.strip.as_ref());
         Some(Card::Step {
-            step: format!("Step {step} of {total}"),
+            layout,
+            part,
+            step: progress(layout, part, self.guide.step()?),
             prompt: self.guide.prompt(&entries(), swipes)?,
+            note: windows_note(&self.guide, layout),
         })
+    }
+}
+
+/// The compositor's workspaces and windows. `apps` is whether the overview shows the app grid.
+pub fn desktop(model: &ShellModel, apps: bool) -> Desktop {
+    let windows = model.windows().iter().map(|w| DesktopWindow {
+        id: w.id,
+        workspace: w.workspace,
+        focused: w.active,
+        everywhere: w.on_all_workspaces,
+        title: w.title.clone(),
+    });
+    Desktop {
+        overview: model.is_overview_open(),
+        apps,
+        active: model.active_workspace(),
+        workspaces: model.workspaces().to_vec(),
+        windows: windows.collect(),
     }
 }
 
@@ -135,7 +255,7 @@ impl Tour {
 pub fn size() -> (f32, f32) {
     (
         shell::TOUR_CARD,
-        360.0 * shell::look().text_scale.max(1.0) + 40.0,
+        520.0 * shell::look().text_scale.max(1.0) + 40.0,
     )
 }
 
@@ -149,25 +269,42 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
             .on_press(move |p: &mut Popup| p.cmds.send(Cmd::LayoutTour(answer)))
     };
     let skip = tr("Skip");
-    let body = shell::tour_card().child(shell::tour_title(TITLE));
+    let body = shell::tour_card().child(shell::tour_title(card.title()));
+    let note = shell::tour_note(card.note()).key("windows");
     let body = match card {
-        Card::Offer => body
-            .child(shell::tour_prompt(OFFER))
-            .child(shell::tour_note(OWN_WINDOWS).key("windows"))
-            .child(shell::tour_buttons([
-                button("skip", SKIP, &skip, Answer::Decline),
-                button("take", TAKE, "Take the tour", Answer::Take),
-            ])),
-        Card::Step { step, prompt } => body
-            .child(shell::tour_note(step).key("step"))
-            .child(shell::tour_prompt(prompt))
-            .child(shell::tour_note(OWN_WINDOWS).key("windows"))
-            .child(shell::tour_buttons([button(
-                "skip",
-                SKIP,
-                &skip,
-                Answer::Skip,
-            )])),
+        Card::Offer { layout, .. } => {
+            let says = words(*layout);
+            body.child(shell::tour_prompt(says.offer))
+                .child(note)
+                .child(shell::tour_buttons([
+                    button("skip", says.skip, &skip, Answer::Decline),
+                    button("take", says.take, "Take the tour", Answer::Take(*layout)),
+                ]))
+        }
+        Card::Step {
+            layout,
+            part,
+            step,
+            prompt,
+            ..
+        } => {
+            let buttons = match part {
+                Some((part, parts)) => {
+                    let end = words(Layout::Windowed).skip;
+                    let end = button("skip", end, end, Answer::Skip);
+                    let next = button("next", SKIP_PART, SKIP_PART, Answer::NextPart);
+                    [Some(end), (part < parts).then_some(next)]
+                }
+                None => {
+                    let says = words(*layout);
+                    [Some(button("skip", says.skip, &skip, Answer::Skip)), None]
+                }
+            };
+            body.child(shell::tour_note(step).key("step"))
+                .child(shell::tour_prompt(prompt))
+                .child(note)
+                .child(shell::tour_buttons(buttons.into_iter().flatten()))
+        }
     };
     let page = crate::direction::read(col()).w_full().h_full();
     // The pointer is the windows' around the card.
@@ -177,8 +314,9 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout_tour::Event;
+    use crate::layout_tour::{DesktopEvent, Event, MosaicEvent};
     use crate::session::Session;
+    use crate::shortcuts_overlay::{Sources, entries};
     use crate::test_settings::SettingsFixture;
     use crate::tests::Surface;
 
@@ -209,69 +347,232 @@ mod tests {
 
     #[test]
     fn the_offer_is_taken_or_not() {
-        let mut ui = card(Card::Offer);
-        fits(&ui);
-        assert!(ui.read().contains(OFFER));
-        assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Decline)]);
-        assert_eq!(ui.click("take"), [Cmd::LayoutTour(Answer::Take)]);
+        for layout in [Layout::Scrolling, Layout::Mosaic] {
+            let says = words(layout);
+            let mut ui = card(Card::Offer {
+                layout,
+                note: says.practice_windows,
+            });
+            fits(&ui);
+            for part in [says.title, says.offer, says.practice_windows, says.take] {
+                assert!(ui.read().contains(part), "{part}");
+            }
+            assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Decline)]);
+            assert_eq!(ui.click("take"), [Cmd::LayoutTour(Answer::Take(layout))]);
+        }
+    }
+
+    fn step(layout: Layout, part: Option<(usize, usize)>, prompt: &str) -> Card {
+        Card::Step {
+            layout,
+            part,
+            step: progress(layout, part, (2, 5)),
+            prompt: prompt.into(),
+            note: words(layout).own_windows,
+        }
     }
 
     #[test]
     fn a_step_says_what_to_try() {
-        let mut ui = card(Card::Step {
-            step: "Step 6 of 12".into(),
-            prompt: "Put two windows in one column: Super+I or Super+Shift+[; or drag one's \
-                     title bar to the other's top or bottom edge"
-                .into(),
-        });
+        let mut ui = card(step(
+            Layout::Scrolling,
+            None,
+            "Put two windows in one column: Super+I or Super+Shift+[; or drag one's title bar to \
+             the other's top or bottom edge",
+        ));
         fits(&ui);
-        for words in ["Step 6 of 12", "Super+Shift+[", OWN_WINDOWS, SKIP] {
-            assert!(ui.read().contains(words), "{words}");
+        let says = words(Layout::Scrolling);
+        for part in ["Step 2 of 5", "Super+Shift+[", says.own_windows, says.skip] {
+            assert!(ui.read().contains(part), "{part}");
         }
         assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Skip)]);
         assert!(ui.runtime.find("take").is_none());
-    }
-
-    fn turned_on(class: &str, welcoming: bool, locked: bool) -> (Rc<Tour>, Option<Card>) {
-        let fixture = SettingsFixture::new(SCHEMA);
-        let settings = fixture.settings("org.tuna.shell.wm");
-        let tour = Tour::with(settings.clone(), None, Some(class.into()), || ());
-        assert_eq!(tour.follow(locked, welcoming, Vec::new), None);
-        let on = settings.set_string(layout_mode::KEY, "scrolling");
-        on.expect("a setting that can be changed");
-        crate::test_settings::dispatch_until(&glib::MainContext::default(), || {
-            layout_mode::scrolling(&settings)
-        });
-        let card = tour.follow(locked, welcoming, Vec::new);
-        (tour, card)
+        assert!(ui.runtime.find("next").is_none());
     }
 
     #[test]
-    fn it_is_offered_to_a_user_who_turns_scrolling_on() {
-        let _guard = crate::test_dispatch_guard();
-        let (tour, card) = turned_on("user", false, false);
-        assert_eq!(card, Some(Card::Offer));
-        tour.answer(Answer::Take);
-        let card = |locked| tour.follow(locked, false, Vec::new);
-        let Some(Card::Step { step, prompt }) = card(false) else {
-            panic!("no step")
+    fn a_part_of_the_whole_tour_can_be_skipped_but_not_the_last() {
+        let mut ui = card(step(Layout::Windowed, Some((1, 3)), "Show all your apps"));
+        fits(&ui);
+        for part in ["Tuna Tour", "Part 1 of 3: Desktop, step 2 of 5", "End Tour"] {
+            assert!(ui.read().contains(part), "{part}");
+        }
+        assert_eq!(ui.click("next"), [Cmd::LayoutTour(Answer::NextPart)]);
+        assert_eq!(ui.click("skip"), [Cmd::LayoutTour(Answer::Skip)]);
+        let last = card(step(Layout::Mosaic, Some((3, 3)), "Close a window"));
+        assert!(last.runtime.find("next").is_none());
+    }
+
+    /// The first step, and a new note, are said with the tour's name.
+    #[test]
+    fn a_screen_reader_hears_the_name_of_the_tour_once() {
+        let first = step(Layout::Mosaic, None, "Close a window");
+        let note = words(Layout::Mosaic).own_windows;
+        let named = format!("Mosaic Tour. Step 2 of 5. Close a window. {note}");
+        assert_eq!(first.words(None), named);
+        assert_eq!(first.words(Some(&first)), "Step 2 of 5. Close a window");
+        let offer = Card::Offer {
+            layout: Layout::Mosaic,
+            note,
         };
-        assert_eq!(step, "Step 1 of 12");
-        assert!(prompt.starts_with("Open a window: "), "{prompt}");
-        tour.did(Event::ColumnMoved);
+        assert_eq!(first.words(Some(&offer)), named);
+    }
+
+    fn windows(all: &[(u64, u32, &str)], active: u32) -> Desktop {
+        let windows = all.iter().map(|(id, workspace, title)| DesktopWindow {
+            id: *id,
+            workspace: *workspace,
+            focused: false,
+            everywhere: false,
+            title: (*title).into(),
+        });
+        Desktop {
+            active,
+            workspaces: vec![0, 1],
+            windows: windows.collect(),
+            overview: false,
+            apps: false,
+        }
+    }
+
+    type Asked = Rc<RefCell<Vec<Request>>>;
+
+    /// A tour with `layout` turned on by the user.
+    fn turned_on(layout: &str, class: &str, welcoming: bool, locked: bool) -> (Rc<Tour>, Asked) {
+        let fixture = SettingsFixture::new(SCHEMA);
+        let settings = fixture.settings("org.tuna.shell.wm");
+        let asked = Asked::default();
+        let focus = {
+            let asked = asked.clone();
+            Box::new(move |request| {
+                asked.borrow_mut().push(request);
+                Some(7)
+            })
+        };
+        let tour = Tour::with(settings.clone(), None, Some(class.into()), focus, || ());
+        let user = windows(&[(1, 0, "Text Editor")], 0);
+        tour.follow(Some(user), locked, welcoming);
+        assert_eq!(tour.card(Vec::new), None);
+        let on = settings.set_string(layout_mode::KEY, layout);
+        on.expect("a setting that can be changed");
+        crate::test_settings::dispatch_until(&glib::MainContext::default(), || {
+            layout_mode::current(&settings) != Layout::Windowed
+        });
+        tour.follow(None, locked, welcoming);
+        (tour, asked)
+    }
+
+    fn says(tour: &Tour) -> String {
+        tour.card(Vec::new).expect("a card").words(None)
+    }
+
+    #[test]
+    fn it_is_offered_to_a_user_who_turns_a_layout_on_and_practises_on_its_own_windows() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, asked) = turned_on("scrolling", "user", false, false);
+        assert!(matches!(
+            tour.card(Vec::new),
+            Some(Card::Offer { layout: Layout::Scrolling, note })
+                if note == words(Layout::Scrolling).practice_windows
+        ));
+        tour.answer(Answer::Take(Layout::Scrolling));
+        assert_eq!(asked.take(), [Request::Focus(1)]);
+        assert!(says(&tour).contains("Step 1 of 12. Open a window: "));
+        // The empty workspace is there, then the windows, then all that was said of them.
+        let user = (1, 0, "Text Editor");
+        tour.follow(Some(windows(&[user], 1)), false, false);
+        let titles: Vec<_> = tour.windows().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(titles, PRACTICE_TITLES);
+        let own = [user, (2, 1, titles[0].as_str()), (3, 1, titles[1].as_str())];
         tour.did(Event::WindowOpened);
-        let next = card(false).expect("the next step").words();
-        assert!(next.starts_with("Step 2 of 12. "), "{next}");
-        // The lock ends it for good.
-        assert_eq!(card(true), None);
-        assert_eq!(card(false), None);
+        tour.follow(Some(windows(&own, 1)), false, false);
+        assert_eq!(asked.take(), [Request::Focus(1)]);
+        assert!(!tour.new_window(), "they are still on their way");
+        tour.result(7, true);
+        tour.follow(None, false, false);
+        assert!(says(&tour).contains("Step 1 of 12"));
+        assert!(tour.new_window());
+        assert_eq!(tour.windows()[2].1, "Practice Window 3");
+        // The lock ends it for good, and takes the windows away.
+        tour.follow(None, true, false);
+        assert_eq!((tour.card(Vec::new), tour.windows()), (None, vec![]));
+        tour.answer(Answer::Take(Layout::Scrolling));
+        tour.follow(None, false, false);
+        assert_eq!(tour.card(Vec::new), None);
+        assert_eq!(asked.take(), [Request::Focus(0)], "and goes back after");
+    }
+
+    #[test]
+    fn turning_mosaic_on_offers_its_own() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, _) = turned_on("mosaic", "user", false, false);
+        assert!(says(&tour).starts_with("Mosaic Tour. Would you like"));
+        assert!(!tour.needs_window_key());
+        tour.answer(Answer::Take(Layout::Mosaic));
+        assert!(tour.needs_window_key());
+        assert!(says(&tour).contains("Step 1 of 5. Open a window and watch"));
+        tour.answer(Answer::Skip);
+        assert_eq!(tour.card(Vec::new), None);
+    }
+
+    #[test]
+    fn the_whole_tour_begins_with_the_desktop() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, _) = turned_on("mosaic", "user", false, false);
+        tour.answer(Answer::Take(Layout::Windowed));
+        assert!(says(&tour).starts_with("Tuna Tour. Part 1 of 3: Desktop, step 1 of 4. "));
+        let mut open = windows(&[], 0);
+        open.overview = true;
+        tour.follow(Some(open.clone()), false, false);
+        open.apps = true;
+        tour.follow(Some(open), false, false);
+        tour.did(DesktopEvent::QuickSettingsClosed);
+        tour.did(DesktopEvent::CalendarClosed);
+        tour.follow(None, false, false);
+        assert!(says(&tour).contains("step 4 of 4"));
+        tour.answer(Answer::NextPart);
+        assert!(says(&tour).contains("Part 2 of 3: Scrolling, step 1 of 12"));
+        tour.answer(Answer::NextPart);
+        assert!(says(&tour).contains("Part 3 of 3: Mosaic, step 1 of 5"));
+        tour.answer(Answer::NextPart);
+        assert_eq!(tour.card(Vec::new), None);
+    }
+
+    /// With every way there is, also at the longest one.
+    #[test]
+    fn every_step_fits_on_the_card() {
+        let _guard = crate::test_dispatch_guard();
+        let all = || {
+            let bindings = crate::keybindings::bindings(None, None, None, None, false, &[]);
+            entries(&Sources {
+                bindings,
+                ..Default::default()
+            })
+        };
+        let (tour, _) = turned_on("mosaic", "user", false, false);
+        tour.answer(Answer::Take(Layout::Mosaic));
+        // Without practice windows every event is the user's.
+        for event in [
+            MosaicEvent::WindowOpened,
+            MosaicEvent::WindowClosed,
+            MosaicEvent::WindowOverflowed,
+            MosaicEvent::WindowDropped,
+        ] {
+            fits(&card(tour.card(all).expect("a step")));
+            tour.guide.handle(event);
+        }
     }
 
     #[test]
     fn it_isnt_offered_at_the_wrong_time() {
         let _guard = crate::test_dispatch_guard();
-        assert_eq!(turned_on("greeter", false, false).1, None);
-        assert_eq!(turned_on("user", true, false).1, None);
-        assert_eq!(turned_on("user", false, true).1, None);
+        let offered = |class, welcoming, locked| {
+            let (tour, _) = turned_on("scrolling", class, welcoming, locked);
+            tour.card(Vec::new).is_some()
+        };
+        assert!(offered("user", false, false));
+        assert!(!offered("greeter", false, false));
+        assert!(!offered("user", true, false));
+        assert!(!offered("user", false, true));
     }
 }

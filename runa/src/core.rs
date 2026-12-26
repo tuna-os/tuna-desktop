@@ -45,7 +45,8 @@ use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
-use crate::layout_guide::Tour;
+use crate::layout_guide::{self, Tour};
+use crate::layout_tour::{self, DesktopEvent, Request};
 use crate::light::Light;
 use crate::lock_notices;
 use crate::logic::{self, ClockFormat};
@@ -87,7 +88,7 @@ use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
-    launcher_entries, layout_tour, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
+    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
 };
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -274,9 +275,11 @@ struct Core {
     next_click: DwellClick,
     /// The keyboard aid the user is asked about.
     aid: Option<crate::keyboard_aids::Switched>,
-    /// The scrolling layout, and its tour.
+    /// The scrolling layout, and the tours.
     strip: Option<Rc<strip::Follow>>,
     layout_tour: Option<Rc<Tour>>,
+    /// Mosaic's has the key that opens a window.
+    window_key: bool,
     clipboard: Clipboard,
     permits: Permits,
     /// What is blurred behind the shell.
@@ -294,6 +297,13 @@ struct Core {
     /// For when the windows of the chosen app show, and for their motion.
     switch_timer: Option<glib::SourceId>,
     switch_moves: bool,
+}
+
+impl Core {
+    /// The user did something that a tour may ask for.
+    fn tell_tour(&self, event: DesktopEvent) {
+        self.layout_tour.iter().for_each(|t| t.did(event));
+    }
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -449,6 +459,7 @@ fn run(
         aid: None,
         strip: None,
         layout_tour: None,
+        window_key: false,
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
@@ -910,6 +921,7 @@ fn refresh(core: &Shared) {
         }
         core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
     }
+    follow_tour(core);
     let c = &mut *core.borrow_mut();
     if let Some(recording) = &c.recording {
         // Nobody could see or stop it. The compositor ends it too.
@@ -1042,9 +1054,9 @@ fn refresh(core: &Shared) {
         strip.read(c.control.as_ref(), &mut c.session);
     }
     if let Some(tour) = &c.layout_tour {
-        let entries = || shortcuts_overlay::entries(&c.listed.read());
-        let welcoming = c.session.welcome.is_some();
-        c.session.layout_tour = tour.follow(c.session.locked, welcoming, entries);
+        c.session.layout_tour = tour.card(|| shortcuts_overlay::entries(&c.listed.read()));
+        c.session.practice = tour.windows();
+        c.session.tours = true;
     }
     c.clipboard.follow(c.control.as_mut());
     c.session.clipboard = c.clipboard.view.clone();
@@ -1059,6 +1071,36 @@ fn refresh(core: &Shared) {
     c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
+    }
+}
+
+/// Has the tour go on with what happened. It may send something to the compositor.
+fn follow_tour(core: &Shared) {
+    let Some(tour) = core.borrow().layout_tour.clone() else {
+        return;
+    };
+    let (desktop, locked, welcoming) = {
+        let c = core.borrow();
+        let apps = c.session.overview && c.session.app_grid && !c.session.searching;
+        let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
+        let desktop = control.map(|c| layout_guide::desktop(c.model(), apps));
+        (desktop, c.session.locked, c.session.welcome.is_some())
+    };
+    tour.follow(desktop, locked, welcoming);
+    let key = tour.needs_window_key();
+    if std::mem::replace(&mut core.borrow_mut().window_key, key) != key {
+        set_keys(core);
+    }
+}
+
+/// Focuses a workspace or a window for the tour.
+fn focus_for_tour(core: &Shared, request: Request) -> Option<u64> {
+    let mut core = core.try_borrow_mut().ok()?;
+    let control = core.control.as_mut()?;
+    match request {
+        Request::Focus(workspace) => control.focus_workspace(workspace).ok(),
+        Request::Activate(window) => control.activate_window(window).ok(),
+        _ => None,
     }
 }
 
@@ -1594,7 +1636,11 @@ fn start_extras(core: &Shared) {
         Parts::new(move |part| go_to(&core, part), changed.clone())
     };
     let strip = strip::Follow::start(changed.clone());
-    let tour = Tour::start(changed.clone());
+    let focus = {
+        let core = core.clone();
+        move |request| focus_for_tour(&core, request)
+    };
+    let tour = Tour::start(focus, changed.clone());
     let extras = Extras::start(changed, notify, core.borrow().own.clone());
     let c = &mut *core.borrow_mut();
     c.strip = Some(strip);
@@ -2150,6 +2196,8 @@ fn handle(core: &Shared, message: Handled) {
             programs.iter().for_each(|p| p.command_result(id, applied));
             let pads = core.borrow().pad_calls.clone();
             pads.iter().for_each(|p| p.command_result(id, applied));
+            let tour = core.borrow().layout_tour.clone();
+            tour.iter().for_each(|t| t.result(id, applied));
         }
         Handled::Environment { .. } => {
             if let Some(control) = &core.borrow().control {
@@ -2491,6 +2539,14 @@ fn execute(core: &Shared, cmd: Cmd) {
         let tour = core.borrow().layout_tour.clone();
         return tour.into_iter().for_each(|t| t.answer(answer));
     }
+    if let Cmd::TourFromShortcuts(layout) = cmd {
+        core.borrow_mut().session.shortcuts = None;
+        // The list has the keyboard until then.
+        let (core, gone) = (core.clone(), adw::shell::time(adw::shell::FADE));
+        let start = move || command(&core, Cmd::LayoutTour(layout_guide::Answer::Take(layout)));
+        glib::timeout_add_local_once(Duration::from_secs_f32(gone + 0.05), start);
+        return;
+    }
     if let Cmd::Input(request) = cmd {
         let input = core.borrow().input.clone();
         return input.into_iter().for_each(|i| i.ask(request.clone()));
@@ -2603,6 +2659,7 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::QuickClosed, _) => {
             c.extras.iter().for_each(|e| e.shown(false));
             c.light.iter().for_each(|l| l.shown(false));
+            c.tell_tour(DesktopEvent::QuickSettingsClosed);
             Ok(())
         }
         (Cmd::Ask(Ask::Brightness(percent)), _)
@@ -2824,7 +2881,9 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::ListOpen(open), _) => {
-            c.list_open = open;
+            if std::mem::replace(&mut c.list_open, open) && !open {
+                c.tell_tour(DesktopEvent::CalendarClosed);
+            }
             if open && let Some(displays) = &c.date_displays {
                 displays.open();
                 c.displays_changed = true;
@@ -3158,6 +3217,14 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
     if opens && core.borrow().session.locked {
         return Ok(());
     }
+    if does == Does::NewWindow {
+        // A practice window has no app that opens another.
+        let tour = core.borrow().layout_tour.clone();
+        if tour.is_some_and(|t| t.new_window()) {
+            refresh(core);
+            return Ok(());
+        }
+    }
     let c = &mut *core.borrow_mut();
     match does {
         Does::Run if commands::allowed() => {
@@ -3404,7 +3471,7 @@ fn answer(core: &Shared, asked: Asked) {
 
 /// Asks the compositor for the shell's keys.
 fn set_keys(core: &Shared) {
-    let (programs, own, daemon) = {
+    let (programs, own, daemon, opens) = {
         let c = &mut *core.borrow_mut();
         if let Some(control) = c.control.as_mut()
             && let Err(e) = shortcuts::set_switcher_keys(control)
@@ -3415,10 +3482,10 @@ fn set_keys(core: &Shared) {
             c.session.shortcuts = Some(all_shortcuts(&c.listed));
         }
         let own = shortcuts_overlay::own_bindings(c.listed.own.as_ref());
-        (c.programs.clone(), own, c.daemon)
+        (c.programs.clone(), own, c.daemon, c.window_key)
     };
     // Nothing is taken from the daemon before it is known not to run.
-    let (keys, does) = shortcuts::keys(daemon.unwrap_or(true), &own);
+    let (keys, does) = shortcuts::keys(daemon.unwrap_or(true), &own, opens);
     let pressed = core.clone();
     let run = Rc::new(move |i: usize, mode| match does.get(i) {
         Some(Does::InputSource { backward, mods }) => {

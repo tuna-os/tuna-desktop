@@ -45,8 +45,8 @@ use crate::spot::{Spot, screens};
 use crate::switcher;
 use crate::words::{trs, trs_or};
 use crate::{
-    device_dialog, direction, layout_guide, monitors, motion, pie, screenshot, strip as columns,
-    welcome, zoom,
+    device_dialog, direction, layout_guide, monitors, motion, pie, practice, screenshot,
+    strip as columns, welcome, zoom,
 };
 
 /// Over how many windows that don't answer it can say so at once.
@@ -833,7 +833,7 @@ pub fn run() {
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
     a11y::name(&map.handle, "Strip Minimap");
-    a11y::name(&tour.handle, layout_guide::TITLE);
+    a11y::name(&tour.handle, "Tour");
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
     a11y::name(&aid.handle, "Keyboard Accessibility");
@@ -927,6 +927,7 @@ pub fn run() {
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
+    let practised = RefCell::new(Vec::new());
     let sheet_on = RefCell::new(DisplayTarget::Primary);
     let stacked = Cell::new(popups::osd_size());
     // Which part of the overview gets the keyboard as soon as it is there.
@@ -1213,10 +1214,15 @@ pub fn run() {
             surface.set(on);
         }
         let card = s.layout_tour.clone().filter(|_| on);
-        if toured.replace(card.clone()) != card
-            && let Some(card) = card
-        {
-            a11y::say(&tour.handle, card.words());
+        let before = toured.replace(card.clone());
+        if let Some(card) = card.filter(|c| before.as_ref() != Some(c)) {
+            let title = card.title();
+            tour.handle.update(move |_, tx| tx.set_title(title));
+            a11y::say(&tour.handle, card.words(before.as_ref()));
+        }
+        if practised.replace(s.practice.clone()) != s.practice {
+            let windows = s.practice.clone();
+            bar.update(move |_, _| practice::show(&windows));
         }
         let keyboard = on && s.on_banner;
         if on_banner.replace(keyboard) != keyboard {
