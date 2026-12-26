@@ -19,7 +19,10 @@ margins to it (`close_dialog.rs`).
 (`crates/shell-gtk/src/a11y_text_tests.rs`) hold the quick-settings buttons,
 the dialogs' buttons, entries and check buttons, and the buttons, search
 entries, list rows and message cards of the date menu, clipboard history,
-layout tour and shortcuts overlay to their drawn positions.
+layout tour and shortcuts overlay to their drawn positions. `GREETER-BOUNDS`
+(`crates/greeter/src/bounds_tests.rs`) does the same for the login screen's
+buttons, entries, check buttons and user rows, the entry's text and the peek
+icon.
 
 ## Measured offsets
 
@@ -47,6 +50,26 @@ switches, scales and check buttons that the surface showed under test.
 | Shortcuts overlay categories | `.tuna-shortcuts-sidebar` (6, 6) | (-6, -6) | Fixed |
 | Shortcuts overlay results | `.tuna-shortcuts-results` (18, 12) | (-18, -12) | Fixed |
 
+Login screen surfaces, GTK 4.22.5, text scale 1. The greeter's High Contrast
+style gives the same offsets.
+
+| Surface | Containers (left, top inset) | Offset | Status |
+|---|---|---|---|
+| Panel: keyboard indicator and quick settings buttons | `.login-screen-panel` (8, 0) | (-8, 0) | Fixed |
+| User list: user rows and "Not listed?" | `.login-dialog-user-selection-box` (0, 4em) | (0, -59) | Fixed |
+| Quick settings popover: power button and Power Off menu items | popover contents (19, 19) | (-19, -19) | Fixed |
+| Accessibility popover: toggles | popover contents (19, 19) | (-19, -19) | Fixed |
+| Login Options popover: mechanism and session buttons | popover contents (9, 9) | (-9, -9) | Fixed |
+| Keyboard popover: input sources | popover contents (9, 9) | (-9, -9) | Fixed |
+| End-session dialog: buttons | `.modal-dialog-button-box` (24, 0) | (-24, 0) | Fixed |
+| Prompt: entry text and password peek icon | entry (12, 0) | (-12, 0) | Fixed |
+| Prompt: Back, the entry and the next button | none | (0, 0) | Already correct |
+| Bottom button group: Login Options and accessibility buttons | none (spaced by margin, #3241) | (0, 0) | Already correct |
+| Conflicting-session dialog: buttons | none | (0, 0) | Already correct |
+
+The avatar, name and timed-login bar inside a user row still sit under the
+row's 9px padding; they are not controls and are not measured.
+
 The shortcuts overlay's footer (the tour buttons, hidden under test) uses the
 same margins but is not measured.
 
@@ -60,6 +83,5 @@ These have padding or a border around controls in their stylesheets:
   popup, on-screen keyboard popovers and notification banners.
 - Lock screen (`window.tuna-lock`): power rows and the authentication menu
   popup.
-- Login screen (`crates/greeter/src/style.css`): the bottom button group,
-  panel, quick-settings and accessibility popovers, user list and end-session
-  dialog.
+- Login screen: the on-screen keyboard's popovers, the prompt's choice list
+  and web login steps, and the timed-out conflict toast.
