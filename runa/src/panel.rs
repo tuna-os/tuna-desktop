@@ -1133,10 +1133,8 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     let accent = hex(s.accent);
     let open = m.unfolded.as_deref();
     let menu = open.and_then(|key| below(s, key));
-    let dim = |e: El| match menu {
-        Some(_) => shell::dimmed(e),
-        None => e,
-    };
+    let dimmed = menu.is_some();
+    let dim = |e: El| shell::dimming(e, dimmed);
     let mut content = col().gap(shell::QUICK_GAP).child(dim(first_row(m)));
     // A menu goes under the row its button is in.
     let menu_under = |content: El, keys: &[&str]| {

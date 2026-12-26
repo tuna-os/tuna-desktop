@@ -576,6 +576,21 @@ class Check:
         opening = self.moves("a part of them opens", corner, press, 0.4)
         self.moves("and closes", corner, press, 0.4)
         assert opening[-1][0] - opening[0][0] > 0.5, "it opens faster than GNOME's"
+        # Pressed again on the way, it turns round where it is.
+        self.rests("the closed part")
+        shut = self.picture(corner)
+        press()
+        time.sleep(0.15 * SLOWER)
+        self.pressed()
+        half = self.picture(corner)
+        press()
+        self.pressed()
+        ways = [apart(self.picture(corner), shut) for _ in range(12)]
+        self.rests("the part that closed again")
+        far = apart(half, shut)
+        assert far > 0.05 and max(ways) < 1.6 * far, f"it jumps open: {far}, {ways}"
+        assert apart(self.picture(corner), shut) < 0.05, "it isn't as it was"
+        print(f"ok: it turns round on the way: {far:.1f}, {max(ways):.1f}", flush=True)
         self.moves("they fold up with the button", corner,
                    lambda: self.pointer(*system, "click", "1"), 0.15)
 
