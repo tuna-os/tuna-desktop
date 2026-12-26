@@ -84,6 +84,10 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 #22 gdk_texture_downloader_download_into (libgtk-4.so.1 + 0x587125)
 ```
 
+- One leg can hit it twice (run 51936931350, Snapshot PIDs 48195 and 52577,
+  128 s apart): both cores fault at buffer offset `0x278D00` of a YU12
+  1920x1080 buffer with the same rip and stack-top offsets. The second one
+  was a launch, and failed the leg.
 - Intermittent. Each recent run crashed at one of the leg's camera stream
   starts, and not always the same one (re-grant here, device re-attach before).
 
