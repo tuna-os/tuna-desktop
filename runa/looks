@@ -267,16 +267,16 @@ open_access
 check "and so are the words" wider "wide <= usual + 1 && wide >= usual - 1"
 agent key Escape >/dev/null
 
-# bar EXPRESSION: of the column of the screen where the date menu's list has its bar when it has one:
-# `top` and `high` are where the bar begins and how high it is, or 0, and `light` its brightness.
+# bar EXPRESSION: of the column of the screen where the date menu's list has its bar when it has one,
+# as far down as the menu goes with any font: `top` and `high` are where the bar begins and how high
+# it is, or 0, and `light` its brightness.
 bar() {
     agent screenshot "$bins/shot.png" >/dev/null
     "$python" - "$bins/shot.png" "$1" <<'EOF2'
 import sys
 from PIL import Image
 shot = Image.open(sys.argv[1]).convert("L")
-column = [shot.getpixel((689, y)) for y in range(44, 456)]
-# The menu ends sooner with some fonts, with the darker desktop below it.
+column = [shot.getpixel((689, y)) for y in range(44, 436)]
 card = sorted(column)[len(column) // 2]
 drawn = [y for y, light in enumerate(column, 44) if light > card + 20]
 top, high = (drawn[0], len(drawn)) if drawn else (0, 0)
@@ -293,6 +293,7 @@ done
 agent click "Date and Time" >/dev/null
 check "the date menu lists what came" shows '"Notice 12"'
 sleep 1
+bar True
 check "it has no bar at rest" bar 'high == 0'
 overlay false
 check "without overlay scrolling it has one at once" bar 'top < 65 and 50 < high < 200'
