@@ -257,14 +257,15 @@ The compositor now fits and grabs the dragged preview from its unrounded rectang
 As a drag begins GNOME places the preview from its scale's `new-frame` handler, so in the capture its position trails its size by one sample; Tuna places both together, and the test holds each GNOME position to where Tuna drew the sample before.
 `the_window_drag_dash_fade_matches_the_gnome_51_capture` holds the GTK shell's dash opacity to the capture within one byte level, both ways; the restore was ease-out-quad and is now ease-in-quad, as GNOME's.
 The capture's values are written into those two tests; no reference file is committed.
-Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
+Neither test compares pixels.
+The 750 ms revert of an accepted drop that changes nothing is not yet sampled: `overview-drag.js` now has a `drag-revert` direction (it drags the preview again and releases it over another preview of its workspace, whose workspace is made to accept the drop untouched; GNOME sets the actor back at once, eases its opacity over 750 ms and fades the dash back only when that ends, so the sampler completes the held transition and samples to 900 ms), and `scripts/tuna-overview-drag-reference` requires it, but no `gnome-reference-capture` run with mode `overview-drag` has recorded it yet and Tuna is not compared to it.
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
 - a held swipe between the window picker and app grid (card corner radius and shadow);
-- the revert of an accepted drop that changes nothing (750 ms).
+- the revert of an accepted drop that changes nothing (750 ms): the `drag-revert` capture is implemented and awaits a `gnome-reference-capture` run with mode `overview-drag`, then a comparison.
 
 The dash's item add and remove and its hover label are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-dash`, run 51888072513, image `1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988`), at 64 px icons:
 

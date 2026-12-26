@@ -235,11 +235,14 @@ The sampled values from run 51787792910 are written into
 
 `scripts/tuna-gnome-reference --overview-drag`
 (`tests/gnome-reference/overview-drag.js`) presses a window preview with a
-virtual pointer, drags it, and releases it over the wallpaper, sampling the
-preview, the dash and the thumbnails strip the same way.
+virtual pointer, drags it, and releases it over the wallpaper (`drag-begin`,
+`drag-cancel`), then drags it again and releases it over another preview of its
+workspace, which accepts the drop without moving the window (`drag-revert`, the
+750 ms revert, sampled to 900 ms with the dash's fade back that follows it),
+sampling the preview, the dash and the thumbnails strip the same way.
 `scripts/tuna-overview-drag-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-drag`. The
-capture mode exists, but no reference has been taken or compared yet.
+capture mode exists, but no reference has been taken or compared yet; `drag-revert` has not been run on GNOME 51 yet.
 
 `scripts/tuna-gnome-reference --overview-dash`
 (`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a

@@ -6,7 +6,8 @@ Usage: tuna-overview-drag-reference [--capture DIR] [--out FILE] [--publish]
 DIR is the output of `scripts/tuna-gnome-reference --overview-drag`
 (overview-drag.json, its frames and image.txt; default
 target/gnome-reference-overview-drag). For each direction (a window preview
-dragged, and released where nothing takes it) the reference keeps the
+dragged, released where nothing takes it, and released over a target that
+accepts it without moving it) the reference keeps the
 transitions GNOME ran and, as one list per value with an entry per sample time,
 the dragged preview, the window inside it, the dash and the thumbnails strip. A
 capture that failed, lacks a direction, sample, frame or field, did not start or
@@ -32,12 +33,18 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 SCRIPT = root / "tests/gnome-reference/overview-drag.js"
 TIMES = [0, 50, 100, 125, 150, 200, 250, 300]
+# The revert of an accepted drop lasts 750 ms, and the dash fades back after it.
+REVERT_TIMES = [0, 125, 250, 375, 500, 625, 750, 813, 875, 900]
+SAMPLE_TIMES = {"drag-begin": TIMES, "drag-cancel": TIMES, "drag-revert": REVERT_TIMES}
 ACTORS = ("drag_actor", "source_preview", "dash", "strip")
 # Direction: the flag it must record, and the transitions it cannot lack.
 DIRECTIONS = {
     "drag-begin": ("in_drag", (("drag_actor", "scale-x"), ("dash", "opacity"))),
     "drag-cancel": ("cancelled", (("drag_actor", "scale-x"), ("drag_actor", "opacity"), ("dash", "opacity"))),
+    # GNOME sets the actor back at once and eases only its opacity; the dash fades back when that ends.
+    "drag-revert": ("reverted", (("drag_actor", "opacity"), ("dash", "opacity"))),
 }
+DONE = {"in_drag": "started", "cancelled": "cancelled", "reverted": "reverted"}
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview drag"
 
@@ -90,7 +97,7 @@ def distil_direction(direction, directory):
     name = direction["name"]
     flag, required = DIRECTIONS[name]
     if direction.get(flag) is not True:
-        fail(f"{name}: the drag was not {'started' if flag == 'in_drag' else 'cancelled'}")
+        fail(f"{name}: the drag was not {DONE[flag]}")
     transitions = []
     for t in direction["transitions"]:
         where = f"{name}: transition"
@@ -101,15 +108,20 @@ def distil_direction(direction, directory):
     for part, prop in required:
         if not any((t["part"], t["property"]) == (part, prop) for t in transitions):
             fail(f"{name}: GNOME ran no {prop} transition of {part}")
+    times = SAMPLE_TIMES[name]
     for t in transitions:
-        if t["since_ms"] + t["delay_ms"] + t["duration_ms"] > TIMES[-1]:
+        if t["since_ms"] + t["delay_ms"] + t["duration_ms"] > times[-1]:
             fail(f"{name}: the {t['property']} transition ends after the last sample")
 
     sampled = [s.get("t_ms") for s in direction["samples"]]
-    if sampled != TIMES:
-        fail(f"{name}: samples at {sampled}, expected {TIMES}")
+    if sampled != times:
+        fail(f"{name}: samples at {sampled}, expected {times}")
     samples = [distil_record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
-    if len({tuple(s["drag_actor"]["rect"]) for s in samples}) == 1:
+    if name == "drag-revert":
+        # It is put back at once; what it does is fade in.
+        if len({s["drag_actor"]["opacity"] for s in samples}) == 1:
+            fail(f"{name}: the dragged preview never fades")
+    elif len({tuple(s["drag_actor"]["rect"]) for s in samples}) == 1:
         fail(f"{name}: the dragged preview never moves")
     if len({s["dash"]["opacity"] for s in samples}) == 1:
         fail(f"{name}: the dash never fades")
@@ -124,7 +136,7 @@ def distil_direction(direction, directory):
         fail(f"{name}: the last sample differs from settled")
     # One list per value instead of one record per sample, to fit a notice.
     values = {a: {f: [s[a][f] for s in samples] for f in samples[0][a]} for a in ACTORS}
-    return {"name": name, "transitions": transitions, "t_ms": TIMES, **values, "settled": settled}
+    return {"name": name, "transitions": transitions, "t_ms": times, **values, "settled": settled}
 
 
 def distil(capture, image, directory):
