@@ -156,7 +156,9 @@ window can be focused. It changes when:
   focus, else the primary.
 
 Pointer motion alone does not change it, except where `focus-mode` makes
-hovering focus a window.
+hovering focus a window. Nor does focus handed back without a choice: when a
+launcher closes, is unfocused or is minimized, when the overview closes, and
+when a window rule sends a new window to another workspace.
 
 Keys and the Super+wheel column binds act on the focused output's strip.
 New windows open there too, where GNOME uses the pointer's output. That
@@ -165,7 +167,7 @@ new window is told first. A sideways strip swipe acts on
 the output under the pointer, as in niri and as GNOME's own swipes do; when
 it settles, it focuses a column there. Workspace keys, wheel steps and
 swipes still act on the one shared list, and `swipe_over_secondary` keeps
-its rule.
+its rule. A swipe ends a strip navigation before it picks the output.
 
 ### When outputs change
 

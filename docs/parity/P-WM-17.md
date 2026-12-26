@@ -49,6 +49,11 @@
 - cargo:strips_come_back_whatever_order_three_outputs_go_and_return_in
 - proof:H-SCROLL-REPLUG
 - cargo:strip_input_and_new_windows_follow_the_focused_output
+- cargo:keys_on_an_empty_output_leave_the_other_strip_alone
+- cargo:a_swipe_during_a_strip_navigation_moves_the_strip_under_the_pointer
+- cargo:closing_the_overview_keeps_the_focused_output
+- cargo:a_window_sent_to_its_named_workspace_keeps_the_focused_output
+- cargo:a_launcher_hands_focus_back_without_moving_the_focused_output
 - proof:H-SCROLL-FOCUSED-OUTPUT
 - cargo:strip_popups_are_constrained_to_the_strips_output
 - cargo:strip_submenus_are_constrained_to_the_strips_output

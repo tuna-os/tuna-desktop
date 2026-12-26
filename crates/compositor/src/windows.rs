@@ -2938,9 +2938,10 @@ impl WindowManager {
     /// focused last in the other layer. False when that has none.
     fn switch_strip_layer(&mut self, state: &mut State) -> bool {
         let floating = self
-            .model
-            .focused()
+            .strip_focused()
             .is_some_and(|id| self.floats_over_strip(id));
+        // In scroll mode, on the focused output only.
+        let output = self.active_strip_output();
         let hidden = self.hidden_by_minimize();
         let target = self
             .focus_history
@@ -2952,6 +2953,7 @@ impl WindowManager {
                     && !hidden.contains(id)
                     && !self.is_launcher(*id)
                     && self.floats_over_strip(*id) != floating
+                    && self.strip_owner(*id) == output
             });
         if target.is_some() {
             self.apply_focus(state, target);
@@ -4581,7 +4583,10 @@ impl WindowManager {
                 self.deactivate(old);
             }
         }
-        self.apply_focus(state, restore);
+        // A pick in the overview moved the focused output already.
+        self.keeping_focused_output(state, |manager, state| {
+            manager.apply_focus(state, restore);
+        });
         if *WINDOW_TRACE {
             eprintln!("tuna-compositor: overview focus restored");
         }
@@ -5024,7 +5029,9 @@ impl WindowManager {
                 self.focus_parked(previous);
             }
         } else if self.model.focused() == Some(id) {
-            self.apply_focus(state, previous);
+            self.keeping_focused_output(state, |manager, state| {
+                manager.apply_focus(state, previous);
+            });
         }
         let opened_in = self.windows.get(&id).map(|window| window.strip_column);
         self.move_to_workspace(state, id, workspace);
@@ -6200,6 +6207,7 @@ impl WindowManager {
                 std::time::Instant::now(),
             );
         }
+        let was_launcher = self.is_launcher(id);
         let return_parent = self
             .windows
             .get(&id)
@@ -6300,10 +6308,17 @@ impl WindowManager {
                     .copied()
                     .find(|id| visible.contains(id))
             });
-        if state.shell_menu_open() {
-            self.focus_raise_keeping_grab(state, fallback, true);
+        let focus_fallback = |manager: &mut Self, state: &mut State| {
+            if state.shell_menu_open() {
+                manager.focus_raise_keeping_grab(state, fallback, true);
+            } else {
+                manager.apply_focus(state, fallback);
+            }
+        };
+        if was_launcher {
+            self.keeping_focused_output(state, focus_fallback);
         } else {
-            self.apply_focus(state, fallback);
+            focus_fallback(self, state);
         }
         if self.mode == SessionMode::Scroll {
             if was_selected {
@@ -6589,7 +6604,7 @@ impl WindowManager {
     fn apply_focus_raise(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
         // When a launcher loses focus without another target window taking
         // over, focus returns to the previous window without raising (#1686).
-        let (id, raise) = if id.is_none()
+        if id.is_none()
             && !self.session_locked
             && !self.overview_open
             && self
@@ -6597,10 +6612,13 @@ impl WindowManager {
                 .focused()
                 .is_some_and(|prev| self.is_launcher(prev))
         {
-            (self.previous_visible_window(), false)
-        } else {
-            (id, raise)
-        };
+            if let Some(previous) = self.previous_visible_window() {
+                self.keeping_focused_output(state, |manager, state| {
+                    manager.apply_focus_raise(state, Some(previous), false);
+                });
+                return;
+            }
+        }
         // Focus moving to another window (Alt+Tab, a strip key, a click
         // through to another window, an activation) ends a popup grab
         // with its popups, as the popover's own window losing focus
@@ -10657,7 +10675,9 @@ impl WindowManager {
         {
             if self.is_launcher(id) {
                 let prev = self.previous_visible_window();
-                self.apply_focus_raise(state, prev, false);
+                self.keeping_focused_output(state, |manager, state| {
+                    manager.apply_focus_raise(state, prev, false);
+                });
             } else {
                 let workspace = self.model.active_workspace();
                 self.focus_topmost(state, workspace);
@@ -11399,7 +11419,7 @@ impl WindowManager {
 
     /// Close the focused window, if any.
     pub fn close_focused(&mut self) -> bool {
-        self.model.focused().is_some_and(|id| self.close_window(id))
+        self.strip_focused().is_some_and(|id| self.close_window(id))
     }
 
     /// Work area a maximized window fills: the output minus the shell
@@ -12572,6 +12592,20 @@ impl WindowManager {
         if self.windows.contains_key(&id) && !self.is_launcher(id) {
             self.focused_output_window = Some(id);
         }
+    }
+
+    /// Run `hand_back`, which returns focus that a launcher, the overview
+    /// or a window rule took. Nobody chose that window, so the focused
+    /// output stays.
+    fn keeping_focused_output(
+        &mut self,
+        state: &mut State,
+        hand_back: impl FnOnce(&mut Self, &mut State),
+    ) {
+        let before = (self.focused_output.clone(), self.focused_output_window);
+        hand_back(self, state);
+        (self.focused_output, self.focused_output_window) = before;
+        self.sync_focused_output(state);
     }
 
     /// A button, finger or stylus pressed at `pos`, on a window or not.
@@ -14272,16 +14306,28 @@ impl WindowManager {
         // A finger that held the view lets go of it.
         self.strip_touch = None;
         // The swipe is on the strip under the pointer.
-        let before = (self.focused_output.clone(), self.focused_output_window);
-        if self.mode == SessionMode::Scroll && !self.overview_open && self.grab.is_none() {
-            self.focus_output_at(state, self.pointer_pos());
+        let pos = self.pointer_pos();
+        let under = self
+            .strip_output_rects
+            .iter()
+            .find(|(_, rect)| contains(*rect, pos))
+            .map(|(name, _)| name.clone());
+        let eligible = self.mode == SessionMode::Scroll && !self.overview_open;
+        let Some(under) = under.filter(|_| eligible && self.grab.is_none()) else {
+            return self.begin_strip_swipe(state, time, tuning);
+        };
+        let key = self.key_for(&under, self.model.active_workspace());
+        if self.strip_columns_on(&key).is_empty() {
+            // Nothing to hold there: refused, with nothing changed.
+            self.strip_drift = None;
+            self.strip_gesture = None;
+            return false;
         }
-        let began = self.begin_strip_swipe(state, time, tuning);
-        if !began {
-            (self.focused_output, self.focused_output_window) = before;
-            self.sync_focused_output(state);
-        }
-        began
+        // A strip navigation ends first, as for a press: it focuses its
+        // selection, which may be on another output.
+        self.commit_strip_preview(state);
+        self.focus_output_at(state, pos);
+        self.begin_strip_swipe(state, time, tuning)
     }
 
     /// [`Self::strip_swipe_begin`] on the active strip, which is that of the
@@ -16568,7 +16614,7 @@ impl WindowManager {
     /// Move the focused window one workspace over and follow it.
     /// Returns false with no focused window.
     pub fn move_focused_relative(&mut self, state: &mut State, delta: i32) -> bool {
-        let Some(id) = self.model.focused() else {
+        let Some(id) = self.strip_focused() else {
             return false;
         };
         let Some(entry) = self.model.window(id) else {
@@ -18463,7 +18509,7 @@ impl WindowManager {
             && !self.is_strip_chord(state, keycode)
         {
             // GNOME's minimize binding: Super+H hides the focused window.
-            if let Some(id) = self.model.focused() {
+            if let Some(id) = self.strip_focused() {
                 self.minimize(state, id);
             }
         } else if pressed
@@ -18514,7 +18560,7 @@ impl WindowManager {
             && Self::is_arrow(keycode)
             && (builtin || self.strip_leaves_arrow(keycode))
         {
-            if let Some(id) = self.model.focused() {
+            if let Some(id) = self.strip_focused() {
                 match keycode {
                     ARROW_UP_KEYCODE => {
                         self.set_maximized(state, id, true);
@@ -18805,9 +18851,7 @@ impl WindowManager {
                 );
             }
             A::CloseWindow => {
-                if let Some(id) = self.strip_focused() {
-                    self.close_window(id);
-                }
+                self.close_focused();
             }
             A::ConsumeIntoColumn => {
                 self.consume_into_column(state);
