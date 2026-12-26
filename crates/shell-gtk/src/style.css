@@ -379,7 +379,21 @@ popover.tuna-qs.qs-dimmed > contents {
 .tuna-qs .qs-menu {
   background-color: #48484b;
   border-radius: 24px;
-  padding: 13px;
+}
+
+/* Its 13px inset is the header's and section's margins, so that GTK 4.22
+   counts it in accessible bounds (#3312). */
+.tuna-qs .qs-menu > * {
+  margin-left: 13px;
+  margin-right: 13px;
+}
+
+.tuna-qs .qs-menu > :first-child {
+  margin-top: 13px;
+}
+
+.tuna-qs .qs-menu > :last-child {
+  margin-bottom: 13px;
 }
 
 .tuna-qs .qs-menu-header {
@@ -984,8 +998,6 @@ window.tuna-banners {
 }
 
 .message.banner {
-  min-width: 499px;
-  min-height: 52px;
   margin: 4px;
   box-shadow: 0 2px 4px 2px rgba(0, 0, 0, 0.2);
 }
@@ -1001,6 +1013,35 @@ window.tuna-banners {
   border-width: 0;
   padding-top: 0;
   padding-bottom: 0;
+}
+
+/* A banner's 6px padding and transparent 1px border are its children's
+   margins, as a list card's below (#3312). The minimums count them. */
+.message.banner {
+  min-width: 513px;
+  min-height: 66px;
+  padding: 0;
+  border-width: 0;
+}
+
+.message.banner > * {
+  margin-left: 7px;
+  margin-right: 7px;
+}
+
+.message.banner > :first-child {
+  margin-top: 7px;
+}
+
+.message.banner > :last-child {
+  margin-bottom: 7px;
+}
+
+/* The header's own 6px and 3px sides too. */
+.message.banner > .message-header {
+  padding: 0;
+  margin-left: 13px;
+  margin-right: 10px;
 }
 
 .message-view .message {
@@ -1646,8 +1687,12 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
 window.tuna-lock .unlock-power-rows {
   background-color: rgba(0, 0, 0, 0.75);
   border-radius: 12px;
-  padding: 6px;
   margin-right: 16px;
+}
+/* The rows' inset, as a margin: GTK leaves padding out of AT-SPI extents
+   (#3312). */
+window.tuna-lock .unlock-power-list {
+  margin: 6px;
 }
 window.tuna-lock .unlock-power-rows button {
   color: #fafafb;
@@ -1742,10 +1787,12 @@ window.tuna-lock button.login-dialog-auth-menu-button:checked {
   background-color: rgba(250, 250, 251, 0.2);
 }
 window.tuna-lock .login-dialog-auth-menu-button-popup {
-  padding: 18px;
   border-radius: 18px;
   background-color: #36363a;
   color: #fafafb;
+}
+window.tuna-lock .login-dialog-auth-menu-list {
+  margin: 18px;
 }
 window.tuna-lock .login-dialog-auth-menu-item-section-label {
   font-weight: bold;
@@ -1988,10 +2035,23 @@ window.tuna-lock .unlock-dialog-notification-count-text {
    cover (32px for the themed fallback) with 6px corners, transparent
    controls dimmed to half while insensitive. */
 window.tuna-lock .unlock-dialog-notifications-container .message {
-  padding: 12px 16px;
+  /* 12px by 16px of padding and the transparent 1px border, as the
+     children's margins (#3312). */
+  padding: 0;
+  border-width: 0;
   border-radius: 16px;
   background-color: rgba(250, 250, 251, 0.1);
   color: #fafafb;
+}
+window.tuna-lock .unlock-dialog-notifications-container .message > * {
+  margin-left: 17px;
+  margin-right: 17px;
+}
+window.tuna-lock .unlock-dialog-notifications-container .message > :first-child {
+  margin-top: 13px;
+}
+window.tuna-lock .unlock-dialog-notifications-container .message > :last-child {
+  margin-bottom: 13px;
 }
 window.tuna-lock .unlock-dialog-notifications-container .message .message-header {
   min-height: 0;
@@ -2106,13 +2166,25 @@ window.tuna-window-menu {
   font-size: 11pt;
 }
 window.tuna-window-menu .popup-menu-content {
-  min-width: 220px;
-  padding: 6px;
+  /* 220px of items inside 6px of padding and a 1px border, which are the
+     items' margins and an outline here (#3312). */
+  min-width: 234px;
   color: #ffffff;
   background-color: #36363a;
-  border: 1px solid #424247;
+  outline: 1px solid #424247;
+  outline-offset: -1px;
   border-radius: 20px;
   box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
+window.tuna-window-menu .popup-menu-content > * {
+  margin-left: 7px;
+  margin-right: 7px;
+}
+window.tuna-window-menu .popup-menu-content > :first-child {
+  margin-top: 7px;
+}
+window.tuna-window-menu .popup-menu-content > :last-child {
+  margin-bottom: 7px;
 }
 window.tuna-window-menu button.popup-menu-item {
   min-height: 19px;
@@ -2154,6 +2226,23 @@ window.tuna-window-menu .popup-separator-menu-item-separator {
    sits on #56565c with square inner corners. Without these rules the
    rows fell back to libadwaita's raised buttons and the separators to
    zero height (himachal, 2026-12-04). */
+/* The tray, dwell and app menus: the 6px padding and 1px border of
+   `popover.tuna-shell-popover > contents` as the child's margin and an
+   outline, which GTK 4.22 counts in accessible bounds (#3312). */
+popover.tuna-tray-menu > contents,
+popover.tuna-dwell-menu > contents,
+popover.tuna-app-menu > contents {
+  padding: 0;
+  border-width: 0;
+  outline: 1px solid #424247;
+  outline-offset: -1px;
+}
+popover.tuna-tray-menu > contents > *,
+popover.tuna-dwell-menu > contents > *,
+popover.tuna-app-menu > contents > * {
+  margin: 7px;
+}
+
 popover.tuna-tray-menu .popup-menu-content {
   min-width: 210px;
 }
