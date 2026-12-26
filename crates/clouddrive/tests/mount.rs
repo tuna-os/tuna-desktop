@@ -28,6 +28,7 @@ use tuna_clouddrive::service;
 const ENETUNREACH: i32 = 101;
 const EPERM: i32 = 1;
 const EIO: i32 = 5;
+const EINVAL: i32 = 22;
 const EAGAIN: i32 = 11;
 
 struct Fixture {
@@ -367,12 +368,19 @@ fn mount_write_conflict_keeps_both() {
 }
 
 #[test]
-fn mount_delete_and_rename_are_refused() {
-    let remote = MockRemote::with(&[("online.txt", "one"), ("docs/kept.txt", "two")]);
+fn mount_refuses_folder_link_and_online_only_changes() {
+    let remote = MockRemote::with(&[
+        ("online.txt", "one"),
+        ("docs/kept.txt", "two"),
+        ("gone.txt", "three"),
+    ]);
     let fixture = fixture(remote);
     fixture.drive.pin("docs/kept.txt", &|_| {}).unwrap();
+    fixture.drive.open("gone.txt", &|_| {}).unwrap();
     let public = fixture.public.clone();
-    let refused = bounded(move || {
+    let (refused, exchange) = bounded(move || {
+        // The server keeps it, so no folder may take its name.
+        fs::remove_file(public.join("gone.txt")).unwrap();
         fs::create_dir(public.join("empty")).unwrap();
         let kept = public.join("docs/kept.txt");
         let online = public.join("online.txt");
@@ -384,14 +392,18 @@ fn mount_delete_and_rename_are_refused() {
             rustix::fs::Mode::RUSR,
             0,
         );
-        [
-            ("unlink", fs::remove_file(&kept)),
+        let exchange = rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            &kept,
+            rustix::fs::CWD,
+            &online,
+            rustix::fs::RenameFlags::EXCHANGE,
+        );
+        let refused = [
             ("unlink online", fs::remove_file(&online)),
             ("rmdir", fs::remove_dir(public.join("empty"))),
             ("rmdir server", fs::remove_dir(public.join("docs"))),
-            ("rename", rename(&kept, "moved")),
             ("rename online", rename(&online, "moved")),
-            ("rename onto", rename(&kept, "online.txt")),
             ("rename folder", rename(&public.join("empty"), "moved")),
             ("link", fs::hard_link(&kept, public.join("linked"))),
             (
@@ -399,19 +411,140 @@ fn mount_delete_and_rename_are_refused() {
                 std::os::unix::fs::symlink("online.txt", public.join("symlink")),
             ),
             ("mknod", fifo.map_err(io::Error::from)),
+            ("mkdir hidden", fs::create_dir(public.join("gone.txt"))),
         ]
-        .map(|(what, result)| (what, result.err().and_then(|e| e.raw_os_error())))
+        .map(|(what, result)| (what, result.err().and_then(|e| e.raw_os_error())));
+        (refused, exchange.map_err(|error| error.raw_os_error()))
     });
     for (what, error) in refused {
         assert_eq!(error, Some(EPERM), "{what}");
     }
+    assert_eq!(exchange, Err(EINVAL));
     assert_eq!(read(fixture.public.join("docs/kept.txt")).unwrap(), "two");
     let mut content = tree(&fixture.content);
     content.sort();
     let (docs, empty) = (fixture.content.join("docs"), fixture.content.join("empty"));
     assert_eq!(content, [docs.clone(), docs.join("kept.txt"), empty]);
-    assert_eq!(fixture.remote.paths(), ["docs/kept.txt", "online.txt"]);
-    assert_eq!(fixture.remote.fetches(), 1);
+    assert_eq!(
+        fixture.remote.paths(),
+        ["docs/kept.txt", "gone.txt", "online.txt"]
+    );
+    assert_eq!(fixture.remote.fetches(), 2);
+}
+
+/// As GLib saves: a temporary file, renamed over the target.
+fn save_by_rename(folder: PathBuf, name: &'static str, content: &'static str) {
+    bounded(move || {
+        let temporary = folder.join(".goutputstream-ABC123");
+        let mut file = fs::File::create_new(&temporary).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        fs::rename(temporary, folder.join(name)).unwrap();
+    });
+}
+
+#[test]
+fn mount_replace_of_an_online_only_file_keeps_both() {
+    let remote = MockRemote::with(&[("a.txt", "theirs")]);
+    let fixture = fixture(remote);
+    save_by_rename(fixture.public.clone(), "a.txt", "mine");
+    assert_eq!(fixture.remote.fetches(), 0);
+    assert_eq!(read(fixture.public.join("a.txt")).unwrap(), "mine");
+    assert_eq!(names(fixture.public.clone()), [".nomedia", "a.txt"]);
+    // The kernel releases the saved file a moment after it is closed.
+    wait_until("both versions", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        let copy = fixture.remote.read("a (conflicted copy).txt");
+        copy.as_deref() == Some("mine")
+    });
+    assert_eq!(read(fixture.public.join("a.txt")).unwrap(), "theirs");
+}
+
+#[test]
+fn mount_delete_and_rename_change_nothing_remote() {
+    let remote = MockRemote::with(&[("gone", "one"), ("docs/old", "two"), ("pinned", "three")]);
+    let fixture = fixture(remote);
+    fixture.drive.open("gone", &|_| {}).unwrap();
+    fixture.drive.open("docs/old", &|_| {}).unwrap();
+    fixture.drive.pin("pinned", &|_| {}).unwrap();
+    let public = fixture.public.clone();
+    let number = inode(public.join("docs/old"));
+    bounded(move || {
+        fs::remove_file(public.join("gone")).unwrap();
+        fs::remove_file(public.join("pinned")).unwrap();
+        fs::rename(public.join("docs/old"), public.join("new")).unwrap();
+    });
+    let public = fixture.public.clone();
+    assert_eq!(inode(public.join("new")), number);
+    assert_eq!(names(public.clone()), [".nomedia", "docs", "new"]);
+    assert!(names(public.join("docs")).is_empty());
+
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(
+        fixture.remote.paths(),
+        ["docs/old", "gone", "new", "pinned"]
+    );
+    // The pinned file is downloaded again.
+    assert_eq!(names(public.clone()), [".nomedia", "docs", "new", "pinned"]);
+
+    // The mark is kept in the catalogue's file.
+    let fixture = fixture.restart(|_| {});
+    assert!(names(public.join("docs")).is_empty());
+    fixture.remote.write("gone", "changed there");
+    fixture.drive.refresh(&|_| {}).unwrap();
+    assert_eq!(read(public.join("gone")).unwrap(), "changed there");
+}
+
+#[test]
+fn a_new_file_at_a_freed_name_takes_its_base() {
+    let remote = MockRemote::with(&[("a.txt", "one")]);
+    let fixture = fixture(remote);
+    fixture.drive.open("a.txt", &|_| {}).unwrap();
+    let path = fixture.public.join("a.txt");
+    bounded(move || {
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "new").unwrap();
+    });
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(fixture.remote.paths(), ["a.txt"]);
+    assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("new"));
+}
+
+#[test]
+fn mount_open_file_is_left_alone_after_a_rename() {
+    let remote = MockRemote::with(&[("a.txt", "one"), ("b.txt", "replaced")]);
+    let fixture = fixture(remote);
+    fixture.drive.pin("a.txt", &|_| {}).unwrap();
+    fixture.drive.pin("b.txt", &|_| {}).unwrap();
+    let public = fixture.public.clone();
+    let (moved, replaced) = bounded(move || {
+        let moved = fs::File::open(public.join("a.txt")).unwrap();
+        let mut options = fs::OpenOptions::new();
+        let options = options.read(true).write(true);
+        let replaced = options.open(public.join("b.txt")).unwrap();
+        fs::rename(public.join("a.txt"), public.join("b.txt")).unwrap();
+        (moved, replaced)
+    });
+    // The replaced file is still there for who has it open.
+    let replaced = bounded(move || {
+        assert_eq!(replaced.metadata().unwrap().len(), 8);
+        replaced.set_len(3).unwrap();
+        let mut start = [0; 3];
+        replaced.read_exact_at(&mut start, 0).unwrap();
+        assert_eq!(&start, b"rep");
+        replaced
+    });
+    drop(replaced);
+    fixture.remote.write("b.txt", "theirs");
+    fixture.drive.sync(&|_| {}).unwrap();
+    let content = fixture.content.join("b.txt");
+    assert_eq!(fs::read_to_string(&content).unwrap(), "one");
+    assert!(fixture.drive.free_up_space("b.txt", &|_| {}).is_err());
+    drop(moved);
+    wait_until("the update", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        fs::read_to_string(&content).unwrap() == "theirs"
+    });
 }
 
 #[test]

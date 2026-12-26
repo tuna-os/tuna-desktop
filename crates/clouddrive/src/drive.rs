@@ -584,6 +584,54 @@ impl Drive {
         lock(&self.catalogue).children(folder)
     }
 
+    /// Notes that a mount removed the file at `path`, or renamed it away. If
+    /// the remote may have it, the catalogue no longer shows it (see
+    /// [`Catalogue::hide`]). The caller [saves](Self::save_numbers).
+    pub(crate) fn removed(&self, path: &RelPath) {
+        // Held until the mark is set, so that no upload ends in between.
+        let records = lock(&self.records);
+        let record = records.get(path);
+        // The base first: a newer revision that was seen but not downloaded
+        // is a change that must show.
+        let revision = record.and_then(|record| {
+            let base = record.base.as_ref().map(|base| &base.revision);
+            base.or(record.remote.as_ref())
+                .map(|r| r.as_str().to_owned())
+        });
+        let uploading = record.is_some_and(|r| r.activity == Activity::Transferring);
+        let mut catalogue = lock(&self.catalogue);
+        let listed = catalogue.get(path);
+        if uploading || revision.is_some() || listed.is_some() {
+            let revision = revision.or_else(|| listed.and_then(|entry| entry.revision));
+            catalogue.hide(path, revision);
+        }
+        catalogue.renumber(path);
+    }
+
+    /// Whether the name at `path` is that of a removed file that the remote
+    /// still has.
+    pub(crate) fn hidden(&self, path: &RelPath) -> bool {
+        lock(&self.catalogue).is_marked(path)
+    }
+
+    /// Whether the remote may have a file at `path`, shown or not.
+    pub(crate) fn has_remote_file(&self, path: &RelPath) -> bool {
+        let recorded = lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.base.is_some() || record.remote.is_some());
+        let catalogue = lock(&self.catalogue);
+        recorded
+            || catalogue.is_marked(path)
+            || catalogue
+                .get(path)
+                .is_some_and(|entry| entry.kind == CatalogueKind::File)
+    }
+
+    /// Shows the name at `path` again: something is there.
+    pub(crate) fn unhide(&self, path: &RelPath) {
+        lock(&self.catalogue).unhide(path);
+    }
+
     pub(crate) fn numbers(&self) -> Vec<(RelPath, Numbered)> {
         lock(&self.catalogue).numbers()
     }
@@ -1091,6 +1139,8 @@ impl Drive {
             self.sync_item(&path, true, sink)?;
             // No record: the remote deleted it.
             before = Some(set(true).ok_or(DriveError::NotFound)?);
+            self.unhide(&path);
+            self.save_numbers();
             Ok(())
         });
         if let (Err(_), Some(before)) = (&result, before) {
@@ -1319,6 +1369,7 @@ impl Drive {
                     kind,
                     size: item.size,
                     modified: item.modified,
+                    revision: None,
                 };
                 match item.kind {
                     ItemKind::Folder => {
@@ -1326,6 +1377,7 @@ impl Drive {
                             kind: CatalogueKind::Folder,
                             size: None,
                             modified: None,
+                            revision: None,
                         };
                         listing.catalogued.insert(path.clone(), folder);
                         listing.folders.insert(path.clone());
@@ -1341,7 +1393,10 @@ impl Drive {
                     ItemKind::File(revision) => {
                         // A folder of the same name stays one.
                         if !listing.folders.contains(&path) {
-                            let file = listed(CatalogueKind::File);
+                            let file = Listed {
+                                revision: Some(revision.as_str().to_owned()),
+                                ..listed(CatalogueKind::File)
+                            };
                             listing.catalogued.insert(path.clone(), file);
                         }
                         {
@@ -1614,6 +1669,8 @@ impl Drive {
                 return Ok(());
             }
         };
+        self.unhide(path);
+        self.save_numbers();
         // The base must not outlive the content: after a power failure the old
         // content would look like a local edit of the new revision.
         let durable = self.tree.sync_folder(path);
@@ -1666,10 +1723,16 @@ impl Drive {
         let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.
-        file.sync_all()?;
-        self.tree.sync_folder(path)?;
-        self.agree(path, Some(digest), Some(revision));
-        Ok(())
+        let durable = file.sync_all().and_then(|()| self.tree.sync_folder(path));
+        if durable.is_ok() {
+            self.agree(path, Some(digest), Some(revision.clone()));
+        }
+        // After `agree`: a mark that `removed` set from the replaced base is
+        // moved here, and a later one has the new base.
+        let mut catalogue = lock(&self.catalogue);
+        catalogue.uploaded(path, revision.as_str());
+        catalogue.save();
+        Ok(durable?)
     }
 }
 

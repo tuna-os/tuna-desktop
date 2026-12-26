@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 to 5 are implemented,
-  but for edge previews on a secondary output; slices 6 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 6 are implemented,
+  but for edge previews on a secondary output; slices 7 and 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,7 +12,7 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first five are implemented,
+that ADR's slice 5 in slices of its own. The first six are implemented,
 but for edge previews on a secondary output: views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
@@ -293,7 +293,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1, 2, 4 and 5 are implemented, and 3 but for secondary edge previews; 6 to 8 remain. Each names
+In order, one pull request each. Slices 1, 2 and 4 to 6 are implemented, and 3 but for secondary edge previews; 7 and 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -395,6 +395,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      during the drag.
    - Lane: `H-SCROLL-DRAG`. A Super+drag from A to B moves the column, and
      it returns to B after a replug.
+   - Implemented. A client's xdg-toplevel drag still drops only into its own
+     strip.
 7. **Super+Shift+Ctrl+arrows move the column (#2005).**
    - `move_to_monitor` and `set_fullscreen_on` use the same move in scroll
      mode.
@@ -461,7 +463,14 @@ Slice 5 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-FOCUSED-OUTPUT` in `scripts/tuna-hotplug-stress`.
 
-Edge previews on a secondary and slices 6 to 8 are not implemented, so no
+Slice 6 is implemented:
+
+- `a_strip_window_dropped_on_another_output_joins_its_strip` and
+  `a_strip_move_over_another_output_scrolls_that_strip_at_its_edges` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-DRAG` in `scripts/tuna-hotplug-stress`.
+
+Edge previews on a secondary and slices 7 and 8 are not implemented, so no
 test or proof covers them yet. What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
@@ -483,4 +492,4 @@ test or proof covers them yet. What the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews and slices 6 to 8, with the tests and proofs they name.
+- Open: secondary edge previews and slices 7 and 8, with the tests and proofs they name.
