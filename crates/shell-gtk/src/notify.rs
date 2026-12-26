@@ -1960,6 +1960,13 @@ impl NotifyUi {
     /// lock screen session mode), and on unlock the queue resumes.
     pub fn set_locked(self: &Rc<Self>, locked: bool) {
         if self.locked.replace(locked) != locked {
+            // A date menu left open across the lock lists what arrived
+            // meanwhile, which `refresh_list` found unchanged on unlock.
+            if !locked && self.list.is_mapped() {
+                if let Ok(mut center) = self.center.lock() {
+                    self.settle_listed(&mut center);
+                }
+            }
             self.update();
         }
     }
@@ -2652,24 +2659,25 @@ impl NotifyUi {
     /// Build the history list deferred while it was hidden. Its cards
     /// arrived off screen, so none zooms in.
     fn sync_history(self: &Rc<Self>) {
-        if !self.history_stale.get() {
-            return;
-        }
         // Held by a refresh that is mapping the list: it syncs after.
         let Ok(mut center) = self.center.try_lock() else {
             return;
         };
-        let groups = history_groups(&center);
-        let (listed, expanded) = {
-            let shown = self.shown.borrow();
-            let shown = shown.as_ref();
-            (
-                shown.map(|s| s.history.clone()).unwrap_or_default(),
-                shown.map(|s| s.expanded.clone()).unwrap_or_default(),
-            )
-        };
-        self.build_history(&center, &groups, &listed, &expanded);
-        // A completion running after the menu closed lists nothing seen.
+        if self.history_stale.get() {
+            let groups = history_groups(&center);
+            let (listed, expanded) = {
+                let shown = self.shown.borrow();
+                let shown = shown.as_ref();
+                (
+                    shown.map(|s| s.history.clone()).unwrap_or_default(),
+                    shown.map(|s| s.expanded.clone()).unwrap_or_default(),
+                )
+            };
+            self.build_history(&center, &groups, &listed, &expanded);
+        }
+        // Whatever built the list, a menu that maps lists what is in
+        // history. A completion running after the menu closed lists nothing
+        // seen.
         self.settle_listed(&mut center);
     }
 
@@ -2684,15 +2692,18 @@ impl NotifyUi {
         if !self.list.is_mapped() || self.locked.get() {
             return;
         }
+        // The banner on screen is not settled here: updated in place under
+        // the open menu it must show again, which `tray_step` finds by its
+        // being unacknowledged.
+        let showing = self.showing.get();
         let unseen: Vec<u64> = center
             .history()
             .iter()
-            .filter(|n| !n.acknowledged())
+            .filter(|n| !n.acknowledged() && Some(n.id) != showing)
             .map(|n| n.id)
             .collect();
         // Writes only when something was unseen.
         center.acknowledge(&unseen);
-        let showing = self.showing.get();
         let waiting: Vec<u64> = center
             .banners()
             .iter()
@@ -5922,6 +5933,60 @@ mod gtk_action_lifecycle_tests {
         close_menu();
         assert_eq!(shown.get(), 0, "no banner as the menu closes");
         assert_eq!((ui.tray.get(), ui.showing.get()), (TrayState::Hidden, None));
+        ui.clear.emit_clicked();
+        settle(&ui);
+
+        // The banner on screen updated in place under the open menu is not
+        // settled: it shows again with its new content.
+        let on_screen = center.lock().unwrap().deliver(plain("Before"));
+        ui.refresh();
+        settle(&ui);
+        assert_eq!(ui.showing.get(), Some(on_screen));
+        open_menu();
+        center.lock().unwrap().deliver(Incoming {
+            replaces_id: Some(on_screen),
+            ..plain("After")
+        });
+        ui.refresh();
+        card("After");
+        assert_eq!(state(on_screen), (Some(false), true), "unseen, queued");
+        shown.set(0);
+        close_menu();
+        assert_eq!(ui.showing.get(), Some(on_screen));
+        assert_eq!(shown.get(), 1, "the updated banner shows again");
+        assert_eq!(state(on_screen).0, Some(true));
+        ui.clear.emit_clicked();
+        settle(&ui);
+
+        // Built while closed by a completion that outlived the menu: the
+        // next open still settles what it lists.
+        let late = center.lock().unwrap().deliver(plain("Late"));
+        ui.set_banner_blocked(true);
+        ui.refresh();
+        ui.sync_history();
+        assert_eq!(state(late), (Some(false), true), "closed: nothing seen");
+        shown.set(0);
+        open_menu();
+        card("Late");
+        assert_eq!(state(late), (Some(true), false), "seen on the next open");
+        close_menu();
+        assert_eq!(shown.get(), 0, "no banner as the menu closes");
+        ui.clear.emit_clicked();
+        settle(&ui);
+
+        // Arriving while locked under a menu left open: seen on unlock.
+        open_menu();
+        ui.set_locked(true);
+        let locked = center.lock().unwrap().deliver(plain("Locked"));
+        ui.refresh();
+        card("Locked");
+        assert_eq!(state(locked).0, Some(false), "the lock screen counts it");
+        ui.set_locked(false);
+        settle(&ui);
+        assert_eq!(state(locked), (Some(true), false), "seen on unlock");
+        shown.set(0);
+        close_menu();
+        assert_eq!(shown.get(), 0, "no banner as the menu closes");
 
         window.close();
         ui.banner_window.close();
