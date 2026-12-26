@@ -26,8 +26,8 @@ name: gnome-reference-capture
 # (#499), publishes the distilled reference the same way, and uploads it with its
 # frames as the gnome51-overview-dash artifact.
 # overview-hover-panel takes GNOME 51's
-# window preview hover for P-AN-07 (#499), publishes the distilled reference the
-# same way, and uploads it with its frames as the gnome51-overview-hover-panel
+# window preview hover, landscape and portrait, for P-AN-07 (#499), publishes the
+# distilled reference the same way, and uploads it with its frames as the gnome51-overview-hover-panel
 # artifact. notifications takes the notification banners and lock-screen list in
 # GNOME 51 and in Tuna Desktop on one runner for P-NT-03 (#3278), compares them,
 # prints the image digest and the differences in the step summary, and uploads

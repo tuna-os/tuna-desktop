@@ -1,8 +1,8 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i and 4b-ii are built. Of step 5, 5a is built: the
-  [host app](#as-built-step-5a) that calls `Allow` on the person's press. 5b is not: no package
-  installs it and no accessibility journey drives it, so no installed system has it. After `Allow`
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii and 5 are built: the
+  [host app](#as-built-step-5a) calls `Allow` on the person's press, and since
+  [step 5b](#as-built-step-5b) the packages install it, hidden from the app grid. After `Allow`
   and the portal grant, the service sends the screen to the paired helper, view only. There is no
   viewer: the helper's service discards the frames. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
@@ -126,7 +126,7 @@ Rules for (b):
   longer one, and frames over 7680×4320, before it allocates for them.
 - A slow link drops raw frames before encoding. At most one encoded frame waits to be sent.
 - Step 4a has no decoder, so it does not check the 7680×4320 limit. The step that adds the viewer's
-  decoder (step 6) must.
+  decoder (step 6b) must.
 - Nothing is written to disk. The viewer offers no recording, but it cannot stop a helper from
   recording their own screen.
 - **New dependencies**, to add in the step that uses them: the `gstreamer` and `gstreamer-app`
@@ -327,9 +327,11 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 4a (built) | The frame stream, fed with bytes. No capture, encoder or new dependency | Over loopback: a frame arrives intact; an over-long one ends the session; a stalled receiver does not grow the queue; no frame arrives after an ending; control messages still pass | `G-ASSIST-FRAMES`, `desktop-proofs` | Yes |
 | 4b-i (built) | The encoder, sending to a test receiver; the package dependencies. No capture | Over loopback: a frame decodes to the test picture; a stalled receiver drops raw frames; no frame after the session ends; an oversize source is refused; the install checks | `G-ASSIST-ENCODE`, `desktop-proofs`; `G-ASSIST-INSTALL` | Yes |
 | 4b-ii (built) | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
-| 5a (built) | The host app: invite, the consent prompt with the name or fingerprint, end. Installed by nothing | State logic, a stand-in `org.tunaos.Assist1` on a private bus, widgets under X11 | `G-ASSIST-HOST-APP-LOGIC`, `desktop-proofs` | Yes, the prompt |
-| 5b | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
-| 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
+| 5a (built) | The host app: invite, the consent prompt with the name or fingerprint, end. Installed by nothing until 5b | State logic, a stand-in `org.tunaos.Assist1` on a private bus, widgets under X11 | `G-ASSIST-HOST-APP-LOGIC`, `desktop-proofs` | Yes, the prompt |
+| 5b (built) | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
+| 6a (built) | `OpenFrames` on `org.tunaos.Assist1`: the helper's caller takes the received frames on a pipe. Nothing decodes them | Private bus: frames arrive intact from the first; only the browsing caller, once; a stalled reader delays no ending; every ending closes the pipe | `G-ASSIST-FRAMES-HANDOFF`, `desktop-proofs` | Yes |
+| 6b | A bounded VP8 decoder that enforces 7680×4320 and 4 MiB | Good frames decode; bad and over-size ones are refused | Named with the step | Yes, the frame parser |
+| 6c | The helper's UI and viewer in `crates/assist-app`; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
 At step 2
@@ -404,8 +406,52 @@ sent them and takes no signal while a `StartInvitation` reply is awaited. The ho
 when the screen starts to be sent, so the session screen does not say that the helper is viewing.
 
 `G-ASSIST-HOST-APP-LOGIC` runs its cargo tests against a stand-in service. It is not a journey
-against the real service, and no security review of the prompt has been made. Step 5b installs the
-app and adds `G-ASSIST-HOST-APP`.
+against the real service. Step 5b installs the app and adds `G-ASSIST-HOST-APP`.
+
+#### Security review of the step 5a prompt
+
+Reviewed on 2026-12-26 by Claude, as the decider acting under the maintainer's delegation, not an
+independent audit by a person. Scope read: [`ui.rs`](../../crates/assist-app/src/ui.rs),
+[`model.rs`](../../crates/assist-app/src/model.rs),
+[`client.rs`](../../crates/assist-app/src/client.rs) and
+[`main.rs`](../../crates/assist-app/src/main.rs). `Allow` comes only from a View only press, signals
+are taken only from the service that answered the invitation, and the code is not logged. One
+hardening item, the delay on View only, is added in step 5b. The review does not cover the step 5b
+changes.
+
+## As built (step 5b)
+
+The Arch package, the Fedora RPM and the `.deb` install `/usr/bin/tuna-assist-app` and
+`org.tunaos.AssistApp.desktop`. The desktop file has `NoDisplay=true`: there is no viewer yet, so
+the app must not appear in the app grid. **Step 6c removes that line** (and the requirement for it in
+[`check-assist-install`](../../scripts/check-assist-install)).
+
+The helper decides when the prompt appears, so View only is insensitive until one second after the
+prompt is first drawn: a click aimed at what was on the screen before does not allow. Refuse stays
+active and focused throughout.
+
+`G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
+built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
+unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
+app against the real `tuna-assisted`. `G-ASSIST-VIEW` still has no recorded run.
+
+## As built (step 6a)
+
+Step 6 was too large for one change, so it is split into 6a (frame handoff), 6b (decoder) and 6c
+(UI and viewer). Claude, the decider acting under the maintainer's delegation on #1825, ruled so;
+it is not an independent audit by a person.
+
+The helper's caller calls `OpenFrames` while it browses, before `Pair`, and gets the read end of a
+pipe. The service writes each frame of the next session to it, as a four-byte big-endian length and
+then the frame ([`service.rs`](../../crates/assisted/src/service.rs) documents the call). It queues
+nothing beyond what `FrameReceiver` holds and the one frame being written. A stalled reader holds up
+only the host's frames. Every ending closes the write end, so the last frame may be cut short and
+the reader must treat that as the end. Without `OpenFrames`, or once the read end is closed, the
+frames are discarded. The service writes none to disk and logs none. The frames are the peer's
+bytes, not checked beyond their length: 6b's decoder must treat them as hostile.
+
+`G-ASSIST-FRAMES-HANDOFF` tests this on a private bus with stand-ins. Step 6a needs a security
+review before it merges.
 
 ## Consequences
 

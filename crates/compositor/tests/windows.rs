@@ -6345,6 +6345,108 @@ fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
     }
 }
 
+const COLUMN_DOWN_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+
+/// [`two_strips`] with C, alone on the last occupied workspace, in view.
+fn lone_last_column() -> ThreeFixture {
+    let mut f = two_strips();
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    tick_compaction(&mut f.manager);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 1));
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    f
+}
+
+/// Moving it down would only leave an empty workspace for compaction to
+/// remove, so nothing happens (ADR 0016, "At the ends of the list").
+#[test]
+fn a_lone_column_on_the_last_occupied_workspace_does_not_move_down() {
+    let mut f = lone_last_column();
+    let state = |f: &ThreeFixture| {
+        let model = f.manager.model();
+        (
+            model.revision(),
+            model.workspaces().to_vec(),
+            model.active_workspace(),
+            f.manager.strip_offset(),
+        )
+    };
+    let before = state(&f);
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    tick_compaction(&mut f.manager);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(state(&f), before);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 1));
+}
+
+/// A second column beside it stays behind, so the move lasts.
+#[test]
+fn a_column_beside_another_moves_down_from_the_last_occupied_workspace() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let a = f.id_a;
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    tick_compaction(&mut f.manager);
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([1, 0, 0], 1));
+}
+
+/// Only the last occupied workspace holds a lone column back.
+#[test]
+fn a_lone_column_above_the_last_occupied_workspace_moves_down() {
+    let mut f = two_strips();
+    // B shares A's column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([1, 1, 1], 1));
+}
+
+/// A window on all workspaces occupies none, so it is no company.
+#[test]
+fn a_sticky_window_does_not_let_a_lone_column_move_down() {
+    let mut f = lone_last_column();
+    let a = f.id_a;
+    f.manager.model_mut().update(
+        a,
+        tuna_compositor::state::WindowUpdate {
+            on_all_workspaces: Some(true),
+            ..Default::default()
+        },
+    );
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    assert_eq!(workspaces3(&f), ([0, 0, 1], 1));
+}
+
+/// A kept named workspace stays while empty, so the move off it lasts.
+#[test]
+fn a_lone_column_leaves_a_kept_workspace() {
+    let mut f = lone_last_column();
+    assert!(f.manager.set_kept_workspaces(2));
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([0, 0, 2], 2));
+}
+
+/// A just-closed dialog's lease occupies its workspace, as a startup lease
+/// does, so the column has company there.
+#[test]
+fn a_lone_column_leaves_a_leased_workspace() {
+    let mut f = lone_last_column();
+    let (dialog, surface, xdg, top) = map_strip_dialog(&mut f, "closing dialog");
+    assert_eq!(f.manager.model().window(dialog).unwrap().workspace, 1);
+    top.destroy();
+    xdg.destroy();
+    surface.destroy();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.model().window(dialog).is_none());
+    chord3(&mut f, &COLUMN_DOWN_CHORD);
+    assert_eq!(f.manager.model().active_workspace(), 2);
+}
+
 const WORKSPACE_DOWN_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
 const WORKSPACE_UP_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, PAGE_UP_KEYCODE];
 
@@ -14661,6 +14763,81 @@ fn strip_edge_preview_click_focuses_and_scrolls_to_its_column() {
     assert!(f.client_a.pointer_buttons.is_empty());
     assert!(f.client_b.pointer_buttons.is_empty());
     assert!(f.client_c.pointer_buttons.is_empty());
+}
+
+/// Each output's strip has its own previews, at that output's edges
+/// (ADR 0019). The primary has A and D, the secondary to its right B and C,
+/// every column at full width, so one of each strip is in view.
+#[test]
+fn strip_edge_preview_shows_on_a_secondary_outputs_strip() {
+    let mut f = three_windows();
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    for id in [b, c] {
+        move_to_secondary(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    strip_hotplug(&mut f, |_| {});
+    for id in [a, d, b, c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager.step_strip_view(0.0);
+    let primary = output_offset(&f, "tuna-0");
+    assert!(primary > 0.0, "D is in view and A before it");
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+
+    // The right edge: C, flush with it and level with the pointer.
+    let (id, (x, y, w, h)) = edge_preview_at(&mut f, (2303.0, 400.0)).unwrap();
+    assert_eq!((id, x + w), (c, 2304));
+    assert!((y + h / 2 - 400).abs() <= 1, "{y} {h}");
+    // The secondary's strip starts at its left edge, shared with the
+    // primary, whose own right edge has nothing past it.
+    assert_eq!(edge_preview_at(&mut f, (1280.5, 400.0)), None);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+
+    assert!(edge_preview_at(&mut f, (2303.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    let secondary = output_offset(&f, "secondary");
+    assert!(secondary > 0.0, "C is in view");
+    assert_eq!(f.manager.strip_offset(), secondary, "the focused output");
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+
+    // The left edge: B, and a dwell there.
+    f.manager.set_edge_previews(EdgePreviewSettings {
+        timeout_enabled: true,
+        timeout: EDGE_DWELL,
+        ..Default::default()
+    });
+    // A visit at the primary's left edge ends at the secondary's.
+    assert_eq!(edge_preview_at(&mut f, (0.0, 400.0)).map(|p| p.0), Some(a));
+    let first = f.manager.focus_deadline().expect("a dwell on A");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let (id, (x, ..)) = edge_preview_at(&mut f, (1280.5, 400.0)).unwrap();
+    assert_eq!((id, x), (b, 1280));
+    let due = f.manager.focus_deadline().expect("a dwell on B");
+    assert!(due > first, "another output's edge is a new visit");
+    assert!(f.manager.run_focus_timers(&mut f.comp.state, due));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
 }
 
 /// `edge-preview-scale` sizes the preview, still flush with the edge.

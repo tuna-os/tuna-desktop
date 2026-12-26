@@ -46,6 +46,7 @@ popover.tuna-cal > contents,
 popover.tuna-clipboard > contents,
 popover.tuna-tray-menu > contents,
 popover.tuna-dwell-menu > contents,
+popover.tuna-dock-previews > contents,
 popover.tuna-app-menu > contents {
   outline-color: rgba(255, 255, 255, 0.5);
 }
@@ -305,6 +306,12 @@ window.tuna-strip-minimap .strip-minimap {
   background-color: #000000;
   border-color: rgba(255, 255, 255, 0.4);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* The screenshot panel's edge is no border (style.css), so both pixels
+   are inset. */
+window.tuna-screenshot-ui .screenshot-ui-panel {
+  outline-color: transparent;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
 }
 /* Not checked against upstream: GNOME's monitor labels are accent fills
    with no High Contrast rule, and Tuna's are not. %osd_panel's black and

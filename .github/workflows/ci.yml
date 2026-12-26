@@ -997,7 +997,7 @@ jobs:
           printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'attended-help service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'attended-help service: D-Bus activation OK (org.tunaos.Assist1 owned, no UDP socket)' "$RUNNER_TEMP/identity-deb/clean-install.log"
-          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted is a root-owned file that group and others cannot write, its activation file and user unit name it, nothing enables it, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted and /usr/bin/tuna-assist-app are root-owned files that group and others cannot write, the activation file and user unit name the service, nothing enables it, the desktop file of the app runs it and keeps it out of the app grid, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -1325,6 +1325,12 @@ jobs:
       # joins drm-smoke's assertions.txt. D-ANIMATIONS-SOFTWARE: that software-
       # rendered session has animations off, and on with TUNA_FORCE_ANIMATIONS=1.
       - run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt
+      # The same budget with the input thread and cursor planes (#1931, ADR
+      # 0015 slice (d)(ii)); its own assertions.txt, as the ids repeat.
+      - name: Idle wakeups with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups-hw-cursor --assertions drm-smoke-artifacts/idle-wakeups-hw-cursor/assertions.txt
       # G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM (#3383, ADR 0020): the cloud drive
       # service with the shell's share prompter on the DRM backend, answered
       # by a uinput keyboard; the line joins drm-smoke's assertions.txt.
@@ -1333,6 +1339,10 @@ jobs:
       # real libinput) on the vkms card; what a client window is sent
       # against Mutter 51's capture (tests/gnome-reference/scroll-reference.json).
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
+      - name: Scroll parity with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity-hw-cursor --assertions drm-smoke-artifacts/scroll-parity-hw-cursor/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SWIPE-MULTI, D-SWIPE-RTL, D-SCALE-MIXED,
       # D-SCREENSHOT-KEYS-MULTI, D-SCREENSHOT-WINDOWS-MULTI,
@@ -1623,6 +1633,11 @@ jobs:
         env:
           TUNA_HW_CURSOR: "1"
         run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors-hw-cursor
+      - name: Output hotplug storm with TUNA_HW_CURSOR=1
+        if: ${{ !cancelled() }}
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts/stress-hw-cursor
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1832,7 +1847,7 @@ jobs:
           fi
       # The one signature the identity service gives another process
       # (P-EX-ASSIST, ADR 0023 step 2): a pairing transcript for the installed
-      # tuna-assisted, which nothing installs yet.
+      # tuna-assisted.
       - name: Verify the pairing signature and who may ask for it
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 15
@@ -2644,9 +2659,31 @@ jobs:
             cat "$RUNNER_TEMP/assist/service-session.log"
             exit 1
           fi
+      # The helper's frames on a pipe (#1825, ADR 0028 step 6a), on a private
+      # bus and loopback, fed with bytes: nothing is decoded or shown.
+      - name: Verify the attended-help frame handoff
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::frames::the_opened_pipe_gets_every_frame_intact_from_the_first \
+            service::tests::frames::only_the_browsing_caller_opens_the_frames_once_and_before_pairing \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_helper \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_host_or_the_search \
+            service::tests::frames::a_caller_that_leaves_or_the_service_stopping_closes_the_frames \
+            service::tests::frames::a_closed_frame_reader_leaves_the_frames_discarded > "$RUNNER_TEMP/assist/handoff.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/handoff.log"; then
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            printf '%s\n' 'G-ASSIST-FRAMES-HANDOFF pass On a private bus and loopback, only the browsing caller of org.tunaos.Assist1 gets a pipe from OpenFrames, once and before pairing; the frames of its session, given as bytes, arrive on it intact and in order from the first; an unread pipe delays no ending, and the helper ending it, the host ending it, the search stopping, caller loss and the service stopping each close it; a closed reader leaves the frames discarded. Nothing is decoded or shown' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            exit 1
+          fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
-      # private bus, and its widgets under X11. No package installs it.
+      # private bus, and its widgets under X11.
       - name: Verify the attended-help host app's logic
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2678,9 +2715,13 @@ jobs:
             && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
               cargo test --locked -p tuna-assist-app --test window -- --exact \
               only_an_explicit_press_of_view_only_allows > "$RUNNER_TEMP/assist/app-window.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log"; then
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test delay -- --exact \
+              view_only_cannot_be_pressed_until_a_second_after_the_prompt_is_drawn > "$RUNNER_TEMP/assist/app-delay.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-delay.log"; then
             cat "$RUNNER_TEMP"/assist/app*.log
-            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing, and View only is insensitive until a second after the prompt is drawn. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/app*.log
             exit 1
@@ -2817,11 +2858,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 26 passed' "$log" \
+            && grep -q '^test result: ok. 29 passed' "$log" \
             && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
-            && grep -q '^test mount_refuses_link_and_online_only_changes \.\.\. ok$' "$log" \
+            && grep -q '^test mount_refuses_special_files_and_online_only_changes \.\.\. ok$' "$log" \
+            && grep -q '^test mount_makes_symlinks_that_are_not_synced \.\.\. ok$' "$log" \
+            && grep -q '^test mount_hard_links_local_files \.\.\. ok$' "$log" \
+            && grep -q '^test mount_refuses_links_over_remote_files \.\.\. ok$' "$log" \
             && grep -q '^test mount_refuses_to_remove_or_rename_a_server_folder \.\.\. ok$' "$log" \
             && grep -q '^test mount_removes_and_renames_local_folders \.\.\. ok$' "$log" \
             && grep -q '^test mount_rename_of_a_folder_during_an_upload_loses_nothing \.\.\. ok$' "$log" \
@@ -2838,7 +2882,14 @@ jobs:
             && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
             && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
-            && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_without_the_option_becomes_a_real_one \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_is_not_as_recorded_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_is_moved_back_by_a_service_without_the_option \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_was_moved_back_can_be_removed \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts a_crash_at_each_step_of_a_move_loses_nothing >> "$log" 2>&1 \
+            && grep -q '^test a_crash_at_each_step_of_a_move_loses_nothing \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts files_in_the_mount_point_stop_the_move >> "$log" 2>&1 \
+            && grep -q '^test files_in_the_mount_point_stop_the_move \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log" \
             && grep -q '^test mount_open_file_is_left_alone_until_closed \.\.\. ok$' "$log" \
@@ -2847,11 +2898,12 @@ jobs:
             && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
             && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step is finished at the next start, also with the option; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; local files can be removed and renamed, also by saving through a temporary file renamed over the target, which downloads nothing for an online-only target and keeps both versions; nothing is removed or renamed on the server, the old name stays hidden until the file changes there, a new file at it replaces the unchanged remote file, and an open file is left alone under its new name; folders that only this device has can be removed and renamed, keeping inode numbers and leaving an open file below them alone, and a rename during an upload loses no local content and removes nothing on the server; stand-ins act as local files; and removing or renaming server folders or online-only files, renaming a folder so that something in it would be too deep, exchanging names, linking and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; local files can be removed and renamed, also by saving through a temporary file renamed over the target, which downloads nothing for an online-only target and keeps both versions; nothing is removed or renamed on the server, the old name stays hidden until the file changes there, a new file at it replaces the unchanged remote file, and an open file is left alone under its new name; folders that only this device has can be removed and renamed, keeping inode numbers and leaving an open file below them alone, and a rename during an upload loses no local content and removes nothing on the server; stand-ins act as local files; symbolic links can be made and are not synced; local files can be hard-linked, and a file open through the mount is left alone under every name; no link takes the place of a file shown from the server, and no symbolic link that of a hidden one; and removing or renaming server folders or online-only files, linking online-only files, renaming a folder so that something in it would be too deep, exchanging names and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -3352,6 +3404,19 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/a11y.txt"
           grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
+      # The attended-help host app's consent prompt (#1825, ADR 0028 step
+      # 5b): the built app, driven through AT-SPI against a stand-in
+      # org.tunaos.Assist1, not the real tuna-assisted.
+      - name: Prove the attended-help consent prompt through accessibility
+        if: matrix.shard == 1
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/assist-app
+        run: |
+          out=gtk-shell-artifacts/assist-host-app
+          mkdir -p "$out"
+          cargo build --locked -p tuna-assist-app
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-host-app-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -4126,7 +4191,7 @@ jobs:
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
-              ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI, dock previews and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus, the shortcuts card and the mount processes, end-session, held files and remove folder lists under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
               ('screenshot-request', 'TUNA_REQUIRE_SCREENSHOT_REQUEST=1', 'screenshot_ui::tests::actual_gtk_ui_keeps_an_apps_request', 'SCREENSHOT-REQUEST pass ', 'actual GTK screenshot UI under private X11 with stand-ins for the frozen screen and the focused window picture (#590); the layer surface, the portal and real input are proven by V-PORTAL-INTERACTIVE and G-SCREENSHOT-INTERACTIVE-OFF'),
@@ -4142,8 +4207,9 @@ jobs:
                   child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
                   try:
                       # text-scale opens 24 surfaces in turn and needs
-                      # about 34 s on two cores. dialog-bounds opens 18.
-                      exit_status = child.wait(timeout=90 if name in ('text-scale', 'dialog-bounds') else 30)
+                      # about 34 s on two cores. dialog-bounds and
+                      # menu-bounds open 18 each.
+                      exit_status = child.wait(timeout=90 if name in ('text-scale', 'dialog-bounds', 'menu-bounds') else 30)
                   except subprocess.TimeoutExpired:
                       exit_status = 124
                       os.killpg(child.pid, signal.SIGTERM)
@@ -4391,9 +4457,11 @@ jobs:
       # Flatpak's accessibility proxy and XTEST reach neither its button nor
       # it. In this job, not gtk-shell: the caller check needs the bus's
       # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
-      - name: Prove the share confirmation dialog's isolation
+      # Then the built cloud drive service with that dialog
+      # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088); sending stays off.
+      - name: Prove the share confirmation dialog's isolation and service
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
@@ -6430,7 +6498,10 @@ jobs:
           python3 scripts/lib/drm_hw_cursor.py combine ledger-in/hw-cursor-lanes/assertions.txt
           ledger-in/drm-smoke/dual-hw-cursor/assertions.txt
           ledger-in/hotplug/dock-monitors-hw-cursor/assertions.txt
+          ledger-in/hotplug/stress-hw-cursor/assertions.txt
           ledger-in/drm-smoke/hw-cursor/assertions.txt
+          ledger-in/drm-smoke/idle-wakeups-hw-cursor/assertions.txt
+          ledger-in/drm-smoke/scroll-parity-hw-cursor/assertions.txt
       - env:
           CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
         run: |
@@ -6525,6 +6596,7 @@ jobs:
             --assertions ledger-in/gtk-shell/card-expand/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
+            --assertions ledger-in/gtk-shell/assist-host-app/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

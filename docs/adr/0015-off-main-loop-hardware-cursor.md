@@ -227,6 +227,19 @@ passes; until it has passed them, they are no evidence.
   sessions at scale 1.25 again with the flag. These require the thread and the
   reported planes, none refused, and no refused plane call in their logs, not a
   plane in use. Their logs and states go under `hw-cursor/`.
+- Added on 2026-12-26: `scripts/tuna-hotplug-stress` (`hotplug`) runs its
+  storm a second time with the flag, on a vkms device with a cursor plane per
+  CRTC. After every connector has been unplugged and replugged,
+  `D-HW-CURSOR-PLANE` requires the thread, each of the three outputs' planes
+  in use over its desktop, and no refused plane call in the compositor log.
+  The storm's own gates apply to this run too.
+- Added on 2026-12-26: `scripts/tuna-idle-wakeups-proof` and
+  `scripts/tuna-scroll-parity-proof` (`drm-smoke`) run a second time with the
+  flag, under the same wakeup budgets and against the same Mutter reference.
+  They require the thread and no refused plane call in their logs, not a plane
+  in use, and the idle proof still writes no state file. Each keeps its lines
+  in its own directory (`idle-wakeups-hw-cursor/`,
+  `scroll-parity-hw-cursor/`).
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
@@ -235,11 +248,11 @@ Which lanes build a DRM backend, and so can read the flag at all:
 
 - With the flag, in these passes: `drm-smoke` and `hotplug`, as above. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
-  `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours).
-- Without it: the rest of `scripts/tuna-drm-smoke`,
-  `scripts/tuna-idle-wakeups-proof`, `scripts/tuna-scroll-parity-proof`,
-  `scripts/tuna-hotplug-stress`, the colour and installed-VM lanes
-  (`colour-native`, `marlin-vm`), and the performance samples
+  `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours). The hotplug
+  storm and the idle wakeup and scroll parity proofs run both ways. The
+  nightly storm (`.github/workflows/stress.yml`) does not set the flag.
+- Without it: the rest of `scripts/tuna-drm-smoke`, the colour and
+  installed-VM lanes (`colour-native`, `marlin-vm`), and the performance samples
   (`.github/workflows/performance-baseline.yml`).
 - The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on
   the winit backend) build no DRM backend and never read the flag. They say

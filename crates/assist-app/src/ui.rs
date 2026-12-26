@@ -3,6 +3,10 @@
 //! On every screen the button that has the focus, and that Enter activates, is
 //! the one that allows nothing. Escape on the consent prompt refuses, and
 //! closing the window only closes it, which ends what the service holds.
+//! View only cannot be pressed until the prompt has been drawn for
+//! [`ALLOW_DELAY`].
+
+use std::time::Duration;
 
 use async_channel::Sender;
 use gtk4::prelude::*;
@@ -10,6 +14,21 @@ use gtk4::{accessible, gdk, glib};
 use libadwaita as adw;
 
 use crate::model::{Helper, Press, Screen, CLOSED};
+
+/// The helper decides when the prompt appears: a click aimed at what was on
+/// the screen before must not allow.
+const ALLOW_DELAY: Duration = Duration::from_secs(1);
+
+/// Makes `button` sensitive [`ALLOW_DELAY`] after its first frame.
+fn hold_back(button: &gtk4::Button) {
+    button.set_sensitive(false);
+    // Ticks only while the window is being drawn.
+    button.add_tick_callback(|button, _| {
+        let button = button.clone();
+        glib::timeout_add_local_once(ALLOW_DELAY, move || button.set_sensitive(true));
+        glib::ControlFlow::Break
+    });
+}
 
 /// The widget and the accessible name of a status: stable across screens,
 /// with the text as the description.
@@ -146,7 +165,7 @@ impl View {
                 self.say("This person asks to see your screen:");
                 self.helper(helper);
                 self.say("They can only watch. The system then asks which screen to share.");
-                self.button("View only", Press::ViewOnly);
+                hold_back(&self.button("View only", Press::ViewOnly));
                 Some(self.button("Refuse", Press::Refuse))
             }
             Screen::Allowing(helper) => {

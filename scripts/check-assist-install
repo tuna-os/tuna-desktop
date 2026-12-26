@@ -7,7 +7,8 @@ Usage:
 Checks an installed system (or the tree at --root): /usr/bin/tuna-assisted is
 a regular file of root that group and others cannot write, the D-Bus
 activation file and the systemd user unit name it, and nothing enables or
-starts it. --activate (installed system only; needs dbus-run-session and
+starts it. The host app (ADR 0028 step 5b) is installed the same way, with a
+desktop file that runs it and keeps it out of the app grid. --activate (installed system only; needs dbus-run-session and
 gdbus) then calls org.tunaos.Assist1 on a private session bus, and requires
 that the installed binary owns it and holds no UDP socket, so nothing is
 announced without a request.
@@ -26,6 +27,8 @@ NAME = 'tuna-assisted'
 BUS_NAME = 'org.tunaos.Assist1'
 BINARY = f'usr/bin/{NAME}'
 UNIT = f'usr/lib/systemd/user/{NAME}.service'
+APP = 'usr/bin/tuna-assist-app'
+DESKTOP = 'usr/share/applications/org.tunaos.AssistApp.desktop'
 ACTIVATION = f'usr/share/dbus-1/services/{BUS_NAME}.service'
 INSTALLED = 'attended-help service: installed, not enabled'
 ACTIVATED = f'attended-help service: D-Bus activation OK ({BUS_NAME} owned, no UDP socket)'
@@ -57,8 +60,7 @@ def entries(top):
             yield Path(directory, name)
 
 
-def check_files(root, owner):
-    binary = root / BINARY
+def check_binary(binary, owner):
     try:
         info = binary.lstat()
     except FileNotFoundError:
@@ -69,6 +71,13 @@ def check_files(root, owner):
         fail(f'{binary} is not owned by user {owner}')
     if info.st_mode & 0o022 or not info.st_mode & 0o111:
         fail(f'{binary} has mode {stat.S_IMODE(info.st_mode):o}')
+
+
+def check_files(root, owner):
+    for binary in (BINARY, APP):
+        check_binary(root / binary, owner)
+    # No viewer exists yet: NoDisplay goes with ADR 0028 step 6c.
+    require(root / DESKTOP, {'Type': 'Application', 'Exec': 'tuna-assist-app', 'NoDisplay': 'true'})
     require(root / ACTIVATION, {'Name': BUS_NAME, 'Exec': f'/{BINARY}', 'SystemdService': f'{NAME}.service'})
     require(root / UNIT, {'Type': 'dbus', 'BusName': BUS_NAME, 'ExecStart': f'/{BINARY}'})
     if re.search(r'^\s*\[Install\]', text_of(root / UNIT), re.M):

@@ -5,7 +5,7 @@
   (slice 2) are accepted and implemented (#1669), ruled by hive-lite's
   decider under the maintainer's delegation, and revisable. Per-output
   strips (#1669) follow [ADR 0019](0019-scroll-mode-output-model.md),
-  accepted the same way; only its first slice is implemented
+  accepted the same way; its slices are implemented
 - Date: 2026-12-21
 - Owner: project
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
@@ -109,8 +109,6 @@ renumbers the rest:
   trailing empty one up, therefore does nothing. A column can move down onto
   the trailing workspace, which gains a new empty one after it, unless it is
   all that the last occupied workspace holds: that move does nothing either.
-  (Not implemented for the column: today it moves, and compaction then
-  removes the workspace it left.)
   "Occupied" is as `reconcile_dynamic_workspaces` counts it, so a workspace
   where an application is starting is occupied, and a window shown on all
   workspaces occupies none.
@@ -168,8 +166,7 @@ renumbers the rest:
 
 ### Per-output strips stay separate
 
-Strip geometry uses the primary output only, and all outputs share one
-workspace list. [ADR 0019](0019-scroll-mode-output-model.md) is the output
+All outputs share one workspace list. [ADR 0019](0019-scroll-mode-output-model.md) is the output
 model: it keeps the shared list and gives each output its own strip. It
 does not give each output its own workspaces, as niri does. GNOME's
 `workspaces-only-on-primary` still decides which outputs slide.
@@ -214,9 +211,9 @@ does not give each output its own workspaces, as niri does. GNOME's
 
 ## Implementation slices
 
-In order, one pull request each, tracked in #1669. Slices 1 to 4 are
-implemented; 5 remains, and is carried out through ADR 0019's slices. Test and assertion names are proposals. Each slice
-cites its own in row P-WM-17 when it lands.
+In order, one pull request each, tracked in #1669. All five are implemented,
+slice 5 through ADR 0019's slices. Test and assertion names are proposals.
+Each slice cites its own in row P-WM-17 when it lands.
 
 1. **Vertical slide drawing.** Implemented.
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
@@ -309,9 +306,12 @@ Slice 2, the 300-unit swipe, is implemented:
 
 Items 4 and 5 are covered by the `super_ctrl_page_keys_*`,
 `super_shift_page_*` and `reordering_*` tests in
-`crates/compositor/tests/windows.rs` and by `G-SCROLL-WORKSPACES`. The rest
-is not implemented, so no test or proof covers it yet. What the decision
-started from:
+`crates/compositor/tests/windows.rs` and by `G-SCROLL-WORKSPACES`.
+
+Slice 5, per-output strips, is implemented; its tests and proofs are under
+[ADR 0019's evidence](0019-scroll-mode-output-model.md).
+
+What the decision started from:
 
 - niri v26.04, read from source: `src/layout/monitor.rs` has
   `WORKSPACE_GESTURE_MOVEMENT` at 300 and `workspace_gap` at a tenth of the
@@ -326,4 +326,3 @@ started from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- Open: slice 5, through ADR 0019's slices 2 to 8.

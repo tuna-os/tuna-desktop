@@ -496,6 +496,46 @@ impl Open {
     }
 }
 
+/// The preview menu of a two-window app over a dock on `window`, for the
+/// accessible bounds test.
+#[cfg(test)]
+pub(crate) fn bounds_preview(
+    window: &gtk::ApplicationWindow,
+) -> (gtk::Popover, Rc<DockPreviews>, Rc<Dock>) {
+    struct Actions;
+    impl OverviewActions for Actions {
+        fn close_overview(&self) {}
+        fn activate_window(&self, _: u64) {}
+        fn running(&self) -> Vec<(u64, Option<String>)> {
+            Vec::new()
+        }
+        fn set_search(&self, _: bool) {}
+        fn set_app_grid(&self, _: bool) {}
+        fn open_overview(&self) {}
+        fn window_title(&self, id: u64) -> String {
+            format!("Window {id}")
+        }
+        fn close_window(&self, _: u64) {}
+    }
+    let tile = gtk::Button::with_label("App");
+    tile.set_halign(gtk::Align::Center);
+    tile.set_valign(gtk::Align::End);
+    window.set_child(Some(&tile));
+    let dock = Dock::new(window);
+    window.present();
+    let previews = DockPreviews::new(Rc::new(Actions));
+    let windows = Rc::new(|| vec![1, 2]);
+    previews.show(&dock, &tile, "app:bounds".to_owned(), windows);
+    let popover = previews
+        .open
+        .borrow()
+        .as_ref()
+        .expect("open")
+        .popover
+        .clone();
+    (popover, previews, dock)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

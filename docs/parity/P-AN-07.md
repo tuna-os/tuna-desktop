@@ -189,12 +189,9 @@ It is clipped to that box, with the 24.2 px GNOME leaves below it for the icon s
 The box is widened only for what a hovered or still-moving end frame carries a preview further past it than the path, and that room fades out with the difference; a dragged preview is not clipped.
 Turned back or replaced part way toward the picker, the clip opens out to the screen instead of dropping in one frame, and so it does when the overview closes mid-swap.
 Before, a preview going to the grid was clipped to the grid's small card from the first frame.
-x and y are within 1.01 px (the worst is y, 1.0017 px: GNOME floors the box a pixel apart between frames), width and height within 1 px of the expected size.
-The settled picker rests differ: GNOME 51.2 fits 32 px between previews (6 px CSS spacing and half a 42 px close button grown by 5 px, inferred from the captured rests and samples), Tuna 30.2 px.
-At rest Tuna draws the two windows at 164,213 608x342 and 807,140 313.6x487.9 where GNOME draws 163,213 608x342 and 807,141 313x487; the grid rests agree.
-Part way, the spacing makes Tuna's slots wider by 1.19 and 0.61 px, so its previews by `(1 - q)^2` of that (and in proportion taller), up to 1.45 px in width at the sampled times; the test's expected size adds exactly this.
-With 32 px in place of 30.2 the captured x matches within 0.002 px and width and height within 0.5 px.
-The spacing, and so the rest layout, is unchanged here.
+x and y are within 1.01 px and width and height within 1 px of GNOME's (the worst measured: x 0.002 px; y 1.0017 px, as GNOME floors the box a pixel apart between frames; width 0.45 px; height 0.49 px).
+The settled picker rests match too: 32 px between previews (6 px CSS spacing and `_adjustSpacingAndPadding`'s largest overhang, half a 42 px close button and 5 px of hover growth, workspace.js and windowPreview.js, gnome-shell 51.0), with the two windows at 163,213 608x342 and 807,141 313.0x486.9 against GNOME's 163,213 608x342 and 807,141 313x487.
+The room below the box for the app icon stays 24.2 px.
 A morph reversed part way and the scroll-mode column still blend previews straight between the two scenes.
 A hovered or dragged preview, and a swap that begins during another motion, start and end on the drawn previews: how either end frame is off GNOME's path (its center's offset, and its size as a ratio of the path's) is blended across it, so a preview still scaling in never gets a negative size.
 The other previews are spread as if a dragged window were still in place.
@@ -218,6 +215,7 @@ Under Reduced Motion nothing travels: the title and close button fade at their h
 The close button's input region and the compositor's hold region (`PreviewInfo::close_button`) are at its settled place.
 The compositor grows the window as GNOME does, so that its longer side gains 5 px a side (windowPreview.js `showOverlay`, `WINDOW_ACTIVE_SIZE_INC`); the published rectangle grows each side by its share, rounded to whole pixels (`preview_hover_growth`, which the shell inverts to find the resting preview), and the close button's hold region follows.
 The capture sampled only a 608x456 preview, so the portrait and square cases rest on the windowPreview.js formula, not on a measured frame.
+Capturing a portrait preview (a 360x560 window, `hover-enter-portrait` and `hover-leave-portrait`) is implemented in the same mode but has not been run.
 
 The thumbnails strip's add and collapse are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-thumbnails`, run 51787792910, image `068dd500ee1916fe27b7d8b64952049b40e9c00cf03773176c8f6a15bb6e15e8`):
 two chained 200 ms ease-out-quad steps.
@@ -246,8 +244,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- the 32 px preview spacing of the picker at rest (Tuna: 30.2 px, above);
-- hover growth of a portrait or square preview;
+- hover growth of a portrait or square preview (the portrait capture is implemented, not yet run);
 - a held swipe's card corner radius and shadow;
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
