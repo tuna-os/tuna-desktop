@@ -2490,10 +2490,13 @@ window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > * {
   margin-top: 3px;
   margin-bottom: 3px;
 }
-window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :first-child {
+/* The first child is on the right in a right-to-left locale. */
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :first-child:dir(ltr),
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :last-child:dir(rtl) {
   margin-left: 3px;
 }
-window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :last-child {
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :last-child:dir(ltr),
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :first-child:dir(rtl) {
   margin-right: 3px;
 }
 window.tuna-screenshot-ui button.screenshot-ui-shot-cast-button {
