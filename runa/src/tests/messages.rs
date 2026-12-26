@@ -295,6 +295,56 @@ fn a_banner_opens_to_its_actions() {
     assert!(closes.contains(&Cmd::HideBanner(7)), "{closes:?}");
 }
 
+/// GNOME 51's button is 491 by 31 points in a card of 513.
+#[test]
+fn a_banners_actions_share_its_width() {
+    let of = |banner: &Surface<Banner>, key: &str| {
+        let mut all = banner.runtime.elements().into_iter();
+        all.find(|e| e.key.as_deref() == Some(key))
+            .expect("it is there")
+            .rect
+    };
+    let mut open = Notice {
+        expanded: true,
+        ..notice()
+    };
+    let names = ["Reply", "A name that is so much longer"];
+    for count in 1..=2 {
+        let names = names[..count].iter();
+        open.actions = names.map(|n| (n.to_string(), n.to_string())).collect();
+        let banner = banner(open.clone());
+        let card = of(&banner, "banner");
+        let keys = open.actions.iter().map(|(key, _)| format!("action-{key}"));
+        let all: Vec<_> = keys.map(|key| of(&banner, &key)).collect();
+        let (first, last) = (all[0], all[count - 1]);
+        assert_eq!(first[0] - card[0], 11.0);
+        assert_eq!(card[0] + card[2] - last[0] - last[2], 11.0);
+        assert_eq!(card[1] + card[3] - first[1] - first[3], 11.0);
+        assert!(
+            all.iter()
+                .all(|b| b[3] == 31.0 && (b[2] - first[2]).abs() <= 1.0)
+        );
+    }
+}
+
+#[test]
+fn the_button_that_opens_a_banner_shows_only_under_the_pointer() {
+    let mut banner = banner(notice());
+    let seen = |banner: &Surface<Banner>| {
+        let mut all = banner.runtime.elements().into_iter();
+        let button = all.find(|e| e.key.as_deref() == Some("expand"));
+        button.expect("it is there").fill.a > 0.0
+    };
+    assert!(!seen(&banner));
+    let (x, y) = banner.runtime.find("banner").expect("it is there");
+    banner.runtime.pointer_move(x, y);
+    banner.settle();
+    assert!(seen(&banner));
+    banner.runtime.pointer_move(0.0, 0.0);
+    banner.settle();
+    assert!(!seen(&banner));
+}
+
 #[test]
 fn a_banner_stays_while_the_pointer_is_on_it() {
     let mut banner = banner(notice());

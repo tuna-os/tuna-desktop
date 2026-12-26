@@ -175,7 +175,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
     let id = n.id;
     let some_actions = !n.actions.is_empty() || n.reply.is_some();
     let more = some_actions || notices::long(b.high);
-    let expand = notices::expander("expand", b.open, more, |e| {
+    let expand = notices::expander("expand", b.open, more, b.hovered, |e| {
         e.on_press(|b: &mut Banner, tx: &mut Tx| {
             b.open = !b.open;
             tx.animated();
@@ -219,14 +219,14 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
             true => field(b, n.reply.as_deref().unwrap_or_default()),
             false => buttons(n),
         };
-        card = card.child(shell::expanding_rows(rows, b.open));
+        card = card.child(shell::expanding_rows(shell::banner_actions(rows), b.open));
     }
     shell::dropping(crate::direction::read(shell::banner(card)).key(format!("banner-{id}")))
 }
 
 fn buttons(n: &notices::Notice) -> El {
     let id = n.id;
-    let button = |key: &str, name: &str| shell::message_action(key, name, true).shrink();
+    let button = |key: &str, name: &str| shell::banner_action(key, name);
     let reply = n.reply.as_ref().map(|name| {
         button("answer", name).on_press(|b: &mut Banner, tx: &mut Tx| b.start_replying(tx))
     });

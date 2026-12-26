@@ -275,14 +275,17 @@ pub fn long(high: f32) -> bool {
 }
 
 /// The button that shows all of a notification, which keeps its place when there is no more to
-/// see: `more`.
-pub fn expander(key: &str, open: bool, more: bool, press: impl FnOnce(El) -> El) -> El {
+/// see: `more`. A banner's is `seen` only under the pointer, but is there without it too.
+pub fn expander(key: &str, open: bool, more: bool, seen: bool, press: impl FnOnce(El) -> El) -> El {
     if !more && !open {
         return el().size(28.0, 28.0);
     }
     let label = if open { "Collapse" } else { "Expand" };
-    let arrow = shell::message_button(key, label, "notification-expand-symbolic").expanded(open);
-    shell::expanding_arrow(press(arrow), open)
+    let arrow = match seen {
+        true => shell::message_button(key, label, "notification-expand-symbolic"),
+        false => shell::message_button_unseen(key, label),
+    };
+    shell::expanding_arrow(press(arrow.expanded(open)), open)
 }
 
 /// How long ago a notification came.
@@ -356,7 +359,7 @@ fn stack(m: &MenuState, g: &Group, name: &str, number: Option<El>) -> El {
     // It opens the group with its first message open.
     let (key, id) = (g.key.clone(), newest.id);
     let more = !newest.listed.is_empty() || long(m.high(id));
-    let expand = expander(&format!("expand-{id}"), false, more, |e| {
+    let expand = expander(&format!("expand-{id}"), false, more, true, |e| {
         e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
             m.open_groups.insert(key.clone());
             m.open_notices.insert(id);
@@ -421,7 +424,7 @@ fn card(m: &MenuState, n: &Notice) -> El {
     let mut message = message(n, &time);
     let open = m.open_notices.contains(&id);
     let more = !n.listed.is_empty() || long(m.high(id));
-    let expand = expander(&format!("expand-{id}"), open, more, |e| {
+    let expand = expander(&format!("expand-{id}"), open, more, true, |e| {
         e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
             if !m.open_notices.remove(&id) {
                 m.open_notices.insert(id);
