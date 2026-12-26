@@ -7,7 +7,8 @@ mDNS discovery and both sides of the `tuna-assisted` service
 service (step 3c-ii), for LAN use only: no app, consent prompt of our own or media. Since step 2 of
 [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
 a pairing leads to, and since step 3 it asks the ScreenCast portal for the screen after the host's
-`Allow`, without reading a frame. The decisions are in
+`Allow`, without reading a frame. Step 4a lets a session carry frames, but nothing
+feeds it from the screen. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -288,7 +289,8 @@ requires.
    the session, takes the host's `Allow`, `Refuse` or `End`, and ends it off the local subnets
    (`G-ASSIST-SERVICE-SESSION`, `G-ASSIST-NET-SESSION`). The path check does not see a migrated
    path. So is its step 3: the portal request after `Allow` and its withdrawal (`G-ASSIST-CONSENT`).
-   This slice is partial: there is no app, and no frame is read or sent.
+   So is step 4a: the frame stream, fed with bytes (`G-ASSIST-FRAMES`).
+   This slice is partial: there is no app, and no screen content is read or sent.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

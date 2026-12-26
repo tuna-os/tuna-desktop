@@ -1,6 +1,7 @@
 //! File access below a drive's root that never follows a symlink and never
 //! overwrites content it has not looked at.
 
+use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -9,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, open, openat, readlinkat, renameat_with, statat, unlinkat,
@@ -237,6 +239,42 @@ pub enum Removal {
     Kept,
     /// The same, and a second version is now at this conflict copy.
     KeptBoth(RelPath),
+    /// The file is [held open](Tree::hold_open) and was not touched.
+    Open,
+}
+
+/// What [`Tree::install`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Installed {
+    /// The download is at the path.
+    Done,
+    /// The same, and what was there is now at this conflict copy.
+    KeptBoth(RelPath),
+    /// The file there is [held open](Tree::hold_open) and was not touched;
+    /// the download is gone.
+    Open,
+}
+
+/// How often each path is held open.
+type OpenFiles = Arc<Mutex<HashMap<RelPath, usize>>>;
+
+/// Keeps a path from being replaced or removed until dropped.
+#[derive(Debug)]
+pub struct Held {
+    open: OpenFiles,
+    path: RelPath,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.path);
+            }
+        }
+    }
 }
 
 /// What [`Tree::scan`] found.
@@ -254,13 +292,15 @@ pub struct Scan {
 /// - anything but files and folders: symlinks, devices, pipes and sockets;
 /// - our own temporary files, `.tuna-clouddrive-*.tmp`;
 /// - GLib's temporary files, `.goutputstream-*`, which an app is still
-///   writing.
+///   writing;
+/// - the document portal's, `.xdp-*` files, likewise.
 ///
 /// Other hidden files are ordinary files.
 pub(crate) fn left_out(name: &[u8], kind: FileType) -> bool {
     !matches!(kind, FileType::RegularFile | FileType::Directory)
         || is_temporary(name)
         || name.starts_with(b".goutputstream-")
+        || (kind == FileType::RegularFile && name.starts_with(b".xdp-"))
 }
 
 /// Whether the name is that of one of our temporary files.
@@ -278,6 +318,7 @@ pub struct Tree {
     root: OwnedFd,
     /// The file system of the root.
     device: u64,
+    open: OpenFiles,
 }
 
 impl Tree {
@@ -285,7 +326,36 @@ impl Tree {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let root = open(root, flags, Mode::empty())?;
         let device = fstat(&root)?.st_dev;
-        Ok(Self { root, device })
+        Ok(Self {
+            root,
+            device,
+            open: OpenFiles::default(),
+        })
+    }
+
+    /// Holds `path` open: [`install`](Self::install) and
+    /// [`remove`](Self::remove) leave a file there alone. Register before
+    /// opening the file: a replacement or removal under way is waited for,
+    /// and none starts afterwards.
+    pub fn hold_open(&self, path: &RelPath) -> Held {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        *open.entry(path.clone()).or_default() += 1;
+        Held {
+            open: self.open.clone(),
+            path: path.clone(),
+        }
+    }
+
+    pub fn is_open(&self, path: &RelPath) -> bool {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.contains_key(path)
+    }
+
+    /// Runs `step`, one rename, unless `path` is held open. None is added
+    /// until it is done.
+    fn unless_open<R>(&self, path: &RelPath, step: impl FnOnce() -> R) -> Option<R> {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        (!open.contains_key(path)).then(step)
     }
 
     /// Whether the folder at `path` is still the root that was opened.
@@ -610,7 +680,7 @@ impl Tree {
     /// a save made during the download, moves to a conflict copy whose path
     /// is returned. The download takes over the permissions of the file it
     /// replaces. `taken` names paths not to use although they are not on
-    /// disk.
+    /// disk. A file that is [held open](Self::hold_open) is not replaced.
     pub fn install(
         &self,
         mut download: Temporary,
@@ -618,7 +688,7 @@ impl Tree {
         path: &RelPath,
         replaces: Option<&Digest>,
         taken: &dyn Fn(&RelPath) -> bool,
-    ) -> io::Result<Option<RelPath>> {
+    ) -> io::Result<Installed> {
         download.file.sync_all()?;
         let name = path.split().1;
         let (folder, temporary) = (&download.folder, download.name.as_str());
@@ -627,7 +697,7 @@ impl Tree {
             match rename(RenameFlags::NOREPLACE) {
                 Ok(()) => {
                     download.armed = false;
-                    return Ok(None);
+                    return Ok(Installed::Done);
                 }
                 Err(Errno::EXIST) => {}
                 Err(error) => return Err(error.into()),
@@ -637,10 +707,11 @@ impl Tree {
             }
             // Swap rather than replace, then look at what came out: a check
             // made before the rename could miss a save in between.
-            match rename(RenameFlags::EXCHANGE) {
-                Ok(()) => break,
-                Err(Errno::NOENT) => {}
-                Err(error) => return Err(error.into()),
+            match self.unless_open(path, || rename(RenameFlags::EXCHANGE)) {
+                None => return Ok(Installed::Open),
+                Some(Ok(())) => break,
+                Some(Err(Errno::NOENT)) => {}
+                Some(Err(error)) => return Err(error.into()),
             }
         }
         // The temporary name now holds the user's file.
@@ -648,10 +719,10 @@ impl Tree {
         let displaced = read_in(folder, temporary).and_then(digest_of);
         if displaced.is_ok_and(|old| old == *content || Some(&old) == replaces) {
             unlinkat(folder, temporary, AtFlags::empty())?;
-            return Ok(None);
+            return Ok(Installed::Done);
         }
         match keep_as_conflict(folder, temporary, path, taken) {
-            Ok(copy) => Ok(Some(copy)),
+            Ok(copy) => Ok(Installed::KeptBoth(copy)),
             Err(error) => {
                 // Put the user's file back; the download is what goes.
                 rename(RenameFlags::EXCHANGE)?;
@@ -665,7 +736,8 @@ impl Tree {
 
     /// Deletes the file at `path` if its content is `content`. The file
     /// moves aside before the check, so a save in between is kept, and so is
-    /// one made while it is aside.
+    /// one made while it is aside. A file that is
+    /// [held open](Self::hold_open) stays where it is.
     pub fn remove(
         &self,
         path: &RelPath,
@@ -675,13 +747,19 @@ impl Tree {
         let folder = self.folder(path, false)?;
         let name = path.split().1;
         let aside = unused_name();
-        renameat_with(
-            &folder,
-            name,
-            &folder,
-            aside.as_str(),
-            RenameFlags::NOREPLACE,
-        )?;
+        let moved = self.unless_open(path, || {
+            renameat_with(
+                &folder,
+                name,
+                &folder,
+                aside.as_str(),
+                RenameFlags::NOREPLACE,
+            )
+        });
+        match moved {
+            Some(moved) => moved?,
+            None => return Ok(Removal::Open),
+        }
         #[cfg(test)]
         tests::run_while_aside();
         let found = read_in(&folder, &aside).and_then(digest_of);
@@ -839,6 +917,32 @@ pub mod tests {
             assert!(copy.len() <= NAME_MAX, "{copy}");
             assert!(copy.contains(" (conflicted copy 4294967295)"), "{copy}");
         }
+    }
+
+    #[test]
+    fn a_file_held_open_is_neither_replaced_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::open(dir.path()).unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let old = tree.digest(&path).unwrap().unwrap();
+        let (first, second) = (tree.hold_open(&path), tree.hold_open(&path));
+        drop(first);
+
+        let mut download = tree.temporary(&path).unwrap();
+        download.file.write_all(b"new").unwrap();
+        let new = Sha256::digest(b"new").into();
+        let installed = tree.install(download, &new, &path, Some(&old), &|_| false);
+        assert_eq!(installed.unwrap(), Installed::Open);
+        let removal = tree.remove(&path, &old, &|_| false).unwrap();
+        assert_eq!(removal, Removal::Open);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        drop(second);
+        let removal = tree.remove(&path, &old, &|_| false).unwrap();
+        assert_eq!(removal, Removal::Removed);
     }
 
     #[test]
