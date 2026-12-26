@@ -2780,9 +2780,11 @@ impl WindowManager {
         // Back from the floating layer, it joins the strip of the output it
         // was floating on.
         let output = self.strip_owner(id).to_owned();
+        let home = self.strip_home_on(self.preferred_output(id), &output);
         if let Some(window) = self.windows.get_mut(&id) {
             if !floating {
                 window.strip_output = output;
+                window.preferred_output = home;
             }
             window.strip_floating = floating;
         }
@@ -3081,6 +3083,16 @@ impl WindowManager {
         }
         let dragged = self.grab.and_then(Self::strip_grab_owner);
         for id in self.scroll_dialogs_by_depth() {
+            // A dialog stands where its column does: a column of its own,
+            // should it lose its parent, stays there.
+            let output = self.strip_owner(id).to_owned();
+            let parents = self.windows.get(&self.strip_anchor(id));
+            let home = parents.and_then(|window| window.preferred_output.as_deref());
+            let home = self.strip_home_on(home, &output);
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.strip_output = output;
+                window.preferred_output = home;
+            }
             if dragged.is_some_and(|owner| self.strip_anchor(id) == owner.id) {
                 continue;
             }
@@ -4725,6 +4737,11 @@ impl WindowManager {
             self.apply_layout(state, id, WindowLayout::Strip);
         } else if self.strip_floated(id) == Some(true) {
             self.raise_over_strip(id);
+        }
+        // A window that opened into a column has that column's home now,
+        // not only the output the column stands on.
+        if self.column_mate_home(id).is_some() {
+            self.note_preferred_output(state, id);
         }
         self.focus_opened(state, id);
     }
@@ -7171,6 +7188,7 @@ impl WindowManager {
         let floated = self.strip_floated(owner.id) == Some(true);
         self.set_strip_floating(owner.id, false);
         let before = self.strip_columns_on(&self.strip_key_of(owner.id));
+        let new_column = matches!(insert, StripInsert::Column(_));
         match insert {
             StripInsert::Tile { column, tile } => {
                 let members = &mut columns[column].1;
@@ -7198,7 +7216,14 @@ impl WindowManager {
         if left && !floated && columns == before {
             self.strip_view_mut(key.clone()).offset = owner.offset;
         }
+        // A column dragged to a new place, or in from the floating layer,
+        // takes this output as its home. (A window that joins a column
+        // takes that column's, in `write_strip_columns`.)
+        let rehomed = new_column && (floated || columns != before);
         let written = self.write_strip_columns(&key, columns);
+        if let Some(window) = self.windows.get_mut(&owner.id).filter(|_| rehomed) {
+            window.preferred_output = Some(key.output.clone());
+        }
         if floated {
             self.apply_layout(state, owner.id, WindowLayout::Strip);
             self.finish_layer_change(state, owner.id);
@@ -12552,6 +12577,75 @@ impl WindowManager {
             .to_owned()
     }
 
+    /// Send every column whose home is one of the outputs `appeared` back
+    /// to it (ADR 0019). `stacking` is the column order, so the columns
+    /// keep the order they have among themselves.
+    fn return_strip_columns(&mut self, appeared: &[String]) {
+        if self.mode != SessionMode::Scroll || appeared.is_empty() {
+            return;
+        }
+        let homes: HashMap<u64, String> = self
+            .windows
+            .values()
+            .filter(|window| !window.strip_floating)
+            .filter_map(|window| {
+                let home = window.preferred_output.as_ref()?;
+                appeared
+                    .contains(home)
+                    .then(|| (window.strip_column, home.clone()))
+            })
+            .collect();
+        for window in self.windows.values_mut() {
+            if let Some(home) = homes.get(&window.strip_column) {
+                window.strip_output.clone_from(home);
+            }
+        }
+    }
+
+    /// After the outputs' rectangles changed: give an output that is back
+    /// under `workspaces-only-on-primary`, secondary now, the view it showed
+    /// as primary, and keep every connected output's views within their
+    /// strips (ADR 0019).
+    fn restore_strip_views(&mut self, state: &State, appeared: &[String]) {
+        if self.mode != SessionMode::Scroll {
+            return;
+        }
+        let active = self.model.active_workspace();
+        for output in appeared {
+            let key = self.key_for(output, active);
+            if key.workspace.is_none() && !self.strip_views.contains_key(&key) {
+                let shown = StripKey {
+                    output: output.clone(),
+                    workspace: Some(active),
+                };
+                if let Some(view) = self.strip_views.remove(&shown) {
+                    self.strip_views.insert(key, view);
+                }
+                self.strip_views
+                    .retain(|key, _| key.output != *output || key.workspace.is_none());
+            }
+        }
+        for key in self.all_strips() {
+            let max = self.strip_max_offset_of(state, &key);
+            if let Some(view) = self.strip_views.get_mut(&key) {
+                if view.offset > max {
+                    view.offset = max;
+                    view.snap();
+                }
+            }
+        }
+    }
+
+    /// A window moved off `output` without ever being told a home has its
+    /// home there. No name is no output: a window opened before any was.
+    fn remember_home(window: &mut ManagedWindow, output: &str) {
+        if !output.is_empty() {
+            window
+                .preferred_output
+                .get_or_insert_with(|| output.to_owned());
+        }
+    }
+
     /// Append the columns of `output`, in their order, to the primary's
     /// strip on the workspace each window is on: the active one for those
     /// of a strip shown on every workspace.
@@ -12578,10 +12672,10 @@ impl WindowManager {
         }
         for window in self.windows.values_mut() {
             if window.strip_output == output {
+                Self::remember_home(window, output);
                 window.strip_output.clone_from(&self.strip_primary);
             }
         }
-        self.strip_views.retain(|key, _| key.output != output);
     }
 
     /// Put the windows `moving` after the last column of the strip `to`.
@@ -12606,23 +12700,39 @@ impl WindowManager {
         }
     }
 
-    /// Give every window of a column one output: what `choose` says for
-    /// the column's first window.
+    /// Give every window of a column one output, what `choose` says for
+    /// the column's first window, and one home (ADR 0019,
+    /// [`Self::strip_home_on`] that window's). Homes differ after windows
+    /// were moved outside scroll mode.
     fn assign_strip_outputs(&mut self, choose: impl Fn(&ManagedWindow) -> Option<String>) {
-        let mut columns: HashMap<u64, String> = HashMap::new();
+        let mut columns: HashMap<u64, (String, Option<String>)> = HashMap::new();
         for id in self.stacking.clone() {
             let Some(window) = self.windows.get(&id) else {
                 continue;
             };
-            let chosen = choose(window);
-            let output = columns
+            let (output, home) = columns
                 .entry(window.strip_column)
-                .or_insert_with(|| self.strip_output_for(chosen.as_deref()))
+                .or_insert_with(|| {
+                    let output = self.strip_output_for(choose(window).as_deref());
+                    let home = self.strip_home_on(window.preferred_output.as_deref(), &output);
+                    (output, home)
+                })
                 .clone();
             if let Some(window) = self.windows.get_mut(&id) {
                 window.strip_output = output;
+                window.preferred_output = home;
             }
         }
+    }
+
+    /// The home of a column put on the strip of `output` (ADR 0019): the
+    /// one it had while that is disconnected, else `output`. A home differs
+    /// from the column's output only while it is away, so a replug moves no
+    /// column that stands on a connected one.
+    fn strip_home_on(&self, home: Option<&str>, output: &str) -> Option<String> {
+        home.filter(|home| !self.strip_output_connected(home))
+            .or_else(|| Some(output).filter(|name| !name.is_empty()))
+            .map(str::to_owned)
     }
 
     /// `workspaces-only-on-primary` changed under the strip: no column
@@ -12742,8 +12852,14 @@ impl WindowManager {
         };
         let seen = self.strip_output_rects.iter();
         // Compared first: the common idle tick must not allocate.
-        if !state.outputs.is_empty() && !rects().eq(seen.map(|(name, rect)| (name.as_str(), *rect)))
-        {
+        let resized = !state.outputs.is_empty()
+            && !rects().eq(seen.map(|(name, rect)| (name.as_str(), *rect)));
+        let mut appeared: Vec<String> = Vec::new();
+        if resized {
+            appeared = rects()
+                .filter(|(name, _)| !self.strip_output_connected(name))
+                .map(|(name, _)| name.to_owned())
+                .collect();
             self.strip_output_rects = rects()
                 .map(|(name, rect)| (name.to_owned(), rect))
                 .collect();
@@ -12751,8 +12867,19 @@ impl WindowManager {
         let Some(name) = state.primary_output_name() else {
             return;
         };
-        // No column changes output with the primary; an unplugged
-        // output's are appended to the primary's strip.
+        // No column changes output with the primary; a plugged back
+        // output's go home, and an unplugged one's are appended to the
+        // primary's strip.
+        self.return_strip_columns(&appeared);
+        let moving: HashSet<u64> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| {
+                !window.strip_output.is_empty()
+                    && !self.strip_output_connected(&window.strip_output)
+            })
+            .map(|(id, _)| *id)
+            .collect();
         let before = std::mem::replace(&mut self.strip_primary, name);
         let changed = !before.is_empty() && before != self.strip_primary;
         let primary_used = self
@@ -12760,11 +12887,9 @@ impl WindowManager {
             .values()
             .any(|window| window.strip_output == self.strip_primary);
         let unplugged = !before.is_empty() && !self.strip_output_connected(&before);
-        let mut moved = false;
-        if unplugged && !primary_used {
+        let renamed = unplugged && !primary_used;
+        if renamed {
             self.rename_strip(&before);
-            // The primary's one strip changed name: its view stays.
-            moved = !self.workspace_policy.only_on_primary;
         } else {
             if changed && self.workspace_policy.only_on_primary {
                 self.rekey_strip_views(&before);
@@ -12773,7 +12898,6 @@ impl WindowManager {
             // gathered before they can pass for a secondary's.
             if unplugged {
                 self.gather_strip(&before);
-                moved = true;
             }
         }
         self.follow_sticky_strips();
@@ -12786,18 +12910,36 @@ impl WindowManager {
             .cloned()
         {
             self.gather_strip(&gone);
-            moved = true;
         }
-        // A gone output's views must not come back with it.
-        let rects = &self.strip_output_rects;
+        // A gone output's views are kept for its return, while a window
+        // still has its home there.
+        let (rects, windows) = (&self.strip_output_rects, &self.windows);
         if !rects.is_empty() {
-            self.strip_views
-                .retain(|key, _| rects.iter().any(|(name, _)| *name == key.output));
+            self.strip_views.retain(|key, _| {
+                rects.iter().any(|(name, _)| *name == key.output)
+                    || windows
+                        .values()
+                        .any(|window| window.preferred_output.as_ref() == Some(&key.output))
+            });
         }
-        if moved {
+        if resized {
+            self.restore_strip_views(state, &appeared);
+        }
+        // Where the window a strip returns to is one that moved to the
+        // primary, scroll just enough to show it; other views stay. A
+        // primary that only changed name keeps its view unless each
+        // workspace has strips of its own on every output.
+        if !moving.is_empty() && !(renamed && self.workspace_policy.only_on_primary) {
             for workspace in self.model.workspaces().to_vec() {
                 let primary = self.key_for(&self.strip_primary, workspace);
-                self.refit_strip_view(state, &primary);
+                let shown = self
+                    .strip_selected()
+                    .map(|id| self.strip_anchor(id))
+                    .filter(|id| self.strip_key_of(*id) == primary)
+                    .or_else(|| self.last_strip_window(&primary));
+                if shown.is_some_and(|id| moving.contains(&id)) {
+                    self.refit_strip_view(state, &primary);
+                }
             }
         }
         if changed && self.workspace_policy.only_on_primary {
@@ -12845,10 +12987,12 @@ impl WindowManager {
         }
     }
 
-    /// Hand the columns and views of the strip `before` to the primary.
+    /// Hand the columns of the strip `before` to the primary, with a copy
+    /// of its views; `before` keeps its own for its return.
     fn rename_strip(&mut self, before: &str) {
         for window in self.windows.values_mut() {
             if window.strip_output == before {
+                Self::remember_home(window, before);
                 window.strip_output.clone_from(&self.strip_primary);
             }
         }
@@ -12856,15 +13000,19 @@ impl WindowManager {
         // same keys as the ones it takes over.
         self.strip_views
             .retain(|key, _| key.output != self.strip_primary);
-        self.strip_views = std::mem::take(&mut self.strip_views)
-            .into_iter()
-            .map(|(mut key, view)| {
-                if key.output == before {
-                    key.output.clone_from(&self.strip_primary);
-                }
-                (key, view)
+        let taken: Vec<(StripKey, StripViewState)> = self
+            .strip_views
+            .iter()
+            .filter(|(key, _)| key.output == before)
+            .map(|(key, view)| {
+                let key = StripKey {
+                    output: self.strip_primary.clone(),
+                    workspace: key.workspace,
+                };
+                (key, *view)
             })
             .collect();
+        self.strip_views.extend(taken);
     }
 
     fn strip_view_state(&self, key: &StripKey) -> StripViewState {
@@ -14465,8 +14613,17 @@ impl WindowManager {
             self.stacking[index] = id;
         }
         for (column, members) in &columns {
+            // A window that joins a column takes its home (ADR 0019).
+            let home = members
+                .iter()
+                .filter_map(|id| self.windows.get(id))
+                .filter(|window| window.strip_column == *column)
+                .find_map(|window| window.preferred_output.clone());
             for id in members {
                 if let Some(window) = self.windows.get_mut(id) {
+                    if window.strip_column != *column && home.is_some() {
+                        window.preferred_output.clone_from(&home);
+                    }
                     window.strip_column = *column;
                     window.strip_output.clone_from(&key.output);
                 }
@@ -15321,6 +15478,14 @@ impl WindowManager {
         // The selection appears on the focused column, never springs in.
         self.selection = None;
         self.taken.clear();
+        // The output each window stands on, a dialog's being its column's,
+        // read before leaving scroll mode forgets it.
+        let strip_owners: HashMap<u64, String> = self
+            .windows
+            .keys()
+            .filter(|id| !scroll && self.mode == SessionMode::Scroll && !self.is_launcher(**id))
+            .map(|id| (*id, self.strip_owner(*id).to_owned()))
+            .collect();
         self.mode = if scroll {
             SessionMode::Scroll
         } else {
@@ -15382,18 +15547,34 @@ impl WindowManager {
                     self.restore_window(id);
                 }
             }
-            let work = Self::work_area(state);
+            // Columns first: a dialog opened mid-scroll is centered on its
+            // parent's final place, and each parent moves before its dialogs.
+            for (id, owner) in &strip_owners {
+                if !self.scroll_dialogs.contains(id) {
+                    self.move_to_strip_owner(state, *id, owner);
+                }
+            }
             for id in self.scroll_dialogs_by_depth() {
+                let work = self.strip_owner_work_area(state, id);
                 let Some(window) = self.windows.get_mut(&id) else {
                     continue;
                 };
-                if window.layout != WindowLayout::Floating {
-                    continue;
+                if window.layout == WindowLayout::Floating {
+                    match window.restore.take() {
+                        Some(restore) => window.geometry = restore,
+                        // Opened mid-scroll: back over its parent.
+                        None => self.center_on_parent(id, work),
+                    }
                 }
-                match window.restore.take() {
-                    Some(restore) => window.geometry = restore,
-                    // Opened mid-scroll: back over its parent.
-                    None => self.center_on_parent(id, work),
+                if let Some(owner) = strip_owners.get(&id) {
+                    self.move_to_strip_owner(state, id, owner);
+                }
+                // Its parent's home, that of a floating one too.
+                let parent = self.application_window(id);
+                let home = parent.and_then(|parent| self.preferred_output(parent));
+                let home = home.map(str::to_owned);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.preferred_output = home;
                 }
             }
             self.scroll_dialogs.clear();
@@ -15413,6 +15594,27 @@ impl WindowManager {
             if scroll { "scroll" } else { "gnome" }
         );
         true
+    }
+
+    /// Move the floating or restore rectangle of `id` to `owner`, the
+    /// output it stood on in scroll mode, if it lies on another connected
+    /// one (ADR 0019). Its home stays, connected or not.
+    fn move_to_strip_owner(&mut self, state: &State, id: u64, owner: &str) {
+        let outputs = state.output_slices();
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let elsewhere =
+            Self::output_of(floating_rect(window), &outputs).is_some_and(|(name, _)| name != owner);
+        if !elsewhere || !outputs.iter().any(|(name, _)| name == owner) {
+            return;
+        }
+        let home = window.preferred_output.clone();
+        self.move_to_output(state, id, owner);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.preferred_output = home;
+        }
+        self.configure(id, self.model.focused() == Some(id));
     }
 
     /// Put the stacking order saved when scroll mode was left back, so
@@ -15740,7 +15942,10 @@ impl WindowManager {
     /// another monitor (`preferred_logical_monitor`).
     fn note_preferred_output(&mut self, state: &State, id: u64) {
         let outputs = state.output_slices();
-        let strip = self.strip_home_output(id);
+        // A window in a column takes that column's home (ADR 0019).
+        let strip = self
+            .strip_home_output(id)
+            .map(|owner| self.column_mate_home(id).unwrap_or(owner));
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
@@ -15751,6 +15956,15 @@ impl WindowManager {
         }
     }
 
+    /// The home of the other windows of `id`'s column.
+    fn column_mate_home(&self, id: u64) -> Option<String> {
+        let column = self.windows.get(&id)?.strip_column;
+        self.windows
+            .iter()
+            .filter(|(other, window)| **other != id && window.strip_column == column)
+            .find_map(|(_, window)| window.preferred_output.clone())
+    }
+
     /// The owning output of a column or its dialog, which is on it
     /// wherever its rectangle is.
     fn strip_home_output(&self, id: u64) -> Option<String> {
@@ -15758,6 +15972,14 @@ impl WindowManager {
             .then(|| self.strip_owner(id))
             .filter(|owner| !owner.is_empty())
             .map(str::to_owned)
+    }
+
+    /// The outputs, connected or not, that a strip view is kept for.
+    pub fn strip_view_outputs(&self) -> BTreeSet<&str> {
+        self.strip_views
+            .keys()
+            .map(|key| key.output.as_str())
+            .collect()
     }
 
     /// The output a window last placed or moved by the user preferred
