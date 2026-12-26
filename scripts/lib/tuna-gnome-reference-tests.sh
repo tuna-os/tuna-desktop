@@ -42,6 +42,10 @@ case "$1" in
                     printf 'GREF keyring prompt error: 25-keyring-unlock.png is empty\n'
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = notifications ]; then
+                    printf 'script %s\nGREF notifications done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = settings-scenes ]; then
                     printf 'script %s\nGREF settings scenes done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -1302,6 +1306,20 @@ TUNA_GREF_TEST_MODE=settings-scenes TUNA_GREF_TEST_DIR="$TMP/settings-scenes" \
     PATH="$TMP:$PATH" PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
         --settings-scenes --out "$TMP/out-settings-scenes" >/dev/null 2>&1
 grep -Fxq 'script GREF_SCRIPT=settings-scenes.js' "$TMP/out-settings-scenes/gnome-shell.log"
+
+# --notifications runs its own script and needs its own marker (P-NT-03, #3278).
+node --input-type=module --check <"$ROOT/tests/gnome-reference/notifications.js"
+mkdir -p "$TMP/notifications"
+TUNA_GREF_TEST_MODE=notifications TUNA_GREF_TEST_DIR="$TMP/notifications" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --notifications --out "$TMP/out-notifications" >/dev/null 2>&1
+grep -Fxq 'script GREF_SCRIPT=notifications.js' "$TMP/out-notifications/gnome-shell.log"
+# Its two app identities, installed before GNOME Shell starts.
+python3 -I "$ROOT/scripts/lib/tuna-notify-capture-client.py" apps "$TMP/notify-apps"
+grep -Fxq 'Name=Tuna Capture Mail' "$TMP/notify-apps/tuna-capture-mail.desktop"
+grep -Fxq 'Name=Tuna Capture Chat' "$TMP/notify-apps/tuna-capture-chat.desktop"
+grep -Fq 'tuna-notify-capture-client.py apps /root/.local/share/applications' \
+    "$ROOT/tests/gnome-reference/run.sh"
 
 # --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
 node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"
