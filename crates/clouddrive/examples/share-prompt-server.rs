@@ -6,7 +6,10 @@
 //! Usage: share-prompt-server LOG
 //!
 //! Serves on the session bus and appends each signed-in request to LOG as
-//! "METHOD TARGET". Prints "ready".
+//! "METHOD TARGET". Each `POST`, `PUT` and `DELETE` of a share is also
+//! appended, with its form body, to LOG.changes as "METHOD TARGET BODY".
+//! Shares are made, changed and removed as Nextcloud does, and read back.
+//! Prints "ready".
 
 // Only part of the tests' stand-ins is used.
 #![allow(dead_code)]
@@ -22,6 +25,11 @@ use std::io::Write;
 
 fn main() {
     let log = std::env::args_os().nth(1).expect("LOG");
+    let changes_log = {
+        let mut name = log.clone();
+        name.push(".changes");
+        name
+    };
     let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").expect("a session bus");
     let server = webdav::DavServer::with(&[("plan.odt", "the plan")]);
     server.set_file_id("42");
@@ -39,7 +47,20 @@ fn main() {
     });
     let _accounts = goa::Goa::start(&address, &[goa::Account::nextcloud("proof", &server)]);
     println!("share-prompt-server: ready");
+    let mut written = 0;
     loop {
-        std::thread::park();
+        let changes = server.changes();
+        if changes.len() > written {
+            let mut file = std::fs::File::options()
+                .append(true)
+                .create(true)
+                .open(&changes_log)
+                .unwrap();
+            for change in &changes[written..] {
+                writeln!(file, "{change}").unwrap();
+            }
+            written = changes.len();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }

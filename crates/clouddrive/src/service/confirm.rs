@@ -74,8 +74,9 @@ pub struct Confirmation {
     pub now: Arc<dyn Fn() -> Instant + Send + Sync>,
     /// How long `Confirm` may take.
     pub answer_time: Duration,
-    /// Whether a confirmed change is sent to the server. Off, and only tests
-    /// turn it on until the conditions of ADR 0020 are met.
+    /// Whether a confirmed change is sent to the server. On when installed,
+    /// as the conditions of ADR 0020 are met; only tests turn it off, to see
+    /// that a yes alone then sends nothing.
     #[doc(hidden)]
     pub send_share_changes: bool,
 }
@@ -86,7 +87,7 @@ impl Default for Confirmation {
             genuine: Arc::new(installed),
             now: Arc::new(Instant::now),
             answer_time: ANSWER_TIME,
-            send_share_changes: false,
+            send_share_changes: true,
         }
     }
 }
