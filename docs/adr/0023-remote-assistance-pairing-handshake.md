@@ -17,7 +17,7 @@ Delivery step 1, the handshake library in `crates/assist`, and step 2, the signi
 transport (3a), mDNS discovery (3b-i), both sides of the service (3b-ii) and the proof on an
 isolated network (3c-i) are built, as is the check of NAT traversal against a hostile peer that
 installation waited for, and installation (3c-ii): the packages install `tuna-assisted`, for LAN use
-only. There is no app, so nothing is visible to a user. A test of the installed `tuna-identityd`
+only. No package installs an app, so nothing is visible to a user. A test of the installed `tuna-identityd`
 signing for the installed `tuna-assisted` is in place (`G-ASSIST-INSTALLED-SIGN`, under 3c-ii
 below). The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a

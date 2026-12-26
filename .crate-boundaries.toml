@@ -37,7 +37,7 @@ workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
              "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
-             "tuna-clouddrive"]
+             "tuna-clouddrive", "tuna-assist-app"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -109,6 +109,14 @@ identity signature, both through zbus. It encodes video with GStreamer, so it li
 and capture stay with the portal and the compositor.
 postcard is iroh's own encoding (iroh-relay), not the control protocol: tuna-shell-control stays
 forbidden."""
+
+[[rule]]
+name = "remote-assist-app"
+crates = ["tuna-assist-app"]
+forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms"]
+reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/libadwaita client
+of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
+pairing, the session or the screen except through the service."""
 
 # --- Wire protocol ----------------------------------------------------------
 
@@ -322,7 +330,8 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-ipp",
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-assist-app",
+          "tuna-ipp",
           "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
