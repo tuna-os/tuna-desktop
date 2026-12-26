@@ -85,7 +85,6 @@ impl Measured {
                 drawn.width(),
                 drawn.height()
             );
-            eprintln!("{line}");
             if told != drawn_at {
                 self.off.push(format!(
                     "{line}: offset ({}, {})",

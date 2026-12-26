@@ -1613,21 +1613,6 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
             controls += 1;
             off.extend(off_by(surface.name, &widget, &surface.root));
         }
-        eprintln!("menu bounds {}: {controls} controls", surface.name);
-        for widget in all::<gtk::Widget>(&surface.root) {
-            if widget.is_mapped() && is_control(&widget) {
-                let b = widget.compute_bounds(&surface.root).unwrap();
-                eprintln!(
-                    "DRAWN {} {:?} {} {} {} {}",
-                    surface.name,
-                    widget.css_classes(),
-                    b.x(),
-                    b.y(),
-                    b.width(),
-                    b.height()
-                );
-            }
-        }
         assert!(controls > 0, "{}: no controls", surface.name);
         close(surface);
     }
