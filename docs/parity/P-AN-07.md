@@ -31,6 +31,7 @@
 - cargo:a_drag_starting_during_the_app_grid_swap_picks_the_preview_up_where_it_is
 - cargo:a_hovered_preview_keeps_its_growth_through_the_app_grid_swap
 - cargo:the_app_grid_swap_starts_from_an_unfinished_morph
+- cargo:a_window_still_scaling_in_keeps_a_real_size_through_the_app_grid_swap
 - cargo:a_window_closing_on_the_way_to_the_grid_does_not_move_the_others
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
@@ -188,7 +189,7 @@ Part way, the spacing makes Tuna's slots wider by 1.19 and 0.61 px, so its previ
 With 32 px in place of 30.2 the captured x matches within 0.002 px and width and height within 0.5 px.
 The spacing, and so the rest layout, is unchanged here.
 A morph reversed part way and the scroll-mode column still blend previews straight between the two scenes.
-A hovered or dragged preview, and a swap that begins during another motion, start and end on the drawn previews: what either end frame is off GNOME's path by is carried across it.
+A hovered or dragged preview, and a swap that begins during another motion, start and end on the drawn previews: how either end frame is off GNOME's path (its center's offset, and its size as a ratio of the path's) is blended across it, so a preview still scaling in never gets a negative size.
 The other previews are spread as if a dragged window were still in place.
 These interruptions are held by unit tests, not captured on GNOME.
 Neighbouring cards keep their windows in place on them, and pixels are not compared.

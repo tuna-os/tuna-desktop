@@ -1290,8 +1290,10 @@ struct SwapEnds<'a> {
 /// times the workspace mode's).
 ///
 /// The swap's two frames may be off that path: a preview hovered,
-/// dragged, or still moving when the swap began. What each is off by is
-/// carried across, so the swap starts and ends exactly on them.
+/// dragged, or still moving when the swap began. How each is off (its
+/// center's offset, and its size as a ratio of the path's, which cannot
+/// go below zero) is carried across, so the swap starts and ends exactly
+/// on them.
 fn spread_in_box(
     scene: &mut OverviewLayout,
     picker: &OverviewLayout,
@@ -1379,21 +1381,38 @@ fn spread_in_box(
         ) else {
             continue;
         };
-        let in_picker = if from_picker { from } else { to };
+        let Some(window) = picker.windows.iter().find(|w| w.id == id) else {
+            continue;
+        };
+        // How an end frame lies off the path: its center's offset, and its
+        // size as a ratio of the path's. A ratio, unlike an offset, cannot
+        // take the size below zero part way.
         let off = |end: Rectangle<f64, Logical>, at: &[(u64, Rectangle<f64, Logical>)]| {
             at.iter()
                 .find(|(w, _)| *w == id)
-                .map_or([0.0; 4], |(_, at)| {
+                .map_or([0.0, 0.0, 1.0, 1.0], |(_, at)| {
+                    let ratio = |end: f64, at: f64| if at > 0.0 { end / at } else { 1.0 };
                     [
-                        end.loc.x - at.loc.x,
-                        end.loc.y - at.loc.y,
-                        end.size.w - at.size.w,
-                        end.size.h - at.size.h,
+                        end.loc.x + end.size.w / 2.0 - at.loc.x - at.size.w / 2.0,
+                        end.loc.y + end.size.h / 2.0 - at.loc.y - at.size.h / 2.0,
+                        ratio(end.size.w, at.size.w),
+                        ratio(end.size.h, at.size.h),
                     ]
                 })
         };
+        let lerp = |a: f64, b: f64| a + (b - a) * ends.p;
         let (a, b) = (off(from.exact, &at_from), off(to.exact, &at_to));
-        let carried: [f64; 4] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * ends.p);
+        let carried: [f64; 4] = std::array::from_fn(|i| lerp(a[i], b[i]));
+        // Surface pixels to logical ones at an end: a preview just starting
+        // to scale in has no width to tell it from, so the window's does.
+        let per_width = |end: &Preview| {
+            if end.exact.size.w > 0.0 {
+                end.scale / end.exact.size.w
+            } else {
+                1.0 / f64::from(window.geometry.size.w.max(1))
+            }
+        };
+        let per_width = lerp(per_width(&from), per_width(&to));
         // The arriving scene's preview paints above any leaving one.
         let Some(preview) = scene
             .previews
@@ -1402,13 +1421,17 @@ fn spread_in_box(
         else {
             continue;
         };
+        let (w, h) = (path.size.w * carried[2], path.size.h * carried[3]);
         preview.exact = Rectangle::new(
-            (path.loc.x + carried[0], path.loc.y + carried[1]).into(),
-            (path.size.w + carried[2], path.size.h + carried[3]).into(),
+            (
+                path.loc.x + (path.size.w - w) / 2.0 + carried[0],
+                path.loc.y + (path.size.h - h) / 2.0 + carried[1],
+            )
+                .into(),
+            (w, h).into(),
         );
         preview.rect = preview.exact.to_i32_round();
-        // Surface pixels to logical ones, as the picker's preview has it.
-        preview.scale = in_picker.scale * preview.exact.size.w / in_picker.exact.size.w;
+        preview.scale = per_width * w;
         preview.clip = Some(clip.merge(preview.exact).to_i32_up());
     }
 }
@@ -4993,6 +5016,76 @@ mod tests {
             drawn_preview(&motion, &grid, None, AWAY, 2),
             "first frame",
         );
+    }
+
+    /// A window that opened `step` ms ago is still scaling in, from almost
+    /// nothing, when the swap starts.
+    #[test]
+    fn a_window_still_scaling_in_keeps_a_real_size_through_the_app_grid_swap() {
+        let pairs = [
+            two_windows(),
+            [win(1, 0, 40, 80, 300, 200), win(2, 0, 90, 60, 1100, 700)],
+        ];
+        for windows in pairs {
+            let (alone_picker, alone_grid) = swap_rests(&windows[1..]);
+            let (picker, grid) = swap_rests(&windows);
+            for (to_grid, slowdown_milli, step) in [true, false]
+                .into_iter()
+                .flat_map(|to_grid| [1000, 5000].map(|s| (to_grid, s)))
+                .flat_map(|(to_grid, s)| [0.0, 1.0, 4.17, 6.94, 16.67].map(|t| (to_grid, s, t)))
+            {
+                let what = format!(
+                    "{:?}, to grid {to_grid}, slow-down {slowdown_milli}, step {step}",
+                    windows[0].geometry.size
+                );
+                let motion_policy = MotionPolicy {
+                    slowdown_milli,
+                    ..FULL
+                };
+                let cue = |app_grid| OverviewCues {
+                    motion: motion_policy,
+                    ..cues(app_grid, false)
+                };
+                let (alone, opened_in, to) = if to_grid {
+                    (&alone_picker, &picker, &grid)
+                } else {
+                    (&alone_grid, &grid, &picker)
+                };
+                let mut motion = resting_in(alone, !to_grid, AWAY);
+                motion.step_scene(0.0, opened_in, cue(!to_grid), None, AWAY);
+                motion.step_scene(step, opened_in, cue(!to_grid), None, AWAY);
+                let drawn = |motion: &OverviewMotion, base: &OverviewLayout, id| {
+                    let scene = motion.scene(base, None, AWAY, output(), 32, &[]);
+                    *scene.previews.iter().rfind(|p| p.id == id).unwrap()
+                };
+                let before = [1, 2].map(|id| drawn(&motion, opened_in, id));
+                motion.step_scene(0.0, to, cue(to_grid), None, AWAY);
+                for (before, id) in before.into_iter().zip([1, 2]) {
+                    let first = drawn(&motion, to, id);
+                    assert_no_jump(before.exact, first.exact, &what);
+                    assert!((first.scale - before.scale).abs() <= 0.01, "{what}");
+                }
+                for frame in 0..=260 {
+                    let dt = f64::from(slowdown_milli) / 1000.0;
+                    motion.step_scene(dt, to, cue(to_grid), None, AWAY);
+                    for id in [1, 2] {
+                        let preview = drawn(&motion, to, id);
+                        let size = preview.exact.size;
+                        assert!(
+                            size.w > 0.0 && size.h > 0.0 && preview.scale > 0.0,
+                            "{what}, frame {frame}, window {id}: {size:?} {}",
+                            preview.scale
+                        );
+                        assert!(preview.scale.is_finite(), "{what}");
+                    }
+                }
+                for (window, id) in windows.iter().zip([1, 2]) {
+                    let (end, rest) = (drawn(&motion, to, id), to.previews.iter());
+                    let rest = rest.rev().find(|p| p.id == window.id).unwrap();
+                    assert_no_jump(end.exact, rest.exact, &what);
+                }
+            }
+        }
     }
 
     #[test]
