@@ -216,6 +216,9 @@ pub struct LockSource {
     pub key: String,
     /// Its newest notification (names and icons the source).
     pub newest: u64,
+    /// Whether its box shows: it has unseen notifications and its policy
+    /// keeps it on the lock screen.
+    pub visible: bool,
     /// How many of its notifications are unseen (`unseenCount`).
     pub count: usize,
     /// Any of its notifications is critical (the box's `critical`
@@ -224,14 +227,16 @@ pub struct LockSource {
     /// When details show (`_shouldShowDetails`), each unseen
     /// notification's title and body, oldest first as GNOME lists them;
     /// otherwise `None` and only the source's name and count may show.
+    /// Empty for a source that is not `visible`.
     pub details: Option<Vec<(String, String)>>,
 }
 
 /// The lock screen's notification sources, as unlockDialog.js 51's
-/// `NotificationsBox` shows them. `oldest_first` is the history. A
-/// source shows while it has unseen notifications and its policy keeps
-/// it on the lock screen (`enable`, then `show-in-lock-screen`, global
-/// and per app); critical ones get no exception. Details show with the
+/// `NotificationsBox` builds them. `oldest_first` is the history. Every
+/// enabled source is listed, as GNOME builds a box for each and keeps its
+/// style while hidden. It is `visible` while it has unseen notifications
+/// and its policy keeps it on the lock screen (`show-in-lock-screen`,
+/// global and per app); critical ones get no exception. Details show with the
 /// app's `details-in-lock-screen`, or when every notification of the
 /// source is system-scoped (`narrowestPrivacyScope`); only then are
 /// titles and bodies copied, so nothing else can draw them. Sources come
@@ -261,26 +266,26 @@ pub fn lock_screen<'a>(
     sources
         .into_iter()
         .rev()
-        .filter(|s| s.policy.enable && s.policy.show_in_lock_screen)
-        .filter_map(|s| {
+        .filter(|s| s.policy.enable)
+        .map(|s| {
             let unseen: Vec<_> = s.members.iter().filter(|n| !n.acknowledged()).collect();
-            if unseen.is_empty() {
-                return None;
-            }
+            let visible = s.policy.show_in_lock_screen && !unseen.is_empty();
             let detailed =
                 s.policy.details_in_lock_screen || s.members.iter().all(|n| n.system_scope());
-            Some(LockSource {
+            LockSource {
                 key: s.members[0].source_key().to_owned(),
                 newest: s.members.last().map_or(0, |n| n.id),
+                visible,
                 count: unseen.len(),
                 critical: s.members.iter().any(|n| n.urgency == Urgency::Critical),
                 details: detailed.then(|| {
                     unseen
                         .iter()
+                        .filter(|_| visible)
                         .map(|n| (n.summary().to_owned(), n.body_text()))
                         .collect()
                 }),
-            })
+            }
         })
         .collect()
 }
@@ -567,6 +572,11 @@ mod tests {
 
     use crate::notifications::Notification;
 
+    /// The sources whose boxes show.
+    fn visible(sources: Vec<LockSource>) -> Vec<LockSource> {
+        sources.into_iter().filter(|s| s.visible).collect()
+    }
+
     #[test]
     fn lock_screen_counts_unseen_notifications_per_source_without_details() {
         let c = lock_fixture();
@@ -602,6 +612,41 @@ mod tests {
     }
 
     #[test]
+    fn hidden_sources_are_passed_on_so_their_boxes_are_remembered() {
+        // GNOME builds a box for every source in the tray and only hides
+        // the ones with nothing unseen or kept off the lock screen.
+        let mut c = lock_fixture();
+        c.acknowledge(&[1, 2, 3, 4, 5]);
+        let view = lock_screen(c.history().iter(), lock_policy("mail"));
+        assert_eq!(
+            view.iter()
+                .map(|s| (s.key.as_str(), s.visible, s.count, s.critical))
+                .collect::<Vec<_>>(),
+            vec![("chat", false, 0, true), ("mail", false, 0, false)]
+        );
+        // A hidden box carries no title or body, detailed or not.
+        assert_eq!(view[1].details.as_deref(), Some(&[][..]));
+        let off = GlobalPrefs {
+            show_banners: true,
+            show_in_lock_screen: false,
+        };
+        let c = lock_fixture();
+        let view = lock_screen(c.history().iter(), |n| {
+            SourcePolicy::app(
+                off,
+                AppPrefs {
+                    details_in_lock_screen: n.app() == "mail",
+                    ..AppPrefs::default()
+                },
+            )
+        });
+        assert!(view.iter().all(|s| !s.visible && s.count > 0));
+        assert!(view
+            .iter()
+            .all(|s| s.details.as_ref().is_none_or(Vec::is_empty)));
+    }
+
+    #[test]
     fn lock_screen_hides_sources_the_policy_keeps_off_it() {
         let c = lock_fixture();
         let hide_chat = |n: &Notification| {
@@ -613,7 +658,7 @@ mod tests {
                 },
             )
         };
-        let view = lock_screen(c.history().iter(), hide_chat);
+        let view = visible(lock_screen(c.history().iter(), hide_chat));
         assert_eq!(
             view.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
             ["mail"]
@@ -623,11 +668,12 @@ mod tests {
             show_banners: true,
             show_in_lock_screen: false,
         };
-        assert!(lock_screen(c.history().iter(), |_| SourcePolicy::generic(off)).is_empty());
+        let generic = lock_screen(c.history().iter(), |_| SourcePolicy::generic(off));
+        assert!(visible(generic).is_empty());
         // Everything seen: nothing to show.
         let mut c = c;
         c.acknowledge(&[1, 2, 3, 4, 5]);
-        assert!(lock_screen(c.history().iter(), lock_policy("mail")).is_empty());
+        assert!(visible(lock_screen(c.history().iter(), lock_policy("mail"))).is_empty());
     }
 
     #[test]
@@ -645,7 +691,7 @@ mod tests {
                 },
             )
         };
-        assert!(lock_screen(c.history().iter(), policy).is_empty());
+        assert!(visible(lock_screen(c.history().iter(), policy)).is_empty());
         // A source keeps its critical style once that one is seen.
         let mut c = c;
         c.acknowledge(&[3]);

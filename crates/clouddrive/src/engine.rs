@@ -170,6 +170,52 @@ pub enum ShareById {
     Gone,
 }
 
+/// A change of the shares on the service, with only what a person confirmed.
+#[derive(Debug, Clone, Copy)]
+pub enum ShareChange<'a> {
+    /// A new share of the file at `path`. A public link has no recipient.
+    Add {
+        path: &'a str,
+        kind: ShareKind,
+        recipient: Option<&'a str>,
+        access: Access,
+    },
+    Change {
+        id: &'a str,
+        access: Access,
+    },
+    Remove {
+        id: &'a str,
+    },
+}
+
+/// How sending a [`ShareChange`] ended.
+#[derive(Debug, Clone, Copy)]
+pub enum Sent<A> {
+    /// The request never left, as the server could not be reached. A timeout
+    /// or a lost connection after it left is [`Sent::Unclear`].
+    NeverLeft,
+    Refused,
+    Accepted(A),
+    /// No clear answer.
+    Unclear,
+}
+
+/// What the answer to an accepted change names. Only that of a new share names
+/// anything.
+#[derive(Default, Clone)]
+pub struct Made {
+    pub id: Option<String>,
+    /// Of a public link. It gives access, so `Debug` does not show it.
+    pub token: Option<String>,
+}
+
+impl fmt::Debug for Made {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Made").field("id", &self.id).finish()
+    }
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -300,6 +346,12 @@ pub trait Engine: Send + Sync {
     /// The address gives access: it must not be logged or stored.
     fn public_link(&self, _token: &str) -> Option<String> {
         None
+    }
+
+    /// Sends one request that creates, changes or removes a share, and never
+    /// sends it again. The only call here that changes a share.
+    fn change_share(&self, _change: ShareChange) -> Sent<Made> {
+        Sent::NeverLeft
     }
 
     /// The service's own id of a file, or `None` if it has none.

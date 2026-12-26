@@ -7,8 +7,10 @@
 // the settled window picker, dash-add starts an app that is not a favorite and
 // dash-remove quits it; label-show moves the pointer onto the first favorite and
 // label-hide moves it away; where the pointer starts no fade, the item's hover
-// is set instead and the direction records input 'signal'. The dash's drag
-// placeholder is not sampled.
+// is set instead and the direction records input 'signal'. Then placeholder-show
+// drags the first favorite's icon over the third's place and placeholder-hide
+// moves it off the dash, the button held. It is released over the wallpaper,
+// also after an error, so the favorites stay as they were.
 //
 // Sources relied on, gnome-shell tag 51.0, js/ui/dash.js:
 //   Dash._redisplay: the dash lists the favorites, then the other running apps.
@@ -25,6 +27,12 @@
 //   DashItemContainer.showLabel, hideLabel: the label's opacity eases to 255
 //     over DASH_ITEM_LABEL_SHOW_TIME (150 ms) and to 0 over
 //     DASH_ITEM_LABEL_HIDE_TIME (100 ms), both EASE_OUT_QUAD.
+//   Dash.handleDragOver: over a slot other than the dragged favorite's own or the
+//     one after it, a DragPlaceholderItem (a DashItemContainer, kept in
+//     _dragPlaceholder) is inserted there and shown; moved again it is recreated
+//     without the animation, so the pointer jumps to the slot.
+//   Dash._onItemDragMotion, _clearDragPlaceholder: off the dash's box the
+//     placeholder is animated out and destroyed.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -133,6 +141,7 @@ async function release() {
 
 // ---- Input -------------------------------------------------------------------
 let pointer = null;
+let pressed = false;
 
 async function move(x, y) {
     pointer ??= global.stage.context.get_backend().get_default_seat()
@@ -143,6 +152,22 @@ async function move(x, y) {
         await Scripting.sleep(20);
         await paintTwice();
     }
+}
+
+async function button(down) {
+    pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+        down ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
+    pressed = down;
+    await Scripting.sleep(20);
+    await paintTwice();
+}
+
+// Ends a drag over the wallpaper, where nothing accepts the icon.
+async function drop() {
+    if (!pressed)
+        return;
+    await move(...AWAY);
+    await button(false);
 }
 
 // ---- Records ---------------------------------------------------------------
@@ -161,11 +186,12 @@ const measure = actor => ({
 // The separator is the one child of the dash's box without an app.
 const itemName = item => item.child?._delegate?.app?.get_id() ?? 'separator';
 
-// The sampled item (null once destroyed) or label, and where the others are.
+// The sampled item or placeholder (null once destroyed) or label, and where the
+// others are.
 function record(part, actor) {
     const neighbours = {};
     for (const other of [...items(), dash()._showAppsIcon]) {
-        if (part === 'item' && other === actor)
+        if (part !== 'label' && other === actor)
             continue;
         const name = other === dash()._showAppsIcon ? 'show-apps' : itemName(other);
         neighbours[name] = measure(other).rect;
@@ -232,6 +258,52 @@ async function hover(name, item, target, hovering, result) {
     return label;
 }
 
+// What explains a drag that made no placeholder, or one without a transition.
+function diagnoseDrag(begun) {
+    const [x, y] = global.get_pointer();
+    return {
+        pointer: [x, y],
+        picked: global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y)?.constructor.$gtype.name ?? null,
+        drag_begun: begun,
+        placeholder: !!dash()._dragPlaceholder,
+        placeholder_pos: dash()._dragPlaceholderPos ?? null,
+        items: items().map(item => ({name: itemName(item), rect: measure(item).rect})),
+        eases: armed.eases.map(({type, properties}) => ({type, properties})),
+    };
+}
+
+// Press the first favorite, pass the drag threshold on its own icon, then jump to
+// the third's place; returns the placeholder GNOME makes there.
+async function dragToSlot(result) {
+    const centre = item => {
+        const [x, y] = item.get_transformed_position();
+        const [width, height] = item.get_transformed_size();
+        return [x + width / 2, y + height / 2];
+    };
+    const [start, target] = [centre(items()[0]), centre(items()[2])];
+    let begun = false;
+    const id = Main.overview.connect('item-drag-begin', () => (begun = true));
+    const failed = what => {
+        result.diagnostics = diagnoseDrag(begun);
+        return new Error(`placeholder-show: timed out waiting for ${what}; ${JSON.stringify(result.diagnostics)}`);
+    };
+    try {
+        await move(...start);
+        await button(true);
+        for (let step = 1; step <= 3; step++)
+            await move(start[0] + 10 * step, start[1]);
+        if (!await poll(() => begun, 100))
+            throw failed('the item\'s drag to begin');
+        await move(...target);
+        if (!await poll(() => dash()._dragPlaceholder, 100))
+            throw failed('the drag placeholder');
+        result.diagnostics = diagnoseDrag(begun);
+        return dash()._dragPlaceholder;
+    } finally {
+        Main.overview.disconnect(id);
+    }
+}
+
 // ---- Fixture ---------------------------------------------------------------
 const clients = [];
 // Starts the app that is added to the dash; returns how to quit it.
@@ -265,8 +337,10 @@ async function sample({name, part, properties, times, trigger}, result) {
     }));
     // Never a guess: without GNOME's own transition there is nothing to sample.
     for (const property of properties) {
-        if (!held.some(h => h.target === actor && h.name === property))
-            throw new Error(`${name}: GNOME ran no ${property} transition of ${part}`);
+        if (!held.some(h => h.target === actor && h.name === property)) {
+            const why = result.diagnostics ? `; ${JSON.stringify(result.diagnostics)}` : '';
+            throw new Error(`${name}: GNOME ran no ${property} transition of ${part}${why}`);
+        }
     }
     for (const ms of times) {
         await seek(ms);
@@ -307,6 +381,7 @@ export async function run() {
         let added = null;
         let quit = null;
         let hovered = null;
+        let placeholder = null;
         const directions = [
             {name: 'dash-add', part: 'item', properties: ['scale-x', 'scale-y', 'opacity'],
                 times: ITEM_TIMES, trigger: async () => {
@@ -333,6 +408,19 @@ export async function run() {
             {name: 'label-hide', part: 'label', properties: ['opacity'],
                 times: HIDE_TIMES, trigger: async result =>
                     hover('label-hide', hovered, AWAY, false, result)},
+            {name: 'placeholder-show', part: 'placeholder', properties: ['scale-x', 'scale-y', 'opacity'],
+                times: ITEM_TIMES, trigger: async result => (placeholder = await dragToSlot(result))},
+            {name: 'placeholder-hide', part: 'placeholder', properties: ['scale-x', 'scale-y', 'opacity'],
+                times: ITEM_TIMES, trigger: async result => {
+                    await move(...AWAY);
+                    const left = await poll(() => placeholder.get_transition('scale-x'), 100);
+                    result.diagnostics = diagnoseDrag(true);
+                    if (!left) {
+                        throw new Error('placeholder-hide: timed out waiting for the placeholder to leave; ' +
+                            JSON.stringify(result.diagnostics));
+                    }
+                    return placeholder;
+                }},
         ];
         for (const direction of directions) {
             enter(direction.name);
@@ -340,6 +428,7 @@ export async function run() {
             reference.directions.push(result);
             await sample(direction, result);
         }
+        await drop();
         save();
         print('GREF overview dash done');
     } catch (error) {
@@ -351,6 +440,7 @@ export async function run() {
         save();
         throw error;
     } finally {
+        await drop();
         for (const client of clients) {
             if (!client.get_if_exited())
                 client.force_exit();

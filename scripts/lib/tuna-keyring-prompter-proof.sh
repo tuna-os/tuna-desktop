@@ -341,19 +341,48 @@ keyring_caps_lock_proof() {
     pass "$kc_gate" "with Caps Lock on, the keyring dialog's unlock and new-password prompts say \"$kc_text\" between the entries and the buttons, also when they open that way; the warning goes away with the lock and leaves GNOME 51's layout; confirm prompts never show it"
 }
 
+# keyring_prompter_calls LOG: the calls dbus-monitor saw between a gcr client
+# and the prompter, in order: each prompt asked, with its warning, and each
+# answer. Passwords cross the bus encrypted only.
+keyring_prompter_calls() {
+    awk '
+        /^(method call|method return|signal|error) / { want = ""; warning = 0 }
+        /member=PerformPrompt/ { printf " PerformPrompt"; want = "perform" }
+        /member=PromptReady/ { want = "ready" }
+        want == "ready" && /^ +string "/ {
+            sub(/^ +string "/, ""); sub(/"$/, ""); printf " PromptReady(%s)", $0; want = ""
+        }
+        warning && /string "/ {
+            sub(/.*string "/, ""); sub(/"$/, ""); if ($0 != "") printf "[warning: %s]", $0; warning = 0
+        }
+        want == "perform" && /string "warning"$/ { warning = 1 }
+    ' "$1"
+}
+
+# keyring_dialog_says GATE NAME TEXT: the dialog shows TEXT, or GATE fails
+# with what it showed instead and what crossed the bus (#3338). Uses
+# keyring_prompter_proof's kp_dialog.
+keyring_dialog_says() {
+    kp_dialog 1 || fail "$1" "the shell showed no dialog ($2)"
+    a11y_until "$ARTIFACTS/a11y-keyring-real-$2.json" \
+        "any(.[]; .showing and (.name | contains(\"$3\")))" 15 && return 0
+    scrot "$ARTIFACTS/keyring-real-$2-failed.png" >/dev/null || true
+    kd_shown="$(jq -r '[.[] | select(.showing and .name != "") | .name | @json] | join(", ")' \
+        "$ARTIFACTS/a11y-keyring-real-$2.json")" || kd_shown="no accessibility dump"
+    fail "$1" "the dialog does not say \"$3\" ($2); it showed: $kd_shown; prompter calls:$(keyring_prompter_calls "$ARTIFACTS/keyring-real-bus.log")"
+}
+
 # Uses keyring_prompter_proof's helpers: run it after that one.
 keyring_real_clients_proof() {
     # Everything these clients keep; the sockets go in the short runtime path.
     kr_dir="$ARTIFACTS/keyring-real"
     rm -rf "$kr_dir"
     mkdir -p "$kr_dir"
-    # kr_dialog GATE NAME TEXT: the dialog shows TEXT.
-    kr_dialog() {
-        kp_dialog 1 || fail "$1" "the shell showed no dialog ($2)"
-        a11y_until "$ARTIFACTS/a11y-keyring-real-$2.json" \
-            "any(.[]; .showing and (.name | contains(\"$3\")))" 15 ||
-            fail "$1" "the dialog does not say \"$3\" ($2)"
-    }
+    stdbuf -oL dbus-monitor --session \
+        "interface='org.gnome.keyring.internal.Prompter'" \
+        "interface='org.gnome.keyring.internal.Prompter.Callback'" \
+        >"$ARTIFACTS/keyring-real-bus.log" 2>&1 &
+    kr_monitor_pid=$!
     kr_type() {
         xdotool type --delay 30 "$1"
         xdotool key Return
@@ -397,10 +426,10 @@ keyring_real_clients_proof() {
     kr_login_locked | grep -q true || fail "$kr_gate" "the login keyring did not lock"
     timeout 90 secret-tool lookup app tuna-keyring-proof >"$kr_dir/lookup" 2>"$ARTIFACTS/keyring-lookup.log" &
     kr_pid=$!
-    kr_dialog "$kr_gate" unlock "The login keyring did not get unlocked when you logged into your computer"
+    keyring_dialog_says "$kr_gate" unlock "The login keyring did not get unlocked when you logged into your computer"
     scrot "$ARTIFACTS/keyring-real-unlock.png" >/dev/null
     kr_type "wrong-pass"
-    kr_dialog "$kr_gate" wrong "The unlock password was incorrect"
+    keyring_dialog_says "$kr_gate" wrong "The unlock password was incorrect"
     kr_login_locked | grep -q true || fail "$kr_gate" "a wrong password unlocked the keyring"
     [ ! -s "$kr_dir/lookup" ] || fail "$kr_gate" "secret-tool read the secret from a locked keyring"
     kr_type "login-pass-1"
@@ -412,13 +441,13 @@ keyring_real_clients_proof() {
 
     # A new keyring: its password is chosen in the dialog, and opens it again.
     kp_start create
-    kr_dialog "$kr_gate" create "Proof keyring"
+    keyring_dialog_says "$kr_gate" create "Proof keyring"
     showing "$ARTIFACTS/a11y-keyring-real-create.json" "Confirm Password" ||
         fail "$kr_gate" "a new keyring's prompt has no confirmation entry"
     kr_type "new-keyring-pass-1"
     kr_type "new-keyring-pass-1"
     kp_wait '^relocked' || fail "$kr_gate" "gnome-keyring did not create the keyring ($(cat "$kp_marker"))"
-    kr_dialog "$kr_gate" reopen "is locked"
+    keyring_dialog_says "$kr_gate" reopen "is locked"
     kr_type "new-keyring-pass-1"
     kp_wait '^done' || fail "$kr_gate" "the new keyring did not open with its password ($(cat "$kp_marker"))"
     wait "$kp_pid" || fail "$kr_gate" "the Secret Service client failed ($(tail -3 "$ARTIFACTS/keyring-create.log"))"
@@ -445,7 +474,7 @@ keyring_real_clients_proof() {
     SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/gcr/ssh" timeout 90 ssh-keygen -Y sign -f "$kr_dir/signer.pub" \
         -n tuna-proof "$kr_dir/message" >"$ARTIFACTS/keyring-ssh-sign.log" 2>&1 </dev/null &
     kr_pid=$!
-    kr_dialog "$kr_gate" ssh "Enter password to unlock the private key"
+    keyring_dialog_says "$kr_gate" ssh "Enter password to unlock the private key"
     scrot "$ARTIFACTS/keyring-real-ssh.png" >/dev/null
     [ ! -e "$kr_dir/message.sig" ] || fail "$kr_gate" "the agent signed before the passphrase was typed"
     kr_type "ssh-pass-1"
@@ -461,7 +490,7 @@ keyring_real_clients_proof() {
     printf '%s\n' "SETDESC Unlock the proof key" "SETPROMPT Passphrase:" GETPIN BYE |
         timeout 90 pinentry-gnome3 >"$kr_dir/pinentry" 2>"$ARTIFACTS/keyring-pinentry.log" &
     kr_pid=$!
-    kr_dialog "$kr_gate" pinentry "Unlock the proof key"
+    keyring_dialog_says "$kr_gate" pinentry "Unlock the proof key"
     scrot "$ARTIFACTS/keyring-real-pinentry.png" >/dev/null
     kr_type "pin-pass-1"
     kr_exit "$kr_pid" 20 || fail "$kr_gate" "pinentry-gnome3 did not finish ($(cat "$ARTIFACTS/keyring-pinentry.log"))"
@@ -470,8 +499,8 @@ keyring_real_clients_proof() {
     kp_dialog 0 || fail "$kr_gate" "the dialog stayed after pinentry-gnome3 had its answer"
     pass "$kr_gate" "real pinentry-gnome3 asks for a passphrase in the shell's dialog, not its curses fallback, and returns what was typed"
 
-    kill "$kr_agent_pid" 2>/dev/null || true
-    wait "$kr_agent_pid" 2>/dev/null || true
+    kill "$kr_agent_pid" "$kr_monitor_pid" 2>/dev/null || true
+    wait "$kr_agent_pid" "$kr_monitor_pid" 2>/dev/null || true
     "$ROOT/scripts/lib/tuna-proof-session" --stop gnome-keyring-daemon ssh-agent ||
         fail G-KEYRING-GNOME-KEYRING "gnome-keyring-daemon or ssh-agent did not stop"
 }

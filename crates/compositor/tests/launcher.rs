@@ -1066,3 +1066,74 @@ fn host_client_and_mismatched_sandbox_claiming_launcher_id_are_refused() {
         .iter()
         .any(|w| w.id == default_id));
 }
+
+/// ADR 0019 slice 5: closing, unfocusing or minimizing a launcher hands
+/// focus back to the window on the other output, but new windows still open
+/// on the output pressed before.
+#[test]
+fn a_launcher_hands_focus_back_without_moving_the_focused_output() {
+    for way in ["close", "unfocus", "minimize"] {
+        let mut comp = TestCompositor::new();
+        comp.state.add_output("DP-1", None, 1280, 800);
+        comp.state.add_output("DP-2", None, 1280, 800);
+        comp.state.set_output_location("DP-2", (1280, 0));
+        let mut manager = comp.window_manager();
+        manager.set_motion_allowed(false);
+        manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
+        assert!(manager.set_scroll(&mut comp.state, true));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = connect_host(&mut comp);
+        let mut engine = connect_host(&mut comp);
+        pump(&mut comp, &mut manager, &mut [&mut app, &mut engine]);
+        let mut compass = connect_sandboxed(
+            &mut comp,
+            &mut manager,
+            &mut engine,
+            dir.path(),
+            Some("org.tunaos.compass"),
+        );
+        let _first = create_window(&mut app, "First", None, Some((400, 300)));
+        pump(&mut comp, &mut manager, &mut [&mut app, &mut compass]);
+        let first = window_id_by_title(&manager, "First");
+
+        let click = |comp: &mut TestCompositor, manager: &mut WindowManager| {
+            manager.pointer_motion(&mut comp.state, (1900.0, 400.0).into(), 1);
+            for pressed in [true, false] {
+                manager.pointer_button(&mut comp.state, 0x110, pressed, 2);
+            }
+            manager.reconcile(&mut comp.state);
+        };
+        click(&mut comp, &mut manager);
+        let launcher = create_window(
+            &mut compass,
+            "Compass",
+            Some("org.tunaos.compass"),
+            Some((400, 300)),
+        );
+        pump(&mut comp, &mut manager, &mut [&mut app, &mut compass]);
+        let id = window_id_by_title(&manager, "Compass");
+        assert_eq!(manager.model().focused(), Some(id), "{way}");
+        match way {
+            "close" => {
+                launcher.toplevel.destroy();
+                launcher.xdg.destroy();
+                launcher.wl.destroy();
+            }
+            "unfocus" => {
+                manager.focus(&mut comp.state, None);
+            }
+            _ => {
+                assert!(manager.minimize(&mut comp.state, id));
+            }
+        }
+        pump(&mut comp, &mut manager, &mut [&mut app, &mut compass]);
+        assert_eq!(manager.model().focused(), Some(first), "{way}");
+
+        manager.pointer_motion(&mut comp.state, (600.0, 400.0).into(), 3);
+        let _next = create_window(&mut app, "Next", None, Some((400, 300)));
+        pump(&mut comp, &mut manager, &mut [&mut app, &mut compass]);
+        let next = window_id_by_title(&manager, "Next");
+        assert!(manager.geometry(next).unwrap().loc.x >= 1280, "{way}");
+    }
+}

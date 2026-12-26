@@ -3,9 +3,12 @@ name = "tuna-assisted"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. No screen frames or app yet (ADR 0028 step 4a, #1825)"
+description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. After the portal grant the screen is sent as VP8; there is no app or viewer yet (ADR 0028 step 4b-ii, #1825)"
 
 [dependencies]
+# The VP8 encoder, in process (ADR 0028 decision 3).
+gstreamer = "0.25"
+gstreamer-app = "0.25"
 # No default features: that leaves the port mapper (UPnP, PCP, NAT-PMP) out of
 # the build. Pinned because ADR 0023's review read this version's TLS setup.
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }

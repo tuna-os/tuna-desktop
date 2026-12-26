@@ -8,6 +8,7 @@ use std::rc::Rc;
 use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
+use tuna_shell_host::notification_policy::LockSource;
 use tuna_shell_host::notifications::NotificationCenter;
 
 use crate::lock::LockScreen;
@@ -26,6 +27,8 @@ const EDGE: f32 = 12.0;
 /// What an app has to say.
 #[derive(Clone, PartialEq)]
 pub struct LockNotice {
+    /// Which source it is: two may have the same name. Never shown.
+    pub key: String,
     pub app: String,
     pub icon: Icon,
     pub count: usize,
@@ -40,28 +43,57 @@ impl fmt::Debug for LockNotice {
     }
 }
 
-/// What the settings allow, the newest first.
-pub fn read(center: &NotificationCenter, pictures: &Rc<Pictures>) -> Vec<LockNotice> {
-    let one_line = |text: &str| text.replace('\n', " ");
-    let shown = center.lock_screen().into_iter().filter_map(|source| {
-        let newest = center.history().iter().find(|n| n.id == source.newest)?;
-        let (app, icon) = messages::source(newest);
-        let icon = match pictures.icon(&icon, ICON) {
-            Icon::Missing => pictures.icon("application-x-executable", ICON),
-            icon => icon,
-        };
-        let lines = source.details.map(|all| {
-            let line = |(title, body): (String, String)| (one_line(&title), one_line(&body));
-            all.into_iter().map(line).collect()
+/// How the card of each source was filled when it was built, those that are hidden too. GNOME fills
+/// it anew only with a new source, or when its lines are shown or hidden: a card with only a number
+/// stays as it is while that changes.
+#[derive(Debug, Default)]
+pub struct Fills(Vec<(String, bool)>);
+
+impl Fills {
+    fn follow(&mut self, sources: &mut [LockSource]) {
+        let plain = sources.iter_mut().filter(|s| s.details.is_none());
+        let now = plain.map(|source| {
+            if let Some((_, critical)) = self.0.iter().find(|(key, _)| *key == source.key) {
+                source.critical = *critical;
+            }
+            (source.key.clone(), source.critical)
         });
-        Some(LockNotice {
-            app,
-            icon,
-            count: source.count,
-            critical: source.critical,
-            lines,
-        })
-    });
+        self.0 = now.collect();
+    }
+}
+
+/// What the settings allow, the newest first.
+pub fn read(
+    center: &NotificationCenter,
+    pictures: &Rc<Pictures>,
+    fills: &mut Fills,
+) -> Vec<LockNotice> {
+    let mut sources = center.lock_screen();
+    fills.follow(&mut sources);
+    let one_line = |text: &str| text.replace('\n', " ");
+    let shown = sources
+        .into_iter()
+        .filter(|s| s.visible)
+        .filter_map(|source| {
+            let newest = center.history().iter().find(|n| n.id == source.newest)?;
+            let (app, icon) = messages::source(newest);
+            let icon = match pictures.icon(&icon, ICON) {
+                Icon::Missing => pictures.icon("application-x-executable", ICON),
+                icon => icon,
+            };
+            let lines = source.details.map(|all| {
+                let line = |(title, body): (String, String)| (one_line(&title), one_line(&body));
+                all.into_iter().map(line).collect()
+            });
+            Some(LockNotice {
+                key: source.key,
+                app,
+                icon,
+                count: source.count,
+                critical: source.critical,
+                lines,
+            })
+        });
     shown.collect()
 }
 
@@ -76,7 +108,7 @@ pub fn wakes(before: &[LockNotice], after: &[LockNotice]) -> bool {
     let known = |n: &LockNotice| {
         before
             .iter()
-            .any(|old| old.app == n.app && old.count == n.count)
+            .any(|old| old.key == n.key && old.count == n.count)
     };
     !after.iter().all(known)
 }
@@ -166,4 +198,56 @@ fn player(p: &Player) -> El {
         _ => None,
     });
     shell::lock_player(&p.title, &p.artists, cover, controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(key: &str, critical: bool, lines: bool) -> LockSource {
+        LockSource {
+            key: key.into(),
+            visible: true,
+            newest: 1,
+            count: 1,
+            critical,
+            details: lines.then(Vec::new),
+        }
+    }
+
+    /// Whether the cards are filled as critical ones after these went over into those.
+    fn filled(fills: &mut Fills, sources: &[LockSource]) -> Vec<bool> {
+        let mut sources = sources.to_vec();
+        fills.follow(&mut sources);
+        sources.iter().map(|s| s.critical).collect()
+    }
+
+    #[test]
+    fn a_card_with_a_number_keeps_the_fill_it_was_built_with() {
+        let mut f = Fills::default();
+        let (mail, other) = (source("mail", false, false), source("other", true, false));
+        assert_eq!(
+            filled(&mut f, &[mail.clone(), other.clone()]),
+            [false, true]
+        );
+        assert_eq!(
+            filled(
+                &mut f,
+                &[source("mail", true, false), source("other", false, false)]
+            ),
+            [false, true]
+        );
+        // Hidden and back again.
+        let hidden = LockSource {
+            visible: false,
+            ..mail
+        };
+        assert_eq!(filled(&mut f, &[hidden]), [false]);
+        assert_eq!(filled(&mut f, &[source("mail", true, false)]), [false]);
+        // With its lines it is another card, and so it is without them again.
+        assert_eq!(filled(&mut f, &[source("mail", true, true)]), [true]);
+        assert_eq!(filled(&mut f, &[source("mail", true, false)]), [true]);
+        // The one that went is new when it comes back.
+        assert_eq!(filled(&mut f, &[other]), [true]);
+    }
 }

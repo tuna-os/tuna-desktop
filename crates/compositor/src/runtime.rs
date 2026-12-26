@@ -5954,13 +5954,12 @@ impl Runtime {
 
     /// What the pointer looks like over the unlocked session.
     fn session_pointer(&self) -> crate::cursor::Pointer {
-        crate::cursor::Pointer::resolve(
-            &self.state.cursor_image,
-            self.manager.hover_cursor(&self.state),
-            self.state.pointer_focused(),
+        unlocked_pointer(
+            &self.state,
+            &self.manager,
+            self.state.startup.pending(Instant::now()),
+            self.input_aids.gesture_active(),
         )
-        .busy(self.state.startup.pending(Instant::now()))
-        .gesture(self.input_aids.gesture_active())
     }
 
     /// Whether the screen shows the pointer now, unlocked: it is
@@ -10686,47 +10685,14 @@ impl Runtime {
         );
         // A pending app launch shows the busy cursor (#1193).
         let busy = self.state.startup.pending(Instant::now());
-        // A tablet tool in proximity draws its own cursor where it is, and
-        // the pointer's is hidden meanwhile (Mutter's tool sprite).
-        let tablet_cursor = self
-            .state
-            .tablet_cursor
-            .as_ref()
-            .filter(|_| cursor_shown)
-            .map(|(tool, pos)| {
-                let image = self
-                    .state
-                    .tablet_cursor_images
-                    .get(tool)
-                    .cloned()
-                    .unwrap_or_else(smithay::input::pointer::CursorImageStatus::default_named);
-                let what = if locked {
-                    let own = self.state.lock_client_cursor(&image);
-                    crate::cursor::Pointer::resolve_locked(&image, own)
-                } else {
-                    crate::cursor::Pointer::resolve(&image, None, true).busy(busy)
-                };
-                (what, *pos)
-            });
-        let cursor_pos_override = tablet_cursor.as_ref().map(|(_, pos)| *pos);
-        let cursor_what = if let Some((what, _)) = tablet_cursor {
-            what
-        } else if locked && cursor_shown {
-            crate::cursor::Pointer::resolve_locked(
-                &self.state.cursor_image,
-                self.state.pointer_on_lock_surface(),
-            )
-        } else if cursor_shown {
-            crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
-                self.manager.hover_cursor(&self.state),
-                self.state.pointer_focused(),
-            )
-            .busy(busy)
-            .gesture(self.input_aids.gesture_active())
-        } else {
-            crate::cursor::Pointer::Hidden
-        };
+        let (cursor_what, cursor_pos_override) = frame_pointer(
+            &self.state,
+            &self.manager,
+            locked,
+            cursor_shown,
+            busy,
+            self.input_aids.gesture_active(),
+        );
         let cursor_now = self.animation_clock.now();
         // Hidden windows' frame callbacks wait for the hidden beat; by
         // themselves they never make an unchanged output repaint. While
@@ -12378,6 +12344,60 @@ fn previews_to_elements(
     crate::layer::front_to_back(out)
 }
 
+/// The pointer over the unlocked session, as the screen and captures draw
+/// it: never a client's cursor surface over a share prompt
+/// ([`State::drawn_cursor_image`]).
+fn unlocked_pointer(
+    state: &State,
+    manager: &WindowManager,
+    busy: bool,
+    gesture: bool,
+) -> crate::cursor::Pointer {
+    crate::cursor::Pointer::resolve(
+        &state.drawn_cursor_image(&state.cursor_image),
+        manager.hover_cursor(state),
+        state.pointer_focused(),
+    )
+    .busy(busy)
+    .gesture(gesture)
+}
+
+/// The pointer a frame draws, and where when it is a tablet tool's: one in
+/// proximity draws its own cursor where it is, and the pointer's is hidden
+/// meanwhile (Mutter's tool sprite).
+fn frame_pointer(
+    state: &State,
+    manager: &WindowManager,
+    locked: bool,
+    shown: bool,
+    busy: bool,
+    gesture: bool,
+) -> (crate::cursor::Pointer, Option<Point<f64, Logical>>) {
+    use crate::cursor::Pointer;
+    if !shown {
+        return (Pointer::Hidden, None);
+    }
+    if let Some((tool, pos)) = &state.tablet_cursor {
+        let image = state
+            .tablet_cursor_images
+            .get(tool)
+            .cloned()
+            .unwrap_or_else(smithay::input::pointer::CursorImageStatus::default_named);
+        let what = if locked {
+            Pointer::resolve_locked(&image, state.lock_client_cursor(&image))
+        } else {
+            Pointer::resolve(&state.drawn_cursor_image(&image), None, true).busy(busy)
+        };
+        return (what, Some(*pos));
+    }
+    let what = if locked {
+        Pointer::resolve_locked(&state.cursor_image, state.pointer_on_lock_surface())
+    } else {
+        unlocked_pointer(state, manager, busy, gesture)
+    };
+    (what, None)
+}
+
 /// A drag's icon at the pointer, centred on it (front to back).
 fn dnd_icon_elements<R>(
     renderer: &mut R,
@@ -12389,7 +12409,7 @@ where
     R: smithay::backend::renderer::Renderer + smithay::backend::renderer::ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let Some(icon) = state.dnd_icon() else {
+    let Some(icon) = state.drawn_dnd_icon() else {
         return Vec::new();
     };
     let size = smithay::wayland::compositor::with_states(&icon, |states| {
@@ -12568,6 +12588,11 @@ fn switcher_elements(
     thumbnails: &[tuna_shell_control::SwitcherThumbnail],
     excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
+    // Window images are a client's content: none over a share prompt
+    // (ADR 0020).
+    if state.share_prompt_open() {
+        return Vec::new();
+    }
     let mut icons = Vec::new();
     for (surface, (x, y)) in switcher_icon_layers(state, thumbnails) {
         let origin = view.physical(f64::from(x), f64::from(y));

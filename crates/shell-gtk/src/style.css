@@ -427,11 +427,18 @@ popover.tuna-qs.qs-dimmed > contents {
    calendar column (today button, month grid of 36px days on a 40px
    pitch, events card). */
 popover.tuna-cal > contents {
+  /* As `popover.tuna-qs`: no padding or border that GTK 4.22 would leave
+     out of the accessible bounds (#3312). */
+  padding: 0;
+  border-width: 0;
+  outline: 1px solid #424247;
+  outline-offset: -1px;
   border-radius: 30px;
 }
 
-.tuna-cal .calendar-area {
-  padding: 4px;
+/* 1px border, 6px popup padding and the area's own 4px. */
+popover.tuna-cal > contents > .calendar-area {
+  margin: 11px;
 }
 
 .tuna-cal .message-list {
@@ -456,7 +463,7 @@ popover.tuna-cal > contents {
 }
 
 .tuna-cal .message-list-controls {
-  padding: 12px 12px 9px 12px;
+  margin: 12px 12px 9px 12px;
 }
 
 .tuna-cal .message-list-clear-button {
@@ -542,7 +549,10 @@ popover.tuna-cal > contents {
 }
 
 .tuna-cal .calendar {
-  margin-top: 0;
+  /* The cards' 4px (none above) and their transparent 1px border, all as
+     margin (#3312). */
+  margin: 1px 5px 5px 5px;
+  border-width: 0;
   padding: 0;
 }
 
@@ -983,12 +993,41 @@ window.tuna-banners {
 .message-view .message {
   border-radius: 18px;
   margin-bottom: 12px;
+  /* A card's 6px padding and transparent 1px border are its children's
+     margins, so that GTK 4.22 counts them in accessible bounds (#3312). */
+  padding: 0;
+  border-width: 0;
+}
+
+.message-view .message > * {
+  margin-left: 7px;
+  margin-right: 7px;
+}
+
+.message-view .message > :first-child {
+  margin-top: 7px;
+}
+
+.message-view .message > :last-child {
+  margin-bottom: 7px;
+}
+
+/* The header's own 6px and 3px sides too. */
+.message-view .message > .message-header {
+  padding: 0;
+  margin-left: 13px;
+  margin-right: 10px;
+}
+
+.message-view .message-group-header {
+  padding: 0;
+  margin: 6px;
 }
 
 /* A card takes the keyboard focus (Enter activates it): the 2px ring. */
 .message-view .message:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
+  outline: 2px solid rgba(121, 160, 208, 0.8);
+  outline-offset: -3px;
 }
 
 .message-header {
@@ -1076,8 +1115,9 @@ window.tuna-banners {
    32px icon on a faint 48px tile; flat controls that light up under the
    pointer (lighten($hover_bg_color, 5%)) and grey out while insensitive
    (lighten($insensitive_fg_color, 5%)). */
-.message-view .media-message .message-box {
-  padding: 6px;
+/* The card's 7px and the box's own 6px. */
+.message-view .media-message > .message-box {
+  margin: 6px 13px 13px 13px;
 }
 
 .message-view .media-message .message-icon {
@@ -1305,11 +1345,31 @@ window.tuna-audio-device-selection {
 .tuna-close-dialog .modal-dialog {
   background-color: #36363a;
   border-radius: 18px;
-  padding: 24px;
   color: #ffffff;
   box-shadow: 0 12px 8px 12px rgba(0, 0, 0, 0.03);
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
+}
+
+/* The card's 24px are its children's margins: GTK 4.22 leaves every
+   ancestor's padding out of accessible bounds (#3312). */
+.tuna-end-session .modal-dialog > *,
+.tuna-audio-device-selection .modal-dialog > *,
+.tuna-close-dialog .modal-dialog > * {
+  margin-left: 24px;
+  margin-right: 24px;
+}
+
+.tuna-end-session .modal-dialog > :first-child,
+.tuna-audio-device-selection .modal-dialog > :first-child,
+.tuna-close-dialog .modal-dialog > :first-child {
+  margin-top: 24px;
+}
+
+.tuna-end-session .modal-dialog > :last-child,
+.tuna-audio-device-selection .modal-dialog > :last-child,
+.tuna-close-dialog .modal-dialog > :last-child {
+  margin-bottom: 24px;
 }
 
 /* The welcome dialog set aside: an ordinary window, so the card fills it. */
@@ -1326,7 +1386,14 @@ window.tuna-end-session.tuna-welcome-aside {
 .tuna-end-session .modal-dialog-content-box,
 .tuna-audio-device-selection .modal-dialog-content-box,
 .tuna-close-dialog .modal-dialog-content-box {
-  padding-top: 12px;
+  margin-top: 12px;
+}
+
+/* The same 12px under the card's 24px, where the content leads it. */
+.tuna-end-session .modal-dialog > .modal-dialog-content-box:first-child,
+.tuna-audio-device-selection .modal-dialog > .modal-dialog-content-box:first-child,
+.tuna-close-dialog .modal-dialog > .modal-dialog-content-box:first-child {
+  margin-top: 36px;
 }
 
 .tuna-end-session .message-dialog-title,
@@ -1339,7 +1406,7 @@ window.tuna-end-session.tuna-welcome-aside {
 .tuna-end-session .modal-dialog-button-box,
 .tuna-audio-device-selection .modal-dialog-button-box,
 .tuna-close-dialog .modal-dialog-button-box {
-  padding-top: 6px;
+  margin-top: 6px;
 }
 
 .tuna-end-session .modal-dialog-button,
@@ -1372,23 +1439,6 @@ window.tuna-end-session.tuna-welcome-aside {
 .tuna-share-prompt .share-prompt-field {
   font-size: 0.818em;
   opacity: 0.7;
-}
-
-/* The mount dialogs keep the card's spacing in margins: GTK's AT-SPI
-   extents leave out every ancestor's padding, which put the buttons of
-   V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER, and of a screen reader, about
-   40px above where they are drawn (#361). */
-.tuna-mount-operation .modal-dialog {
-  padding: 0;
-}
-
-.tuna-mount-operation .modal-dialog-content-box {
-  margin: 24px 24px 0;
-}
-
-.tuna-mount-operation .modal-dialog-button-box {
-  padding-top: 0;
-  margin: 6px 24px 24px;
 }
 
 /* gnome-shell 51's close dialog (closeDialog.js) over a window that
@@ -1454,8 +1504,10 @@ window.tuna-close-dialog {
 /* GNOME 51's Run a Command dialog (_dialogs.scss .run-dialog): a 24em
    card, the entry padded 12px x 9px, a caption-sized dimmed hint. */
 .tuna-run-dialog .run-dialog {
-  min-width: 352px;
-  padding-bottom: 6px;
+  min-width: 400px;
+}
+.tuna-run-dialog .run-dialog > :last-child {
+  margin-bottom: 6px;
 }
 .tuna-run-dialog entry.run-dialog-entry {
   min-height: 19px;
@@ -1478,7 +1530,7 @@ window.tuna-close-dialog {
    tiles are styled like the switcher's (12px padding and spacing, 64px
    icons). */
 .audio-device-selection-dialog {
-  min-width: 24em;
+  min-width: calc(24em + 48px);
 }
 
 .audio-selection-device {
@@ -2276,12 +2328,9 @@ popover.tuna-dock-previews button.preview-close:hover {
   background-color: rgba(255, 255, 255, 0.06);
 }
 
-/* The dash's drag placeholder (_dash.scss `.placeholder`): a faint,
-   rounded slot where the dragged app would pin. */
-.overview-dash .dash-placeholder {
-  border-radius: 8px;
-  background-color: rgba(250, 250, 251, 0.12);
-}
+/* The dash's drag placeholder has no rule here: GNOME 51's `.placeholder`
+   (_dash.scss) paints nothing, the gap alone shows where the app would
+   pin. */
 
 /* GNOME 51's screenshot UI: the panel (#2e2e33, 32px corners, 18px of
    padding, 12px at the bottom), mode buttons (89x76, 14px corners,
@@ -2472,9 +2521,21 @@ window.tuna-layout-tour {
 window.tuna-layout-tour .layout-tour {
   color: #ffffff;
   background-color: #2e2e33;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  /* The 1px edge takes no room and the 18px is the children's margin, so
+     that GTK 4.22 counts it in accessible bounds (#3312). */
+  outline: 1px solid rgba(255, 255, 255, 0.1);
+  outline-offset: -1px;
   border-radius: 18px;
-  padding: 18px;
+}
+window.tuna-layout-tour .layout-tour > * {
+  margin-left: 19px;
+  margin-right: 19px;
+}
+window.tuna-layout-tour .layout-tour > :first-child {
+  margin-top: 19px;
+}
+window.tuna-layout-tour .layout-tour > :last-child {
+  margin-bottom: 19px;
 }
 window.tuna-layout-tour .layout-tour-title {
   font-size: 1.2em;
@@ -2990,9 +3051,17 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
 }
 /* The history popover: 6px content padding, 12px between a row's icon
    and its text, 6px between title and subtitle (the spacing scale). */
+/* As `popover.tuna-cal`: the popup's 1px border and 6px padding and the
+   content's 6px are one margin (#3312). */
+popover.tuna-clipboard > contents {
+  padding: 0;
+  border-width: 0;
+  outline: 1px solid #424247;
+  outline-offset: -1px;
+}
 popover.tuna-clipboard .clipboard-content {
   min-width: 320px;
-  padding: 6px;
+  margin: 13px;
 }
 popover.tuna-clipboard .clipboard-heading {
   margin-top: 6px;
@@ -3011,7 +3080,7 @@ popover.tuna-clipboard list.clipboard-history > row {
   border-radius: 12px;
 }
 popover.tuna-clipboard .clipboard-item {
-  padding: 6px;
+  margin: 6px;
   border-radius: 12px;
 }
 /* Kind icons sit in a round well the size of a picture thumbnail. */

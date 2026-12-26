@@ -251,6 +251,7 @@ fn a_finger_on_the_reader_is_only_named_beside_the_question() {
 fn notice(app: &str, count: usize, lines: Option<&[(&str, &str)]>) -> LockNotice {
     let owned = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
     LockNotice {
+        key: app.into(),
         app: app.into(),
         icon: Icon::Missing,
         count,

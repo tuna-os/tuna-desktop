@@ -1524,6 +1524,22 @@ def _tour(desktop):
                           installed_signed_release_qualified=False, ime_applicability=evidence["input_applicability"])
 
 
+def _help_reveal(desktop, actor, label, title):
+    """Scroll Help's result list down until the result named `title` is on screen.
+
+    A search for "keyboard" lists more results than the window holds, and
+    WebKit reports the links below it as not showing (run 51888758936).
+    """
+    def revealed(row):
+        links = [n for n in nodes(row) if n.get("role") == "link"]
+        if any((n.get("name") or "").startswith(title) for n in links):
+            return True
+        if links:
+            desktop.wheel(actor, row, links[len(links) // 2], "wheel-down")
+        return False
+    return desktop.await_state(label, lambda: desktop.observe(label, actor), revealed, timeout=30)
+
+
 def _help(desktop, endpoint):
     installed = desktop.guest("web", "help-content")
     actor = desktop.start("org.gnome.Yelp", "Help")
@@ -1545,7 +1561,7 @@ def _help(desktop, endpoint):
                                       lambda row: bool(_rows_holding(row, query)))
     desktop.click_path(actor, unique(completions, lambda n: n in _rows_holding(completions, query), "Help full-text search completion")["path"])
     expected = installed["pages"][2]
-    results = content(desktop, actor, "help-real-installed-search", expected["title"], timeout=30)
+    results = _help_reveal(desktop, actor, "help-real-installed-search", expected["title"])
     # A result link is named by its content: the title span, then the
     # description span (links2html.xsl).
     link = unique(results, lambda n: n.get("role") == "link" and (n.get("name") or "").startswith(expected["title"]),
@@ -1555,7 +1571,8 @@ def _help(desktop, endpoint):
     evidence["rendered"] = content(desktop, actor, "help-rendered-installed-mallard", expected["title"], paragraph, timeout=30)
     evidence["rendered_clipboard"] = _copy_help_page(desktop, actor, expected["title"], paragraph)
     desktop.keys("alt", "left")
-    evidence["back"] = content(desktop, actor, "help-real-search-back", expected["title"])
+    # Back may show the result list from its top again.
+    evidence["back"] = _help_reveal(desktop, actor, "help-real-search-back", expected["title"])
     desktop.keys("alt", "right")
     content(desktop, actor, "help-real-content-forward", paragraph)
     press(desktop, actor, "Bookmarks")

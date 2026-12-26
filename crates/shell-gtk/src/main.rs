@@ -1376,8 +1376,8 @@ fn active_workspace_position(shell: &Shell) -> Option<usize> {
 
 /// What the date menu draws above and below its calendar column
 /// (style.css): the popup's 6px gap from the panel and from the screen
-/// edge, its 1px border and 6px padding, and the calendar area's 4px
-/// padding, each twice.
+/// edge, its 1px border and 6px padding, and the calendar area's 4px,
+/// each twice.
 const DATE_MENU_CHROME: i32 = 2 * (6 + 1 + 6 + 4);
 
 /// GNOME 51's date menu: the notification list beside the calendar

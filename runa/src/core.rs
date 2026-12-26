@@ -287,6 +287,7 @@ struct Core {
     window_key: bool,
     /// Welcomes the user, once.
     greeter: Option<Rc<Greeter>>,
+    lock_fills: lock_notices::Fills,
     clipboard: Clipboard,
     permits: Permits,
     /// What is blurred behind the shell.
@@ -469,6 +470,7 @@ fn run(
         layout_tour: None,
         window_key: false,
         greeter: None,
+        lock_fills: Default::default(),
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
@@ -1524,9 +1526,10 @@ fn read_messages(core: &Shared, c: &mut Core) {
 fn read_lock_notices(c: &mut Core, center: &NotificationCenter, was_locked: bool) {
     let lock = &mut c.session.lock;
     if !c.session.locked {
+        c.lock_fills = Default::default();
         return;
     }
-    let notices = lock_notices::read(center, &c.pictures);
+    let notices = lock_notices::read(center, &c.pictures, &mut c.lock_fills);
     let wakes = was_locked && lock_notices::wakes(&lock.notices, &notices);
     lock.notices = notices;
     if let Some(mpris) = &c.mpris {

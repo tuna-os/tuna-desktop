@@ -301,7 +301,7 @@ fn dash_tile(
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
     let (decorated, decor) = crate::launcher_entry::Decor::wrap(&image);
-    frame.append(&decorated);
+    frame.append(&crate::dash_motion::IconScale::new(&decorated, &image));
     tile.set_child(Some(&frame));
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("app-grid-running-dot");
@@ -565,11 +565,8 @@ impl DashDnd {
         }
         let space = gtk::Box::new(gtk::Orientation::Vertical, 0);
         space.add_css_class("dash-placeholder");
-        if self.vertical.get() {
-            space.set_size_request(32, 64);
-        } else {
-            space.set_size_request(64, 32);
-        }
+        let (width, height) = crate::dash_motion::placeholder_size(self.vertical.get());
+        space.set_size_request(width, height);
         let item = crate::dash_motion::DashItem::new("placeholder", &space, "");
         let before = self
             .shown_items()
@@ -2676,6 +2673,7 @@ impl OverviewUi {
     fn dash_slot(me: &Self, want: &DashWant) -> DashSlot {
         let (button, image, dot, decor) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
+        item.follow_icon(&image);
         me.dash_labels.hook(&item, &button);
         // A place opens in its handler (the file manager); it has no app
         // menu and is never pinned.

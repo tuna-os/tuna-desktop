@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 to 4 are implemented,
-  but for edge previews on a secondary output; slices 5 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 5 are implemented,
+  but for edge previews on a secondary output; slices 6 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,7 +12,7 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first four are implemented,
+that ADR's slice 5 in slices of its own. The first five are implemented,
 but for edge previews on a secondary output: views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
@@ -150,22 +150,29 @@ window can be focused. It changes when:
 
 - a window gets focus: the output of its column, or of the window itself if
   it has no column;
-- a button, touch or stylus presses on an output, on a window or not;
+- a button, touch or stylus presses on an output, on a window or not. On a
+  window or its popup, the output is the window's, also where it reaches onto
+  another;
 - a monitor chord names an output;
 - the focused output is disconnected: the output of the window that then has
   focus, else the primary.
 
 Pointer motion alone does not change it, except where `focus-mode` makes
-hovering focus a window.
+hovering focus a window. Nor does focus handed back without a choice: when a
+launcher closes, is unfocused or is minimized, when the overview closes, and
+when a window rule sends a new window to another workspace.
 
-Keys and the Super+wheel column binds act on the focused output's strip.
+Keys and the Super+wheel column binds act on the focused output's strip,
+passing over minimized windows. The focus ring, border and selection stay on
+the window with the keyboard, wherever the focused output is.
 New windows open there too, where GNOME uses the pointer's output. That
 choice belongs in `State::new_window_output`, which also picks the scale a
-new window is told first. A sideways strip swipe acts on
-the output under the pointer, as in niri and as GNOME's own swipes do; when
-it settles, it focuses a column there. Workspace keys, wheel steps and
+new window is told first. A sideways touchpad swipe acts
+on the output under the pointer, as in niri and as GNOME's own swipes do, and
+a finger's swipe on the output under the finger; when either settles, it
+focuses a column there. Workspace keys, wheel steps and
 swipes still act on the one shared list, and `swipe_over_secondary` keeps
-its rule.
+its rule. A swipe ends a strip navigation before it picks the output.
 
 ### When outputs change
 
@@ -286,7 +293,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1, 2 and 4 are implemented, and 3 but for secondary edge previews; 5 to 8 remain. Each names
+In order, one pull request each. Slices 1, 2, 4 and 5 are implemented, and 3 but for secondary edge previews; 6 to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -378,6 +385,10 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      including a press on an empty output.
    - Lane: `H-SCROLL-FOCUSED-OUTPUT`. After a click on empty B, a new client
      opens as a column on B.
+   - Implemented. A press moves no keyboard focus by itself: while the
+     focused window is on another output, column commands act on the column
+     last focused in the focused output's strip that is not minimized, and do
+     nothing on an empty one.
 6. **Drag between outputs.**
    - Acceptance test: `a_strip_window_dropped_on_another_output_joins_its_strip`.
      It covers a gap, a column, an empty output, Escape, and an unplug
@@ -444,7 +455,13 @@ Slice 4 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-REPLUG` in `scripts/tuna-hotplug-stress`.
 
-Edge previews on a secondary and slices 5 to 8 are not implemented, so no
+Slice 5 is implemented:
+
+- `strip_input_and_new_windows_follow_the_focused_output` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-FOCUSED-OUTPUT` in `scripts/tuna-hotplug-stress`.
+
+Edge previews on a secondary and slices 6 to 8 are not implemented, so no
 test or proof covers them yet. What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
@@ -466,4 +483,4 @@ test or proof covers them yet. What the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews and slices 5 to 8, with the tests and proofs they name.
+- Open: secondary edge previews and slices 6 to 8, with the tests and proofs they name.

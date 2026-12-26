@@ -2,8 +2,8 @@
 //!
 //! Its bidirectional stream carries only control messages, each one byte in
 //! pairing's framing: no input, clipboard or file. The host may also send
-//! frames, on the one unidirectional stream (step 4a). Nothing here captures
-//! anything.
+//! frames, on the one unidirectional stream (step 4a). Nothing in this module
+//! captures anything.
 //! `org.tunaos.Assist1` holds one for each pairing it makes (step 2).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so
@@ -544,7 +544,7 @@ async fn refuse_others(endpoint: &Endpoint) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     use iroh::endpoint::{ConnectOptions, QuicTransportConfig, VarInt};
@@ -565,9 +565,9 @@ mod tests {
     };
 
     /// A peer that sends whatever a test tells it to.
-    struct Peer {
+    pub(crate) struct Peer {
         _endpoint: Endpoint,
-        connection: Connection,
+        pub(crate) connection: Connection,
         send: SendStream,
         _recv: RecvStream,
     }
@@ -580,7 +580,7 @@ mod tests {
 
     /// A session of `role` with such a peer, which reads no more than `window`
     /// bytes.
-    async fn linked(role: Role, timing: Timing, window: u32) -> (Session, Peer) {
+    pub(crate) async fn linked(role: Role, timing: Timing, window: u32) -> (Session, Peer) {
         linked_on(role, timing, window, None).await
     }
 

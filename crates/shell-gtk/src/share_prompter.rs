@@ -631,11 +631,13 @@ impl Press {
     }
 }
 
-/// Where a dialog's input gets its times.
+/// Where a dialog's input gets its times, and the screen it must fit.
 struct Clock {
     now: Box<dyn Fn() -> Now>,
     /// The time of the key event being handled.
     key_time: Box<dyn Fn(&gtk::EventControllerKey) -> u32>,
+    /// The height of the smallest monitor now.
+    screen: Box<dyn Fn() -> Option<i32>>,
 }
 
 impl Default for Clock {
@@ -643,6 +645,7 @@ impl Default for Clock {
         Self {
             now: Box::new(now),
             key_time: Box::new(|keys| keys.current_event_time()),
+            screen: Box::new(smallest_monitor_height),
         }
     }
 }
@@ -653,6 +656,7 @@ struct Confirming {
     clock: Clock,
     on_answer: OnAnswer,
     window: glib::WeakRef<gtk::Window>,
+    card: glib::WeakRef<gtk::Box>,
     button: glib::WeakRef<gtk::Button>,
 }
 
@@ -675,14 +679,26 @@ impl Confirming {
                 else {
                     return;
                 };
-                if self.press.end(over(position, &button, &window)) {
-                    (self.on_answer)(true);
-                }
+                self.end(over(position, &button, &window));
             }
             gdk::EventType::TouchCancel | gdk::EventType::GrabBroken => {
                 self.press.end(false);
             }
             _ => {}
+        }
+    }
+
+    /// Ends the press, and confirms if it counts and the card still fits:
+    /// the screen may have shrunk since it was built.
+    fn end(&self, on_button: bool) {
+        let whole = || {
+            let card = self.card.upgrade();
+            (self.clock.screen)()
+                .zip(card)
+                .is_some_and(|(height, card)| fits(&card, height))
+        };
+        if self.press.end(on_button) && whole() {
+            (self.on_answer)(true);
         }
     }
 
@@ -700,8 +716,8 @@ impl Confirming {
     }
 
     fn key_released(&self, key: gdk::Key) {
-        if activates(key) && self.press.end(self.focused()) {
-            (self.on_answer)(true);
+        if activates(key) {
+            self.end(self.focused());
         }
     }
 }
@@ -853,6 +869,7 @@ fn connect(window: &gtk::Window, card: &Card, on_answer: OnAnswer, clock: Clock)
         clock,
         on_answer: on_answer.clone(),
         window: window.downgrade(),
+        card: card.root.downgrade(),
         button: card.confirm.downgrade(),
     });
     let sync: Rc<dyn Fn(&gtk::Window)> = {
@@ -1914,6 +1931,77 @@ mod tests {
         assert!(!fits(&ordinary, height + SCREEN_MARGIN - 1), "the margin");
     }
 
+    /// Long names that still fit leave every line and both buttons on
+    /// screen, none cut off.
+    fn shows_long_names_in_full() {
+        let long = |word: &str| format!("{word} ").repeat(20).trim_end().to_owned();
+        let fields = glib::VariantDict::new(None);
+        for key in [
+            "file-name",
+            "path",
+            "drive",
+            "recipient-name",
+            "creator-name",
+        ] {
+            fields.insert(key, long("Quarterly"));
+        }
+        for (key, value) in [
+            ("operation", "change".to_owned()),
+            ("recipient-kind", "group".to_owned()),
+            ("recipient-id", "g".repeat(100)),
+            ("creator-id", "c".repeat(100)),
+            ("host", "cloud.example".to_owned()),
+            ("access", "view".to_owned()),
+            ("new-access", "edit".to_owned()),
+        ] {
+            fields.insert(key, value);
+        }
+        fields.insert("can-share-on", true);
+        let params = glib::Variant::tuple_from_iter([fields.end()]);
+        let content = Request::parse(&values(&params).unwrap()).unwrap().content();
+        let card = card(&content, CANCEL);
+        // As tall a screen as the card needs, so that this does not depend
+        // on the fonts of the machine.
+        let height = card.root.measure(gtk::Orientation::Vertical, CARD_WIDTH).1;
+        assert!(fits(&card.root, height + SCREEN_MARGIN));
+        let window = gtk::Window::new();
+        window.set_default_size(CARD_WIDTH, height);
+        window.set_child(Some(&card.root));
+        window.present();
+        wait_until("the card is laid out", || card.confirm.height() > 0);
+        assert_eq!(card.root.width(), CARD_WIDTH, "long ids wrap");
+        let mut widgets = vec![
+            card.cancel.clone().upcast::<gtk::Widget>(),
+            card.confirm.clone().upcast(),
+        ];
+        labels(card.root.upcast_ref(), &mut widgets);
+        assert!(widgets.len() > content.lines.len());
+        for widget in &widgets {
+            let bounds = widget.compute_bounds(&card.root).unwrap();
+            assert!(bounds.height() > 0.0, "{widget:?}");
+            assert!(bounds.x() >= 0.0 && bounds.y() >= 0.0, "{bounds:?}");
+            assert!(bounds.x() + bounds.width() <= card.root.width() as f32);
+            assert!(bounds.y() + bounds.height() <= card.root.height() as f32);
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                assert!(!label.layout().is_ellipsized(), "{}", label.text());
+                let needed = label.layout().pixel_size().1;
+                assert!(label.height() >= needed, "{} is cut off", label.text());
+            }
+        }
+        window.destroy();
+    }
+
+    fn labels(widget: &gtk::Widget, into: &mut Vec<gtk::Widget>) {
+        if widget.is::<gtk::Label>() {
+            into.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            labels(&widget, into);
+            child = widget.next_sibling();
+        }
+    }
+
     fn focuses_cancel() {
         let content = Request::parse(&values(&request()).unwrap())
             .unwrap()
@@ -1940,6 +2028,7 @@ mod tests {
         /// Milliseconds since the test began.
         ms: Rc<Cell<u64>>,
         key_time: Rc<Cell<u32>>,
+        screen: Rc<Cell<i32>>,
     }
 
     /// The event clock at the test's start: it wraps during the test.
@@ -1961,7 +2050,12 @@ mod tests {
             let ms = Rc::new(Cell::new(0));
             let key_time = Rc::new(Cell::new(0));
             let start = Instant::now();
+            let screen = Rc::new(Cell::new(768));
             let clock = Clock {
+                screen: Box::new({
+                    let screen = screen.clone();
+                    move || Some(screen.get())
+                }),
                 now: Box::new({
                     let ms = ms.clone();
                     move || (start + Duration::from_millis(ms.get()), stamp(ms.get()))
@@ -1980,6 +2074,7 @@ mod tests {
                 answers,
                 ms,
                 key_time,
+                screen,
             }
         }
 
@@ -2070,10 +2165,27 @@ mod tests {
         assert!(!dialog.key_down(gdk::Key::Return, 11_800), "Cancel's own");
         assert_eq!(dialog.answers.take(), NONE);
 
+        // The screen shrank under the dialog: its card is no longer whole.
+        dialog.screen.set(200);
+        assert!(dialog.card.confirm.grab_focus());
+        assert_eq!(dialog.typed(11_800, 11_800), NONE, "does not fit");
+        dialog.screen.set(768);
+        assert_eq!(dialog.typed(11_800, 11_800), [true]);
+
+        // Focus to another window, the dialog still on screen.
+        let other = gtk::Window::new();
+        other.present();
+        wait_until("the focus moves", || !dialog.window.is_active());
+        assert_eq!(dialog.typed(12_000, 12_000), NONE, "unfocused");
+        other.destroy();
+        dialog.show(15_000);
+        assert_eq!(dialog.typed(15_999, 15_999), NONE, "starts again");
+        assert_eq!(dialog.typed(16_000, 16_000), [true]);
+
         // Losing the window starts the delay again.
         dialog.window.set_visible(false);
         wait_until("the window is unmapped", || !dialog.window.is_mapped());
-        assert_eq!(dialog.typed(12_000, 12_000), NONE, "hidden");
+        assert_eq!(dialog.typed(17_000, 17_000), NONE, "hidden");
         dialog.show(20_000);
         assert_eq!(dialog.typed(20_999, 20_999), NONE, "starts again");
         assert_eq!(dialog.typed(21_000, 21_000), [true]);
@@ -2094,17 +2206,23 @@ mod tests {
         );
         let (on, off) = (Some((x, y)), Some((x, y + 1000.0)));
         // The controller only takes these arguments off a real event.
+        let screen = dialog.screen.clone();
         let confirming = Confirming {
             press: Press::default(),
             clock: Clock {
                 now: Box::new(|| (Instant::now(), stamp(5000))),
                 key_time: Box::new(|_| 0),
+                screen: Box::new({
+                    let screen = screen.clone();
+                    move || Some(screen.get())
+                }),
             },
             on_answer: Rc::new({
                 let answers = dialog.answers.clone();
                 move |yes| answers.borrow_mut().push(yes)
             }),
             window: dialog.window.downgrade(),
+            card: dialog.card.root.downgrade(),
             button: button.downgrade(),
         };
         confirming.press.shown(
@@ -2128,6 +2246,11 @@ mod tests {
             click(ButtonPress, ButtonRelease, true, stamp(2500), on),
             NONE
         );
+        screen.set(200);
+        assert_eq!(click(ButtonPress, ButtonRelease, true, now, on), NONE);
+        assert_eq!(click(TouchBegin, TouchEnd, true, now, on), NONE);
+        screen.set(768);
+        assert_eq!(click(ButtonPress, ButtonRelease, true, now, on), [true]);
         for broken in [TouchCancel, GrabBroken] {
             confirming.pointer(TouchBegin, true, now, on);
             confirming.pointer(broken, true, now, on);
@@ -2161,6 +2284,7 @@ mod tests {
         gtk::init().expect("actual GTK display required");
         shows_the_content();
         refuses_what_does_not_fit();
+        shows_long_names_in_full();
         focuses_cancel();
         only_cancels_without_a_press();
         takes_a_key_press_only_after_the_delay();

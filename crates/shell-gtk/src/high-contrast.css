@@ -39,8 +39,11 @@ popover.tuna-shell-popover > contents {
   border-color: rgba(255, 255, 255, 0.5);
   box-shadow: 0 2px 4px 0 transparent;
 }
-/* Quick settings draws its border as an outline (style.css). */
-popover.tuna-qs > contents {
+/* Quick settings, the date menu and clipboard history draw their border
+   as an outline (style.css). */
+popover.tuna-qs > contents,
+popover.tuna-cal > contents,
+popover.tuna-clipboard > contents {
   outline-color: rgba(255, 255, 255, 0.5);
 }
 /* The panel at 60% brightness under an open toggle menu. */
@@ -182,10 +185,19 @@ window.tuna-banners .message,
 .tuna-cal .message {
   background-color: #272727;
   color: #ffffff;
+}
+window.tuna-banners .message {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
+/* A list card has no border for an inset shadow to start inside of
+   (style.css), so its rings are outlines 1px in. */
+.tuna-cal .message {
+  outline: 1px solid rgba(255, 255, 255, 0.4);
+  outline-offset: -2px;
+}
 .tuna-cal .message:focus-visible {
-  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+  outline: 2px solid mix(@accent_bg_color, #ffffff, 0.4);
+  outline-offset: -3px;
 }
 window.tuna-banners .message-header,
 .tuna-cal .message-header {
@@ -640,8 +652,9 @@ popover.osk-language-popup separator {
    %osd_panel as the popups above, and buttons as the dialogs'. */
 window.tuna-layout-tour .layout-tour {
   background-color: #000000;
-  border-color: rgba(255, 255, 255, 0.4);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+  /* The 2px of the card's edge (an outline in style.css) and its ring. */
+  outline-color: transparent;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
 }
 window.tuna-layout-tour .layout-tour-note {
   color: #ffffff;

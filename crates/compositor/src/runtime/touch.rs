@@ -131,15 +131,15 @@ impl Runtime {
                         // the finger.
                         Gesture::StripSwipe => {
                             let tuning = crate::strip_swipe::SwipeTuning::default();
-                            self.swipe_target =
-                                if self
-                                    .manager
-                                    .strip_swipe_begin(&mut self.state, time, tuning)
-                                {
-                                    SwipeTarget::Strip
-                                } else {
-                                    SwipeTarget::None
-                                };
+                            self.swipe_target = if self.manager.strip_touch_swipe_begin(
+                                &mut self.state,
+                                time,
+                                tuning,
+                            ) {
+                                SwipeTarget::Strip
+                            } else {
+                                SwipeTarget::None
+                            };
                         }
                     }
                 }

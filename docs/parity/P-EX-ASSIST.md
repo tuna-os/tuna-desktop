@@ -24,10 +24,12 @@
 - proof:G-ASSIST-LAN-DISCOVERY
 - proof:G-ASSIST-SESSION
 - proof:G-ASSIST-FRAMES
+- proof:G-ASSIST-ENCODE
 - proof:G-ASSIST-SERVICE
 - proof:G-ASSIST-SERVICE-HELPER
 - proof:G-ASSIST-SERVICE-SESSION
 - proof:G-ASSIST-CONSENT
+- proof:G-ASSIST-VIEW
 - proof:G-ASSIST-NET-PAIR
 - proof:G-ASSIST-NET-SESSION
 - proof:G-ASSIST-NET-WRONG-CODE
@@ -62,6 +64,13 @@
 - cargo:a_hosts_session_takes_no_frame_stream
 - cargo:no_frame_stream_opens_before_the_path_check_has_passed
 - cargo:a_frame_crosses_a_paired_session_intact
+- cargo:an_encoded_frame_arrives_and_decodes_to_the_picture
+- cargo:a_stalled_receiver_drops_raw_frames_and_the_stream_still_decodes
+- cargo:a_frame_over_the_limit_is_not_sent_and_a_keyframe_follows
+- cargo:every_session_ending_sets_the_pipeline_to_null_and_no_frame_follows
+- cargo:stopping_or_dropping_the_encoder_sets_the_pipeline_to_null
+- cargo:a_source_over_7680_by_4320_is_refused
+- cargo:a_missing_element_or_a_failing_pipeline_is_an_error
 - cargo:an_invitation_code_is_ten_crockford_characters_in_two_groups
 - cargo:every_invitation_code_character_is_equally_likely
 - cargo:two_invitation_codes_differ
@@ -191,6 +200,14 @@
 - cargo:a_screen_saver_that_appears_after_the_claim_is_watched
 - cargo:a_lock_state_that_could_not_be_read_is_read_again
 - cargo:a_bus_connection_that_failed_is_made_again
+- cargo:no_viewing_and_no_frame_before_the_grant
+- cargo:after_the_grant_the_granted_node_is_sent_to_the_helper
+- cargo:a_bad_stream_list_or_remote_ends_the_session
+- cargo:no_frame_follows_an_ending_and_the_remote_is_closed
+- cargo:a_missing_source_or_a_failing_pipeline_ends_the_session_with_a_reason
+- cargo:a_stream_the_portal_takes_away_ends_the_session_for_the_portals_reason
+- cargo:a_helper_with_no_viewer_takes_every_frame
+- cargo:the_source_reads_only_the_given_remote_and_node
 
 **Evidence:**
 
@@ -205,9 +222,11 @@ It also has mDNS discovery (step 3b-i): a host can announce its waiting invitati
 `scripts/tuna-assist-net-proof` (step 3c-i) runs two built binaries, each in its own network namespace with a stand-in `org.tunaos.Identity1`, and captures the bridge between them: they find each other over real multicast and pair, and the capture holds no relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's records, no record once the invitation stops waiting, and only queries from the helper. The pairing case covers one pairing on IPv4 with honest peers.
 In the hostile cases a test-only peer offers canary addresses for NAT traversal before it proves the code. The built host and helper probe those on their local subnet and send nothing to those off it; controls without the subnet binding do probe off it ([what is measured](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
 The proof does not cover IPv6, replies to a spoofed or routed source address, or a signature from the real daemon.
-There is no app or consent prompt of our own yet, and no screen content is read or sent. A client that calls `Allow` does bring up the portal's consent dialog, and after Share there is a live screen cast grant and the shell shows "Stop Screen Sharing". Consent stays with the portal.
-Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its steps 1 to 3 and 4a are built.
-The session channel (`G-ASSIST-SESSION`) is a library in `crates/assisted`: after pairing on its own ALPN, both sides keep the connection and exchange only control messages, with no capture and no frame. Its tests use loopback. One of them shows that the path check does not see a path that migrates off the local subnets.
-The service holds that session (ADR 0028 step 2). The host's caller may `Allow` (which leads to the portal request below; no frame is read), `Refuse` or `End`; with no answer 60 s after the claim it ends; the helper's caller may `End` it or stop its search. `G-ASSIST-SERVICE-SESSION` tests who may do so and every ending on a private bus with stand-ins, and that the service gives its sessions the shipped limits and the subnets they are bound on. `G-ASSIST-NET-SESSION` holds a session between two built binaries, cuts a link, and checks the capture: it tries no path migration, and covers IPv4 only. After `Allow`, the service asks the ScreenCast portal for one monitor and withdraws the request and the grant on every ending, a lock included; it never opens the PipeWire node (step 3). `G-ASSIST-CONSENT` tests this with the packaged service and the installed GNOME portal: no portal call before `Allow`, no node after Cancel, and the node gone within two seconds of Stop Screen Sharing, `End`, caller loss, a killed service and a lock. It passed in [run 51874372973](https://github.com/tuna-os/tuna-desktop/actions/runs/51874372973) on commit `1db611594`: the node was removed 0.26 s after Stop Screen Sharing, 0.02 s after `End`, caller loss and a killed service, and 0.09 s after a lock, where the session ended with the reason `portal`. The backend was given an empty app ID in all six cases. The app ID for the systemd unit is still unverified, because the gate starts the service directly, not through its unit. The gate does not exercise `Refuse`, the answer timeout or a lock before `Allow`, which only cargo tests with stand-ins cover.
-The session can carry frames from host to helper (ADR 0028 step 4a, `G-ASSIST-FRAMES`), as a library fed with bytes over loopback: the service sends none, and nothing captures or encodes. The path check's blindness to a migrated path is [accepted for step 4](../adr/0028-remote-assistance-consent-and-view-only.md#ruling-on-the-path-check-limit-for-step-4), so "LAN only" is no guarantee against a hostile paired peer.
-This is partial: there is no app, and no screen content is read or sent.
+There is no app, viewer or consent prompt of our own yet. A client that calls `Allow` does bring up the portal's consent dialog, and after Share there is a live screen cast grant and the shell shows "Stop Screen Sharing". The screen is then sent to the paired helper. Consent stays with the portal.
+Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its steps 1 to 3, 4a, 4b-i and 4b-ii are built.
+The session channel (`G-ASSIST-SESSION`) is a library in `crates/assisted`: after pairing on its own ALPN, both sides keep the connection. `G-ASSIST-SESSION` covers its control messages, with no capture and no frame. Its tests use loopback. One of them shows that the path check does not see a path that migrates off the local subnets.
+The service holds that session (ADR 0028 step 2). The host's caller may `Allow` (which leads to the portal request below), `Refuse` or `End`; with no answer 60 s after the claim it ends; the helper's caller may `End` it or stop its search. `G-ASSIST-SERVICE-SESSION` tests who may do so and every ending on a private bus with stand-ins, and that the service gives its sessions the shipped limits and the subnets they are bound on. `G-ASSIST-NET-SESSION` holds a session between two built binaries, cuts a link, and checks the capture: it tries no path migration, and covers IPv4 only. After `Allow`, the service asks the ScreenCast portal for one monitor and withdraws the request and the grant on every ending, a lock included (step 3). `G-ASSIST-CONSENT` tests this with the packaged service and the installed GNOME portal: no portal call before `Allow`, no node after Cancel, and the node gone within two seconds of Stop Screen Sharing, `End`, caller loss, a killed service and a lock. Its step 3 version passed in [run 51874372973](https://github.com/tuna-os/tuna-desktop/actions/runs/51874372973) on commit `1db611594`; step 4b-ii changed the gate, and the changed gate has not run yet. In that run the node was removed 0.26 s after Stop Screen Sharing, 0.02 s after `End`, caller loss and a killed service, and 0.09 s after a lock, where the session ended with the reason `portal`. The backend was given an empty app ID in all six cases. The app ID for the systemd unit is still unverified, because the gate starts the service directly, not through its unit. The gate does not exercise `Refuse`, the answer timeout or a lock before `Allow`, which only cargo tests with stand-ins cover.
+The session can carry frames from host to helper (ADR 0028 step 4a, `G-ASSIST-FRAMES`), as a library fed with bytes over loopback. The path check's blindness to a migrated path is [accepted for step 4](../adr/0028-remote-assistance-consent-and-view-only.md#ruling-on-the-path-check-limit-for-step-4), so "LAN only" is no guarantee against a hostile paired peer.
+The crate can encode a video source to VP8 and feed those frames (step 4b-i, `G-ASSIST-ENCODE`), tested with test pictures over loopback and decoded with `vp8dec`. The packages require GStreamer with `videoconvert`, `vp8enc`, `vp8dec` and `pipewiresrc`.
+After the grant, the service opens the portal's PipeWire remote, encodes the one monitor's node and sends it to the paired helper, whose service discards the frames: there is no viewer (step 4b-ii). Its cargo tests use a stand-in portal and a test picture. `G-ASSIST-VIEW` checks it against the installed portal; it is skipped on pull requests and has not run yet.
+This is partial: there is no app and no viewer, so nobody can see the screen that is sent.

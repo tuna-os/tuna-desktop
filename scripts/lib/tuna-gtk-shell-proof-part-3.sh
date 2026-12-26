@@ -4138,6 +4138,21 @@ sleep 1
 # The whole Mosaic tour (#2015) by keyboard alone, from the shortcuts overlay
 # to its last step. Each key is a default of the row the card names (MOSAIC in
 # layout_tour.rs). A step is pressed only once the card shows it.
+# The card and the layout as they are now.
+tour_state() {
+    printf 'layout-mode %s ' "$(gsettings get org.tuna.shell.wm layout-mode || echo unknown)"
+    jq -c '{session_mode, mosaic: .mosaic.active, card: any(.layers[]; .namespace == "tuna-layout-tour"),
+        windows: (.windows | length), active_workspace, focused}' "$CSTATE" || echo unknown
+}
+# For a last step that did not end its tour: which of the two failed, and the
+# state $1 from before the step beside the one now (#3337).
+tour_end_report() {
+    tour_failed="$(jq -r 'any(.layers[]; .namespace == "tuna-layout-tour") as $card
+        | (.session_mode != "gnome" or .mosaic.active) as $layout
+        | if $card and $layout then "card and layout" elif $card then "card"
+          elif $layout then "layout" else "neither by now" end' "$CSTATE" || echo unknown)"
+    printf '(failed: %s; before: %s; after: %s)' "$tour_failed" "$1" "$(tour_state)"
+}
 mosaic_step() {
     a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-$1.json" \
         "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
@@ -4203,9 +4218,10 @@ done
 cstate "$MOSAIC_TILED != $tour_order" "windows swapped" ||
     fail G-MOSAIC-TOUR-END "Super+Ctrl+Shift+arrows swapped no windows: $tour_order"
 mosaic_step 5 "Turn Mosaic off"
+tour_before="$(tour_state)"
 xdotool key super+shift+t
 cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "whole Mosaic tour closed" ||
-    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout"
+    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout $(tour_end_report "$tour_before")"
 layout_key windowed || fail G-MOSAIC-TOUR-END "the last step did not set the layout back to Windowed"
 cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the whole Mosaic tour" ||
     fail G-MOSAIC-TOUR-END "the last step did not close the practice windows and go back to window $tour_window"
@@ -4454,11 +4470,12 @@ cstate "$MOSAIC_TILED != $tour_order" "tiles rearranged" ||
     mtp_fail "dragging a title bar onto another tile moved no window: $tour_order"
 
 mtp_step 5 "Turn Mosaic off"
+tour_before="$(tour_state)"
 mtp_layer_click tuna-panel System
 mtp_menu_click "Window Layout Menu"
 mtp_menu_click "Windowed"
 cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Mosaic tour closed" ||
-    mtp_fail "the last step did not close the card and restore the layout"
+    mtp_fail "the last step did not close the card and restore the layout $(tour_end_report "$tour_before")"
 layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
 # Only the apps the gate opened are left beside the user's windows.
 cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Mosaic tour" ||
@@ -4748,11 +4765,12 @@ sp_overview true
 sp_step 12 "Turn Scrolling off"
 scrot -o "$ARTIFACTS/24o-scroll-tour-pointer.png" >/dev/null
 sp_overview false
+tour_before="$(tour_state)"
 mtp_layer_click tuna-panel System
 mtp_menu_click "Window Layout Menu"
 mtp_menu_click "Windowed"
 cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Scrolling tour closed" ||
-    mtp_fail "the last step did not close the card and leave scroll mode"
+    mtp_fail "the last step did not close the card and leave scroll mode $(tour_end_report "$tour_before")"
 layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
 # Only the app the gate opened is left beside the user's windows.
 cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Scrolling tour" ||
@@ -6578,6 +6596,20 @@ cast_differing() {
         { d = $1 - a[m++]; if (d > 40 || d < -40) differ++ }
         END { if (!n || n != m) print "unreadable"; else print differ + 0 }'
 }
+# cast_differing_area A B WIDTH X0: the box those pixels are in, in the
+# picture; A and B are WIDTH wide and start at its column X0.
+cast_differing_area() {
+    { od -An -v -tu1 -w1 "$1"; echo next; od -An -v -tu1 -w1 "$2"; } | awk -v w="$3" -v x0="$4" '
+        $1 == "next" { second = 1; next }
+        !second { a[n++] = $1; next }
+        { i = m++; d = $1 - a[i]; if (d <= 40 && d >= -40) next
+          x = x0 + i % w; y = int(i / w)
+          if (!found++) { left = right = x; top = y }
+          if (x < left) left = x
+          if (x > right) right = x
+          bottom = y }
+        END { if (found) printf "x %d..%d, y %d..%d\n", left, right, top, bottom }'
+}
 # cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
 # still picture, raw gray.
 cast_region() {
@@ -6612,7 +6644,13 @@ pointer_window_open() {
     COVER_PID=$!
     cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
         fail "$1" "the still window never took focus"
-    xdotool key super+Up
+    # The unmaximized window already covers the area below: wait for the
+    # transition itself, or the screen can be frozen mid-animation. That was
+    # #3339 (run 51898602068): the first screenshot had the label about a pixel
+    # off, over a faint enlarged copy from the old frame, and 52 pixels of the
+    # label differed from the second.
+    size_change super+Up pointer-window ||
+        fail "$1" "the still window did not finish maximizing"
     cast_x=$((WIDTH * 3 / 8))
     cast_y=$((HEIGHT * 3 / 8))
     cast_w=$((WIDTH / 4))
@@ -6645,7 +6683,8 @@ pointer_window_close() {
 # pointer_compare GATE PICTURES EXTENSION: the size and the pointer's pixels of
 # PICTURES-on.EXTENSION and PICTURES-off.EXTENSION. Sets $cast_on_off,
 # $cast_off_plain and $cast_away: the pixels that differ at the pointer, off
-# the plain color there with the toggle off, and in the right half.
+# the plain color there with the toggle off, and in the right half; and
+# $cast_away_area, where in the picture the last of these are.
 pointer_compare() {
     for cast_state in on off; do
         cast_raw="$2-$cast_state"
@@ -6668,6 +6707,7 @@ pointer_compare() {
     cast_on_off="$(cast_differing "$2-on-at.gray" "$2-off-at.gray")"
     cast_off_plain="$(cast_differing "$2-off-at.gray" "$2-off-plain.gray")"
     cast_away="$(cast_differing "$2-on-away.gray" "$2-off-away.gray")"
+    cast_away_area="$(cast_differing_area "$2-on-away.gray" "$2-off-away.gray" $((cast_w / 2)) $((cast_w / 2)))"
     [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
         fail "$1" "Show Pointer on and off look the same at the pointer ($cast_on_off pixels differ)"
     [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
@@ -6715,7 +6755,7 @@ screenshot_pointer_gate() {
     pointer_shot off
     pointer_compare G-SCREENSHOT-POINTER "$ARTIFACTS/screenshot-pointer" png
     [ "$cast_away" -le 4 ] 2>/dev/null ||
-        fail G-SCREENSHOT-POINTER "the two screenshots differ away from the pointer ($cast_away pixels)"
+        fail G-SCREENSHOT-POINTER "the two screenshots differ away from the pointer ($cast_away pixels, at $cast_away_area)"
     pointer_window_close G-SCREENSHOT-POINTER
     pass G-SCREENSHOT-POINTER "a Selection screenshot has the pointer with Show Pointer on ($cast_on_off pixels at it) and not with it off ($cast_off_plain); the rest of the picture is the same ($cast_away)"
 }
@@ -6763,7 +6803,7 @@ screencast_pointer_gate() {
     pointer_cast off
     pointer_compare G-SCREENCAST-POINTER "$ARTIFACTS/screencast-pointer" webm
     [ "$cast_away" -le $((cast_w * cast_h / 200)) ] 2>/dev/null ||
-        fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels)"
+        fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels, at $cast_away_area)"
     pointer_window_close G-SCREENCAST-POINTER
     pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
 }

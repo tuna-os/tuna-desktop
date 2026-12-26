@@ -515,7 +515,68 @@ fn fits(surface: &Surface, failures: &mut Vec<String>) {
 struct Text {
     text: String,
     height: i32,
+    lines: i32,
     ellipsized: bool,
+}
+
+/// Whether the text itself is larger: each line is at least a quarter
+/// taller, at a scale of 1.5. A wrapped label's whole height can stay the
+/// same, when a wider card gives the larger text fewer lines (#3336). Less
+/// than that margin can be rounding: heights are whole pixels and lines
+/// need not be, so fewer lines of the same font can round to more each.
+fn grew(old: &Text, new: &Text) -> bool {
+    // new.height / new.lines >= 1.25 * old.height / old.lines, in integers.
+    4 * i64::from(new.height) * i64::from(old.lines)
+        >= 5 * i64::from(old.height) * i64::from(new.lines)
+}
+
+#[test]
+fn text_that_rewraps_into_fewer_lines_has_grown() {
+    let text = |height, lines| Text {
+        text: "Photograph Library and Video Editor 0".to_owned(),
+        height,
+        lines,
+        ellipsized: false,
+    };
+    // Three 18px lines, then two 27px ones.
+    assert!(grew(&text(54, 3), &text(54, 2)));
+    // The same size of text, wrapped anew or not.
+    assert!(!grew(&text(54, 3), &text(54, 3)));
+    assert!(!grew(&text(54, 3), &text(36, 2)));
+    assert!(!grew(&text(36, 2), &text(54, 3)));
+    // The same font, whose lines are not whole pixels: measured heights,
+    // where fewer lines round to a little more each.
+    assert!(!grew(&text(39, 2), &text(20, 1)));
+    assert!(!grew(&text(29, 3), &text(20, 2)));
+    assert!(!grew(&text(52, 3), &text(35, 2)));
+    // The smallest growth measured in the mount dialog, 28px to 41px.
+    assert!(grew(&text(28, 1), &text(41, 1)));
+}
+
+/// The label of `large` that is `before[index]`. A title and a button can
+/// read the same, so it is the same one in order among those that do.
+fn same_label<'a>(before: &[Text], index: usize, large: &'a [Text]) -> Option<&'a Text> {
+    let text = &before[index].text;
+    let earlier = before[..index].iter().filter(|old| old.text == *text);
+    large
+        .iter()
+        .filter(|new| new.text == *text)
+        .nth(earlier.count())
+}
+
+#[test]
+fn labels_that_read_the_same_are_each_compared_with_themselves() {
+    let text = |height| Text {
+        text: "Restart".to_owned(),
+        height,
+        lines: 1,
+        ellipsized: false,
+    };
+    // The end-session dialog's title, and a button that stays 20px.
+    let (before, large) = ([text(28), text(20)], [text(41), text(20)]);
+    assert!(grew(&before[0], same_label(&before, 0, &large).unwrap()));
+    assert!(!grew(&before[1], same_label(&before, 1, &large).unwrap()));
+    assert_eq!(same_label(&before, 1, &large[..1]), None);
 }
 
 /// Whether `widget` lies inside `container`, sideways and (with `both`)
@@ -592,10 +653,34 @@ fn measure(surface: &Surface, scale: f64, failures: &mut Vec<String>) -> Vec<Tex
         texts.push(Text {
             text,
             height,
+            lines: layout.line_count(),
             ellipsized: layout.is_ellipsized(),
         });
     }
     texts
+}
+
+/// [`grew`] says no on real widgets whose text ignores the scale: a label
+/// with a size in pixels, however it wraps.
+fn fixed_size_text_does_not_grow() {
+    let label = gtk::Label::new(Some("Photograph Library and Video Editor 0"));
+    label.set_wrap(true);
+    label.set_max_width_chars(12);
+    let size = gtk::pango::AttrSize::new_size_absolute(14 * gtk::pango::SCALE);
+    let attributes = gtk::pango::AttrList::new();
+    attributes.insert(size);
+    label.set_attributes(Some(&attributes));
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&label));
+    set_scale(1.0);
+    let surface = menu("fixed-size text", &popover, Vec::new());
+    let mut failures = Vec::new();
+    let before = measure(&surface, 1.0, &mut failures);
+    set_scale(1.5);
+    let large = measure(&surface, 1.5, &mut failures);
+    set_scale(1.0);
+    close(surface);
+    assert!(!grew(&before[0], &large[0]), "{before:?} then {large:?}");
 }
 
 #[test]
@@ -605,6 +690,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
     }
     let app = app("org.tuna.TextScaleProof");
     within_in_a_menu();
+    fixed_size_text_does_not_grow();
     let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
         &|| end_session(&app, 2),
@@ -644,13 +730,12 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         fits(&surface, &mut failures);
         set_scale(1.0);
         let after = measure(&surface, 1.0, &mut failures);
-        let shown: Vec<&str> = before.iter().map(|t| t.text.as_str()).collect();
-        eprintln!("text scale {}: {shown:?}", surface.name);
-        for old in &before {
-            match large.iter().find(|new| new.text == old.text) {
-                Some(new) if new.height <= old.height => failures.push(format!(
-                    "{}: {:?} stays {}px high at text 1.5",
-                    surface.name, old.text, new.height
+        eprintln!("text scale {}: {before:?} then {large:?}", surface.name);
+        for (index, old) in before.iter().enumerate() {
+            match same_label(&before, index, &large) {
+                Some(new) if !grew(old, new) => failures.push(format!(
+                    "{}: {:?} stays {}px in {} lines at text 1.5, from {}px in {}",
+                    surface.name, old.text, new.height, new.lines, old.height, old.lines
                 )),
                 Some(new) if new.ellipsized && !old.ellipsized => failures.push(format!(
                     "{}: {:?} is cut to an ellipsis at text 1.5",
@@ -775,6 +860,210 @@ fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
     close(surface);
     assert!(off.is_empty(), "{}", off.join("\n"));
     println!("QS-BOUNDS pass every button of the quick-settings popover is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
+#[test]
+fn actual_gtk_dialog_controls_are_reported_where_they_are_drawn() {
+    if !admitted("TUNA_REQUIRE_DIALOG_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.DialogBoundsProof");
+    let builders: [&dyn Fn() -> Surface; 18] = [
+        &|| run_command(&app),
+        &|| end_session(&app, 2),
+        &|| uninstall(&app),
+        &|| polkit_prompt(&app),
+        &|| keyring_prompt(&app),
+        &|| network_prompt(&app),
+        &|| mount_password(&app),
+        &|| mount_processes(&app, 3),
+        &|| close_prompt(&app),
+        &|| audio_devices(&app),
+        &|| clipboard_access(&app),
+        &|| windows_access(&app),
+        &|| location_access(&app),
+        &|| shortcut_access(&app),
+        &|| display_change_prompt(&app),
+        &|| keyboard_aid(&app),
+        &|| remove_folder(&app, 3),
+        &|| welcome_prompt(&app),
+    ];
+    let mut off = Vec::new();
+    let (mut buttons, mut entries, mut checks) = (0, 0, 0);
+    for build in builders {
+        let surface = build();
+        let mut controls = 0;
+        for widget in all::<gtk::Widget>(&surface.root) {
+            if widget.is::<gtk::Button>() {
+                buttons += usize::from(widget.is_mapped());
+            } else if widget.is::<gtk::Entry>() || widget.is::<gtk::PasswordEntry>() {
+                entries += usize::from(widget.is_mapped());
+            } else if widget.is::<gtk::CheckButton>() {
+                checks += usize::from(widget.is_mapped());
+            } else {
+                continue;
+            }
+            if !widget.is_mapped() {
+                continue;
+            }
+            controls += 1;
+            let drawn = widget.compute_bounds(&surface.root).expect("allocated");
+            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+            let told = reported(&widget, &surface.root);
+            if told != drawn {
+                off.push(format!(
+                    "{}: {} {:?}: reported {told:?}, drawn {drawn:?}",
+                    surface.name,
+                    widget.type_(),
+                    widget.css_classes()
+                ));
+            }
+        }
+        assert!(controls > 0, "{}: no controls", surface.name);
+        close(surface);
+    }
+    assert!(
+        buttons > 0 && entries > 0 && checks > 0,
+        "{buttons} buttons, {entries} entries, {checks} check buttons"
+    );
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("DIALOG-BOUNDS pass every button, entry and check button of the Run a Command, end-session, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, remove folder and welcome dialogs is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
+/// Each ancestor of `widget` up to `top` that has padding or a border, with
+/// the space it takes at its left and top: what [`reported`] leaves out.
+fn insets(widget: &gtk::Widget, top: &gtk::Widget) -> Vec<String> {
+    let mut at = widget.clone();
+    let mut found = Vec::new();
+    while at != *top {
+        at = at.parent().expect("inside the surface");
+        let own = at.compute_bounds(&at).expect("allocated");
+        if own.x() != 0.0 || own.y() != 0.0 {
+            found.push(format!(
+                "{}{:?} ({}, {})",
+                at.css_name(),
+                at.css_classes(),
+                -own.x(),
+                -own.y()
+            ));
+        }
+    }
+    found
+}
+
+/// The date menu with what only some notifications and players bring: an
+/// app's expanded group, a card's actions and the media controls.
+fn busy_date_menu(app: &adw::Application) -> Surface {
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = notify::NotifyUi::build(app.upcast_ref(), center.clone(), false);
+    ui.set_banner_blocked(true);
+    center.lock().unwrap().notify(
+        "Lone App",
+        "Lone",
+        "A body",
+        Vec::new(),
+        Urgency::Normal,
+        None,
+    );
+    for (title, actions) in [("Older", Vec::new()), ("Newer", vec![("open", "Open")])] {
+        let actions = actions
+            .into_iter()
+            .map(
+                |(id, label)| tuna_shell_host::notifications::NotificationAction {
+                    id: id.to_owned(),
+                    label: label.to_owned(),
+                },
+            )
+            .collect();
+        center
+            .lock()
+            .unwrap()
+            .notify("Group App", title, "A body", actions, Urgency::Normal, None);
+    }
+    ui.refresh();
+    let player = lock_notifications::MediaEntry {
+        bus_name: "org.mpris.MediaPlayer2.bounds".to_owned(),
+        source: "Player".to_owned(),
+        source_icon: None,
+        title: "Track".to_owned(),
+        body: "Artist".to_owned(),
+        cover_url: None,
+        playing: true,
+        can_go_previous: true,
+        can_go_next: true,
+    };
+    ui.set_media(
+        Rc::new(move || vec![(player.clone(), true)]),
+        Rc::new(|_, _| {}),
+        Rc::new(|_| {}),
+    );
+    let apps = live_apps::LiveApps::new();
+    let (popover, calendar) = calendar_popover(ui.pane(), &apps);
+    let surface = menu(
+        "date menu",
+        &popover,
+        vec![Box::new(ui), Box::new(calendar), Box::new(apps)],
+    );
+    for class in ["message-group", "message-expand-button"] {
+        let buttons: Vec<gtk::Button> = all::<gtk::Button>(&surface.root)
+            .into_iter()
+            .filter(|b| b.has_css_class(class) && b.is_mapped())
+            .collect();
+        assert!(!buttons.is_empty(), "no {class}");
+        for button in buttons {
+            button.emit_clicked();
+        }
+        pump(Duration::from_millis(400));
+    }
+    surface
+}
+
+#[test]
+fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
+    if !admitted("TUNA_REQUIRE_MENU_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.MenuBoundsProof");
+    let builders: [&dyn Fn() -> Surface; 5] = [
+        &|| busy_date_menu(&app),
+        &|| clipboard_menu(3),
+        &|| tour_offer(&app),
+        &|| tour_step(&app),
+        &|| shortcuts(&app, SCREEN),
+    ];
+    let mut off = Vec::new();
+    for build in builders {
+        let surface = build();
+        let mut controls = 0;
+        for widget in all::<gtk::Widget>(&surface.root) {
+            if !widget.is_mapped()
+                || !(widget.is::<gtk::Button>()
+                    || widget.is::<gtk::SearchEntry>()
+                    || widget.is::<gtk::ListBoxRow>()
+                    || widget.has_css_class("message"))
+            {
+                continue;
+            }
+            controls += 1;
+            let drawn = widget.compute_bounds(&surface.root).expect("allocated");
+            // The drawn box starts at the border, which `compute_bounds` gives.
+            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+            let told = reported(&widget, &surface.root);
+            if told != drawn {
+                off.push(format!(
+                    "{}: {} {:?}: reported {told:?}, drawn {drawn:?}, under {:?}",
+                    surface.name,
+                    widget.type_(),
+                    widget.css_classes(),
+                    insets(&widget, &surface.root)
+                ));
+            }
+        }
+        assert!(controls > 0, "{}: no controls", surface.name);
+        close(surface);
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("MENU-BOUNDS pass every button, search entry, list row and message card of the date menu, clipboard history, layout tour cards and shortcuts overlay is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
 #[test]
