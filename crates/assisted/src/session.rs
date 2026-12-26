@@ -2,8 +2,8 @@
 //!
 //! Its bidirectional stream carries only control messages, each one byte in
 //! pairing's framing: no input, clipboard or file. The host may also send
-//! frames, on the one unidirectional stream (step 4a). Nothing here captures
-//! anything.
+//! frames, on the one unidirectional stream (step 4a). Nothing in this module
+//! captures anything.
 //! `org.tunaos.Assist1` holds one for each pairing it makes (step 2).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so

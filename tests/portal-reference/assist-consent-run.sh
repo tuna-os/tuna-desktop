@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# G-ASSIST-CONSENT (ADR 0028 step 3, #1825): attended help asks the installed
-# portal for the screen only after Allow, and every ending withdraws it.
+# G-ASSIST-CONSENT and G-ASSIST-VIEW (ADR 0028 steps 3 and 4b-ii, #1825):
+# attended help asks the installed portal for the screen only after Allow, sends
+# it to the helper only after the grant, and every ending withdraws it.
 if [ "$(id -u)" -eq 0 ]; then
     # tuna-assisted listens only on a local network. The container has none
     # (--network=none), so it gets a veth pair of its own, as
@@ -66,6 +67,8 @@ env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --sock
 end=$((SECONDS + 30))
 until [ -S "$XDG_RUNTIME_DIR/assist-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the compositor socket and state file' >&2; exit 1; }; sleep .1; done
 python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#3584e4' >/out/window.log 2>&1 &
+# The picture G-ASSIST-VIEW looks for in the decoded frames.
+TUNA_TEST_SOLID_BACKGROUND=1 python3 /repo/scripts/lib/tuna-test-window.py 'Assist View' '#ff00ff' >/out/view-window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
 /usr/libexec/xdg-desktop-portal-gnome --replace >/out/backend.log 2>&1 & portal_backend_pid=$!
 python3 /repo/scripts/lib/tuna-portal-ready.py org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast /out/backend-ready.json --pid "$portal_backend_pid"

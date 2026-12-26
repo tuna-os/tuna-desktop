@@ -9,17 +9,29 @@
 //!   one a line, over one connection, because an invitation and a search end
 //!   when their caller leaves the bus. `ended` waits for `SessionEnded`.
 //!
+//! - `view ADDRESS PREFIX`: a helper of its own, on the library, listening on
+//!   ADDRESS: it pairs, keeps the session and decodes the host's frames with
+//!   `vp8dec` (ADR 0028, step 4b-ii).
+//!
 //! Each answers on stdout with one line of tab-separated fields.
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::io::{BufRead, Write};
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
 use n0_future::StreamExt;
 use p2panda_core::{SigningKey, VerifyingKey};
 use tuna_assist::{Role, SigningRequest};
-use tuna_assisted::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use tuna_assisted::{
+    pair_session, FrameReceiver, IdentitySigner, LanBrowser, Session, SessionEvent, SignError,
+    Subnet, Timing, BUS_NAME, INTERFACE, OBJECT_PATH,
+};
 use zbus::{MatchRule, MessageStream, Variant};
 
 /// A Matrix ID that must appear in nothing a side sends.
@@ -190,11 +202,196 @@ async fn client() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+struct Signer(SigningKey);
+
+impl IdentitySigner for Signer {
+    fn identity(&self) -> VerifyingKey {
+        self.0.verifying_key()
+    }
+
+    async fn sign(&self, request: &SigningRequest) -> Result<p2panda_core::Signature, SignError> {
+        Ok(self.0.sign(&request.signed_bytes(&self.identity())))
+    }
+}
+
+/// What the helper has seen of its session.
+#[derive(Default)]
+struct Seen {
+    viewing: bool,
+    /// Decoded frames, and when the last one arrived.
+    frames: u64,
+    last: Option<Instant>,
+    /// The latest picture: width, height and packed RGB rows.
+    picture: Option<(usize, usize, Vec<u8>)>,
+}
+
+/// Decodes every frame, in order, and keeps the latest picture.
+fn decoder(seen: Arc<Mutex<Seen>>) -> Result<(gst::Pipeline, gst_app::AppSrc), Box<dyn Error>> {
+    gst::init()?;
+    let pipeline = gst::parse::launch(
+        "appsrc name=in caps=video/x-vp8 format=time ! vp8dec ! videoconvert ! \
+         video/x-raw,format=RGB ! appsink name=out sync=false",
+    )?
+    .downcast::<gst::Pipeline>()
+    .map_err(|_| "not a pipeline")?;
+    let element = |name: &str| pipeline.by_name(name).ok_or("no element");
+    let input = element("in")?
+        .downcast::<gst_app::AppSrc>()
+        .map_err(|_| "no source")?;
+    let output = element("out")?
+        .downcast::<gst_app::AppSink>()
+        .map_err(|_| "no sink")?;
+    output.set_callbacks(
+        gst_app::AppSinkCallbacks::builder()
+            .new_sample(move |sink| {
+                let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                let size = sample.caps().and_then(|caps| caps.structure(0));
+                let size = size.ok_or(gst::FlowError::Error)?;
+                let dimension = |name| size.get::<i32>(name).ok().map(|d| d as usize);
+                let (Some(width), Some(height)) = (dimension("width"), dimension("height")) else {
+                    return Err(gst::FlowError::Error);
+                };
+                let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+                let data = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+                let mut seen = seen.lock().map_err(|_| gst::FlowError::Error)?;
+                seen.picture = Some((width, height, data.to_vec()));
+                Ok(gst::FlowSuccess::Ok)
+            })
+            .build(),
+    );
+    pipeline.set_state(gst::State::Playing)?;
+    Ok((pipeline, input))
+}
+
+async fn watch(mut session: Session, mut frames: FrameReceiver, seen: Arc<Mutex<Seen>>) {
+    let Ok((pipeline, input)) = decoder(seen.clone()) else {
+        return;
+    };
+    let receive = async {
+        while let Some(frame) = frames.next().await {
+            if let Ok(mut seen) = seen.lock() {
+                seen.frames += 1;
+                seen.last = Some(Instant::now());
+            }
+            if input.push_buffer(gst::Buffer::from_slice(frame)).is_err() {
+                return;
+            }
+        }
+    };
+    let events = async {
+        loop {
+            match session.event().await {
+                SessionEvent::Viewing => {
+                    if let Ok(mut seen) = seen.lock() {
+                        seen.viewing = true;
+                    }
+                }
+                SessionEvent::Ended(_) => return,
+                SessionEvent::Keyframe => {}
+            }
+        }
+    };
+    tokio::join!(receive, events);
+    let _ = pipeline.set_state(gst::State::Null);
+}
+
+/// The host announced as `label`, paired with `code`.
+async fn view_pair(
+    address: IpAddr,
+    prefix: u8,
+    label: &str,
+    code: &str,
+    seen: Arc<Mutex<Seen>>,
+) -> Result<(), Box<dyn Error>> {
+    let mut browser = LanBrowser::start(vec![Subnet::new(address, prefix)]).await?;
+    let found = tokio::time::timeout(ENDED, async {
+        loop {
+            if let Some(host) = browser.hosts().iter().find(|host| host.label() == label) {
+                return Some(host.clone());
+            }
+            browser.changed().await?;
+        }
+    })
+    .await?
+    .ok_or("discovery stopped")?;
+    let (_, mut session) = pair_session(
+        &found,
+        code.parse()?,
+        &Signer(SigningKey::generate()),
+        Some(SocketAddr::new(address, 0)),
+        Timing::default(),
+    )
+    .await?;
+    let frames = session.take_frames().ok_or("no frame stream")?;
+    tokio::spawn(watch(session, frames, seen));
+    Ok(())
+}
+
+async fn view(address: IpAddr, prefix: u8) -> Result<(), Box<dyn Error>> {
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    say(&["ready"])?;
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let answer: Result<Vec<String>, Box<dyn Error>> = match words.as_slice() {
+            ["pair", label, code] => view_pair(address, prefix, label, code, seen.clone())
+                .await
+                .map(|()| Vec::new()),
+            // Whether it was told it is viewing, how many frames arrived,
+            // and the age of the last in milliseconds.
+            ["frames"] => seen.lock().map_err(|_| "poisoned".into()).map(|seen| {
+                let age = seen.last.map_or(-1, |at| at.elapsed().as_millis() as i128);
+                vec![
+                    u8::from(seen.viewing).to_string(),
+                    seen.frames.to_string(),
+                    age.to_string(),
+                ]
+            }),
+            // The latest picture's size, and how much of it in a thousand is
+            // near this colour.
+            ["colour", red, green, blue] => (|| {
+                let want = [red.parse::<u8>()?, green.parse()?, blue.parse()?];
+                let seen = seen.lock().map_err(|_| "poisoned")?;
+                let (width, height, data) = seen.picture.as_ref().ok_or("no picture")?;
+                let stride = data.len() / height;
+                let near = data
+                    .chunks_exact(stride)
+                    .flat_map(|row| row[..width * 3].as_chunks::<3>().0)
+                    .filter(|pixel| pixel.iter().zip(want).all(|(p, w)| p.abs_diff(w) < 60))
+                    .count();
+                let share = near * 1000 / (width * height);
+                Ok(vec![
+                    width.to_string(),
+                    height.to_string(),
+                    share.to_string(),
+                ])
+            })(),
+            _ => Err("unknown command".into()),
+        };
+        match answer {
+            Ok(fields) => {
+                let mut answer = vec!["ok"];
+                answer.extend(fields.iter().map(String::as_str));
+                say(&answer)?;
+            }
+            Err(error) => say(&["error", &error.to_string().replace(['\t', '\n'], " ")])?,
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
         Some("identity") => identity().await,
         Some("client") => client().await,
-        _ => Err("usage: assist-net-proof-side identity|client".into()),
+        Some("view") => {
+            let mut arguments = std::env::args().skip(2);
+            let (Some(address), Some(prefix)) = (arguments.next(), arguments.next()) else {
+                return Err("usage: assist-net-proof-side view ADDRESS PREFIX".into());
+            };
+            view(address.parse()?, prefix.parse()?).await
+        }
+        _ => Err("usage: assist-net-proof-side identity|client|view ADDRESS PREFIX".into()),
     }
 }

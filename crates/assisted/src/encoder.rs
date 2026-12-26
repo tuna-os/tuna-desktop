@@ -2,7 +2,8 @@
 //! `videoconvert`, `vp8enc` and an app sink that feeds the [`FrameSender`], in
 //! process.
 //!
-//! Nothing here captures the screen: the source is the caller's.
+//! Nothing here captures the screen: the source is the caller's. The service's
+//! is the portal's PipeWire stream (step 4b-ii).
 //!
 //! The frame's place ([`FrameSender::reserve`]) is taken before a raw frame
 //! reaches the encoder, and with none the raw frame is dropped, so a slow link
