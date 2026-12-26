@@ -78,17 +78,6 @@ fn key_container(button: &gtk::Button) -> gtk::Box {
 /// size request, so the request adds it to keep the key the anchor's size.
 const POPUP_KEY_MARGIN: i32 = 8;
 
-/// The grid cell where `units` keys start on `KeyContainer`'s grid:
-/// Clutter's integer attach truncates, as GJS passes the product.
-fn cell(units: f64) -> i32 {
-    (units * KEY_SIZE) as i32
-}
-
-/// The cell span of `units` keys, at least one cell.
-fn cells(units: f64) -> i32 {
-    cell(units).max(1)
-}
-
 thread_local! {
     static EMOJI: RefCell<Option<Rc<Vec<EmojiSection>>>> = const { RefCell::new(None) };
     static POPOVER_FACTORY: Cell<Option<fn() -> gtk::Popover>> = const { Cell::new(None) };
