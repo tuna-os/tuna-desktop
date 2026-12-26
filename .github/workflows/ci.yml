@@ -2813,11 +2813,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 26 passed' "$log" \
+            && grep -q '^test result: ok. 29 passed' "$log" \
             && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
-            && grep -q '^test mount_refuses_link_and_online_only_changes \.\.\. ok$' "$log" \
+            && grep -q '^test mount_refuses_special_files_and_online_only_changes \.\.\. ok$' "$log" \
+            && grep -q '^test mount_makes_symlinks_that_are_not_synced \.\.\. ok$' "$log" \
+            && grep -q '^test mount_hard_links_local_files \.\.\. ok$' "$log" \
+            && grep -q '^test mount_refuses_links_over_remote_files \.\.\. ok$' "$log" \
             && grep -q '^test mount_refuses_to_remove_or_rename_a_server_folder \.\.\. ok$' "$log" \
             && grep -q '^test mount_removes_and_renames_local_folders \.\.\. ok$' "$log" \
             && grep -q '^test mount_rename_of_a_folder_during_an_upload_loses_nothing \.\.\. ok$' "$log" \
