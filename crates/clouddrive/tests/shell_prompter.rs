@@ -124,9 +124,18 @@ impl Service {
     }
 }
 
+/// The answer to a request, which must come now: within [`wait_until`]'s
+/// limit, far under the two minutes after which a dialog that nobody answers
+/// declines by itself.
+#[track_caller]
+fn answer(asked: JoinHandle<Result<(), String>>) -> Result<(), String> {
+    wait_until("the answer", || asked.is_finished());
+    asked.join().unwrap()
+}
+
 #[track_caller]
 fn refused(asked: JoinHandle<Result<(), String>>, name: &str) {
-    let error = asked.join().unwrap().unwrap_err();
+    let error = answer(asked).unwrap_err();
     let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
     assert!(error.starts_with(&expected), "{error}");
 }
@@ -253,7 +262,7 @@ fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does()
     keyboard.tap("tab");
     assert_eq!(service.changes(), [""; 0]);
     keyboard.tap("enter");
-    assert_eq!(asked.join().unwrap(), Ok(()));
+    assert_eq!(answer(asked), Ok(()));
     let sent = ["POST  path=docs%2Fa.txt&shareType=0&shareWith=bob&permissions=1"];
     assert_eq!(service.changes(), sent);
     {
@@ -272,7 +281,7 @@ fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does()
     }
     sleep(QUIET);
 
-    // Locked, no dialog takes the same keys.
+    // Locked, the prompter refuses at once, with no dialog for the keys.
     screen_saver::<()>(&service.client, "Lock");
     wait_until("the lock", || {
         screen_saver::<bool>(&service.client, "GetActive")
