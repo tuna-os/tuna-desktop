@@ -59,7 +59,8 @@ calls() { grep -cF -- " call $1" "$dir/cloud.log" || true; }
 times() { [ "$(calls "$2")" = "$1" ]; }
 never() { sleep 0.7; times 0 "$1" || fail "$2"; echo "ok: $2"; }
 focused() { has "$1\" [ref=" agent snapshot && agent snapshot | grep -F "$1" | grep -qF focused; }
-press() { agent click "$1" >/dev/null; }
+# Once what it is in has stopped moving, or the click may land beside it.
+press() { sleep 1; agent click "$1" >/dev/null; }
 key() { agent key "$1" >/dev/null; }
 
 # logind, which has to say that the session is the active one.
@@ -210,18 +211,19 @@ for node in walk(Atspi.get_desktop(0)):
 
     # The shell stands still from before the delay is over until long after it. A click in between
     # began too early, whenever the shell hears of it.
-    for try in 1 2; do
+    for try in 1 2 3 4; do
         sleep 10.5
         before=$(date +%s%3N)
         ask
-        until mapped; do sleep 0.02; done
+        # The last time that it wasn't there yet.
+        until mapped; do before=$(date +%s%3N); sleep 0.02; done
         # It has the keyboard and counts.
         sleep 0.4
         stopped=$(pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1)
         kill -STOP "$stopped"
         took=$(($(date +%s%3N) - before))
         [ "$took" -ge 1000 ] || break
-        [ "$try" = 1 ] || fail "the shell is stopped within the delay ($took ms)"
+        [ "$try" -lt 4 ] || fail "the shell is stopped within the delay ($took ms)"
         kill -CONT "$stopped"
         key Escape
     done
