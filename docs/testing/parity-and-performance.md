@@ -262,7 +262,8 @@ window preview in the window picker and off it again, and samples the preview's
 window, title and close button the same way.
 It does this for a 640x480 window (`hover-enter`, `hover-leave`) and then, with
 that window replaced, for a 360x560 one (`hover-enter-portrait`,
-`hover-leave-portrait`), and records each preview's resting size.
+`hover-leave-portrait`) and for a 480x480 one (`hover-enter-square`,
+`hover-leave-square`; implemented, not yet run), and records each preview's resting size.
 `scripts/tuna-overview-hover-panel-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
 The panel background is not captured: St runs that CSS transition on a timeline

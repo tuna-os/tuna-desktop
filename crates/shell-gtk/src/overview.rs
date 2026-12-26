@@ -280,6 +280,18 @@ fn connect_live_app_activation(
     tile.add_controller(middle);
 }
 
+/// The dash's background around `row`, its items. The background's
+/// padding is the row's margin (style.css `.dash-content`), as GTK 4.22
+/// leaves a parent's padding out of accessible bounds.
+fn dash_background(row: &gtk::Box) -> gtk::Box {
+    row.add_css_class("dash-content");
+    let background = gtk::Box::new(row.orientation(), 0);
+    background.add_css_class("overview-dash");
+    background.set_halign(gtk::Align::Center);
+    background.append(row);
+    background
+}
+
 /// One dash item (`#dash .overview-tile`): the 64px icon in a 76px
 /// rounded tile, with GNOME's running dot under it while it runs, and
 /// the app's launcher-entry badge and progress on the icon.
@@ -663,9 +675,25 @@ impl DashDnd {
     /// The row takes drops of apps dragged over it.
     fn accept_drops_on_row(self: &Rc<Self>) {
         let target = gtk::DropTarget::new(gtk::glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+        // The target is the dash's background, so that a drop on its edge
+        // still lands; the places are the row's.
+        let row = self.row.clone();
+        let on = row.parent().unwrap_or_else(|| row.clone().upcast());
+        let in_row = {
+            let (row, on) = (row.downgrade(), on.downgrade());
+            move |x: f64, y: f64| {
+                row.upgrade()
+                    .zip(on.upgrade())
+                    .and_then(|(row, on)| {
+                        on.compute_point(&row, &gtk::graphene::Point::new(x as f32, y as f32))
+                    })
+                    .map_or((x, y), |p| (f64::from(p.x()), f64::from(p.y())))
+            }
+        };
         {
-            let dnd = self.clone();
+            let (dnd, in_row) = (self.clone(), in_row.clone());
             target.connect_motion(move |_, x, y| {
+                let (x, y) = in_row(x, y);
                 if dnd.over(x, y) {
                     gtk::gdk::DragAction::MOVE
                 } else {
@@ -679,9 +707,12 @@ impl DashDnd {
         }
         {
             let dnd = self.clone();
-            target.connect_drop(move |_, _, x, y| dnd.accept(x, y));
+            target.connect_drop(move |_, _, x, y| {
+                let (x, y) = in_row(x, y);
+                dnd.accept(x, y)
+            });
         }
-        self.row.add_controller(target);
+        on.add_controller(target);
     }
 
     /// Show Apps takes a dragged favorite to unpin it.
@@ -1275,12 +1306,11 @@ impl OverviewUi {
         dash.set_keyboard_mode(KeyboardMode::None);
         dash.set_title(Some("Dash"));
         let dash_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dash_row.add_css_class("overview-dash");
-        dash_row.set_halign(gtk::Align::Center);
+        let dash_background = dash_background(&dash_row);
         let dash_scroll = gtk::ScrolledWindow::new();
         dash_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
         dash_scroll.set_propagate_natural_width(true);
-        dash_scroll.set_child(Some(&dash_row));
+        dash_scroll.set_child(Some(&dash_background));
         dash.set_child(Some(&dash_scroll));
         let dock = crate::dock::Dock::new(&dash);
 
@@ -1688,7 +1718,7 @@ impl OverviewUi {
     /// The dash's background box (GNOME's `.dash-background`), which the
     /// opt-in shell blur makes translucent.
     pub fn dash_background(&self) -> gtk::Widget {
-        self.dash_row.clone().upcast()
+        self.dash_row.parent().expect("the dash's background")
     }
 
     /// Hand the window picker's keyboard navigation the preview chrome;
@@ -2844,7 +2874,14 @@ impl OverviewUi {
             } else {
                 (gtk::Orientation::Horizontal, gtk::Orientation::Vertical)
             };
-            me.dash_row.set_orientation(along);
+            // The items' box and the background around it, together.
+            let dash: Vec<gtk::Widget> = [Some(me.dash_row.clone().upcast()), me.dash_row.parent()]
+                .into_iter()
+                .flatten()
+                .collect();
+            for part in dash.iter().filter_map(|w| w.downcast_ref::<gtk::Box>()) {
+                part.set_orientation(along);
+            }
             me.dash_separator.set_orientation(across);
             me.dash_dnd.vertical.set(vertical);
             if vertical {
@@ -2856,18 +2893,20 @@ impl OverviewUi {
             }
             // An extended dock fills its edge, its icons from the start.
             let extended = active && prefs.extend_height;
-            me.dash_row.set_halign(if extended && !vertical {
-                gtk::Align::Fill
-            } else {
-                gtk::Align::Center
-            });
-            me.dash_row.set_valign(if extended && vertical {
-                gtk::Align::Fill
-            } else {
-                gtk::Align::Center
-            });
-            me.dash_row.set_hexpand(extended && !vertical);
-            me.dash_row.set_vexpand(extended && vertical);
+            for part in &dash {
+                part.set_halign(if extended && !vertical {
+                    gtk::Align::Fill
+                } else {
+                    gtk::Align::Center
+                });
+                part.set_valign(if extended && vertical {
+                    gtk::Align::Fill
+                } else {
+                    gtk::Align::Center
+                });
+                part.set_hexpand(extended && !vertical);
+                part.set_vexpand(extended && vertical);
+            }
             (active, me.open)
         };
         if open || active {
@@ -3004,6 +3043,13 @@ impl OverviewUi {
         for mirror in mirrors.iter() {
             mirror.dock.place();
             let vertical = prefs.position.vertical();
+            if let Some(background) = mirror.row.parent().and_downcast::<gtk::Box>() {
+                background.set_orientation(if vertical {
+                    gtk::Orientation::Vertical
+                } else {
+                    gtk::Orientation::Horizontal
+                });
+            }
             mirror.row.set_orientation(if vertical {
                 gtk::Orientation::Vertical
             } else {
@@ -3145,10 +3191,9 @@ impl OverviewUi {
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_title(Some("Dock"));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        row.add_css_class("overview-dash");
-        row.set_halign(gtk::Align::Center);
-        row.set_valign(gtk::Align::Center);
-        window.set_child(Some(&row));
+        let background = dash_background(&row);
+        background.set_valign(gtk::Align::Center);
+        window.set_child(Some(&background));
         let dock = crate::dock::Dock::new(&window);
         dock.set_monitor(Some(monitor));
         Mirror {
@@ -3196,7 +3241,7 @@ impl OverviewUi {
         // so a smaller icon size shrinks the surface (a layer surface
         // keeps its size until its minimum changes).
         let thickness = |orientation| {
-            let (_, natural, _, _) = self.dash_row.measure(orientation, -1);
+            let (_, natural, _, _) = self.dash_background().measure(orientation, -1);
             natural
         };
         if prefs.enabled {
@@ -3222,7 +3267,9 @@ impl OverviewUi {
         }
         if vertical {
             let length = monitor.1 - tuna_shell_control::PANEL_HEIGHT as i32;
-            let (_, natural, _, _) = self.dash_row.measure(gtk::Orientation::Vertical, -1);
+            let (_, natural, _, _) = self
+                .dash_background()
+                .measure(gtk::Orientation::Vertical, -1);
             set_height(dash_fit_width(
                 natural,
                 crate::dock::max_length(prefs, length),
@@ -3233,7 +3280,9 @@ impl OverviewUi {
             } else {
                 monitor.0
             };
-            let (_, natural, _, _) = self.dash_row.measure(gtk::Orientation::Horizontal, -1);
+            let (_, natural, _, _) = self
+                .dash_background()
+                .measure(gtk::Orientation::Horizontal, -1);
             set_width(dash_fit_width(natural, limit));
         }
     }

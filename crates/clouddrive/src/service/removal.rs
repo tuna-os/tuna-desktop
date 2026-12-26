@@ -39,6 +39,10 @@ fn not_removable() -> Error {
     Error::InvalidPath("not a folder that can be removed".into())
 }
 
+fn busy() -> Error {
+    Error::Failed("an open file still uses the mount of the folder".into())
+}
+
 fn unknown() -> Error {
     Error::Failed("cannot tell which files are not synced".into())
 }
@@ -80,12 +84,20 @@ pub(super) fn remove(shared: &Shared, root: &str, mut listed: Vec<String>) -> Re
         ));
     }
     let (removable, served) = find(shared, root)?;
+    // A program may go on writing into the folder, and so into the Trash.
+    if served.mount_is_active() {
+        return Err(busy());
+    }
     listed.sort();
     let mut forgotten = true;
     served.folder.drive.retire(|unsynced| {
         let mut may = lock(&removable.served);
         if may.is_none() {
             return Err(not_removable());
+        }
+        // Again: the drive's operation may have taken long.
+        if lock(&shared.mounted).contains(root) || served.mount_is_active() {
+            return Err(busy());
         }
         let mut unsynced = absolute(root, unsynced.ok_or_else(unknown)?);
         unsynced.sort();

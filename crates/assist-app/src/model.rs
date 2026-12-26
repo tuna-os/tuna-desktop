@@ -2,27 +2,72 @@
 //! No widgets and no bus.
 
 use std::fmt;
+use std::os::fd::OwnedFd;
 
 use zeroize::Zeroizing;
 
+/// The code the helper typed. It is wiped when dropped and left out of
+/// `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Code(Zeroizing<String>);
+
+impl Code {
+    pub fn new(text: String) -> Self {
+        Self(Zeroizing::new(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Code(..)")
+    }
+}
+
 /// A button the person pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
     Invite,
+    /// "Help someone": look for invitations on the local network.
+    Help,
+    /// Cancels the invitation, or stops looking for or pairing with a host.
     Cancel,
     ViewOnly,
     Refuse,
     End,
+    /// Pairs with the host the helper chose, with the code they typed.
+    Connect {
+        id: String,
+        code: Code,
+    },
 }
 
 /// A method of `org.tunaos.Assist1` to call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     StartInvitation,
     CancelInvitation,
     Allow,
     Refuse,
     End,
+    StartBrowsing,
+    StopBrowsing,
+    ListHosts,
+    OpenFrames,
+    Pair { id: String, code: Code },
+}
+
+/// A host that waits for a helper, as `ListHosts` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    /// The host's endpoint key in hex.
+    pub id: String,
+    pub label: String,
+    /// Another key announces the same invitation: the person is warned.
+    pub contested: bool,
 }
 
 /// What a call returned.
@@ -33,6 +78,15 @@ pub enum Reply {
         label: String,
     },
     Done,
+    /// `ListHosts`' hosts.
+    Hosts(Vec<Host>),
+    /// `OpenFrames`' pipe.
+    Frames(OwnedFd),
+    /// `Pair`'s result: the host's key and Matrix ID.
+    Paired {
+        peer_key: String,
+        user_id: String,
+    },
     /// The D-Bus error's name.
     Error(String),
 }
@@ -49,6 +103,7 @@ pub enum Signal {
         side: String,
         reason: String,
     },
+    HostsChanged(Vec<Host>),
 }
 
 /// Who asks to help, as ADR 0028 decision 2 shows them.
@@ -101,6 +156,20 @@ pub enum Screen {
     /// The person allowed viewing.
     Session(Helper),
     Ending,
+    /// The helper's search is starting.
+    Searching,
+    /// The hosts that wait. The person chooses one and types its code.
+    Browsing {
+        hosts: Vec<Host>,
+        /// Why the last pairing did not happen, if it did not.
+        note: Option<&'static str>,
+    },
+    /// Pairing with the chosen host.
+    Pairing,
+    /// The helper sees the host's screen.
+    Viewing(Helper),
+    /// The helper's search is being stopped; `Over` follows with the reason.
+    Leaving(&'static str),
     /// Over, or it could not start: why, in plain words.
     Over(&'static str),
     /// The app can no longer reach the bus: nothing in this window works.
@@ -120,6 +189,11 @@ impl fmt::Debug for Screen {
             Self::Refusing => f.write_str("Refusing"),
             Self::Session(helper) => write!(f, "Session({helper:?})"),
             Self::Ending => f.write_str("Ending"),
+            Self::Searching => f.write_str("Searching"),
+            Self::Browsing { hosts, note } => write!(f, "Browsing({hosts:?}, {note:?})"),
+            Self::Pairing => f.write_str("Pairing"),
+            Self::Viewing(host) => write!(f, "Viewing({host:?})"),
+            Self::Leaving(why) => write!(f, "Leaving({why:?})"),
             Self::Over(why) => write!(f, "Over({why:?})"),
             Self::Closed => f.write_str("Closed"),
         }
@@ -135,6 +209,12 @@ pub const NO_NETWORK: &str = "This computer is not connected to a local network.
 pub const BUSY: &str = "Another invitation or help session is already open on this computer.";
 pub const UNAVAILABLE: &str = "The remote help service is not available.";
 pub const LOST: &str = "The remote help service stopped.";
+pub const STOPPED: &str = "You stopped looking for help requests.";
+pub const NOT_PAIRED: &str = "That did not pair. Check the code and the computer you chose.";
+pub const UNLISTED: &str = "That computer is no longer listed. Choose another.";
+pub const BAD_CODE: &str = "That is not an invitation code. Check what you typed.";
+pub const VIDEO_FAILED: &str = "The other screen could not be shown.";
+pub const VIDEO_ENDED: &str = "The video of the other screen ended.";
 pub const REFUSED: &str = "You refused the request.";
 pub const CLOSED: &str = "Remote help is not working in this window. Close it and open it again.";
 pub const UNDONE: &str = "That did not work. Close this window to make sure nothing stays open.";
@@ -164,6 +244,24 @@ pub fn ending(reason: &str) -> &'static str {
 #[derive(Debug, Default)]
 pub struct Model {
     screen: Screen,
+    /// Whether the person looks for help requests rather than asks for help.
+    helper: bool,
+    hosts: Vec<Host>,
+    /// `OpenFrames`' pipe, until a session takes it.
+    frames: Option<OwnedFd>,
+    /// Why the session ended before `Pair` returned.
+    ended_early: Option<String>,
+}
+
+/// Why `StartInvitation` or `StartBrowsing` failed.
+fn start_error(name: &str) -> &'static str {
+    match name {
+        "org.tunaos.Assist1.Error.NoAccount" => NO_ACCOUNT,
+        "org.tunaos.Assist1.Error.NoNetwork" => NO_NETWORK,
+        "org.tunaos.Assist1.Error.Busy" => BUSY,
+        "org.freedesktop.DBus.Error.ServiceUnknown" => UNAVAILABLE,
+        _ => FAILED,
+    }
 }
 
 impl Model {
@@ -176,15 +274,35 @@ impl Model {
     pub fn press(&mut self, press: Press) -> Option<Call> {
         let (next, call) = match (press, &self.screen) {
             (Press::Invite, Screen::Start | Screen::Over(_)) => {
+                self.helper = false;
+                self.frames = None;
+                self.ended_early = None;
                 (Screen::Inviting, Call::StartInvitation)
             }
+            (Press::Help, Screen::Start | Screen::Over(_)) => {
+                self.helper = true;
+                self.hosts.clear();
+                self.frames = None;
+                self.ended_early = None;
+                (Screen::Searching, Call::StartBrowsing)
+            }
             (Press::Cancel, Screen::Waiting { .. }) => (Screen::Cancelling, Call::CancelInvitation),
+            (Press::Cancel, Screen::Browsing { .. } | Screen::Pairing) => {
+                return self.leave(STOPPED);
+            }
+            (Press::Connect { id, code }, Screen::Browsing { hosts, .. })
+                if !code.as_str().is_empty()
+                    && self.frames.is_some()
+                    && hosts.iter().any(|host| host.id == id) =>
+            {
+                (Screen::Pairing, Call::Pair { id, code })
+            }
             // The only place `Allow` comes from.
             (Press::ViewOnly, Screen::Prompt(helper)) => {
                 (Screen::Allowing(helper.clone()), Call::Allow)
             }
             (Press::Refuse, Screen::Prompt(_)) => (Screen::Refusing, Call::Refuse),
-            (Press::End, Screen::Session(_)) => (Screen::Ending, Call::End),
+            (Press::End, Screen::Session(_) | Screen::Viewing(_)) => (Screen::Ending, Call::End),
             _ => return None,
         };
         self.screen = next;
@@ -199,13 +317,59 @@ impl Model {
                 self.screen = Screen::Waiting { code, label };
             }
             (Call::StartInvitation, Screen::Inviting, Reply::Error(name)) => {
-                self.screen = Screen::Over(match name.as_str() {
-                    "org.tunaos.Assist1.Error.NoAccount" => NO_ACCOUNT,
-                    "org.tunaos.Assist1.Error.NoNetwork" => NO_NETWORK,
-                    "org.tunaos.Assist1.Error.Busy" => BUSY,
-                    "org.freedesktop.DBus.Error.ServiceUnknown" => UNAVAILABLE,
-                    _ => FAILED,
-                });
+                self.screen = Screen::Over(start_error(&name));
+            }
+            (Call::StartBrowsing, Screen::Searching, Reply::Done) => {
+                return Some(Call::OpenFrames);
+            }
+            (Call::StartBrowsing, Screen::Searching, Reply::Error(name)) => {
+                self.screen = Screen::Over(start_error(&name));
+            }
+            // Before `Pair`, so that the session has its pipe from the first
+            // frame.
+            (Call::OpenFrames, Screen::Searching, Reply::Frames(frames)) => {
+                self.frames = Some(frames);
+                return Some(Call::ListHosts);
+            }
+            (Call::OpenFrames | Call::ListHosts, Screen::Searching, Reply::Error(_)) => {
+                return self.leave(FAILED);
+            }
+            (Call::ListHosts, Screen::Searching, Reply::Hosts(hosts)) => {
+                self.hosts = hosts.clone();
+                self.screen = Screen::Browsing { hosts, note: None };
+            }
+            (Call::Pair { .. }, Screen::Pairing, Reply::Paired { peer_key, user_id }) => {
+                // The session may have ended before this reply.
+                if let Some(reason) = self.ended_early.take() {
+                    return self.leave(ending(&reason));
+                }
+                self.screen = Screen::Viewing(Helper::new(&peer_key, &user_id));
+            }
+            // The search goes on, and so does the pipe: the person tries again.
+            (Call::Pair { .. }, Screen::Pairing, Reply::Error(name)) => {
+                self.ended_early = None;
+                let note = match name.as_str() {
+                    "org.tunaos.Assist1.Error.UnknownHost" => UNLISTED,
+                    "org.tunaos.Assist1.Error.InvalidCode" => BAD_CODE,
+                    _ => NOT_PAIRED,
+                };
+                self.screen = Screen::Browsing {
+                    hosts: self.hosts.clone(),
+                    note: Some(note),
+                };
+            }
+            (Call::StopBrowsing, Screen::Leaving(why), Reply::Done) => {
+                self.screen = Screen::Over(why);
+            }
+            (Call::StopBrowsing, Screen::Leaving(_), Reply::Error(_)) => {
+                self.screen = Screen::Over(UNDONE);
+            }
+            // The search outlives the session: it is stopped too.
+            (Call::End, Screen::Ending, Reply::Done) if self.helper => {
+                return self.leave(ending("ended"));
+            }
+            (Call::End, Screen::Ending, Reply::Error(_)) if self.helper => {
+                return self.leave(UNDONE);
             }
             // Success says nothing by itself: the signals do. A claimed
             // invitation reports its pairing after this.
@@ -234,6 +398,37 @@ impl Model {
     /// ([`crate::client`]); while that reply is awaited, all of it is an
     /// earlier invitation's.
     pub fn signalled(&mut self, signal: Signal) -> Option<Call> {
+        if self.helper {
+            return match signal {
+                Signal::HostsChanged(hosts) => {
+                    self.hosts = hosts.clone();
+                    if let Screen::Browsing { hosts: shown, .. } = &mut self.screen {
+                        *shown = hosts;
+                    }
+                    None
+                }
+                Signal::SessionEnded { side, reason } if side == "helper" => {
+                    match self.screen {
+                        // `Pair` has not returned: it says whether it paired.
+                        Screen::Pairing => {
+                            self.ended_early = Some(reason);
+                            None
+                        }
+                        Screen::Viewing(_) | Screen::Ending => self.leave(ending(&reason)),
+                        // The pipe ended first: the signal has the real reason.
+                        Screen::Leaving(VIDEO_ENDED) => {
+                            self.screen = Screen::Leaving(ending(&reason));
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+        }
+        if matches!(signal, Signal::HostsChanged(_)) {
+            return None;
+        }
         if matches!(
             self.screen,
             Screen::Start | Screen::Inviting | Screen::Over(_)
@@ -244,7 +439,7 @@ impl Model {
             Signal::SessionEnded { side, reason } if side == "host" => {
                 self.screen = Screen::Over(ending(&reason));
             }
-            Signal::SessionEnded { .. } => {}
+            Signal::SessionEnded { .. } | Signal::HostsChanged(_) => {}
             Signal::StateChanged {
                 state,
                 peer_key,
@@ -275,9 +470,38 @@ impl Model {
 
     /// The service left the bus.
     pub fn lost(&mut self) {
+        self.frames = None;
+        self.ended_early = None;
         if !matches!(self.screen, Screen::Start | Screen::Over(_)) {
             self.screen = Screen::Over(LOST);
         }
+    }
+}
+
+impl Model {
+    /// The pipe for the frames, once, while the helper sees the screen.
+    pub fn take_frames(&mut self) -> Option<OwnedFd> {
+        match self.screen {
+            Screen::Viewing(_) => self.frames.take(),
+            _ => None,
+        }
+    }
+
+    /// The decoder ended, `failed` or not: the session is not worth keeping.
+    pub fn viewer_ended(&mut self, failed: bool) -> Option<Call> {
+        match self.screen {
+            Screen::Viewing(_) => self.leave(if failed { VIDEO_FAILED } else { VIDEO_ENDED }),
+            _ => None,
+        }
+    }
+
+    /// Stops the search, which ends a pairing or a session under it, then shows
+    /// `why`.
+    fn leave(&mut self, why: &'static str) -> Option<Call> {
+        self.frames = None;
+        self.ended_early = None;
+        self.screen = Screen::Leaving(why);
+        Some(Call::StopBrowsing)
     }
 }
 

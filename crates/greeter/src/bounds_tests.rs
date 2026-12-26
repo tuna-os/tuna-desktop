@@ -4,6 +4,7 @@
 
 use super::*;
 use std::time::Duration;
+use tuna_auth_prompt::{Ask, Choice, View};
 
 /// Where `widget` is in `top` as GTK 4.22 tells assistive technology: its
 /// place in each parent, summed, which leaves out every parent's padding
@@ -84,7 +85,6 @@ impl Measured {
                 drawn.width(),
                 drawn.height()
             );
-            eprintln!("{line}");
             if told != drawn_at {
                 self.off.push(format!(
                     "{line}: offset ({}, {})",
@@ -218,6 +218,128 @@ fn actual_gtk_login_screen_controls_are_reported_where_they_are_drawn() {
         settle();
         measured.measure(&context("password prompt"), &prompt, &window);
         greeter.entry.password.set_text("");
+
+        // The steps that stand in for the entry: a choice list, web
+        // login's button and its dialog.
+        let steps = [
+            (
+                "choice list",
+                Ask::Choices {
+                    prompt: "Choose a certificate".to_owned(),
+                    choices: ["Ada", "Grace"]
+                        .map(|name| Choice {
+                            key: name.to_owned(),
+                            title: name.to_owned(),
+                            subtitle: Some("Authentication".to_owned()),
+                        })
+                        .to_vec(),
+                },
+            ),
+            (
+                "web login button",
+                Ask::Button {
+                    label: "Log In".to_owned(),
+                },
+            ),
+            (
+                "web login",
+                Ask::WebLogin {
+                    message: "Sign in with your browser".to_owned(),
+                    url: "https://example.com/device".to_owned(),
+                    code: Some("ABCD-EFGH".to_owned()),
+                },
+            ),
+        ];
+        let step = |ask| View {
+            secret: false,
+            hint: String::new(),
+            sensitive: true,
+            back: true,
+            message: None,
+            ask,
+            loading: false,
+            entry: false,
+            hinted: false,
+            background_fingerprint: false,
+        };
+        for (name, ask) in steps {
+            greeter.auth_ui.render(&step(Some(ask)));
+            settle();
+            measured.measure(
+                &context(name),
+                &greeter.auth_ui.root.clone().upcast(),
+                &window,
+            );
+        }
+        greeter.auth_ui.render(&step(None));
+
+        // The conflicting session's notice once its dialog timed out, in
+        // both text directions: its margins stand where the padding was,
+        // 18px before the title and 6px around the close button.
+        for direction in [gtk::TextDirection::Rtl, gtk::TextDirection::Ltr] {
+            gtk::Widget::set_default_direction(direction);
+            let toast = adw::Toast::new("The session was not closed");
+            toast.set_timeout(0);
+            greeter.conflict.toasts.add_toast(toast.clone());
+            settle();
+            let mut shown = all(greeter.conflict.toasts.upcast_ref());
+            shown.retain(|w| w.css_name() == "toast" && w.is_mapped());
+            let shown = shown.pop().expect("a toast");
+            measured.measure(&context("timed-out toast"), &shown, &window);
+            let title = shown.first_child().expect("a title");
+            let close = shown.last_child().expect("a close button");
+            let title = title.compute_bounds(&shown).expect("allocated");
+            let close = close.compute_bounds(&shown).expect("allocated");
+            let width = shown.width() as f32;
+            let (start, end) = if direction == gtk::TextDirection::Rtl {
+                (width - title.x() - title.width(), close.x())
+            } else {
+                (title.x(), width - close.x() - close.width())
+            };
+            assert_eq!(
+                (
+                    start,
+                    end,
+                    close.y(),
+                    shown.height() as f32 - close.height()
+                ),
+                (18.0, 6.0, 6.0, 12.0),
+                "{direction:?}: title start, close end, top and both sides"
+            );
+            toast.dismiss();
+            settle();
+            settle();
+        }
+
+        // The on-screen keyboard and the keys a long press brings.
+        let osk = greeter._chrome.prompt_keys().expect("a keyboard").clone();
+        osk.set_enabled(true);
+        osk.prompt_focus(true);
+        settle();
+        settle();
+        let keys: gtk::Widget = osk.keys().clone().upcast();
+        measured.measure(&context("keyboard"), &keys, &window);
+        let e = all(&keys)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.is_mapped() && b.label().as_deref() == Some("e"))
+            .expect("an e key");
+        let controllers = e.observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i).and_downcast::<gtk::GestureLongPress>())
+            .next()
+            .expect("a long press")
+            .emit_by_name::<()>("pressed", &[&1.0f64, &1.0f64]);
+        settle();
+        let popup = with_class(&keys, "keyboard-subkeys").remove(0);
+        measured.measure(&context("keyboard subkeys popup"), &popup, &popup);
+        popup
+            .downcast_ref::<gtk::Popover>()
+            .expect("a popover")
+            .popdown();
+        osk.prompt_focus(false);
+        osk.set_enabled(false);
+        settle();
     }
     greeter.window.destroy();
     assert!(measured.controls > 0);
@@ -228,5 +350,5 @@ fn actual_gtk_login_screen_controls_are_reported_where_they_are_drawn() {
         measured.controls,
         measured.off.join("\n")
     );
-    println!("GREETER-BOUNDS pass every button, entry, check button and user row of the login screen's panel, user list, prompt, bottom button group, keyboard, quick-settings, Login Options and accessibility menus, end-session and conflicting-session dialogs is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+    println!("GREETER-BOUNDS pass every button, entry, check button and user row of the login screen's panel, user list, prompt, bottom button group, keyboard, quick-settings, Login Options and accessibility menus, end-session and conflicting-session dialogs, choice list, web login steps, timed-out toast and on-screen keyboard is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }

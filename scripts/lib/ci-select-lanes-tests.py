@@ -1212,6 +1212,7 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 self.assertIn('gtk-shell', pr("scripts/tuna-assist-host-app-proof", run=run))
+                self.assertIn('gtk-shell', pr("scripts/tuna-assist-viewer-proof", run=run))
                 entry = pr("share/applications/org.tunaos.AssistApp.desktop", run=run)
                 self.assertIn('journey', entry)
                 self.assertIn('arch-package', entry)

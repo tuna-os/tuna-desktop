@@ -602,17 +602,46 @@ pub struct Snapshot {
     pub id: smithay::backend::renderer::element::Id,
 }
 
+/// The part of `source`, stretched over `destination`, that lands inside
+/// `clip`, and where it lands. `None` when nothing does.
+fn clipped_source(
+    source: RectF,
+    destination: Rectangle<i32, smithay::utils::Physical>,
+    clip: Option<Rectangle<i32, smithay::utils::Physical>>,
+) -> Option<(RectF, Rectangle<i32, smithay::utils::Physical>)> {
+    let Some(clip) = clip else {
+        return Some((source, destination));
+    };
+    let shown = destination
+        .intersection(clip)
+        .filter(|shown| !shown.is_empty())?;
+    let sx = source.size.w / f64::from(destination.size.w);
+    let sy = source.size.h / f64::from(destination.size.h);
+    let off = shown.loc - destination.loc;
+    let cut = Rectangle::new(
+        (
+            source.loc.x + f64::from(off.x) * sx,
+            source.loc.y + f64::from(off.y) * sy,
+        )
+            .into(),
+        (f64::from(shown.size.w) * sx, f64::from(shown.size.h) * sy).into(),
+    );
+    Some((cut, shown))
+}
+
 fn snapshot_source(size: Size<i32, smithay::utils::Buffer>) -> RectF {
     Rectangle::from_size((f64::from(size.w), f64::from(size.h)).into())
 }
 
 /// The snapshot drawn for one output (`view`) as a texture element in
-/// physical pixels; draw it at scale 1.
+/// physical pixels, cut to `clip` (physical, as the live window is); draw
+/// it at scale 1.
 pub fn snapshot_element(
     renderer: &smithay::backend::renderer::gles::GlesRenderer,
     snapshot: &Snapshot,
     frame: &Frame,
     view: crate::runtime::View,
+    clip: Option<Rectangle<i32, smithay::utils::Physical>>,
 ) -> Option<
     smithay::backend::renderer::element::texture::TextureRenderElement<
         smithay::backend::renderer::gles::GlesTexture,
@@ -633,6 +662,7 @@ pub fn snapshot_element(
         snapshot,
         frame.snapshot_alpha,
         Rectangle::new(start, (w, h).into()),
+        clip,
     )
 }
 
@@ -643,6 +673,7 @@ pub fn snapshot_element_in_rect(
     snapshot: &Snapshot,
     alpha: f32,
     destination: Rectangle<i32, smithay::utils::Physical>,
+    clip: Option<Rectangle<i32, smithay::utils::Physical>>,
 ) -> Option<
     smithay::backend::renderer::element::texture::TextureRenderElement<
         smithay::backend::renderer::gles::GlesTexture,
@@ -651,11 +682,16 @@ pub fn snapshot_element_in_rect(
     use smithay::backend::renderer::element::texture::TextureRenderElement;
     use smithay::backend::renderer::element::Kind;
     use smithay::backend::renderer::{Renderer, Texture};
-    let start = destination.loc;
-    let (w, h) = (destination.size.w, destination.size.h);
-    if alpha <= 0.0 || w <= 0 || h <= 0 {
+    if alpha <= 0.0 || destination.size.w <= 0 || destination.size.h <= 0 {
         return None;
     }
+    // An implicit source rectangle follows the destination logical size
+    // in Smithay, cropping a shrinking snapshot to its upper-left area.
+    // Sample the entire imported texture while scaling its destination.
+    let (source, destination) =
+        clipped_source(snapshot_source(snapshot.texture.size()), destination, clip)?;
+    let start = destination.loc;
+    let (w, h) = (destination.size.w, destination.size.h);
     Some(TextureRenderElement::from_static_texture(
         snapshot.id.clone(),
         renderer.context_id(),
@@ -664,10 +700,7 @@ pub fn snapshot_element_in_rect(
         1,
         smithay::utils::Transform::Normal,
         Some(alpha),
-        // An implicit source rectangle follows the destination logical size
-        // in Smithay, cropping a shrinking snapshot to its upper-left area.
-        // Sample the entire imported texture while scaling its destination.
-        Some(snapshot_source(snapshot.texture.size())),
+        Some(source),
         Some((w, h).into()),
         None,
         Kind::Unspecified,
@@ -808,6 +841,22 @@ pub fn step_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clipped_snapshot_samples_only_the_part_that_shows() {
+        use smithay::utils::Physical;
+        let source = RectF::new((0.0, 0.0).into(), (400.0, 200.0).into());
+        let at = |x, w| Rectangle::<i32, Physical>::new((x, 0).into(), (w, 100).into());
+        // Drawn at half size across both edges of the clip.
+        let (cut, shown) = clipped_source(source, at(-50, 200), Some(at(0, 100))).unwrap();
+        assert_eq!(shown, at(0, 100));
+        assert_eq!(cut, RectF::new((100.0, 0.0).into(), (200.0, 200.0).into()));
+        assert_eq!(clipped_source(source, at(100, 200), Some(at(0, 100))), None);
+        assert_eq!(
+            clipped_source(source, at(100, 200), None),
+            Some((source, at(100, 200)))
+        );
+    }
 
     #[test]
     fn shrinking_snapshot_samples_full_texture_instead_of_destination_crop() {

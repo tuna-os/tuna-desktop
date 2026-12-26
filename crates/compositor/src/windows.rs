@@ -266,6 +266,13 @@ struct Opening {
     asked_float: bool,
     /// The strip it opened into, which its rule may take it out of again.
     beside: Option<StripBefore>,
+    /// Its rule was asked for an output.
+    asked_output: bool,
+    /// The output of the strip it would have opened on without
+    /// `open-on-output`, and the one it opened on: the user moving it
+    /// between them is final.
+    output_before: Option<String>,
+    output_opened: Option<String>,
 }
 
 /// The strip as it was before a window opened in it as a column. When that
@@ -2438,11 +2445,7 @@ impl WindowManager {
 
     /// Output containing the pointer, falling back to `new_window_output`.
     fn pointer_output(&self, state: &State) -> Option<Rectangle<i32, Logical>> {
-        let pos = self
-            .pointer
-            .as_ref()
-            .map(|p| p.current_location())
-            .unwrap_or(self.pointer_pos);
+        let pos = state.pointer_location().unwrap_or(self.pointer_pos);
         state
             .outputs
             .iter()
@@ -4350,8 +4353,7 @@ impl WindowManager {
         // window sent away, and a maximize or fullscreen request the layer
         // it is in.
         for id in self.committed_openings() {
-            self.settle_rule_workspace(state, id);
-            self.settle_rule_floating(state, id);
+            self.settle_rule_placement(state, id);
         }
         self.follow_capture_marks();
         for (surface, id) in &self.surface_index {
@@ -4700,8 +4702,11 @@ impl WindowManager {
         self.place_transient(surface, id);
         self.float_by_rule(id);
         // A window its session restores (xdg-session-management): the
-        // client hears `restored` before the configure carrying it.
-        if let Some(restore) = state.window_sessions.take_restore(surface.wl_surface()) {
+        // client hears `restored` before the configure carrying it. It
+        // stays where the session had it, not where a rule would open it.
+        let restore = state.window_sessions.take_restore(surface.wl_surface());
+        self.open_on_rule_output(state, id, restore.is_none());
+        if let Some(restore) = restore {
             restore.announce();
             self.apply_session_restore(state, id, &restore.state);
         }
@@ -5024,12 +5029,7 @@ impl WindowManager {
     /// Move a mapped window whose app id has only now arrived to its named
     /// workspace.
     fn move_to_named_workspace(&mut self, state: &mut State, id: u64) {
-        if self.settle_rule_workspace(state, id) {
-            return;
-        }
-        if let Some(workspace) = self.take_named_workspace(id) {
-            self.send_to_named_workspace(state, id, workspace);
-        }
+        self.settle_rule_placement(state, id);
     }
 
     /// Move a mapped window to its named workspace. Focus it took by opening
@@ -5575,6 +5575,7 @@ impl WindowManager {
                 continue;
             };
             restore.announce();
+            self.return_from_rule_output(state, id);
             self.apply_session_restore(state, id, &restore.state);
             let focused = self.model.focused() == Some(id);
             self.configure(id, focused);
@@ -5701,6 +5702,7 @@ impl WindowManager {
             self.place_above(parent, id);
         }
         self.float_by_rule(id);
+        self.open_on_rule_output(state, id, true);
         self.note_preferred_output(state, id);
         // maybe_automaximize at the size the client asked for.
         if let Some(size) = wanted {
@@ -6471,7 +6473,13 @@ impl WindowManager {
                 },
             );
         }
-        if named {
+        // A window that has made its first commit settles after the session
+        // restores, which win ([`Self::reconcile`]).
+        let settles_later = self
+            .opening
+            .get(&id)
+            .is_some_and(|opening| opening.committed);
+        if named && !settles_later {
             self.move_to_named_workspace(state, id);
         }
     }
@@ -8654,11 +8662,50 @@ impl WindowManager {
             crate::layer::topmost_layer_entry_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
         #[cfg(feature = "xwayland")]
         if !matches!(layer, Some((_, _, Layer::Overlay))) {
-            if let Some((surface, origin)) = self.x11_unmanaged_at(pos) {
+            if let Some((surface, origin)) = self.x11_unmanaged_at(state, pos) {
                 return Some((surface, origin, Chrome::Unmanaged));
             }
         }
         layer.map(|(surface, origin, _)| (surface, origin.into(), Chrome::Layer))
+    }
+
+    /// Without Xwayland every client is told where the pointer is.
+    #[cfg(not(feature = "xwayland"))]
+    fn surface_location(
+        &self,
+        _: &State,
+        _: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        pos
+    }
+
+    #[cfg(not(feature = "xwayland"))]
+    fn x11_unreachable(&self, _: &State, _: Point<f64, Logical>) -> bool {
+        false
+    }
+
+    #[cfg(not(feature = "xwayland"))]
+    fn resync_x11_pointer(&mut self, _: &mut State, _: u32) {}
+
+    /// [`Self::surface_location`] for a pointer motion towards `target`: a
+    /// held button keeps the motion with the surface it began on. The
+    /// compositor keeps the real position (`State::pointer_location`).
+    fn pointer_location(
+        &self,
+        state: &mut State,
+        target: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let held = self
+            .pointer
+            .as_ref()
+            .filter(|_| !state.client_dnd_pointer())
+            .and_then(|pointer| pointer.grab_start_data())
+            .and_then(|start| start.focus);
+        let location = self.surface_location(state, held.as_ref().map(|(s, _)| s).or(target), pos);
+        state.pointer_reported_away = (location != pos).then_some((location, pos));
+        location
     }
 
     /// Pointer motion: track the position, focus the window under the
@@ -8706,11 +8753,13 @@ impl WindowManager {
         self.pointer_local = heard.as_ref().map(|(_, origin)| pos - *origin);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
+            let location =
+                self.pointer_location(state, target.as_ref().map(|(surface, _)| surface), pos);
             pointer.motion(
                 state,
                 target,
                 &MotionEvent {
-                    location: pos,
+                    location,
                     serial: SERIAL_COUNTER.next_serial(),
                     time,
                 },
@@ -8851,6 +8900,8 @@ impl WindowManager {
             return (Some(dialog), Some(under));
         }
         let target = under
+            // Nor an X11 window where Xwayland can be told nothing.
+            .filter(|id| !(self.is_x11(*id) && self.x11_unreachable(state, pos)))
             // A tab segment is the compositor's, not the resize border of
             // the window around it.
             .filter(|_| self.tab_at(state, pos).is_none())
@@ -8921,6 +8972,7 @@ impl WindowManager {
                 .is_some_and(|pointer| !pointer.is_grabbed() || state.client_dnd_pointer());
         let touch_drag = state.client_dnd_touch();
         if !pointer_repick && touch_drag.is_none() {
+            self.resync_x11_pointer(state, state.input_time_ms());
             return;
         }
         self.pointer_scene_dirty.set(false);
@@ -8931,12 +8983,14 @@ impl WindowManager {
             if let Some(touch) = self.touch.clone() {
                 let pos = self.touch_point_for(slot).unwrap_or(start);
                 let target = self.touch_target(state, pos);
+                let location =
+                    self.surface_location(state, target.as_ref().map(|(surface, _)| surface), pos);
                 touch.motion(
                     state,
                     target,
                     &smithay::input::touch::MotionEvent {
                         slot,
-                        location: pos,
+                        location,
                         time,
                     },
                 );
@@ -8955,11 +9009,16 @@ impl WindowManager {
                         != target.as_ref().map(|(surface, _)| surface)
                 {
                     self.pointer_local = local;
+                    let location = self.pointer_location(
+                        state,
+                        target.as_ref().map(|(surface, _)| surface),
+                        pos,
+                    );
                     pointer.motion(
                         state,
                         target,
                         &MotionEvent {
-                            location: pos,
+                            location,
                             serial: SERIAL_COUNTER.next_serial(),
                             time,
                         },
@@ -8968,6 +9027,9 @@ impl WindowManager {
                 }
             }
         }
+        // A menu that opened or closed changes what Xwayland is to hear,
+        // with a button held too.
+        self.resync_x11_pointer(state, time);
     }
 
     /// GNOME's focus policy, as last read from its settings.
@@ -9487,6 +9549,8 @@ impl WindowManager {
         // releases still follow Smithay's implicit grab to their original owner.
         if pressed {
             self.pointer_motion(state, self.pointer_pos, time);
+        } else {
+            self.resync_x11_pointer(state, time);
         }
         if let Some(pointer) = self.pointer.clone() {
             if trace {
@@ -9669,7 +9733,7 @@ impl WindowManager {
         if let Some(dialog) = self.close_dialog_hit(state, id, pos) {
             return Some(dialog);
         }
-        if self.modal_target(id) != id {
+        if self.modal_target(id) != id || (self.is_x11(id) && self.x11_unreachable(state, pos)) {
             return None;
         }
         let window = self.windows.get(&id)?;
@@ -9847,6 +9911,8 @@ impl WindowManager {
         }
         let focus = self.touch_target(state, pos);
         let serial = SERIAL_COUNTER.next_serial();
+        let location =
+            self.surface_location(state, focus.as_ref().map(|(surface, _)| surface), pos);
         match &focus {
             Some((surface, _)) => {
                 state.touch_presses.insert(
@@ -9856,6 +9922,7 @@ impl WindowManager {
                         serial,
                         surface: surface.clone(),
                         location: pos,
+                        told: location,
                     },
                 );
             }
@@ -9868,7 +9935,7 @@ impl WindowManager {
             focus,
             &smithay::input::touch::DownEvent {
                 slot: Some(slot).into(),
-                location: pos,
+                location,
                 serial,
                 time,
             },
@@ -9910,17 +9977,28 @@ impl WindowManager {
             // A window attached to that drag follows first.
             self.toplevel_drag_motion(state);
             let under = self.touch_target(state, pos);
-            state.held_focus = state
+            let held = state
                 .touch_presses
                 .get(&slot)
-                .map(|press| press.surface.clone())
-                .and_then(|surface| self.held_focus(state, &surface, pos));
+                .map(|press| press.surface.clone());
+            state.held_focus = held
+                .as_ref()
+                .and_then(|surface| self.held_focus(state, surface, pos));
+            // A drag's target is what lies under the finger.
+            let heard = match state.client_dnd_touch() {
+                Some(_) => under.as_ref().map(|(surface, _)| surface),
+                None => held.as_ref(),
+            };
+            let location = self.surface_location(state, heard, pos);
+            if let Some(press) = state.touch_presses.get_mut(&slot) {
+                press.told = location;
+            }
             touch.motion(
                 state,
                 under,
                 &smithay::input::touch::MotionEvent {
                     slot: Some(slot).into(),
-                    location: pos,
+                    location,
                     time,
                 },
             );
@@ -9931,6 +10009,17 @@ impl WindowManager {
 
     /// A touch point lifted.
     pub fn touch_up(&mut self, state: &mut State, slot: u32, time: u32) {
+        // A lift carries no position: tell Xwayland it again should a menu
+        // have opened or closed under the finger.
+        if let (Some(pos), Some(press)) = (
+            self.touch_points.get(&slot).copied(),
+            state.touch_presses.get(&slot),
+        ) {
+            let told = press.told;
+            if self.surface_location(state, Some(&press.surface), pos) != told {
+                self.touch_motion(state, slot, pos, time);
+            }
+        }
         self.touch_points.remove(&slot);
         self.background.touch_up(slot);
         state.touch_presses.remove(&slot);
@@ -10217,6 +10306,7 @@ impl WindowManager {
         if !any {
             return;
         }
+        self.resync_x11_pointer(state, scroll.time);
         pointer.axis(state, frame);
         pointer.frame(state);
     }
@@ -11215,6 +11305,14 @@ impl WindowManager {
         else {
             return false;
         };
+        self.move_column_to(state, anchor, &name)
+    }
+
+    /// Put the whole column of `id` on the visible strip of output `name`,
+    /// right of the column focused last there, and make that its home.
+    fn move_column_to(&mut self, state: &mut State, id: u64, name: &str) -> bool {
+        let anchor = self.strip_anchor(id);
+        let from = self.strip_key_of(anchor);
         let Some(workspace) = self.model.window(anchor).map(|entry| entry.workspace) else {
             return false;
         };
@@ -11227,7 +11325,7 @@ impl WindowManager {
         let follows = self
             .strip_focused()
             .filter(|focused| members.contains(&self.strip_anchor(*focused)));
-        let to = self.key_for(&name, workspace);
+        let to = self.key_for(name, workspace);
         let mut arranged = self.strip_columns_on(&to);
         let slot = self
             .focus_history
@@ -11236,9 +11334,9 @@ impl WindowManager {
             .map_or(arranged.len(), |(last, _)| last + 1);
         arranged.insert(slot, (column, members.clone()));
         for &member in &members {
-            self.move_to_output(state, member, &name);
+            self.move_to_output(state, member, name);
             if let Some(window) = self.windows.get_mut(&member) {
-                window.strip_output.clone_from(&name);
+                name.clone_into(&mut window.strip_output);
             }
         }
         if !self.write_strip_columns(&to, arranged) {
@@ -11883,6 +11981,171 @@ impl WindowManager {
         if fullscreen {
             self.set_fullscreen(state, id, true);
         }
+    }
+
+    /// The connected output `id`'s window rule opens it on
+    /// (`open-on-output`); a rule naming one that is not connected is
+    /// ignored.
+    fn rule_output(&self, id: u64) -> Option<String> {
+        if !self.follows_open_rules(id) {
+            return None;
+        }
+        let entry = self.model.window(id)?;
+        self.window_rules
+            .open_on_output(entry.app_id.as_deref(), &entry.title)
+            .filter(|name| self.strip_output_connected(name))
+            .map(str::to_owned)
+    }
+
+    /// Put a window being mapped on the output its rule names, by the name
+    /// it has so far ([`Self::settle_rule_output`] has the last word). Not
+    /// when `apply` is false, as for a window its session restores.
+    fn open_on_rule_output(&mut self, state: &State, id: u64, apply: bool) {
+        let before = self
+            .windows
+            .get(&id)
+            .map(|window| window.strip_output.clone());
+        if let Some(name) = self.rule_output(id).filter(|_| apply) {
+            // Its rectangle moves with it, as the one it restores to from a
+            // column; the size it has (an X11 client's) stays.
+            let target = state
+                .outputs
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
+            let wanted = self.windows.get(&id).map(|window| window.geometry.size);
+            let geometry =
+                target.map(|_| self.placement_on(state, wanted, target, self.center_new_windows));
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.strip_output.clone_from(&name);
+                window.preferred_output = Some(name);
+                if let Some(geometry) = geometry {
+                    window.geometry = geometry;
+                }
+            }
+        }
+        let opened = self
+            .windows
+            .get(&id)
+            .map(|window| window.strip_output.clone());
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.asked_output = opening.committed;
+            opening.output_before = before;
+            opening.output_opened = opened;
+        }
+    }
+
+    /// Move a mapped window that has made its first commit to the output
+    /// its window rule names, or back to the one it opened on if the rule
+    /// no longer matches. The user's move, or a restored session, is left.
+    /// Returns whether it moved.
+    fn settle_rule_output(&mut self, state: &mut State, id: u64) -> bool {
+        let Some(opening) = self.opening.get_mut(&id) else {
+            return false;
+        };
+        if !opening.committed || std::mem::replace(&mut opening.asked_output, true) {
+            return false;
+        }
+        let (before, opened) = (opening.output_before.clone(), opening.output_opened.clone());
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        let current = self.strip_owner(id).to_owned();
+        if window.open_rule == OpenRule::Done || Some(&current) != opened.as_ref() {
+            return false;
+        }
+        let target = match self.rule_output(id) {
+            Some(name) => name,
+            None if before != opened => {
+                match before.filter(|name| self.strip_output_connected(name)) {
+                    Some(name) => name,
+                    None => return false,
+                }
+            }
+            None => return false,
+        };
+        if target == current {
+            return false;
+        }
+        self.relocate_opening(state, id, &target)
+    }
+
+    /// Put the opening window `id` on output `target`, out of a column it
+    /// shares. A window rule did it, not the user.
+    fn relocate_opening(&mut self, state: &mut State, id: u64, target: &str) -> bool {
+        if self.strip_floated(id) == Some(true) {
+            let layout = self.windows.get(&id).map(|window| window.layout);
+            self.move_to_output(state, id, target);
+            if let Some(window) = self.windows.get_mut(&id) {
+                target.clone_into(&mut window.strip_output);
+            }
+            match layout {
+                Some(layout) if layout != WindowLayout::Floating => {
+                    self.apply_layout(state, id, layout);
+                }
+                _ => self.configure(id, self.model.focused() == Some(id)),
+            }
+        } else if self.takes_column(id) {
+            let opened_in = self.windows.get(&id).map(|window| window.strip_column);
+            self.detach_strip_column(id);
+            let own = self.windows.get(&id).map(|window| window.strip_column);
+            if let Some(own) = own.filter(|_| own != opened_in) {
+                let width = self.new_column_width_for(id);
+                self.strip_widths.insert(own, width);
+            }
+            if !self.move_column_to(state, id, target) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.note_sent_move(id);
+        if self.model.focused() == Some(id) {
+            self.focus_output_of(id);
+            self.sync_focused_output(state);
+        }
+        true
+    }
+
+    /// A session restores the mapped window `id`, which wins over its
+    /// rule's output: it goes back to the one it opened on without the rule.
+    fn return_from_rule_output(&mut self, state: &mut State, id: u64) {
+        let Some(opening) = self.opening.get_mut(&id) else {
+            return;
+        };
+        opening.asked_output = true;
+        let (before, opened) = (opening.output_before.clone(), opening.output_opened.clone());
+        let current = self.strip_owner(id).to_owned();
+        if Some(&current) == before.as_ref() || Some(&current) != opened.as_ref() {
+            return;
+        }
+        if let Some(name) = before.filter(|name| self.strip_output_connected(name)) {
+            self.relocate_opening(state, id, &name);
+        }
+    }
+
+    /// Settle what the window rule of `id` says of its output, its layer and
+    /// its workspace, in that order, as when it maps; else what
+    /// `open-on-workspace` says of its workspace. A window sent out of sight
+    /// takes neither focus nor the focused output. Returns whether a rule
+    /// names a workspace.
+    fn settle_rule_placement(&mut self, state: &mut State, id: u64) -> bool {
+        let focus = (self.focused_output.clone(), self.focused_output_window);
+        let moved = self.settle_rule_output(state, id);
+        self.settle_rule_floating(state, id);
+        let named = self.settle_rule_workspace(state, id);
+        if !named {
+            if let Some(workspace) = self.take_named_workspace(id) {
+                self.send_to_named_workspace(state, id, workspace);
+            }
+        }
+        if moved && !self.on_active_workspace(id) {
+            // Its own output is no longer the window it opened on.
+            (self.focused_output, self.focused_output_window) =
+                (focus.0, focus.1.filter(|window| *window != id));
+            self.sync_focused_output(state);
+        }
+        named
     }
 
     /// Whether `id`'s window rule opens it in the floating layer.

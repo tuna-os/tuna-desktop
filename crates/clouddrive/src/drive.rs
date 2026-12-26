@@ -1075,7 +1075,10 @@ impl Drive {
     /// The paths that [`unsynced_files`](Self::unsynced_files) counts. Call it
     /// with the operation lock held.
     fn unsynced(&self) -> Option<Vec<String>> {
-        if self.rejected_store.is_some() || !self.tree.is_at(&self.content) {
+        // The folder is also at its root once a mounted drive was closed and
+        // moved back, while this drive is the only one that knows it.
+        let there = self.tree.is_at(&self.content) || self.tree.is_at(&self.root);
+        if self.rejected_store.is_some() || !there {
             return None;
         }
         let scan = self.tree.scan();

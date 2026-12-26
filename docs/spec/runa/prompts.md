@@ -11,18 +11,16 @@ away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what
 
-Runa checks no password and stores none. Its services do the asking. The three that ask for
-passwords are in `runa/src/agents`: they are the GTK shell's of December 2026, separated from the GTK
-windows. The GTK shell runs its own, polkit's and the keyring's from `crates/shell-agents`
-([ADR 0024](../../adr/0024-runa-polkit-keyring-consent.md)), so **a fix in one has to be made in the
-other**. The rest are files that both shells run, in `crates/shell-gtk/src` and
-`crates/shell-agents/src`:
+Runa checks no password and stores none. Its services do the asking, and every one of them is a file
+that both shells run, in `crates/shell-agents/src` (the crate `tuna-shell-agents`, [ADR
+0024](../../adr/0024-runa-polkit-keyring-consent.md)) or in `crates/shell-gtk/src`. Each shell draws
+its own dialog for them, so a fix to a service is made once:
 
 | Service | Asks for | Who checks the answer | Both shells |
 |---|---|---|---|
-| `agents/polkit.rs` | An administrator's right | polkit's helper, with PAM | No |
-| `agents/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Only `network_secrets.rs` |
-| `agents/keyring_prompter.rs`, `crates/shell-agents/src/keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
+| `crates/shell-agents/src/polkit.rs` | An administrator's right | polkit's helper, with PAM | Yes |
+| `crates/shell-agents/src/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Yes |
+| `crates/shell-agents/src/keyring_prompter.rs`, `keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Yes |
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
@@ -32,7 +30,7 @@ Runa's part:
 
 | Where | What |
 |---|---|
-| `runa/src/prompts.rs` | The open questions, on the session thread; takes each answer to the service that asked |
+| `runa/src/prompts.rs` | The open questions, on the session thread, and the dialogs of polkit, network and keyring behind the services' `Surface`s; takes each answer to the service that asked |
 | `runa/src/prompt.rs` | The dialog with fields. What is typed is only here until it is sent |
 | `runa/src/mount_operation.rs` | The questions about mounts, in the place of the GTK shell's dialogs |
 | `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
@@ -70,11 +68,11 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 
 | Copy | Where |
 |---|---|
-| Network: the connection NetworkManager sends, the stored passwords in it, and the VPN helper's prompt, as GLib reads them | `network_secrets.rs`, `network_agent.rs` |
+| Network: the connection NetworkManager sends, the stored passwords in it, and the VPN helper's prompt, as GLib reads them | `network_secrets.rs`, `network_agent.rs` (in `crates/shell-agents/src`) |
 | Network: the reply to NetworkManager, as a GLib variant and a D-Bus message. `secret-tool`'s pipes | `reply_settings` in `network_agent.rs`, `tool` in `network_secrets.rs` |
 | Network: the text of the GTK shell's own entries | `crates/shell-gtk/src/network_agent.rs` |
-| Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
-| polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
+| Keyring: the `Secret` that goes to the code that encrypts it | `answer_keyring` in `prompts.rs` |
+| polkit: a `Secret` handed to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
 | Mounts: the `GMountOperation`, whose password GLib keeps until it is gone | `mount_rules.rs` |
 | Mounts: the answer to another program, as a GLib variant and a D-Bus message that anybody on the session's bus may watch, as in GNOME | `password_reply` in `mount_handler.rs` |
 | Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |

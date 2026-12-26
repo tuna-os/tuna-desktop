@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -53,6 +54,10 @@ pub struct Folder {
     root: String,
     /// Of a drive whose root is a mount, for as long as the drive is open.
     mounted: Mutex<Option<Mounted>>,
+    /// Whether that mount's session still runs, which is also so after the
+    /// mount was dropped: a busy one is unmounted lazily and goes on serving
+    /// what is open in it.
+    mount_alive: Option<Arc<AtomicBool>>,
     drive: Arc<Drive>,
     /// That of the account, if the drive is of one.
     location: Option<location::Location>,
@@ -73,6 +78,7 @@ impl Folder {
         Self {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
+            mount_alive: mounted.as_ref().map(Mounted::alive),
             mounted: Mutex::new(mounted),
             drive,
             location: None,
@@ -241,6 +247,13 @@ pub(crate) struct Served {
 }
 
 impl Served {
+    /// Whether the mount of the folder, if it had one, is still in use: files
+    /// open in it are served from the folder, wherever that is now.
+    fn mount_is_active(&self) -> bool {
+        let alive = self.folder.mount_alive.as_ref();
+        alive.is_some_and(|alive| alive.load(Ordering::Acquire))
+    }
+
     fn new(folder: Folder) -> Arc<Self> {
         Arc::new(Self {
             folder,
@@ -646,6 +659,12 @@ impl Service {
         lock(&self.shared.mounted).insert(root);
     }
 
+    /// `RemoveFolder` of the folder at `root` may work again: it was moved back
+    /// to a real folder. An old mount of it that is still in use holds it back.
+    pub(crate) fn allow_removal(&self, root: &str) {
+        lock(&self.shared.mounted).remove(root);
+    }
+
     /// The account `id` is back: its folder may not be removed any more. Waits
     /// for a move that has begun, not for a transfer.
     pub(crate) fn keep(&self, id: &str) {
@@ -708,9 +727,9 @@ impl CloudDrive {
 
     /// Every `Request…`: refuses what breaks a rule or comes too soon, asks
     /// the person about the rest (ADR 0020), and after a yes reads again what
-    /// the dialog showed. Unless a test has [turned sending
-    /// on](Confirmation::send_share_changes), nothing is sent that changes a
-    /// share, and this is always an error.
+    /// the dialog showed. Only a test can [turn sending
+    /// off](Confirmation::send_share_changes); then nothing is sent that
+    /// changes a share, and this is always an error.
     async fn confirm(
         &self,
         path: String,
@@ -749,9 +768,9 @@ impl CloudDrive {
             move |drive: &Drive, _: &str, _: Sink| drive.recheck_share_request(&shown, &drive_name);
         let before = self.on_the_drive(&again, &emitter, recheck).await?;
         if !confirmations.sends() {
-            // Sending waits for the conditions of ADR 0020.
+            // Only a test turns sending off.
             return Err(Error::NoConfirmation(
-                "share changes cannot be sent yet".to_owned(),
+                "sending share changes is turned off".to_owned(),
             ));
         }
         let shown = asked.clone();

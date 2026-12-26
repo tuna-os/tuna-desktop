@@ -267,7 +267,6 @@ window.tuna-audio-device-selection .audio-selection-device:focus {
    Its 2px are a border; here they are the 1px border style.css has and
    1px of inset inside it, so nothing resizes. The list drawn over the
    window previews (.switcher-icons) stays unpainted. */
-window.tuna-switcher .switcher-list:not(.switcher-icons),
 window.tuna-osd .osd-window,
 window.tuna-resize-popup .resize-popup,
 window.tuna-workspace-popup .workspace-switcher {
@@ -275,9 +274,13 @@ window.tuna-workspace-popup .workspace-switcher {
   border-color: rgba(255, 255, 255, 0.4);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
-/* The lists keep their drop shadow. */
+/* The lists keep their drop shadow. Their border is an outline, which
+   draws both pixels. */
 window.tuna-switcher .switcher-list:not(.switcher-icons) {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4), 0 8px 8px 0 rgba(0, 0, 0, 0.2);
+  background-color: #000000;
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: -2px;
+  box-shadow: 0 8px 8px 0 rgba(0, 0, 0, 0.2);
 }
 /* The selected item (_switcher-popup.scss): 30% white for 20%, inside
    the 1px inset of its checked button. */
@@ -643,13 +646,13 @@ popover.keyboard-subkeys .keyboard-key:active {
 }
 popover.keyboard-subkeys > contents {
   background-color: #000000;
-  border-color: #171717;
+  outline-color: #171717;
 }
 /* GNOME's language menu is a popup menu, drawn as the panel menus: its
    shadow too is made clear, not removed, with style.css's extent. */
 popover.osk-language-popup > contents {
   background-color: #1a1a1a;
-  border-color: rgba(255, 255, 255, 0.5);
+  outline-color: rgba(255, 255, 255, 0.5);
   box-shadow: 0 0 12px 0 transparent;
 }
 popover.osk-language-popup button:hover {
