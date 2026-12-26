@@ -544,7 +544,7 @@ async fn refuse_others(endpoint: &Endpoint) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     use iroh::endpoint::{ConnectOptions, QuicTransportConfig, VarInt};
@@ -565,9 +565,9 @@ mod tests {
     };
 
     /// A peer that sends whatever a test tells it to.
-    struct Peer {
+    pub(crate) struct Peer {
         _endpoint: Endpoint,
-        connection: Connection,
+        pub(crate) connection: Connection,
         send: SendStream,
         _recv: RecvStream,
     }
@@ -580,7 +580,7 @@ mod tests {
 
     /// A session of `role` with such a peer, which reads no more than `window`
     /// bytes.
-    async fn linked(role: Role, timing: Timing, window: u32) -> (Session, Peer) {
+    pub(crate) async fn linked(role: Role, timing: Timing, window: u32) -> (Session, Peer) {
         linked_on(role, timing, window, None).await
     }
 

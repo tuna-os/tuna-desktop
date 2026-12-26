@@ -31,6 +31,11 @@ depends=(
     'gnome-settings-daemon'
     'gnome-session'
     'gdk-pixbuf2'
+    # tuna-assisted's encoder (#1825, ADR 0028): the libraries, videoconvert
+    # (base) and vp8enc and vp8dec (good, also the screen recorder's).
+    'gstreamer'
+    'gst-plugins-base'
+    'gst-plugins-good'
     'librsvg'
     'glycin'
     'fontconfig'
@@ -67,7 +72,6 @@ optdepends=(
     'xorg-xwayland: X11 application support (tuna-x11-frames draws their title bars)'
     'ibus: input methods (tuna-ibus-bridge, as GNOME uses IBus)'
     'gst-plugin-pipewire: screen recording from the screenshot UI'
-    'gst-plugins-good: screen recording (VP8 and WebM)'
     # Optional: without the service the shell's location agent hides its
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'

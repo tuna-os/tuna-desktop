@@ -14,8 +14,9 @@
 //! it makes (step 2): the host's person may allow, refuse or end it. After an
 //! allow, the ScreenCast portal is asked for the screen, and the grant is
 //! withdrawn when the session ends (step 3). A host's [`Session`] can carry
-//! frames to the helper's (step 4a), but no screen content is read, encoded or
-//! sent: the service sends no frame.
+//! frames to the helper's (step 4a), and an [`Encoder`] turns a video source
+//! into such frames (step 4b-i). Nothing captures the screen yet: nothing gives
+//! the encoder a source outside tests, and the service sends no frame.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
@@ -40,6 +41,7 @@
 //!   address listen with a default route, and probe any of them.
 
 mod discovery;
+mod encoder;
 mod frames;
 mod helper;
 mod host;
@@ -54,6 +56,7 @@ mod wire;
 pub use discovery::{
     label, local_addresses, FoundHost, HostList, Subnet, MAX_ADDRESSES, MAX_HOSTS,
 };
+pub use encoder::{EncodeError, Encoder, MAX_SOURCE_HEIGHT, MAX_SOURCE_WIDTH};
 pub use frames::{FrameReceiver, FrameSender, FrameSlot, MAX_FRAME_LEN};
 pub use helper::{pair, pair_session};
 pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
