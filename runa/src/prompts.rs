@@ -9,27 +9,25 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
 use tuna_shell_agents::Secret;
+use tuna_shell_agents::keyring_prompter::{self as keyring, Kind};
 use tuna_shell_agents::location::LocationAgent;
+use tuna_shell_agents::network_agent::{self as network, NetworkAgent};
+use tuna_shell_agents::polkit::{self, Place};
 use tuna_shell_control::gsettings;
-use zeroize::Zeroizing;
 
 use crate::bus_names::private_session_bus;
 use crate::consent::{self, Choice};
-use crate::keyring_prompter::{self as keyring, Kind};
 use crate::location::{self, LocationPrompt};
 use crate::mount_handler;
 use crate::mount_rules;
-use crate::network_agent::{self as network, NetworkAgent};
-use crate::network_secrets::Field;
-use crate::polkit::{self, PolkitAgent};
 use crate::secret::Typed;
 use crate::session::{Cmd, Dialog, FieldKind, Needs, Prompt, PromptField};
 use crate::shortcut_consent;
-use crate::words::{tr, trs};
+use crate::words::{fill, later, tr, trs};
 
 /// Who asks for something to be typed. Each has one question at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,16 +134,46 @@ impl Board {
 }
 
 /// Where polkit's agent shows its dialog.
-struct PolkitView(Rc<Board>);
+struct PolkitView {
+    board: Rc<Board>,
+    /// The request the dialog is for: what an answer carries.
+    request: Cell<u64>,
+    /// Where the dialog is, once it is put somewhere.
+    place: Cell<Option<Place>>,
+}
 
-impl polkit::Dialog for PolkitView {
-    fn present(&self, message: &str, user: &str, administrator: bool) {
-        self.0.put(
+impl PolkitView {
+    fn new(board: Rc<Board>) -> Self {
+        Self {
+            board,
+            request: Cell::default(),
+            place: Cell::default(),
+        }
+    }
+
+    fn drop_dialog(&self) {
+        self.place.set(None);
+        self.board.remove(Source::Polkit);
+    }
+}
+
+impl polkit::Surface for PolkitView {
+    fn show(&self, view: &polkit::View) {
+        self.request.set(view.request);
+        self.place.set(None);
+        self.board.put(
             Source::Polkit,
             Prompt {
                 title: tr("Authentication Required"),
-                body: message.into(),
-                user: Some((user.into(), administrator)),
+                body: view.message.clone(),
+                user: Some((
+                    if view.root {
+                        tr("Administrator")
+                    } else {
+                        view.user.clone()
+                    },
+                    view.root,
+                )),
                 fields: vec![PromptField {
                     label: tr("Password"),
                     needs: Needs::Something,
@@ -158,42 +186,76 @@ impl polkit::Dialog for PolkitView {
         );
     }
 
-    fn hide(&self) {
-        self.0.remove(Source::Polkit);
+    fn present(&self, place: Place) {
+        self.place.set(Some(place));
     }
 
-    fn ask(&self, hint: &str) {
-        self.0.edit(Source::Polkit, |p| {
-            p.fields.iter_mut().for_each(|f| f.label = hint.into());
+    fn focus(&self, _lock_screen: bool) {}
+
+    // The approval of more screen time stays on the lock screen.
+    fn hide_overlay(&self) {
+        if self.place.get() != Some(Place::LockScreen) {
+            self.drop_dialog();
+        }
+    }
+
+    fn leave_lock_screen(&self) {
+        if self.place.get() == Some(Place::LockScreen) {
+            self.drop_dialog();
+        }
+    }
+
+    fn close(&self) {
+        self.drop_dialog();
+    }
+
+    fn clear(&self) {
+        self.board.edit(Source::Polkit, |p| p.clears += 1);
+    }
+
+    fn reopen(&self) {
+        self.board.edit(Source::Polkit, |p| {
+            p.open = true;
+            p.retry = false;
+            p.clears += 1;
         });
     }
 
-    fn set_open(&self, open: bool) {
-        self.0.edit(Source::Polkit, |p| {
-            p.open = open;
+    fn set_hint(&self, hint: &str) {
+        let usual = later("Password");
+        let label = if hint == usual {
+            tr(usual)
+        } else {
+            hint.into()
+        };
+        self.board.edit(Source::Polkit, |p| {
+            p.fields.iter_mut().for_each(|f| f.label = label.clone());
+        });
+    }
+
+    fn ready(&self) {}
+
+    fn retry(&self) {
+        self.board.edit(Source::Polkit, |p| {
+            p.open = true;
+            p.retry = true;
+        });
+    }
+
+    fn checking(&self) {
+        self.board.edit(Source::Polkit, |p| {
+            p.open = false;
             p.retry = false;
         });
     }
 
-    fn clear(&self) {
-        self.0.edit(Source::Polkit, |p| p.clears += 1);
+    fn set_error(&self, error: Option<&str>) {
+        self.board.edit(Source::Polkit, |p| p.error = error.map(tr));
     }
 
-    fn set_error(&self, text: Option<&str>) {
-        self.0
-            .edit(Source::Polkit, |p| p.error = text.map(Into::into));
-    }
-
-    fn set_info(&self, text: Option<&str>) {
-        self.0
-            .edit(Source::Polkit, |p| p.info = text.map(Into::into));
-    }
-
-    fn offer_retry(&self) {
-        self.0.edit(Source::Polkit, |p| {
-            p.open = true;
-            p.retry = true;
-        });
+    fn set_info(&self, info: Option<&str>) {
+        self.board
+            .edit(Source::Polkit, |p| p.info = info.map(Into::into));
     }
 }
 
@@ -202,38 +264,53 @@ struct NetworkView {
     board: Rc<Board>,
     /// The passwords that are known already. They aren't shown; an empty field stands for them.
     known: Rc<RefCell<Vec<Secret>>>,
+    /// The agent, which hands the stored passwords over.
+    agent: OnceCell<Weak<NetworkAgent>>,
+    /// The request the dialog is for: what an answer carries.
+    request: Cell<u64>,
 }
 
-impl network::Dialog for NetworkView {
-    fn show(&self, title: &str, message: &str, fields: Vec<Field>) {
-        let field = |f: &Field| PromptField {
-            label: f.label.clone(),
-            fixed: f.key.is_none(),
+impl NetworkView {
+    fn new(board: Rc<Board>, known: Rc<RefCell<Vec<Secret>>>) -> Self {
+        Self {
+            board,
+            known,
+            agent: OnceCell::new(),
+            request: Cell::default(),
+        }
+    }
+
+    /// Shows the fields with `values`, one for each: what is stored for them.
+    fn show_fields(&self, view: &network::View, values: Vec<Secret>) {
+        let field = |(f, value): (&network::ViewField, &Secret)| PromptField {
+            label: network_label(&f.label),
+            fixed: !f.editable,
             kind: match f.password {
                 true => FieldKind::Secret {
-                    known: f.valid(f.value.expose()),
+                    known: f.valid(value.expose()),
                 },
                 false => FieldKind::Plain {
-                    text: f.value.expose().to_owned(),
+                    text: value.expose().to_owned(),
                 },
             },
             needs: Needs::Network {
-                pin: f.key.as_deref() == Some("pin"),
+                pin: f.pin,
                 validator: f.validator.clone(),
             },
         };
-        let shown = fields.iter().map(field).collect();
+        let shown = view.fields.iter().zip(&values).map(field).collect();
         // The stored passwords move here, and are no copies.
-        let known = |f: Field| match f.password {
-            true => f.value,
+        let known = |(f, value): (&network::ViewField, Secret)| match f.password {
+            true => value,
             false => Secret::default(),
         };
-        *self.known.borrow_mut() = fields.into_iter().map(known).collect();
+        *self.known.borrow_mut() = view.fields.iter().zip(values).map(known).collect();
+        self.request.set(view.request);
         self.board.put(
             Source::Network,
             Prompt {
-                title: title.into(),
-                body: message.into(),
+                title: network_title(&view.title),
+                body: network_message(&view.message),
                 fields: shown,
                 cancel: tr("Cancel"),
                 ok: tr("Connect"),
@@ -242,10 +319,62 @@ impl network::Dialog for NetworkView {
             },
         );
     }
+}
+
+impl network::Surface for NetworkView {
+    fn show(&self, view: &network::View) {
+        let Some(agent) = self.agent.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let values = (0..view.fields.len())
+            .map(|i| agent.take_value(view.request, i))
+            .collect();
+        self.show_fields(view, values);
+    }
 
     fn close(&self) {
         self.known.borrow_mut().clear();
         self.board.remove(Source::Network);
+    }
+}
+
+const WIFI_MESSAGE: &str =
+    later("Passwords or encryption keys are required to access the wireless network “%s”");
+
+/// A label of the agent in the user's language, when it is one of GNOME's own. A VPN's stays.
+fn network_label(label: &str) -> String {
+    [later("Password"), later("Key")]
+        .contains(&label)
+        .then(|| tr(label))
+        .unwrap_or_else(|| label.into())
+}
+
+fn network_title(title: &str) -> String {
+    let usual = later("Authentication required");
+    if title == usual {
+        tr(usual)
+    } else {
+        title.into()
+    }
+}
+
+/// The agent's description of a Wi-Fi network in the user's language. Any other stays as it is.
+fn network_message(message: &str) -> String {
+    let (before, after) = WIFI_MESSAGE.split_once("%s").unwrap_or_default();
+    message
+        .strip_prefix(before)
+        .and_then(|rest| rest.strip_suffix(after))
+        .filter(|ssid| !before.is_empty() && !ssid.is_empty())
+        .map_or_else(|| message.into(), |ssid| fill(WIFI_MESSAGE, &[ssid]))
+}
+
+/// The cancel button: GNOME's word when the client sent none.
+fn keyring_cancel(label: &str) -> String {
+    let usual = later("Cancel");
+    if label == usual {
+        tr(usual)
+    } else {
+        label.into()
     }
 }
 
@@ -280,7 +409,7 @@ impl keyring::Surface for KeyringView {
                 check: some(&props.choice_label).map(|label| (label, props.choice_chosen)),
                 // Under a password there is always room for it.
                 error: some(&props.warning).or((view.kind == Kind::Password).then(String::new)),
-                cancel: props.cancel_label.clone(),
+                cancel: keyring_cancel(&props.cancel_label),
                 ok: props.continue_label.clone(),
                 open: true,
                 ..Default::default()
@@ -321,6 +450,25 @@ impl consent::View for PermissionView {
     }
 }
 
+pub const MISMATCH: &str = later("Passwords do not match");
+pub const BLANK: &str = later("Password cannot be blank");
+
+/// The checks on a new password: the two entries match, and with `GNOME_KEYRING_PARANOID` set it is
+/// not blank.
+fn check_new_password(password: &str, confirm: &str, paranoid: bool) -> Result<(), &'static str> {
+    if password != confirm {
+        return Err(MISMATCH);
+    }
+    if paranoid && password.is_empty() {
+        return Err(BLANK);
+    }
+    Ok(())
+}
+
+fn paranoid() -> bool {
+    std::env::var_os("GNOME_KEYRING_PARANOID").is_some_and(|v| !v.is_empty())
+}
+
 /// What goes to NetworkManager's agent: what was typed, and for a field left empty what was known
 /// before.
 fn network_values(values: Vec<Typed>, known: &[Secret]) -> Vec<Secret> {
@@ -338,8 +486,10 @@ type OnEvent = Rc<dyn Fn(keyring::Event)>;
 /// The services that ask, and what they ask.
 pub struct Prompts {
     board: Rc<Board>,
-    polkit: Rc<PolkitAgent>,
+    polkit: Rc<polkit::Agent>,
+    polkit_view: Rc<PolkitView>,
     network: Rc<NetworkAgent>,
+    network_view: Rc<NetworkView>,
     known: Rc<RefCell<Vec<Secret>>>,
     keyring: Rc<keyring::Prompter>,
     asked: Rc<Cell<Option<(Kind, bool)>>>,
@@ -367,14 +517,12 @@ impl Prompts {
             mounts: RefCell::default(),
             changed: Box::new(changed.clone()),
         });
-        let polkit = PolkitAgent::new(|_| Box::new(PolkitView(board.clone())));
+        let polkit_view = Rc::new(PolkitView::new(board.clone()));
+        let polkit = polkit::Agent::new(polkit_view.clone());
         let known = Rc::default();
-        let network = NetworkAgent::new(|_| {
-            Box::new(NetworkView {
-                board: board.clone(),
-                known: Rc::clone(&known),
-            })
-        });
+        let network_view = Rc::new(NetworkView::new(board.clone(), Rc::clone(&known)));
+        let network = NetworkAgent::new(network_view.clone());
+        let _ = network_view.agent.set(Rc::downgrade(&network));
         let asked: Rc<Cell<_>> = Rc::default();
         let on_keyring: Rc<OnceCell<OnEvent>> = Rc::default();
         let keyring = keyring::Prompter::new({
@@ -410,7 +558,9 @@ impl Prompts {
         Rc::new(Self {
             board,
             polkit,
+            polkit_view,
             network,
+            network_view,
             known,
             keyring,
             asked,
@@ -429,8 +579,8 @@ impl Prompts {
     ) -> Rc<Self> {
         let me = Self::new(changed, shortcuts, located);
         mount_handler::start(&me.board);
-        polkit::start(me.polkit.clone());
-        network::start(me.network.clone());
+        me.polkit.start();
+        me.network.start();
         let (keyring, location) = (me.keyring.clone(), me.location.clone());
         glib::spawn_future_local(async move {
             match private_session_bus() {
@@ -473,7 +623,7 @@ impl Prompts {
     pub fn approval(&self) -> Option<Prompt> {
         let prompts = self.board.prompts.borrow();
         let (_, prompt) = prompts.iter().find(|(s, _)| *s == Source::Polkit)?;
-        self.polkit.on_lock_screen().then(|| prompt.clone())
+        (self.polkit_view.place.get() == Some(Place::LockScreen)).then(|| prompt.clone())
     }
 
     /// Where mounts ask.
@@ -529,14 +679,14 @@ impl Prompts {
     pub fn reply(&self, id: u64, values: Vec<Typed>, check: bool, options: &[bool]) {
         match self.source(id) {
             Some(Source::Polkit) => {
-                if let Some(password) = values.first() {
-                    password.expose(|p| self.polkit.submit(p));
-                }
+                let password = values.into_iter().next().map(Typed::into_string);
+                let password = Secret::new(password.unwrap_or_default());
+                self.polkit.answer(self.polkit_view.request.get(), password);
             }
             Some(Source::Network) => {
                 let values = network_values(values, &self.known.borrow());
                 // The agent refuses what isn't valid.
-                self.network.submit(values);
+                self.network.submit(self.network_view.request.get(), values);
             }
             Some(Source::Keyring) => self.answer_keyring(values, check),
             Some(Source::Mount(mount)) => {
@@ -560,11 +710,9 @@ impl Prompts {
                 };
                 let checked = match (new, values.next()) {
                     (true, Some(again)) => secret.expose(|secret| {
-                        again.expose(|again| {
-                            keyring::check_new_password(secret, again, keyring::paranoid())
-                        })
+                        again.expose(|again| check_new_password(secret, again, paranoid()))
                     }),
-                    (true, None) => Err(keyring::MISMATCH),
+                    (true, None) => Err(MISMATCH),
                     (false, _) => Ok(()),
                 };
                 if let Err(why) = checked.map_err(tr) {
@@ -574,8 +722,7 @@ impl Prompts {
                     });
                     return self.tell_keyring(keyring::Event::Warning(why));
                 }
-                // What encrypts it for the keyring takes a `String`, and wipes it.
-                let secret = Zeroizing::new(secret.into_string());
+                let secret = Secret::new(secret.into_string());
                 keyring::Event::Password { secret, choice }
             }
         };
@@ -601,8 +748,8 @@ impl Prompts {
     /// The user doesn't want to answer a question.
     pub fn refuse(&self, id: u64) {
         match self.source(id) {
-            Some(Source::Polkit) => self.polkit.finish(false),
-            Some(Source::Network) => self.network.dismiss(),
+            Some(Source::Polkit) => self.polkit.cancel(self.polkit_view.request.get()),
+            Some(Source::Network) => self.network.cancel(self.network_view.request.get()),
             Some(Source::Keyring) => self.end_keyring(keyring::Event::Cancel),
             Some(Source::Mount(mount)) => self.board.tell_mount(mount, MountAnswer::Refused),
             None => {}
@@ -634,8 +781,8 @@ impl Prompts {
 pub(crate) mod tests {
     use consent::View as _;
     use keyring::Surface as _;
-    use network::Dialog as _;
-    use polkit::Dialog as _;
+    use network::Surface as _;
+    use polkit::Surface as _;
 
     use super::*;
 
@@ -658,7 +805,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn ask_network(p: &Prompts) {
-        network(p).show("Authentication required", "Home", vec![wifi()]);
+        ask_fields(p, vec![(wifi(), STORED)]);
     }
 
     /// Asks for a keyring's password, and returns what the keyring is told.
@@ -666,26 +813,41 @@ pub(crate) mod tests {
         keyring_asks(p, new).1
     }
 
-    fn network(p: &Prompts) -> NetworkView {
-        NetworkView {
-            board: p.board.clone(),
-            known: p.known.clone(),
-        }
+    /// Asks for the fields, each with the value the agent has stored for it.
+    fn ask_fields(p: &Prompts, fields: Vec<(network::ViewField, &str)>) {
+        let (fields, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        let view = network::View {
+            request: 1,
+            title: "Authentication required".into(),
+            message: "Home".into(),
+            fields,
+        };
+        let values = values
+            .iter()
+            .map(|v| Secret::new((*v).to_owned()))
+            .collect();
+        p.network_view.show_fields(&view, values);
     }
 
-    fn polkit(p: &Prompts) -> PolkitView {
-        let view = PolkitView(p.board.clone());
-        view.present("Change the time", "Ada", false);
-        view.set_open(true);
+    fn polkit(p: &Prompts) -> Rc<PolkitView> {
+        let view = p.polkit_view.clone();
+        view.show(&polkit::View {
+            request: 1,
+            message: "Change the time".into(),
+            user: "Ada".into(),
+            root: false,
+        });
+        view.reopen();
         view
     }
 
-    fn wifi() -> Field {
-        Field {
-            key: Some("psk".into()),
+    fn wifi() -> network::ViewField {
+        network::ViewField {
             label: tr("Password"),
-            value: Secret::new(STORED.into()),
             password: true,
+            editable: true,
+            stored: true,
+            pin: false,
             validator: Some(network::WifiSecret::Psk),
         }
     }
@@ -697,7 +859,7 @@ pub(crate) mod tests {
         let _ = p.on_keyring.set(Rc::new(move |event| {
             tell.borrow_mut().push(match event {
                 keyring::Event::Password { secret, choice } => {
-                    format!("password {} {choice}", *secret)
+                    format!("password {} {choice}", secret.expose())
                 }
                 keyring::Event::Confirm { choice } => format!("confirm {choice}"),
                 keyring::Event::Cancel => "cancel".into(),
@@ -735,27 +897,26 @@ pub(crate) mod tests {
     #[test]
     fn a_network_field_takes_what_the_agent_takes() {
         let (p, _) = prompts();
-        // Twice: the dialog takes them, and they are compared with what it shows.
-        let fields = || {
-            let pin = || Field {
-                key: Some("pin".into()),
-                validator: None,
-                ..wifi()
-            };
-            let name = Field {
-                key: None,
-                value: Secret::new("ada".into()),
-                password: false,
-                ..pin()
-            };
-            let new = Field {
-                value: Secret::default(),
-                ..wifi()
-            };
-            [wifi(), new, pin(), name]
+        let pin = network::ViewField {
+            pin: true,
+            validator: None,
+            ..wifi()
         };
-        network(&p).show("Authentication required", "Home", fields().into());
-        let fields = fields();
+        let name = network::ViewField {
+            editable: false,
+            password: false,
+            pin: false,
+            ..pin.clone()
+        };
+        let fields = [wifi(), wifi(), pin, name];
+        ask_fields(
+            &p,
+            fields
+                .iter()
+                .cloned()
+                .zip([STORED, "", "", "ada"])
+                .collect(),
+        );
         let shown = p.first().unwrap().fields;
         for text in ["12345678", "1234", "abc", "abcdefgh", &"f".repeat(64)] {
             for (field, shown) in fields.iter().zip(&shown) {
@@ -775,17 +936,16 @@ pub(crate) mod tests {
     fn the_oldest_question_shows_until_it_is_over() {
         let (p, _) = prompts();
         let first = polkit(&p);
-        let network = network(&p);
-        network.show("Authentication required", "Home", vec![wifi()]);
+        ask_network(&p);
         let shown = p.first().unwrap();
         assert_eq!(shown.title, "Authentication Required");
-        first.hide();
+        first.close();
         let next = p.first().unwrap();
         assert!(next.body == "Home" && next.id != shown.id);
         // The stored password is known here and shown to nobody.
         assert_eq!(next.fields[0].kind, FieldKind::Secret { known: true });
         assert!(!format!("{next:?}").contains(STORED));
-        network.close();
+        p.network_view.close();
         assert!(p.first().is_none() && p.known.borrow().is_empty());
     }
 
@@ -808,7 +968,7 @@ pub(crate) mod tests {
         let (_view, heard) = keyring_asks(&p, true);
         let id = p.first().unwrap().id;
         p.reply(id, secrets(&["one", "two"]), false, &[]);
-        assert_eq!(*heard.borrow(), [keyring::MISMATCH]);
+        assert_eq!(*heard.borrow(), [MISMATCH]);
         let shown = p.first().unwrap();
         assert!(shown.open && shown.id == id && shown.wiggles == 1);
         p.reply(id, secrets(&["one", "one"]), true, &[]);
@@ -818,6 +978,23 @@ pub(crate) mod tests {
             !p.first().unwrap().open,
             "nothing more until the client goes on"
         );
+    }
+
+    #[test]
+    fn the_lock_screen_keeps_an_approval_and_loses_the_rest() {
+        let (p, _) = prompts();
+        let view = polkit(&p);
+        view.present(Place::LockScreen);
+        assert!(p.approval().is_some());
+        view.hide_overlay();
+        assert!(p.approval().is_some() && p.first().is_some());
+        view.leave_lock_screen();
+        assert!(p.approval().is_none() && p.first().is_none());
+        let view = polkit(&p);
+        view.present(Place::Overlay);
+        assert!(p.approval().is_none());
+        view.hide_overlay();
+        assert!(p.first().is_none());
     }
 
     #[test]
@@ -860,5 +1037,19 @@ pub(crate) mod tests {
         assert_ne!(p.permission().unwrap().cancel, first);
         view.hide();
         assert!(p.permission().is_none());
+    }
+
+    #[test]
+    fn the_agents_own_words_are_translated_and_a_clients_are_not() {
+        let wifi = tuna_shell_agents::network_agent::wifi_message("Caf\u{e9} %s");
+        assert_eq!(network_message(&wifi), wifi);
+        let vpn = "Authentication is required to connect to “Work”";
+        assert_eq!(network_message(vpn), vpn);
+        assert_eq!(network_message(""), "");
+        assert_eq!(network_label("Key"), "Key");
+        assert_eq!(network_label("Gateway"), "Gateway");
+        assert_eq!(network_title("Work VPN"), "Work VPN");
+        assert_eq!(keyring_cancel("_Abort"), "_Abort");
+        assert_eq!(keyring_cancel("Cancel"), "Cancel");
     }
 }

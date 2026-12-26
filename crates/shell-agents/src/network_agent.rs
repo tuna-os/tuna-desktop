@@ -72,6 +72,16 @@ pub struct ViewField {
     pub editable: bool,
     /// Whether [`NetworkAgent::take_value`] has something to fill it with.
     pub stored: bool,
+    /// A mobile PIN: 4 to 8 digits.
+    pub pin: bool,
+    /// How a Wi-Fi password or key is checked; `None` takes what is not empty.
+    pub validator: Option<WifiSecret>,
+}
+impl ViewField {
+    /// Whether `value` can answer this field, as [`NetworkAgent::submit`] checks it.
+    pub fn valid(&self, value: &str) -> bool {
+        network_secrets::takes(self.editable, self.pin, self.validator.as_ref(), value)
+    }
 }
 
 /// Where prompts are shown: the dialog in the shell, a recording stand-in
@@ -183,7 +193,7 @@ pub struct NetworkAgent {
     replying: RefCell<Option<(String, String)>>,
 }
 impl NetworkAgent {
-    fn new(surface: Rc<dyn Surface>) -> Rc<Self> {
+    pub fn new(surface: Rc<dyn Surface>) -> Rc<Self> {
         Rc::new(Self {
             surface,
             pending: RefCell::default(),
@@ -301,6 +311,8 @@ impl NetworkAgent {
                     password: f.password,
                     editable: f.key.is_some(),
                     stored: !f.value.expose().is_empty(),
+                    pin: f.key.as_deref() == Some("pin"),
+                    validator: f.validator.clone(),
                 })
                 .collect()
         }) else {
@@ -549,51 +561,60 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
 /// NetworkManager, again whenever NetworkManager (re)starts.
 pub fn start(surface: Rc<dyn Surface>) -> Rc<NetworkAgent> {
     let agent = NetworkAgent::new(surface);
-    let served = agent.clone();
-    let node = match gio::DBusNodeInfo::for_xml(XML) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("tuna-shell-gtk: network agent interface: {e}");
-            return agent;
-        }
-    };
-    gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
-        let Ok(conn) = conn else {
-            return;
-        };
-        let Some(info) = node.lookup_interface("org.freedesktop.NetworkManager.SecretAgent") else {
-            return;
-        };
-        let calls = served.clone();
-        let registered = conn
-            .register_object(AGENT_PATH, &info)
-            .method_call(move |_, sender, _, _, method, params, invocation| {
-                // Only NetworkManager may ask.
-                if !sender_is_nm(sender) {
-                    invocation.return_dbus_error(
-                        "org.freedesktop.DBus.Error.AccessDenied",
-                        "only NetworkManager may ask for secrets",
-                    );
-                    return;
-                }
-                calls.method_call(method, params, invocation);
-            })
-            .build();
-        if let Err(e) = registered {
-            eprintln!("tuna-shell-gtk: network agent object: {e}");
-            return;
-        }
-        let conn2 = conn.clone();
-        let owner = NM_OWNER.with(|o| o.clone());
-        crate::watch_name(&conn, NM, move |owned| {
-            if !owned {
-                owner.borrow_mut().take();
+    agent.start();
+    agent
+}
+
+impl NetworkAgent {
+    /// Serve the agent on the system bus and register it with
+    /// NetworkManager, again whenever NetworkManager (re)starts.
+    pub fn start(self: &Rc<Self>) {
+        let served = self.clone();
+        let node = match gio::DBusNodeInfo::for_xml(XML) {
+            Ok(n) => n,
+            Err(e) => {
+                log!("network agent interface: {e}");
                 return;
             }
-            register(&conn2, owner.clone());
+        };
+        gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
+            let Ok(conn) = conn else {
+                return;
+            };
+            let Some(info) = node.lookup_interface("org.freedesktop.NetworkManager.SecretAgent")
+            else {
+                return;
+            };
+            let calls = served.clone();
+            let registered = conn
+                .register_object(AGENT_PATH, &info)
+                .method_call(move |_, sender, _, _, method, params, invocation| {
+                    // Only NetworkManager may ask.
+                    if !sender_is_nm(sender) {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            "only NetworkManager may ask for secrets",
+                        );
+                        return;
+                    }
+                    calls.method_call(method, params, invocation);
+                })
+                .build();
+            if let Err(e) = registered {
+                log!("network agent object: {e}");
+                return;
+            }
+            let conn2 = conn.clone();
+            let owner = NM_OWNER.with(|o| o.clone());
+            crate::watch_name(&conn, NM, move |owned| {
+                if !owned {
+                    owner.borrow_mut().take();
+                    return;
+                }
+                register(&conn2, owner.clone());
+            });
         });
-    });
-    agent
+    }
 }
 
 thread_local! {
@@ -632,8 +653,8 @@ fn register(conn: &gio::DBusConnection, owner: Rc<RefCell<Option<String>>>) {
         10_000,
         gio::Cancellable::NONE,
         |res| match res {
-            Ok(_) => eprintln!("tuna-shell-gtk: network agent registered"),
-            Err(e) => eprintln!("tuna-shell-gtk: network agent not registered: {e}"),
+            Ok(_) => log!("network agent registered"),
+            Err(e) => log!("network agent not registered: {e}"),
         },
     );
 }
@@ -826,6 +847,24 @@ mod tests {
     async fn error(reply: Reply) -> String {
         let error = reply.await.unwrap().unwrap_err();
         gio::DBusError::remote_error(&error).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_view_field_takes_what_the_agent_takes() {
+        let field = |editable, pin, validator| ViewField {
+            label: String::new(),
+            password: true,
+            editable,
+            stored: false,
+            pin,
+            validator,
+        };
+        let psk = field(true, false, Some(WifiSecret::Psk));
+        assert!(psk.valid("eight ch") && !psk.valid("short") && !psk.valid(""));
+        let pin = field(true, true, None);
+        assert!(pin.valid("1234") && !pin.valid("123") && !pin.valid("abcd"));
+        assert!(field(true, false, None).valid("x") && !field(true, false, None).valid(""));
+        assert!(field(false, false, None).valid(""));
     }
 
     #[test]

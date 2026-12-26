@@ -54,8 +54,6 @@ mod shared {
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
-    #[path = "../../shell-agents/src/keyring_exchange.rs"]
-    pub mod keyring_exchange;
     pub mod launcher_entries;
     pub mod layout_mode;
     pub mod layout_tour;
@@ -71,12 +69,8 @@ mod shared {
     pub mod mount_handler;
     pub mod mount_rules;
     pub mod mpris;
-    #[path = "../../shell-agents/src/network_secrets.rs"]
-    pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
-    #[path = "../../shell-agents/src/polkit_requests.rs"]
-    pub mod polkit_requests;
     pub mod printers;
     pub mod privacy;
     pub mod privacy_enforcer;
@@ -131,20 +125,17 @@ use shared::{
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
     consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
     hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
-    kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, layout_tour,
-    live_settings, location, lock_curtain_rules, logic, magnifier_sync, malcontent,
-    malcontent_usage, monitor_switch_rules, mount_handler, mount_rules, mpris, network_secrets,
-    pad_diagram, pad_osd_dbus, polkit_requests, printers, privacy, privacy_enforcer,
-    privacy_portal, providers, quick_layout, remote_access_rules, removable_media, rfkill,
-    run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
-    screenshot_selection, share_service, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
-    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
-    updates, user_switch, weather, welcome_offers, welcome_rules, wellbeing, window_attention,
-    workspace_names, wwan,
+    kbd_backlight, keybindings, launcher_entries, layout_mode, layout_tour, live_settings,
+    location, lock_curtain_rules, logic, magnifier_sync, malcontent, malcontent_usage,
+    monitor_switch_rules, mount_handler, mount_rules, mpris, pad_diagram, pad_osd_dbus, printers,
+    privacy, privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
+    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
+    screenshot_screens, screenshot_selection, share_service, shell_callers, shell_dbus,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
+    tray_switch, uninstall, updates, user_switch, weather, welcome_offers, welcome_rules,
+    wellbeing, window_attention, workspace_names, wwan,
 };
-/// By this name for the files of `shell-agents` above.
-use tuna_shell_agents::Secret;
 mod a11y;
 #[cfg(test)]
 mod a11y_tests;
@@ -182,16 +173,6 @@ mod extras;
 mod font;
 mod gauge;
 mod grid;
-/// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
-#[path = "agents/keyring_prompter.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod keyring_prompter;
-#[path = "agents/network_agent.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod network_agent;
-#[path = "agents/polkit.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod polkit;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
