@@ -287,7 +287,7 @@ async fn watch(mut session: Session, mut frames: FrameReceiver, seen: Arc<Mutex<
                     }
                 }
                 SessionEvent::Ended(_) => return,
-                SessionEvent::Keyframe => {}
+                _ => {}
             }
         }
     };

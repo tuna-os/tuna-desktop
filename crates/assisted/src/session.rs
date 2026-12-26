@@ -18,6 +18,7 @@
 
 use std::collections::VecDeque;
 use std::future::pending;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
@@ -29,6 +30,10 @@ use tuna_assist::{PairingError, Role};
 
 use crate::discovery::Subnet;
 use crate::frames::{FrameReceiver, FrameSender, Frames};
+use crate::input::{
+    self, Control, InputSender, InputSink, CONTROL_ENDED, CONTROL_GRANTED, CONTROL_REFUSED,
+    CONTROL_REQUEST, CONTROL_STOP,
+};
 use crate::wire::{self, RunError};
 
 /// The ALPN of a pairing whose connection stays open.
@@ -78,6 +83,19 @@ pub enum Notice {
     Viewing,
     /// From the helper only.
     Keyframe,
+    /// From the helper only (ADR 0030): asks for control. Not while one is
+    /// waiting or control is on.
+    ControlRequest,
+    /// From the helper only: stops control. Not while it is off.
+    ControlStop,
+    /// From the host only: answers the request with a yes, and takes the
+    /// helper's input stream. Only while a request waits.
+    ControlGranted,
+    /// From the host only: answers the request with a no. The view goes on.
+    ControlRefused,
+    /// From the host only: control is over and the view goes on. Only while
+    /// control is on.
+    ControlEnded,
 }
 
 /// Why a session ended.
@@ -141,6 +159,19 @@ pub enum SessionEvent {
     Viewing,
     /// The helper asks for a keyframe.
     Keyframe,
+    /// The helper asks for control.
+    ControlRequested,
+    /// The helper stopped control, which the host has ended and told it.
+    ControlStopped,
+    /// The helper's input overran for too long: the host has ended control
+    /// and told it. The view goes on.
+    ControlOverrun,
+    /// The host granted control.
+    ControlGranted,
+    /// The host refused control.
+    ControlRefused,
+    /// The host ended control. The view goes on.
+    ControlEnded,
     /// The session is over. Every later event is this one again.
     Ended(SessionEnd),
 }
@@ -168,6 +199,7 @@ pub struct Session {
     frames_out: Option<FrameSender>,
     /// The helper's, until taken.
     frames_in: Option<FrameReceiver>,
+    control: Arc<Control>,
     ended: Option<SessionEnd>,
     started: Instant,
     #[cfg(test)]
@@ -216,10 +248,12 @@ impl Session {
                 Frames::In(give)
             }
         };
+        let control = Control::new(connection.clone(), notices.clone(), report.clone());
         let ends = Ends {
             queued,
             stopped,
             report,
+            control: control.clone(),
         };
         tokio::spawn(drive(role, link, timing, local, ends, frames));
         Self {
@@ -231,6 +265,7 @@ impl Session {
             events,
             frames_out,
             frames_in,
+            control,
             ended: None,
             started: Instant::now(),
             #[cfg(test)]
@@ -274,9 +309,39 @@ impl Session {
         let message = match (self.role, notice) {
             (Role::Host, Notice::Viewing) => VIEWING,
             (Role::Helper, Notice::Keyframe) => KEYFRAME,
+            // These change the control state, and queue their own message.
+            (Role::Helper, Notice::ControlRequest) => return self.control.ask(),
+            (Role::Helper, Notice::ControlStop) => return self.control.stop(),
+            (Role::Host, Notice::ControlGranted) => return self.control.grant(),
+            (Role::Host, Notice::ControlRefused) => return self.control.refuse(),
+            (Role::Host, Notice::ControlEnded) => return self.control.end(),
             _ => return false,
         };
         self.notices.send(message).is_ok()
+    }
+
+    /// Where the host's input goes (ADR 0030). Without one, what the helper
+    /// sends is checked and dropped. Held keys and buttons are released to it
+    /// whenever control ends.
+    pub fn set_input_sink(&self, sink: Box<dyn InputSink>) {
+        self.control.set_sink(sink);
+    }
+
+    /// How many input messages the host has dropped: a code outside the
+    /// tables, a press over the held limit, or the rate.
+    pub fn input_dropped(&self) -> u64 {
+        self.control.dropped()
+    }
+
+    /// The helper's input stream, once the host has granted control. `None` on
+    /// the host's side, while control is off or if the stream cannot be
+    /// opened. Open it once for each grant.
+    pub async fn open_input(&self) -> Option<InputSender> {
+        if self.role != Role::Helper || !self.control.is_on() {
+            return None;
+        }
+        let send = self.connection.open_uni().await.ok()?;
+        Some(InputSender::new(send))
     }
 
     /// When it started: at the claim, or at the helper's receipt of it.
@@ -313,6 +378,7 @@ struct Ends {
     queued: mpsc::UnboundedReceiver<u8>,
     stopped: watch::Receiver<bool>,
     report: mpsc::UnboundedSender<SessionEvent>,
+    control: Arc<Control>,
 }
 
 /// Runs a session to its end, then closes the connection and the endpoint.
@@ -328,6 +394,7 @@ async fn drive(
         mut queued,
         mut stopped,
         report,
+        control,
     } = ends;
     let Link {
         endpoint,
@@ -348,7 +415,7 @@ async fn drive(
         () = sleep(timing.lifetime) => SessionEnd::Here(Cause::Lifetime),
         () = silence(last_alive, timing.silence) => SessionEnd::Here(Cause::Silence),
         () = leaves(&connection, local.as_deref(), checked) => SessionEnd::Here(Cause::OffSubnet),
-        cause = read(role, &mut recv, &heard, &report) => match connection.close_reason() {
+        cause = read(role, &mut recv, &heard, &report, &control) => match connection.close_reason() {
             // The stream broke because the connection did.
             Some(closed) => closed_by(closed),
             None => cause,
@@ -370,12 +437,18 @@ async fn drive(
             Some(closed) => closed_by(closed),
             None => end,
         },
+        end = control_input(role, &connection, &control) => match connection.close_reason() {
+            Some(closed) => closed_by(closed),
+            None => end,
+        },
         // It never finishes before the endpoint closes.
         () = refuse_others(&endpoint) => SessionEnd::Here(Cause::Lost),
     };
     let code = match end {
         SessionEnd::Here(cause) | SessionEnd::There(cause) => VarInt::from_u32(cause.code()),
     };
+    // What is held is let go first, whatever the ending.
+    control.shutdown();
     // Before the farewell, so that no more of a frame leaves during it.
     frames.reset(match end {
         SessionEnd::Here(cause) | SessionEnd::There(cause) => cause.code(),
@@ -396,6 +469,15 @@ async fn drive(
         let _ = report.send(SessionEvent::Ended(end));
     }
     endpoint.close().await;
+}
+
+/// The host's input stream. It returns only for a stream or message it does
+/// not accept. The helper has none.
+async fn control_input(role: Role, connection: &Connection, control: &Control) -> SessionEnd {
+    match role {
+        Role::Host => input::host(connection, control).await,
+        Role::Helper => pending().await,
+    }
 }
 
 /// Runs the frame stream once `checked` says the path check has passed, and
@@ -477,6 +559,7 @@ async fn read(
     recv: &mut RecvStream,
     heard: &watch::Sender<Instant>,
     report: &mpsc::UnboundedSender<SessionEvent>,
+    control: &Control,
 ) -> SessionEnd {
     let mut recent = VecDeque::with_capacity(MAX_PER_SECOND);
     loop {
@@ -504,6 +587,19 @@ async fn read(
             }
             (Role::Host, [KEYFRAME]) => SessionEvent::Keyframe,
             (Role::Helper, [VIEWING]) => SessionEvent::Viewing,
+            (Role::Host, [CONTROL_REQUEST]) if control.requested() => {
+                SessionEvent::ControlRequested
+            }
+            (Role::Host, [CONTROL_STOP]) => {
+                if control.stopped() {
+                    SessionEvent::ControlStopped
+                } else {
+                    continue;
+                }
+            }
+            (Role::Helper, [CONTROL_GRANTED]) if control.granted() => SessionEvent::ControlGranted,
+            (Role::Helper, [CONTROL_REFUSED]) if control.refused() => SessionEvent::ControlRefused,
+            (Role::Helper, [CONTROL_ENDED]) if control.ended() => SessionEvent::ControlEnded,
             (Role::Host, [END]) | (Role::Helper, [ENDED]) => {
                 return SessionEnd::There(Cause::Stopped)
             }
@@ -569,7 +665,7 @@ pub(crate) mod tests {
         _endpoint: Endpoint,
         pub(crate) connection: Connection,
         send: SendStream,
-        _recv: RecvStream,
+        recv: RecvStream,
     }
 
     impl Peer {
@@ -635,7 +731,7 @@ pub(crate) mod tests {
             _endpoint: client,
             connection,
             send,
-            _recv: recv,
+            recv,
         };
         (session, peer)
     }
@@ -788,7 +884,7 @@ pub(crate) mod tests {
     async fn a_path_on_a_local_subnet_keeps_it() {
         let (session, mut peer) = linked_on(Role::Host, QUICK, 1 << 16, Some(only(1))).await;
         // It writes only once its paths have been looked at.
-        let mut heard = peer._recv;
+        let mut heard = peer.recv;
         let message = timeout(WAIT, wire::read(&mut heard)).await.unwrap();
         assert_eq!(message.unwrap(), [ALIVE]);
         wire::write(&mut peer.send, &[ALIVE]).await.unwrap();
@@ -1093,7 +1189,7 @@ pub(crate) mod tests {
         assert!(frames.reserve().is_none());
         // Control messages still pass both ways.
         assert!(session.send(Notice::Viewing));
-        hears(&mut peer._recv, VIEWING).await;
+        hears(&mut peer.recv, VIEWING).await;
         peer.frame(&[KEYFRAME]).await;
         let event = timeout(WAIT, session.event()).await.unwrap();
         assert_eq!(event, SessionEvent::Keyframe);
@@ -1330,5 +1426,653 @@ pub(crate) mod tests {
             assert_eq!(ended(&mut session).await, SessionEnd::There(Cause::Stopped));
             closes(&session, &peer, Cause::Stopped).await;
         }
+    }
+
+    // ADR 0030, step 1: control and the input stream.
+
+    use std::sync::Mutex as StdMutex;
+
+    use crate::input::{
+        button_allowed, key_allowed, InputMessage, MAX_HELD_KEYS, MAX_INPUT_LEN,
+        MAX_INPUT_PER_SECOND, OVERRUN_LIMIT,
+    };
+
+    /// Long enough silence that a test peer need not send `alive`.
+    const CALM: Timing = Timing {
+        alive: Duration::from_millis(100),
+        silence: Duration::from_secs(30),
+        lifetime: Duration::from_secs(60),
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Seen {
+        Key(u16, bool),
+        Button(u16, bool),
+        Motion(u16, u16),
+        Scroll(i8, i8),
+    }
+
+    /// A sink the test can look at.
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<StdMutex<Vec<Seen>>>);
+
+    impl Recorder {
+        fn seen(&self) -> Vec<Seen> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn count(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
+    impl InputSink for Recorder {
+        fn key(&mut self, code: u16, pressed: bool) {
+            self.0.lock().unwrap().push(Seen::Key(code, pressed));
+        }
+        fn button(&mut self, code: u16, pressed: bool) {
+            self.0.lock().unwrap().push(Seen::Button(code, pressed));
+        }
+        fn motion(&mut self, x: u16, y: u16) {
+            self.0.lock().unwrap().push(Seen::Motion(x, y));
+        }
+        fn scroll(&mut self, dx: i8, dy: i8) {
+            self.0.lock().unwrap().push(Seen::Scroll(dx, dy));
+        }
+    }
+
+    async fn event(session: &mut Session) -> SessionEvent {
+        timeout(WAIT, session.event()).await.expect("an event")
+    }
+
+    /// Whether the peer's input stream has a message of its own.
+    async fn put(send: &mut SendStream, message: InputMessage) {
+        let bytes = message.encode();
+        let frame = [&(bytes.len() as u16).to_be_bytes()[..], &bytes].concat();
+        send.write_all(&frame).await.unwrap();
+    }
+
+    /// A host session whose peer asked for control and was granted it, with
+    /// the peer's input stream open and a sink recording.
+    async fn controlled() -> (Session, Peer, SendStream, Recorder) {
+        let (mut session, mut peer) = linked(Role::Host, CALM, 1 << 16).await;
+        let recorder = Recorder::default();
+        session.set_input_sink(Box::new(recorder.clone()));
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.send(Notice::ControlGranted));
+        hears(&mut peer.recv, CONTROL_GRANTED).await;
+        let mut input = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the stream limit raised by the grant")
+            .unwrap();
+        // A stream is only seen by the host once something is on it.
+        put(&mut input, InputMessage::Motion { x: 1, y: 2 }).await;
+        wait_for(|| recorder.count() == 1).await;
+        (session, peer, input, recorder)
+    }
+
+    async fn wait_for(mut done: impl FnMut() -> bool) {
+        timeout(WAIT, async {
+            while !done() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the input to arrive");
+    }
+
+    #[test]
+    fn the_input_bounds_and_tables_are_the_adrs() {
+        assert_eq!(MAX_INPUT_LEN, 16);
+        assert_eq!(MAX_INPUT_PER_SECOND, 200);
+        assert_eq!(MAX_HELD_KEYS, 64);
+        assert_eq!(OVERRUN_LIMIT, Duration::from_secs(2));
+        // Power, sleep, wake and suspend, and the media keys.
+        for code in [116, 142, 143, 205, 113, 114, 115, 163, 164, 165, 0, 500] {
+            assert!(!key_allowed(code), "{code}");
+        }
+        // Letters, Enter, Ctrl+Alt+Delete's keys, arrows and F24.
+        for code in [30, 28, 29, 56, 111, 103, 194] {
+            assert!(key_allowed(code), "{code}");
+        }
+        assert!(button_allowed(0x110) && !button_allowed(0x100) && !button_allowed(0x115));
+    }
+
+    #[test]
+    fn an_input_message_is_encoded_within_sixteen_bytes_and_decodes_to_itself() {
+        let messages = [
+            InputMessage::Key {
+                code: 30,
+                pressed: true,
+            },
+            InputMessage::Button {
+                code: 0x110,
+                pressed: false,
+            },
+            InputMessage::Motion { x: 65535, y: 0 },
+            InputMessage::Scroll { dx: -3, dy: 2 },
+        ];
+        for message in messages {
+            let bytes = message.encode();
+            assert!(bytes.len() <= MAX_INPUT_LEN);
+            assert_eq!(InputMessage::decode(&bytes), Some(message));
+        }
+        for bad in [&[][..], &[9], &[1, 0, 30], &[1, 0, 30, 2], &[4, 1]] {
+            assert_eq!(InputMessage::decode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn control_messages_are_accepted_in_their_places() {
+        let (mut session, mut peer) = linked(Role::Host, CALM, 1 << 16).await;
+        // A stop while control is off is ignored: it can cross `control-ended`.
+        peer.frame(&[CONTROL_STOP]).await;
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        // The host answers only a waiting request, and only once.
+        assert!(!session.send(Notice::ControlEnded));
+        assert!(session.send(Notice::ControlGranted));
+        assert!(!session.send(Notice::ControlGranted));
+        assert!(!session.send(Notice::ControlRefused));
+        hears(&mut peer.recv, CONTROL_GRANTED).await;
+        peer.frame(&[CONTROL_STOP]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlStopped);
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+        // A second stop crosses the first and changes nothing.
+        peer.frame(&[CONTROL_STOP]).await;
+        // After `control-ended` the helper may ask again.
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.send(Notice::ControlRefused));
+        hears(&mut peer.recv, CONTROL_REFUSED).await;
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.send(Notice::ControlGranted));
+        hears(&mut peer.recv, CONTROL_GRANTED).await;
+        assert!(session.send(Notice::ControlEnded));
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_duplicate_or_wrong_direction_control_message_ends_it() {
+        let granted: &[(Role, &[&[u8]])] = &[
+            // A request while one waits, or while control is on.
+            (Role::Host, &[&[CONTROL_REQUEST], &[CONTROL_REQUEST]]),
+            // What only the host says.
+            (Role::Host, &[&[CONTROL_GRANTED]]),
+            (Role::Host, &[&[CONTROL_REFUSED]]),
+            (Role::Host, &[&[CONTROL_ENDED]]),
+            // What only the helper says.
+            (Role::Helper, &[&[CONTROL_REQUEST]]),
+            (Role::Helper, &[&[CONTROL_STOP]]),
+            // An answer to nothing.
+            (Role::Helper, &[&[CONTROL_GRANTED]]),
+            (Role::Helper, &[&[CONTROL_REFUSED]]),
+            (Role::Helper, &[&[CONTROL_ENDED]]),
+        ];
+        for (role, messages) in granted {
+            let (mut session, mut peer) = linked(*role, CALM, 1 << 16).await;
+            for message in *messages {
+                peer.frame(message).await;
+            }
+            assert_eq!(
+                ended(&mut session).await,
+                SessionEnd::Here(Cause::Protocol),
+                "{role:?} {messages:?}"
+            );
+            closes(&session, &peer, Cause::Protocol).await;
+        }
+        // A request while control is on.
+        let (mut session, mut peer, _input, _) = controlled().await;
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_helper_follows_the_hosts_answers_in_the_same_order() {
+        let (mut session, mut peer) = linked(Role::Helper, CALM, 1 << 16).await;
+        // Not before it asked, and not twice.
+        assert!(!session.send(Notice::ControlStop));
+        assert!(session.send(Notice::ControlRequest));
+        assert!(!session.send(Notice::ControlRequest));
+        hears(&mut peer.recv, CONTROL_REQUEST).await;
+        peer.frame(&[CONTROL_REFUSED]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRefused);
+        assert!(session.send(Notice::ControlRequest));
+        hears(&mut peer.recv, CONTROL_REQUEST).await;
+        peer.frame(&[CONTROL_GRANTED]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlGranted);
+        assert!(!session.send(Notice::ControlRequest));
+        assert!(session.send(Notice::ControlStop));
+        hears(&mut peer.recv, CONTROL_STOP).await;
+        peer.frame(&[CONTROL_ENDED]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlEnded);
+        // The host side's notices are not the helper's, and the reverse.
+        assert!(!session.send(Notice::ControlGranted) && !session.send(Notice::ControlEnded));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusal_and_a_silent_wait_leave_the_view() {
+        let (mut session, mut peer) = linked(Role::Host, CALM, 1 << 16).await;
+        assert!(session.send(Notice::Viewing));
+        hears(&mut peer.recv, VIEWING).await;
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        // No answer for a while, as before a timeout.
+        sleep(Duration::from_millis(700)).await;
+        assert!(session.send(Notice::ControlRefused));
+        hears(&mut peer.recv, CONTROL_REFUSED).await;
+        // The view is still up: the session answers and sends on.
+        peer.frame(&[KEYFRAME]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::Keyframe);
+        assert!(session.send(Notice::Viewing));
+        hears(&mut peer.recv, VIEWING).await;
+        assert!(session.ended.is_none());
+        // And a stream cannot be opened: nothing was granted.
+        let opened = timeout(Duration::from_millis(300), peer.connection.open_uni()).await;
+        assert!(opened.is_err(), "a refusal left a stream allowed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it() {
+        let (mut session, mut peer) = linked(Role::Host, CALM, 1 << 16).await;
+        let opened = timeout(Duration::from_millis(300), peer.connection.open_uni()).await;
+        assert!(opened.is_err(), "the host allowed a stream before a grant");
+        // The grant raises the limit by one, after the connection is up.
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.send(Notice::ControlGranted));
+        hears(&mut peer.recv, CONTROL_GRANTED).await;
+        assert!(session.send(Notice::ControlEnded));
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+        // The credit of that grant is still there, but control is off.
+        let mut input = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the credit of the grant")
+            .unwrap();
+        put(&mut input, InputMessage::Motion { x: 0, y: 0 }).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replacing_the_sink_releases_what_the_old_one_holds() {
+        let (session, _peer, _input, old) = holding().await;
+        let new = Recorder::default();
+        session.set_input_sink(Box::new(new.clone()));
+        assert_eq!(released(&old), RELEASES);
+        assert!(session.send(Notice::ControlEnded));
+        assert_eq!(released(&old), RELEASES, "the old sink heard more");
+        assert_eq!(new.seen(), []);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_input_stream_in_one_grant_ends_the_session() {
+        // After the first finished: the grant's one stream is taken.
+        let (mut session, peer, mut input, _) = controlled().await;
+        input.finish().unwrap();
+        let mut second = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the credit of the finished stream")
+            .unwrap();
+        put(&mut second, InputMessage::Motion { x: 3, y: 4 }).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+
+        // Beside the first, which is reset as the second is opened.
+        let (mut session, peer, mut input, _) = controlled().await;
+        input.reset(VarInt::from_u32(1)).unwrap();
+        let mut second = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .expect("the credit of the reset stream")
+            .unwrap();
+        put(&mut second, InputMessage::Motion { x: 3, y: 4 }).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_malformed_or_over_long_input_message_ends_the_session() {
+        let over_long = [0, MAX_INPUT_LEN as u8 + 1];
+        let cases: [&[u8]; 4] = [&over_long, &[0, 1, 9], &[0, 4, 1, 0, 30, 2], &[0, 2, 4, 1]];
+        for bytes in cases {
+            let (mut session, peer, mut input, _) = controlled().await;
+            input.write_all(bytes).await.unwrap();
+            assert_eq!(
+                ended(&mut session).await,
+                SessionEnd::Here(Cause::Protocol),
+                "{bytes:?}"
+            );
+            closes(&session, &peer, Cause::Protocol).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn input_is_passed_and_a_code_outside_the_tables_is_dropped_and_counted() {
+        let (session, _peer, mut input, recorder) = controlled().await;
+        for message in [
+            InputMessage::Key {
+                code: 30,
+                pressed: true,
+            },
+            InputMessage::Key {
+                code: 116,
+                pressed: true,
+            },
+            InputMessage::Key {
+                code: 114,
+                pressed: true,
+            },
+            InputMessage::Key {
+                code: 30,
+                pressed: false,
+            },
+            InputMessage::Button {
+                code: 0x110,
+                pressed: true,
+            },
+            InputMessage::Button {
+                code: 0x120,
+                pressed: true,
+            },
+            InputMessage::Button {
+                code: 0x110,
+                pressed: false,
+            },
+            InputMessage::Scroll { dx: 0, dy: -2 },
+            InputMessage::Scroll { dx: 100, dy: 0 },
+            InputMessage::Motion { x: 65535, y: 3 },
+        ] {
+            put(&mut input, message).await;
+        }
+        wait_for(|| recorder.count() == 7).await;
+        assert_eq!(
+            recorder.seen(),
+            [
+                Seen::Motion(1, 2),
+                Seen::Key(30, true),
+                Seen::Key(30, false),
+                Seen::Button(0x110, true),
+                Seen::Button(0x110, false),
+                Seen::Scroll(0, -2),
+                Seen::Motion(65535, 3),
+            ]
+        );
+        assert_eq!(session.input_dropped(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_hundred_messages_a_second_are_delivered_and_the_excess_dropped() {
+        let (mut session, _peer, mut input, recorder) = controlled().await;
+        // One was delivered already.
+        for i in 0..250u16 {
+            put(&mut input, InputMessage::Motion { x: i, y: 0 }).await;
+        }
+        wait_for(|| session.input_dropped() == 51).await;
+        assert_eq!(recorder.count(), MAX_INPUT_PER_SECOND);
+        // Not an overrun that lasted: control and the session are still on.
+        assert!(session.control.is_on());
+        assert!(session.ended.is_none());
+        assert!(timeout(Duration::from_millis(100), session.event())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_two_second_overrun_ends_control_and_not_the_view() {
+        let (mut session, mut peer, mut input, _recorder) = controlled().await;
+        let began = Instant::now();
+        // About 500 a second, for longer than the limit.
+        while session.control.is_on() && began.elapsed() < OVERRUN_LIMIT + Duration::from_secs(3) {
+            for _ in 0..5 {
+                if input.write_all(&[0, 5, 3, 0, 1, 0, 1]).await.is_err() {
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(event(&mut session).await, SessionEvent::ControlOverrun);
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+        assert!(!session.control.is_on());
+        // The view is not ended, and the helper may ask again.
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.ended.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_more_than_sixty_four_keys_are_held() {
+        let (session, _peer, mut input, recorder) = controlled().await;
+        // 65 distinct keys: 1..=65 are all in the table.
+        for code in 1..=65u16 {
+            put(
+                &mut input,
+                InputMessage::Key {
+                    code,
+                    pressed: true,
+                },
+            )
+            .await;
+        }
+        // A key already held can be pressed again, and a held one released.
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 1,
+                pressed: true,
+            },
+        )
+        .await;
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 2,
+                pressed: false,
+            },
+        )
+        .await;
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 65,
+                pressed: true,
+            },
+        )
+        .await;
+        wait_for(|| session.input_dropped() == 1).await;
+        wait_for(|| recorder.count() == 1 + 64 + 1 + 1 + 1).await;
+        let pressed = recorder
+            .seen()
+            .into_iter()
+            .filter(|seen| matches!(seen, Seen::Key(65, true)))
+            .count();
+        assert_eq!(pressed, 1, "the 65th key was held at the 64th place");
+    }
+
+    /// Presses a key and a button, then returns what a release should be.
+    async fn holding() -> (Session, Peer, SendStream, Recorder) {
+        let (session, peer, mut input, recorder) = controlled().await;
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 30,
+                pressed: true,
+            },
+        )
+        .await;
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 29,
+                pressed: true,
+            },
+        )
+        .await;
+        put(
+            &mut input,
+            InputMessage::Button {
+                code: 0x110,
+                pressed: true,
+            },
+        )
+        .await;
+        wait_for(|| recorder.count() == 4).await;
+        (session, peer, input, recorder)
+    }
+
+    fn released(recorder: &Recorder) -> Vec<Seen> {
+        recorder.seen()[4..].to_vec()
+    }
+
+    const RELEASES: [Seen; 3] = [
+        Seen::Button(0x110, false),
+        Seen::Key(29, false),
+        Seen::Key(30, false),
+    ];
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_ending_of_control_releases_what_is_held() {
+        // The host ends it.
+        let (session, mut peer, _input, recorder) = holding().await;
+        assert!(session.send(Notice::ControlEnded));
+        assert_eq!(released(&recorder), RELEASES);
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+
+        // The helper stops it.
+        let (mut session, mut peer, _input, recorder) = holding().await;
+        peer.frame(&[CONTROL_STOP]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlStopped);
+        assert_eq!(released(&recorder), RELEASES);
+
+        // The input stream finishes while control is on.
+        let (session, _peer, mut input, recorder) = holding().await;
+        input.finish().unwrap();
+        wait_for(|| recorder.count() == 7).await;
+        assert_eq!(released(&recorder), RELEASES);
+        assert!(session.control.is_on());
+
+        // An overrun.
+        let (mut session, _peer, mut input, recorder) = holding().await;
+        let began = Instant::now();
+        while session.control.is_on() && began.elapsed() < Duration::from_secs(6) {
+            for _ in 0..5 {
+                if input.write_all(&[0, 3, 4, 0, 0]).await.is_err() {
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(event(&mut session).await, SessionEvent::ControlOverrun);
+        assert_eq!(recorder.seen()[recorder.count() - 3..], RELEASES);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_ending_of_the_session_releases_what_is_held() {
+        // This side ends it.
+        let (mut session, _peer, _input, recorder) = holding().await;
+        session.end();
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Stopped));
+        assert_eq!(released(&recorder), RELEASES);
+
+        // The peer closes the connection.
+        let (mut session, peer, _input, recorder) = holding().await;
+        peer.connection.close(VarInt::from_u32(1), b"");
+        assert_eq!(ended(&mut session).await, SessionEnd::There(Cause::Stopped));
+        assert_eq!(released(&recorder), RELEASES);
+
+        // A protocol error.
+        let (mut session, mut peer, _input, recorder) = holding().await;
+        peer.frame(&[99]).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        assert_eq!(released(&recorder), RELEASES);
+
+        // Silence.
+        let timing = Timing {
+            silence: Duration::from_millis(1500),
+            ..CALM
+        };
+        let (mut session, mut peer) = linked(Role::Host, timing, 1 << 16).await;
+        let recorder = Recorder::default();
+        session.set_input_sink(Box::new(recorder.clone()));
+        peer.frame(&[CONTROL_REQUEST]).await;
+        assert_eq!(event(&mut session).await, SessionEvent::ControlRequested);
+        assert!(session.send(Notice::ControlGranted));
+        hears(&mut peer.recv, CONTROL_GRANTED).await;
+        let mut input = peer.connection.open_uni().await.unwrap();
+        put(
+            &mut input,
+            InputMessage::Key {
+                code: 30,
+                pressed: true,
+            },
+        )
+        .await;
+        wait_for(|| recorder.count() == 1).await;
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Silence));
+        assert_eq!(recorder.seen(), [Seen::Key(30, true), Seen::Key(30, false)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn control_ending_resets_the_input_stream_and_discards_what_is_in_flight() {
+        let (mut session, mut peer, mut input, recorder) = controlled().await;
+        assert!(session.send(Notice::ControlEnded));
+        hears(&mut peer.recv, CONTROL_ENDED).await;
+        let told = timeout(WAIT, input.stopped())
+            .await
+            .expect("the stream to be reset");
+        assert!(matches!(told, Ok(Some(_))), "{told:?}");
+        // What was already on its way is not an error, and is not passed on.
+        let _ = input.write_all(&[0, 4, 1, 0, 30, 1]).await;
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(recorder.count(), 1);
+        assert!(timeout(Duration::from_millis(100), session.event())
+            .await
+            .is_err());
+        assert!(session.ended.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_helper_sends_input_to_a_host_over_the_session() {
+        let (mut host, helper_peer) = linked(Role::Host, CALM, 1 << 16).await;
+        // A real helper session on the other end of that connection.
+        let Peer {
+            connection,
+            send,
+            recv,
+            _endpoint,
+        } = helper_peer;
+        let mut helper = Session::start(
+            Role::Helper,
+            Link {
+                endpoint: _endpoint,
+                connection,
+                send,
+                recv,
+            },
+            CALM,
+            None,
+        );
+        let recorder = Recorder::default();
+        host.set_input_sink(Box::new(recorder.clone()));
+        assert!(helper.open_input().await.is_none(), "control is off");
+        assert!(helper.send(Notice::ControlRequest));
+        assert_eq!(event(&mut host).await, SessionEvent::ControlRequested);
+        assert!(host.send(Notice::ControlGranted));
+        assert_eq!(event(&mut helper).await, SessionEvent::ControlGranted);
+        let mut input = helper.open_input().await.expect("the input stream");
+        input
+            .send(InputMessage::Key {
+                code: 30,
+                pressed: true,
+            })
+            .await
+            .unwrap();
+        wait_for(|| recorder.count() == 1).await;
+        assert_eq!(recorder.seen(), [Seen::Key(30, true)]);
+        assert!(host.send(Notice::ControlEnded));
+        assert_eq!(event(&mut helper).await, SessionEvent::ControlEnded);
+        assert_eq!(recorder.seen()[1], Seen::Key(30, false));
     }
 }
