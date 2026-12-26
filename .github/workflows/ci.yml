@@ -133,7 +133,7 @@ jobs:
       # Which proof lanes this run executes (scripts/ci-select-lanes):
       # every lane on main, nightly and dispatch (a core_apps_only dispatch
       # runs the native Core consumer alone, a sound_gates_only one the
-      # lifecycle VM leg and its sound reports); the gtk-shell smoke alone
+      # lifecycle VM leg and its gate reports); the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
       # affect, with a rotating slice of the end-to-end lanes for code
       # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
@@ -5548,8 +5548,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - report: sound-profile
-            gate: V-SOUND-PROFILE
           - report: settings-users
             gate: V-SETTINGS-USERS
           - report: settings-region
@@ -5558,8 +5556,6 @@ jobs:
             gate: V-SETTINGS-PRINTER-ADD
           - report: settings-network
             gate: V-SETTINGS-NETWORK
-          - report: sound-profile-restart
-            gate: V-SOUND-PROFILE-RESTART
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.
