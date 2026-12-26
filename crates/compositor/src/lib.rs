@@ -407,6 +407,9 @@ pub struct State {
     retired_output_globals: Vec<GlobalId>,
     /// Target remembered when the first preferred scale is sent, before mapping.
     pub(crate) initial_outputs: std::collections::HashMap<wl_surface::WlSurface, String>,
+    /// Scroll mode's focused output, where new windows open; `None` in
+    /// other modes. The window manager keeps it.
+    pub(crate) strip_focused_output: Option<String>,
     /// Client window-state requests awaiting the manager's next
     /// `reconcile` drain (002 window actions).
     pub(crate) window_requests: Vec<(wl_surface::WlSurface, WindowRequest)>,
@@ -1703,6 +1706,7 @@ impl State {
             pointer_scene_dirty: true,
             commit_count: 0,
             initial_outputs: std::collections::HashMap::new(),
+            strip_focused_output: None,
             outputs: Vec::new(),
             retired_output_globals: Vec::new(),
             window_requests: Vec::new(),
@@ -1892,9 +1896,18 @@ impl State {
     /// Wire records for the shell, primary first: the inventory as the
     /// shell already knows how to paint it — size, primary, handles
     /// implied by the bound surfaces.
-    /// Output chosen for a new window: pointer, keyboard focus, primary.
-    /// Placement and the first fractional-scale event use the same policy.
+    /// Output chosen for a new window: scroll mode's focused output
+    /// (ADR 0019), else [`Self::pointer_focus_output`]. Placement and the
+    /// first fractional-scale event use the same policy.
     pub(crate) fn new_window_output(&self) -> Option<&OutputEntry> {
+        self.strip_focused_output
+            .as_ref()
+            .and_then(|name| self.outputs.iter().find(|entry| &entry.name == name))
+            .or_else(|| self.pointer_focus_output())
+    }
+
+    /// The output of the pointer, else keyboard focus, else the primary.
+    pub(crate) fn pointer_focus_output(&self) -> Option<&OutputEntry> {
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
         let focused = self
             .keyboard_focus_root()

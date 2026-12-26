@@ -9061,8 +9061,13 @@ fn strip_columns_take_no_placement_room_on_the_neighbouring_output() {
             tuna_compositor::window_rules::WindowRules::from_raw(&value.get::<Vec<_>>().unwrap());
         f.manager.set_window_rules(rules);
         f.manager.set_window_placement(false, false);
+        // A press there focuses that output, where the window opens.
         f.manager
             .pointer_motion(&mut f.comp.state, (2200.0, 700.0).into(), 1);
+        for pressed in [true, false] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, 2);
+        }
         let (conn, mut queue, mut client) = connect(&mut f.comp);
         map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
         f.manager.reconcile(&mut f.comp.state);
@@ -28131,6 +28136,10 @@ fn a_late_float_restores_the_view_of_the_strip_it_opened_in() {
     assert!(offset > 0.0);
     f.manager
         .pointer_motion(&mut f.comp.state, (1700.0, 300.0).into(), 10);
+    for pressed in [true, false] {
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, 11);
+    }
 
     let (conn, mut queue, mut client) = connect(&mut f.comp);
     let qh = queue.handle();
@@ -28141,7 +28150,7 @@ fn a_late_float_restores_the_view_of_the_strip_it_opened_in() {
     client.xdg_surface = Some(xdg_surface);
     sync_client(&mut f.comp, &conn, &mut queue, &mut client);
     f.manager.reconcile(&mut f.comp.state);
-    // It opened where the pointer is, and the user went back.
+    // It opened on the pressed output, and the user went back.
     assert_eq!(output_columns(&f, "secondary").len(), 1);
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
     assert_eq!(f.manager.strip_offset(), offset);
@@ -28408,6 +28417,9 @@ fn a_swipe_ends_when_another_outputs_strip_gets_the_focus() {
     let primary = output_offset(&f, "tuna-0");
     assert!(primary > 0.0);
     assert_eq!(output_offset(&f, "secondary"), 0.0);
+    // The swipe is on the strip under the pointer.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, 400.0).into(), 999);
     assert!(f
         .manager
         .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
@@ -29672,4 +29684,97 @@ fn strips_come_back_whatever_order_three_outputs_go_and_return_in() {
             assert_eq!(sorted(&after), sorted(&before), "{out:?} {back:?}");
         }
     }
+}
+
+/// ADR 0019 slice 5: keys and new windows go to the focused output, which a
+/// press or a focus moves and pointer motion alone, in click mode, does not.
+#[test]
+fn strip_input_and_new_windows_follow_the_focused_output() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+
+    let columns = |f: &ThreeFixture, output: &str| -> Vec<u64> {
+        let strips = f.manager.strips_summary();
+        let strips = strips.as_array().unwrap().iter();
+        strips
+            .filter(|strip| strip["output"] == output)
+            .flat_map(|strip| strip["columns"].as_array().unwrap().clone())
+            .flat_map(|column| column.as_array().unwrap().clone())
+            .map(|id| id.as_u64().unwrap())
+            .collect()
+    };
+    let mut clients = Vec::new();
+    let mut open = |f: &mut ThreeFixture, title: &str| -> u64 {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        f.manager.reconcile(&mut f.comp.state);
+        clients.push((conn, queue, client));
+        let window = f.manager.model().windows().find(|w| w.title == title);
+        window.unwrap().id
+    };
+    let click = |f: &mut ThreeFixture, pos: (f64, f64)| {
+        f.manager.pointer_motion(&mut f.comp.state, pos.into(), 100);
+        for pressed in [true, false] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, 101);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    let left = |f: &mut ThreeFixture| {
+        chord3(f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+        f.manager.reconcile(&mut f.comp.state);
+    };
+
+    // Pointer motion alone changes nothing.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, 400.0).into(), 10);
+    let d = open(&mut f, "delta");
+    assert!(columns(&f, "tuna-0").contains(&d));
+
+    // A press on the empty output: column keys act on its empty strip.
+    click(&mut f, (1800.0, 400.0));
+    let before = (columns(&f, "tuna-0"), f.manager.geometry(d));
+    left(&mut f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!((columns(&f, "tuna-0"), f.manager.geometry(d)), before);
+    assert_eq!(f.manager.model().focused(), Some(d));
+
+    // A new window opens there.
+    let e = open(&mut f, "epsilon");
+    assert_eq!(columns(&f, "secondary"), [e]);
+    assert!(f.manager.geometry(e).unwrap().loc.x >= 1280);
+    let g = open(&mut f, "eta");
+    assert_eq!(columns(&f, "secondary"), [e, g]);
+
+    // Focus moves it back; a press on the secondary's edge gap, on no
+    // window, moves it again, and a column key acts on that strip.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    click(&mut f, (1281.0, 400.0));
+    assert_eq!(f.manager.model().focused(), Some(d));
+    left(&mut f);
+    assert_eq!(f.manager.model().focused(), Some(e));
+
+    // A sideways swipe holds the strip under the pointer, and focuses there.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, 400.0).into(), 200);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+    f.manager.strip_swipe_end(&mut f.comp.state, 1010);
+    let focused = f.manager.model().focused().unwrap();
+    assert!(columns(&f, "secondary").contains(&focused));
+
+    // Unplugging the focused output falls back to the focused window's.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    click(&mut f, (1281.0, 400.0));
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    let h = open(&mut f, "theta");
+    assert!(columns(&f, "tuna-0").contains(&h));
 }

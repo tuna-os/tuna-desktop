@@ -57,6 +57,9 @@ back. After every step it gates on the compositor state
   H-SCROLL-REPLUG  in scroll mode the strips list has the same entries
              before and after an unplug and replug of B, and of every
              connector (ADR 0019 slice 4)
+  H-SCROLL-FOCUSED-OUTPUT  in scroll mode, after a click on an empty B, a
+             new client opens as a column on B with the pointer back on A
+             (ADR 0019 slice 5)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -578,8 +581,8 @@ def run(args):
                 return False
             wait_for(f"the pointer on {name}", inside, 30)
 
-        def open_client(name, on):
-            point_into(on)
+        def open_client(name, on, pointer=None):
+            point_into(pointer or on)
             heartbeat = (out / f"client-{name}.jsonl").open("w")
             logs.append(heartbeat)
             clients[name] = (on, launch([sys.executable, str(Path(__file__).resolve()), "--client", name],
@@ -1264,6 +1267,48 @@ def run(args):
                 wait_for("H-SCROLL-REPLUG: scroll mode off", lambda: state().get("session_mode") == "gnome")
             return f"the strips {before} came back after unplugging {B}, and {A}, {B} and {C}"
 
+        @ends_with_a_alone
+        def scroll_focused_output():
+            """H-SCROLL-FOCUSED-OUTPUT: a press on an empty output focuses
+            it, so a client opens as a column there while the pointer, moved
+            back without pressing, is on another (ADR 0019 slice 5). A
+            primary; A alone before and after."""
+            label = "scroll focused output"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B],
+                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            clients["B"][1].terminate()
+            clients["B"][1].wait(timeout=15)
+            wait_for("H-SCROLL-FOCUSED-OUTPUT: client B gone", lambda: not window("B"))
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-FOCUSED-OUTPUT: scroll mode", lambda: state().get("session_mode") == "scroll")
+                time.sleep(1)
+
+                def on_b():
+                    return [column for strip in state().get("strips", []) if strip["output"] == B
+                            for column in strip["columns"]]
+
+                if on_b():
+                    raise RuntimeError(f"H-SCROLL-FOCUSED-OUTPUT: {B} is not empty; {seen()}")
+                point_into(B)
+                send("press")
+                send("release")
+                time.sleep(1)
+                try:
+                    open_client("B", B, pointer=A)
+                    wait_for("H-SCROLL-FOCUSED-OUTPUT: client B's column on the pressed output",
+                             lambda: (window("B") or {}).get("id") in [i for column in on_b() for i in column])
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-FOCUSED-OUTPUT: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            return f"after a click on empty {B}, a client opened with the pointer on {A} became a column on {B}"
+
         def tablet_cycle():
             """H-TABLET-CYCLE, with A, B and C connected before and after."""
             def names(order):
@@ -1367,6 +1412,10 @@ def run(args):
             assertions["H-SCROLL-REPLUG"] = [True, scroll_replug()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-REPLUG"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-FOCUSED-OUTPUT"] = [True, scroll_focused_output()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-FOCUSED-OUTPUT"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug

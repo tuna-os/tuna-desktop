@@ -551,8 +551,11 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 
 ## Multiple monitors
 
-**Partly working.** Every output has a strip of its own: keys act on the
-focused window's, a window drag stays in its strip, a client's drag-and-drop
+**Partly working.** Every output has a strip of its own: keys, the column
+wheel binds and new windows go to the focused output's, the one of the window
+last focused or the one last pressed on, even where it has no columns; pointer
+motion alone does not move it in `click` mode. A sideways swipe scrolls the
+strip under the pointer and focuses a column there. A window drag stays in its strip, a client's drag-and-drop
 scrolls the strip under the pointer, edge previews show for the primary's
 strip only, and an unplugged output's columns join the primary's, going back
 with their order, widths, tabs and heights when it is plugged in again. With
@@ -565,7 +568,7 @@ in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
 [ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
-view offset. Only its first four slices are implemented, without secondary
+view offset. Only its first five slices are implemented, without secondary
 edge previews. A strip's columns are not drawn and take no input on other
 outputs.
 
