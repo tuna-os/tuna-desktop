@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use adw::icon::symbolic;
-use adw::shell;
+use adw::shell::{self, pick};
 use rune::*;
 use tuna_osk::layout::{Action, EmojiSection, Key, Purpose, emoji_sections, place};
 use tuna_osk::model::{Effect, KeyRef, Keyboard};
@@ -367,10 +367,18 @@ pub type Rect4 = [f32; 4];
 pub fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> El {
     let (rest, hover, press) = match (on, special) {
         (true, _) => (accent, accent, accent),
-        (_, true) => (0x333333, 0x3e3e3e, 0x494949).srgb(),
-        (_, false) => (0x4d4d4d, 0x585858, 0x636363).srgb(),
+        (_, true) => pick(
+            (0x333333, 0x3e3e3e, 0x494949),
+            (0x4d4d4d, 0x575757, 0x616161),
+        )
+        .srgb(),
+        (_, false) => pick(
+            (0x4d4d4d, 0x585858, 0x636363),
+            (0x646464, 0x6e6e6e, 0x777777),
+        )
+        .srgb(),
     };
-    row()
+    let cap = row()
         .key(key)
         .role("button")
         .label(name.to_owned())
@@ -379,12 +387,16 @@ pub fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> E
         .radius(8.0)
         .fill(rest)
         .hover_fill(hover)
-        .press_fill(press)
-        .box_shadow(Shadow {
+        .press_fill(press);
+    // The line of high contrast takes the place of the shadow.
+    match shell::look().high_contrast {
+        true => shell::outlined(cap),
+        false => cap.box_shadow(Shadow {
             y: 1.0,
             color: Color::BLACK.alpha(0.2),
             ..Shadow::default()
-        })
+        }),
+    }
 }
 
 trait Three {
@@ -474,9 +486,9 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
         .role("group")
         .label(tr_or("Screen Keyboard", "On-Screen Keyboard"))
         .size(size.0, size.1)
-        .fill(Color::srgb(0x2e2e33))
+        .fill(Color::srgb(pick(0x2e2e33, 0x000000)))
         .hit()
-        .child(el().w_full().h(1.0).fill(shell::tint(0.02)))
+        .child(el().w_full().h(1.0).fill(shell::tint(pick(0.02, 0.2))))
         .children(words)
         .child(el().absolute(0.0, over).child(content));
     let card = shell::behind(card, shell::glass().keyboard);
@@ -574,10 +586,11 @@ fn emoji(k: &Osk, size: (f32, f32)) -> El {
             .items_center()
             .justify_center()
             .radius(8.0)
-            .hover_fill(Color::srgb(0x585858))
-            .press_fill(Color::srgb(0x636363))
+            .hover_fill(Color::srgb(pick(0x585858, 0x6e6e6e)))
+            .press_fill(Color::srgb(pick(0x636363, 0x777777)))
             .on_press(move |k: &mut Osk| k.pick(&text))
             .child(letter(&face.label));
+        let cap = shell::outlined(cap);
         match more.is_empty() {
             true => cap,
             false => cap.on_long_press(move |k: &mut Osk, _, _| k.more(more.clone(), at)),

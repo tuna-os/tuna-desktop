@@ -214,7 +214,8 @@ in a slowed down session, and checks that nothing is drawn once they are over.
   settings editor says its new place. The GTK shell says neither.
 - High contrast has the colours of GNOME Shell's own high contrast style. The open button of the
   top bar is outlined, as in the GTK shell. Known gap: the compositor still draws the overview's
-  background in the usual colour.
+  background in the usual colour. The on-screen keyboard, the screenshot tool, the monitor labels,
+  the tablet's buttons, folders and the arrows of the grid have the GTK shell's colours for it.
 - Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
   ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
   where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
