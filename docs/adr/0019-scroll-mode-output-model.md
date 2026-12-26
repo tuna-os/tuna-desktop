@@ -476,6 +476,8 @@ Slice 2 is implemented:
   `a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
   `a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it`,
   `a_pen_held_still_while_a_menu_opens_with_x11_windows_everywhere_does_not_tip_into_x11`,
+  `a_pen_tip_at_a_new_position_without_motion_is_told_to_xwayland_there`,
+  `a_pen_held_still_while_a_menu_opens_over_a_window_tips_into_the_menu`,
   `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner`,
   `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere`,
   `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output`

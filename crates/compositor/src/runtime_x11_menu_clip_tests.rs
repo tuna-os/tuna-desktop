@@ -733,6 +733,30 @@ fn a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere
 }
 
 #[test]
+fn a_pen_tip_at_a_new_position_without_motion_is_told_to_xwayland_there() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    let pen = menu.pen();
+    menu.tablet(pen.proximity(SHOWN));
+    menu.grab();
+    let mut heard = menu.tablet(pen.tip(true, CUT));
+    heard.extend(menu.tablet(pen.tip(false, CUT)));
+    assert_eq!(heard, [(true, false), (false, false)]);
+}
+
+#[test]
+fn a_pen_held_still_while_a_menu_opens_over_a_window_tips_into_the_menu() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    let pen = menu.pen();
+    menu.tablet(pen.proximity(SHOWN));
+    menu.map_menu();
+    menu.grab();
+    let mut heard = menu.tablet(pen.tip(true, SHOWN));
+    heard.extend(menu.tablet(pen.tip(false, SHOWN)));
+    assert_eq!(heard, [(true, true), (false, true)]);
+}
+
+#[test]
 fn a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output()
 {
     let mut menu = Menu::open_on(Beneath::Window, false, 900);

@@ -35,8 +35,8 @@ struct ToolFocus {
     pos: Point<f64, Logical>,
     /// The point its client was last told instead of `pos`.
     away: Option<Point<f64, Logical>>,
-    /// Whether the tool is focused on a surface.
-    focused: bool,
+    /// The surface the tool is focused on.
+    surface: Option<WlSurface>,
 }
 
 /// Tools in proximity, by descriptor.
@@ -130,10 +130,13 @@ impl WindowManager {
         let Some(focus) = self.tablet.tools.get_mut(tool) else {
             return;
         };
-        // A menu opening over the pen leaves no X11 target: unfocus it.
-        if focus.away != away || focus.focused != target.is_some() {
+        // A menu opening or closing over the pen changes its target, and a
+        // tip carries a position of its own: tell the client again.
+        let surface = target.as_ref().map(|(surface, _)| surface.clone());
+        if focus.away != away || focus.surface != surface || focus.pos != pos {
             focus.away = away;
-            focus.focused = target.is_some();
+            focus.surface = surface;
+            focus.pos = pos;
             focus
                 .handle
                 .motion(at, target, &tablet, SERIAL_COUNTER.next_serial(), time);
@@ -262,12 +265,12 @@ impl WindowManager {
                     grab: None,
                     pos,
                     away: None,
-                    focused: false,
+                    surface: None,
                 };
                 let target = self.tablet_target(state, pos, lock);
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
                 if let Some(target) = target {
-                    focus.focused = true;
+                    focus.surface = Some(target.0.clone());
                     let at = self.surface_location(state, Some(&target.0), pos);
                     focus.away = (at != pos).then_some(at);
                     focus.handle.proximity_in(
@@ -311,7 +314,7 @@ impl WindowManager {
                     return;
                 };
                 focus.pos = pos;
-                focus.focused = target.is_some();
+                focus.surface = target.as_ref().map(|(surface, _)| surface.clone());
                 focus.away = (at != pos).then_some(at);
                 focus.queue_axes(&axes);
                 focus
