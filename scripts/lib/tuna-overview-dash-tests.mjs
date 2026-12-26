@@ -13,7 +13,11 @@ const capture = process.argv[3];
 // `animates` false: the dash shows an added item without a transition.
 // `pointerHovers` false: pointer motion changes no hover state, as in the headless
 // capture. `signalHovers` false: set_hover() starts nothing either.
-function load({animates = true, pointerHovers = true, signalHovers = true, out = capture} = {}) {
+// `drags` false: a held button and motion start no drag. `placeholder`: false, the
+// drag makes no placeholder; 'still', it appears and leaves without a transition;
+// 'vanishes', only its leaving has none.
+function load({animates = true, pointerHovers = true, signalHovers = true, drags = true,
+    placeholder = true, out = capture} = {}) {
     mkdirSync(out, {recursive: true});
     const stdout = [];
     const stderr = [];
@@ -97,8 +101,35 @@ function load({animates = true, pointerHovers = true, signalHovers = true, out =
         place(actor);
         return actor;
     }
-    box.children = [item('one.desktop'), item('two.desktop')];
-    const dash = {_box: box, _showAppsIcon: showApps, iconSize: 64};
+    box.children = [item('one.desktop'), item('two.desktop'), item('three.desktop')];
+    const dash = {_box: box, _showAppsIcon: showApps, iconSize: 64,
+        _dragPlaceholder: null, _dragPlaceholderPos: -1};
+
+    // Dash.handleDragOver and Dash._clearDragPlaceholder, dragging the first item.
+    function dragOver(x, y) {
+        const slots = box.children.filter(c => c !== dash._dragPlaceholder).length;
+        const inside = y >= 700 && y < 780 && x >= 100 && x < 100 + 80 * slots;
+        const pos = inside ? Math.floor((x - 100) / 80) : -1;
+        const current = dash._dragPlaceholder;
+        if (pos < 2) {
+            dash._dragPlaceholder = null;
+            dash._dragPlaceholderPos = -1;
+            const gone = () => box.children.splice(box.children.indexOf(current), 1);
+            if (current && placeholder === true)
+                current.ease({scale_x: 0, scale_y: 0, opacity: 0, duration: 200, mode: 3, onComplete: gone});
+            else if (current)
+                gone();
+        } else if (placeholder && !current) {
+            const added = item('placeholder');
+            delete added.child._delegate;
+            box.children.splice(pos, 0, added);
+            Object.assign(dash, {_dragPlaceholder: added, _dragPlaceholderPos: pos});
+            if (placeholder !== 'still') {
+                added.scale_x = added.scale_y = added.opacity = 0;
+                added.ease({scale_x: 1, scale_y: 1, opacity: 255, duration: 200, mode: 3});
+            }
+        }
+    }
 
     let added = null;
     const appStarted = () => {
@@ -126,11 +157,30 @@ function load({animates = true, pointerHovers = true, signalHovers = true, out =
     }
     const motions = [];
     let pointer = [0, 0];
+    let press = null;
+    let dragging = false;
+    const releases = [];
+    const handlers = new Map();
     const device = {
+        notify_button(_time, _button, state) {
+            if (state === 1) {
+                press = pointer;
+            } else {
+                releases.push(pointer);
+                press = null;
+                dragging = false;
+            }
+        },
         notify_absolute_motion(_time, x, y) {
             motions.push([x, y]);
             pointer = [x, y];
-            if (!pointerHovers)
+            if (press && drags && !dragging && Math.abs(x - press[0]) > 8) {
+                dragging = true;
+                handlers.get('item-drag-begin')?.();
+            }
+            if (dragging)
+                dragOver(x, y);
+            if (press || !pointerHovers)
                 return;
             const first = box.children[0];
             const [left, top] = first.get_transformed_position();
@@ -153,7 +203,7 @@ function load({animates = true, pointerHovers = true, signalHovers = true, out =
     const fakes = {
         Clutter: {
             Actor, AnimationMode: {EASE_OUT_QUAD: 3}, InputDeviceType: {POINTER_DEVICE: 0},
-            PickMode: {REACTIVE: 1},
+            PickMode: {REACTIVE: 1}, BUTTON_PRIMARY: 1, ButtonState: {RELEASED: 0, PRESSED: 1},
         },
         St: {
             Adjustment: class { ease() {} },
@@ -198,6 +248,8 @@ function load({animates = true, pointerHovers = true, signalHovers = true, out =
         Main: {overview: {
             visible: true, animationInProgress: false,
             hide() {}, show() {},
+            connect: (name, callback) => (handlers.set(name, callback), name),
+            disconnect: name => handlers.delete(name),
             _overview: {controls: {_stateAdjustment: {value: 1}, dash}},
         }},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
@@ -211,7 +263,8 @@ function load({animates = true, pointerHovers = true, signalHovers = true, out =
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, stderr, favorites: () => favorites, saved: () => saved, motions};
+    return {script, stdout, stderr, favorites: () => favorites, saved: () => saved, motions, releases,
+        held: () => press !== null};
 }
 
 // A missing transition fails loudly and says where.
@@ -224,9 +277,9 @@ const fake = load();
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview dash done');
 assert.equal(fake.favorites().length, 3);
-const [add, remove, show, hide] = fake.saved().directions;
+const [add, remove, show, hide, appear, leave] = fake.saved().directions;
 assert.deepEqual(fake.saved().directions.map(d => d.name),
-    ['dash-add', 'dash-remove', 'label-show', 'label-hide']);
+    ['dash-add', 'dash-remove', 'label-show', 'label-hide', 'placeholder-show', 'placeholder-hide']);
 const held = d => d.transitions.map(t => `${t.part} ${t.property} ${t.duration_ms} ${t.mode}`).sort();
 assert.deepEqual(held(add), ['item opacity 200 EASE_OUT_QUAD', 'item scale-x 200 EASE_OUT_QUAD',
     'item scale-y 200 EASE_OUT_QUAD']);
@@ -236,13 +289,28 @@ assert.deepEqual(add.samples.map(s => s.t_ms), [0, 50, 100, 125, 150, 200]);
 assert.deepEqual(show.samples.map(s => s.t_ms), [0, 25, 50, 75, 100, 125, 150]);
 assert.deepEqual(hide.samples.map(s => s.t_ms), [0, 25, 50, 75, 100]);
 assert.deepEqual(add.samples.map(s => s.item.scale_x), [0, 0.25, 0.5, 0.625, 0.75, 1]);
-assert.deepEqual(add.samples.map(s => s.neighbours['show-apps'][0]), [260, 280, 300, 310, 320, 340]);
+assert.deepEqual(add.samples.map(s => s.neighbours['show-apps'][0]), [340, 360, 380, 390, 400, 420]);
 assert.equal(add.settled.item.opacity, 255);
 assert.equal(remove.samples.at(-1).item.opacity, 0);
 assert.equal(remove.settled.item, null);
-assert.deepEqual(Object.keys(remove.settled.neighbours), ['one.desktop', 'two.desktop', 'show-apps']);
+assert.deepEqual(Object.keys(remove.settled.neighbours), ['one.desktop', 'two.desktop', 'three.desktop', 'show-apps']);
 assert.equal(show.settled.label.opacity, 255);
 assert.equal(hide.settled.label.visible, false);
+const eased = ['placeholder opacity 200 EASE_OUT_QUAD', 'placeholder scale-x 200 EASE_OUT_QUAD',
+    'placeholder scale-y 200 EASE_OUT_QUAD'];
+// Other actors' eases (here the hovered item's label) are kept apart.
+const own = d => held(d).filter(t => !t.startsWith('other '));
+assert.deepEqual(own(appear), eased);
+assert.deepEqual(own(leave), eased);
+assert.deepEqual(appear.samples.map(s => s.placeholder.scale_x), [0, 0.25, 0.5, 0.625, 0.75, 1]);
+assert.deepEqual(leave.samples.map(s => s.placeholder.opacity).at(-1), 0);
+assert.equal(appear.settled.placeholder.opacity, 255);
+assert.equal(leave.settled.placeholder, null);
+assert.deepEqual(Object.keys(appear.settled.neighbours),
+    ['one.desktop', 'two.desktop', 'three.desktop', 'show-apps']);
+// Released once, away from the dash.
+assert.deepEqual(fake.releases, [[20, 700]]);
+assert(!fake.held());
 // Each pointer move is a 1 px nudge, then the target.
 for (let i = 0; i < fake.motions.length; i += 2) {
     const [[nx, ny], [x, y]] = fake.motions.slice(i, i + 2);
@@ -271,3 +339,25 @@ assert.equal(pointer.length, 2);
 assert.deepEqual(diagnostics, {picked: 'FakeActor', hover: false, track_hover: true,
     should_show_tooltip: true, label: {visible: false, opacity: 255}, animations_enabled: true});
 assert(dead.saved().error.includes(JSON.stringify(failed.diagnostics)));
+
+const vanishes = load({placeholder: 'vanishes', out: `${capture}/vanishes`});
+await assert.rejects(vanishes.script.run(),
+    /placeholder-hide: timed out waiting for the placeholder to leave; \{"pointer":/);
+assert.equal(vanishes.saved().stage, 'placeholder-hide');
+assert.deepEqual(vanishes.releases, [[20, 700]]);
+assert(!vanishes.held());
+
+// No drag, no placeholder or no transition fails with diagnostics, and the button
+// is released away from the dash.
+for (const [options, message] of [
+    [{drags: false}, /placeholder-show: timed out waiting for the item's drag to begin; \{"pointer":/],
+    [{placeholder: false}, /placeholder-show: timed out waiting for the drag placeholder; \{"pointer":/],
+    [{placeholder: 'still'}, /placeholder-show: GNOME ran no scale-x transition of placeholder; \{"pointer":/],
+]) {
+    const failing = load({...options, out: `${capture}/drag-${Object.entries(options)[0].join('-')}`});
+    await assert.rejects(failing.script.run(), message);
+    assert.equal(failing.saved().stage, 'placeholder-show');
+    assert(failing.saved().directions.at(-1).diagnostics);
+    assert.deepEqual(failing.releases, [[20, 700]]);
+    assert(!failing.held());
+}

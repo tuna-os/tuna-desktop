@@ -217,7 +217,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- the dash's drag placeholder frames;
+- the dash's drag placeholder frames (the capture samples them but has not been run, below);
 - window previews inside the card during the picker/app-grid swap;
 - hover growth of a portrait or square preview;
 - a held swipe's card corner radius and shadow;
@@ -244,4 +244,5 @@ Tuna's dash icon is now drawn in a `(80 * scale - 16) * scale` box for 64 px ico
 `icons_match_the_gnome_51_frames` holds that box times 60/64 to those widths within 1 px, `an_icon_box_ends_at_nothing_and_at_rest_is_whole` covers scale 0, scale 1 and a removal, and G-DASH-MOTION reads the size GTK draws the image at on the frozen clock, 100 ms into an add and a removal and once settled.
 The run's file is `tests/gnome-reference/overview-dash-reference.json`; those two tests hold copies of its values and do not read it.
 Not compared: Tuna's pixels (no pixel comparison of Tuna with GNOME), the neighbours' own positions (they depend on where each shell lays out its dash, and GNOME's inner neighbours round by up to 1 px more), the label's rectangle and the hover timeout.
-The placeholder frames are not in that capture ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The placeholder frames are not in that run's file.
+The `overview-dash` capture now also samples the dash's drag placeholder as it is shown and hidden (`placeholder-show`, `placeholder-hide`), but it has not been run since, so there are no GNOME values and the comparison remains open ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
