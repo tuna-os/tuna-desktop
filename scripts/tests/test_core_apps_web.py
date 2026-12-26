@@ -10,6 +10,8 @@ import itertools
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -813,7 +815,7 @@ class AlarmConfigFailure(unittest.TestCase):
             n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
     def expire(self, alarms, observation, guest_error=None, remapped=False, press_error=None,
-               remap_error=None, restarted=False, restart_error=None):
+               remap_error=None, restarted=False, restart_error=None, drawn=False):
         from core_apps_web import alarm_config_content
         from vm_native_desktop import NativeDesktop
         expired = TimeoutError(self.EXPIRED)
@@ -857,6 +859,8 @@ class AlarmConfigFailure(unittest.TestCase):
                 pressed.append((name, role))
 
             def observe(self, label, actor):
+                if label.endswith('-drawn'):
+                    return {'frame_path': 'frame.png', 'frame_bounds': [0, 0, 870, 690]}
                 if label.endswith('-restarted'):
                     return {'nodes': label_after_restart}
                 return {'nodes': reported}
@@ -865,22 +869,49 @@ class AlarmConfigFailure(unittest.TestCase):
                 if restart_error is not None:
                     raise restart_error
                 restarts.append(search_name)
-                return actor
+                return actor | {'window_id': 2}
 
             def guest(self, domain, operation, **arguments):
                 reads.append((domain, operation, arguments))
                 if guest_error is not None:
                     raise guest_error
                 return {'values': {'alarms': alarms}}
-        with self.assertRaises(TimeoutError) as caught:
-            alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+        failure = None
+        with mock.patch('core_apps_web._ocr_frame', return_value='07:05\nCore-alarm-x' if drawn else '07:05'):
+            try:
+                self.passed = alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+            except TimeoutError as error:
+                failure = error
         self.assertEqual(reads, [('web', 'state', {'app': 'org.gnome.clocks'})])
-        return expired, caught.exception
+        return expired, failure
+
+    def unnamed_row(self):
+        """Run 51857517359: the row holds its controls and no label at all."""
+        return {'nodes': [node for node in self.tree()['nodes'] if node['role'] != 'label']}
+
+    def test_a_drawn_name_reported_after_restart_passes_and_says_so(self):
+        _, failure = self.expire([self.SAVED], self.unnamed_row(), restarted=True, drawn=True)
+        self.assertIsNone(failure)
+        actor, record = self.passed
+        self.assertEqual(actor, self.ACTOR | {'window_id': 2})
+        self.assertEqual((record['accessible_name'], record['drawn_after_add']), ('only-after-restart', True))
+
+    def test_the_restart_reading_never_excuses_a_product_failure(self):
+        filtered = self.tree()
+        next(n for n in filtered['nodes'] if n['role'] == 'label').update(name='core-alarm-x', showing=False)
+        cases = {'not drawn': dict(drawn=False), 'not persisted': dict(alarms=[]),
+                 'no name after restart': dict(restarted=False), 'label filtered out': dict(observation=filtered),
+                 'no row': dict(observation={'nodes': self.tree()['nodes'][:2]})}
+        for case, change in cases.items():
+            with self.subTest(case):
+                arguments = dict(alarms=[self.SAVED], observation=self.unnamed_row(), restarted=True, drawn=True) | change
+                _, failure = self.expire(**arguments)
+                self.assertIsInstance(failure, TimeoutError)
 
     def test_persisted_alarm_still_fails_and_describes_its_row(self):
         tree = self.tree()
         _, failure = self.expire([self.SAVED], tree)
-        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; '
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; name drawn: no; '
                          'after remapping the Alarms page: name still not reported; '
                          'after restarting Clocks: name still not reported; alarm row: '
                          'row [9,8,700,90], frame [0,0,870,690]; '
@@ -914,12 +945,12 @@ class AlarmConfigFailure(unittest.TestCase):
         for change in ({'name': 'other'}, {'hour': 8}, {'minute': 6}):
             with self.subTest(change):
                 _, failure = self.expire([self.SAVED | change], self.tree())
-                self.assertIn('; alarm persisted: no; ', str(failure))
+                self.assertIn('; alarm persisted: no; name drawn: not checked; ', str(failure))
 
     def test_a_missing_row_or_tree_is_named(self):
         for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
             _, failure = self.expire([], observation)
-            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; '
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; name drawn: not checked; '
                              'after remapping the Alarms page: name still not reported; '
                              'after restarting Clocks: name still not reported; alarm row: not found')
 
@@ -992,7 +1023,222 @@ class AlarmConfigFailure(unittest.TestCase):
             def await_state(self, label, read, predicate, timeout=10):
                 assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
                 return shown
-        self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
+        self.assertEqual(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5),
+                         (self.ACTOR, {'accessible_name': 'after-add'}))
+
+
+class ForecastRetry(unittest.TestCase):
+    """Run 51859607353: one request to the live weather services failed, and
+    the failure named neither the service nor the error."""
+
+    DOWN = {'ok': False, 'status': 503, 'error': 'HTTP Error 503'}
+    UP = {'ok': True, 'status': 200, 'error': None}
+    UNAVAILABLE = {'available': False, 'reason': 'invalid-or-network-error', 'station': 'KNYC',
+                   'latitude': 40.7, 'longitude': -74.0,
+                   'provider_messages': ['Failed to get METAR data: timed out']}
+
+    NO_ANSWER = {'ok': False, 'status': None, 'error': 'timed out'}
+    GOOD = {'available': True, 'celsius': 3}
+
+    def desktop(self, answers, probes=()):
+        """`answers` and `probes` are consumed one per guest call; an
+        exception among them is raised. A probe is METAR's result."""
+        up = self.UP
+
+        class Desktop:
+            calls, restarted = [], []
+
+            def guest(self, domain, operation, **arguments):
+                self.calls.append(operation)
+                if operation == 'forecast':
+                    value = answers.pop(0)
+                else:
+                    value = probes.pop(0) if probes else up
+                if isinstance(value, Exception):
+                    raise value
+                return dict(value) if operation == 'forecast' else {'metar': value, 'met.no': up}
+
+            def restart(self, actor, search_name):
+                self.restarted.append(search_name)
+                return actor | {'window_id': 2}
+        return Desktop()
+
+    def read(self, answers, probes=()):
+        from core_apps_web import _forecast_reading
+        desktop = self.desktop(list(answers), list(probes))
+        with mock.patch('core_apps_web.time.sleep'):
+            return _forecast_reading(desktop), desktop.calls
+
+    def failure(self, answers, probes=()):
+        with self.assertRaises(RuntimeError) as caught:
+            self.read(answers, probes)
+        return str(caught.exception)
+
+    def test_a_retry_that_succeeds_keeps_the_failed_attempt(self):
+        value, calls = self.read([self.UNAVAILABLE, self.GOOD], [self.DOWN])
+        self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
+        self.assertEqual(value['earlier_attempts'][0]['services']['metar'], self.DOWN)
+
+    def test_a_service_that_does_not_answer_is_an_outage(self):
+        self.assertRegex(self.failure([self.UNAVAILABLE] * 3, [self.DOWN] * 3),
+                         '^external-weather-outage: .*metar: HTTP Error 503.*Failed to get METAR data: timed out')
+
+    def test_services_that_answer_make_it_a_product_failure(self):
+        self.assertRegex(self.failure([self.UNAVAILABLE] * 3), '^weather-product-failure: both services answered')
+
+    def test_one_failed_probe_does_not_excuse_a_later_product_failure(self):
+        message = self.failure([self.UNAVAILABLE] * 3, [self.DOWN])
+        self.assertRegex(message, '^weather-product-failure: .*attempt 1: metar: HTTP Error 503')
+
+    def test_no_http_answer_is_not_called_an_external_outage(self):
+        message = self.failure([self.UNAVAILABLE] * 3, [self.NO_ANSWER] * 3)
+        self.assertRegex(message, '^weather-services-not-reachable-from-guest: .*metar: timed out')
+
+    def test_a_probe_that_raises_neither_ends_the_retry_nor_hides_the_diagnosis(self):
+        stalled = TimeoutError('probe stalled')
+        value, calls = self.read([self.UNAVAILABLE, self.GOOD], [stalled])
+        self.assertIn('probe stalled', value['earlier_attempts'][0]['services']['probe_error'])
+        message = self.failure([self.UNAVAILABLE] * 3, [stalled] * 3)
+        self.assertRegex(message, '^weather-cause-unknown: .*probe stalled.*Failed to get METAR data')
+
+    def test_every_attempts_reason_is_in_the_failure(self):
+        message = self.failure([RuntimeError('city not persisted'), self.UNAVAILABLE, self.UNAVAILABLE])
+        self.assertRegex(message, 'city not persisted.*invalid-or-network-error')
+
+    def test_a_read_that_raises_is_retried_and_probed(self):
+        value, calls = self.read([TimeoutError('read stalled'), self.GOOD])
+        self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
+        self.assertIn('read stalled', value['earlier_attempts'][0]['reason'])
+
+    def test_an_unretired_guest_child_or_a_spent_leg_stops_at_once(self):
+        from core_apps_web import _forecast_reading
+        from vm_native_desktop import LegBudgetExhausted
+        for answers, probes, uncertain in (([TimeoutError('child')], [], True),
+                                           ([self.UNAVAILABLE], [TimeoutError('child')], True),
+                                           ([LegBudgetExhausted('spent')], [], False),
+                                           ([self.UNAVAILABLE], [LegBudgetExhausted('spent')], False)):
+            desktop = self.desktop(list(answers), list(probes))
+            if uncertain:
+                desktop._uncertain = {'guest_exec_state': 'known'}
+            with self.assertRaises(TimeoutError):
+                _forecast_reading(desktop)
+            self.assertEqual(len(desktop.calls), 2 if probes else 1)
+
+    def test_weather_is_restarted_only_after_a_retry(self):
+        from core_apps_web import _forecast_after_retry
+        actor = {'id': 'org.gnome.Weather', 'window_id': 1}
+        for answers, window, restarted in (([self.GOOD], 1, []), ([self.UNAVAILABLE, self.GOOD], 2, ['Weather'])):
+            desktop = self.desktop(list(answers))
+            with mock.patch('core_apps_web.time.sleep'):
+                current, value = _forecast_after_retry(desktop, actor)
+            self.assertEqual((current['window_id'], desktop.restarted, value['celsius']), (window, restarted, 3))
+
+
+class WeatherWait(unittest.TestCase):
+    """The Weather app's own waits for live data name the cause too."""
+
+    SHOWN = {'nodes': [DIALOG, node('New York', 'label', [0, 1])]}
+
+    # gnome-weather 50.0 while GWeather has not emitted `updated`: the header's
+    # Hourly/Daily switcher and a spinner, with no city name anywhere.
+    LOADING = {'nodes': [DIALOG, node('Hourly', 'toggle button', [0, 1]), node('Daily', 'toggle button', [0, 2]),
+                         node('', 'animation', [0, 3])]}
+
+    def wait(self, observation, metar, uncertain=None, error=None, place='New York'):
+        from core_apps_web import _weather_wait
+        up = ForecastRetry.UP
+        asked = []
+
+        class Desktop:
+            _uncertain = uncertain
+
+            def await_state(self, label, read, predicate, timeout=10):
+                expired = error or TimeoutError('deadline expired: ' + label)
+                expired.last_observation = observation
+                raise expired
+
+            def guest(self, domain, operation, **arguments):
+                asked.append(arguments['station'])
+                return {'metar': metar, 'met.no': up}
+        with self.assertRaises(TimeoutError) as caught:
+            _weather_wait(Desktop(), 'weather-dated-actual-forecast', {'id': 'org.gnome.Weather'},
+                          place, lambda row: False)
+        self.assertIs(caught.exception.last_observation, observation)
+        return str(caught.exception), asked
+
+    def test_an_expired_wait_is_attributed_and_still_fails(self):
+        for metar, prefix in ((ForecastRetry.DOWN, 'external-weather-outage: '),
+                              (ForecastRetry.UP, 'weather-product-failure: ')):
+            message, asked = self.wait(self.SHOWN, metar)
+            self.assertIn('deadline expired: weather-dated-actual-forecast; ' + prefix, message)
+            self.assertEqual(asked, ['KNYC'])
+
+    def test_a_city_view_still_loading_is_attributed(self):
+        for place, station in (('Paris', 'LFPB'), ('New York', 'KNYC')):
+            message, asked = self.wait(self.LOADING, ForecastRetry.DOWN, place=place)
+            self.assertIn("Weather's city view was still loading; external-weather-outage: ", message)
+            self.assertEqual(asked, [station])
+
+    def test_a_loaded_page_without_the_place_is_not_blamed_on_the_weather(self):
+        loaded = {'nodes': self.LOADING['nodes'] + [node('Berlin', 'label', [0, 4]), node('7°', 'label', [0, 5])]}
+        message, asked = self.wait(loaded, ForecastRetry.DOWN)
+        self.assertEqual(asked, [])
+
+    def test_a_missing_place_or_a_stopped_leg_is_not_blamed_on_the_weather(self):
+        from vm_native_desktop import LegBudgetExhausted
+        for change in (dict(observation=None), dict(observation={'nodes': [DIALOG]}),
+                       dict(uncertain={}), dict(error=LegBudgetExhausted('spent'))):
+            arguments = dict(observation=self.SHOWN, metar=ForecastRetry.DOWN) | change
+            message, asked = self.wait(**arguments)
+            self.assertEqual(asked, [])
+            self.assertNotRegex(message, 'external-|weather-(product|cause|services)')
+
+    def test_every_live_data_wait_in_the_journey_is_attributed(self):
+        source = (ROOT / 'scripts/lib/core_apps_web.py').read_text()
+        journey = source[source.index('def _weather(desktop'):source.index('def _elapsed(')]
+        self.assertEqual(journey.count('_weather_wait('), 4)
+        self.assertNotRegex(journey, r'(await_state\(|content\(desktop, actor, )"weather-(actual-location|dated|content|real-provider)')
+
+
+class ForecastServices(unittest.TestCase):
+    def web(self):
+        sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/core-apps'))
+        import web
+        return web
+
+    class Response(io.BytesIO):
+        status = 200
+
+    def test_each_service_is_named_with_its_status_and_error(self):
+        import urllib.error
+        web = self.web()
+
+        def urlopen(request, timeout):
+            if 'aviationweather' in request.full_url:
+                return self.Response(b'<response><data num_results="0" /></response>')
+            raise urllib.error.HTTPError(request.full_url, 503, 'Service Unavailable', {}, None)
+        with mock.patch('web.urllib.request.urlopen', urlopen):
+            result = web._forecast_services('KNYC', 40.7789, -73.9692)
+        self.assertEqual(result['metar'], {'ok': False, 'status': 200, 'error': 'no observation in the answer'})
+        self.assertEqual((result['met.no']['ok'], result['met.no']['status']), (False, 503))
+        self.assertIn('503', result['met.no']['error'])
+
+    def test_a_stalled_service_is_reported_within_the_total_deadline(self):
+        web = self.web()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def urlopen(request, timeout):
+            if 'aviationweather' in request.full_url:
+                release.wait(5)
+            return self.Response(b'<raw_text>METAR</raw_text><weatherdata>')
+        started = time.monotonic()
+        with mock.patch('web.urllib.request.urlopen', urlopen), \
+                mock.patch('web.FORECAST_SERVICES_SECONDS', 0.2):
+            result = web._forecast_services('KNYC', 40.7789, -73.9692)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(result['metar'], {'ok': False, 'status': None, 'error': 'timed out'})
+        self.assertTrue(result['met.no']['ok'])
 
 
 class MapTilesFailureRecord(unittest.TestCase):

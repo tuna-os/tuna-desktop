@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import http.client
 import http.server
 import json
 import os
@@ -16,6 +17,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -707,6 +709,13 @@ def _read_forecast(selected_name):
     providers = GWeather.Provider.METAR | GWeather.Provider.MET_NO
     if hasattr(GWeather.Provider, "OWM"):
         providers |= GWeather.Provider.OWM
+    # libgweather reports which service failed, and why, only through its log.
+    messages = []
+
+    def record(_domain, _level, message, *_):
+        if len(messages) < 16 and re.search("Failed|not available|correct server", message):
+            messages.append(_bounded(message, 200))
+    GLib.log_set_handler("GWeather", GLib.LogLevelFlags.LEVEL_MASK, record, None)
     info = GWeather.Info(application_id="org.gnome.Weather", contact_info="https://gitlab.gnome.org/GNOME/gnome-weather", location=location, enabled_providers=providers)
     loop = GLib.MainLoop()
     info.connect("updated", lambda *_: loop.quit())
@@ -720,12 +729,21 @@ def _read_forecast(selected_name):
     loop.run()
     if not expired["value"]:
         GLib.source_remove(deadline)
-    require(not expired["value"], "unavailable-content: real weather provider update exceeded its fixed deadline")
-    require(info.is_valid() and not info.network_error(), "unavailable-content: real libgweather provider cannot supply current weather")
+    def unavailable(reason):
+        latitude, longitude = location.get_coords()
+        return {"available": False, "reason": reason, "station": location.get_code(),
+                "latitude": latitude, "longitude": longitude, "provider_messages": messages}
+
+    if expired["value"]:
+        return unavailable("deadline")
+    if not info.is_valid() or info.network_error():
+        return unavailable("invalid-or-network-error")
     forecasts = info.get_forecast_list()
-    require(forecasts, "unavailable-content: real libgweather provider supplied no forecast")
+    if not forecasts:
+        return unavailable("no-forecast")
     ok, temperature = info.get_value_temp(GWeather.TemperatureUnit.CENTIGRADE)
-    require(ok, "real weather provider has no numerical temperature")
+    if not ok:
+        return unavailable("no-temperature")
     entries = []
     for item in forecasts[:256]:
         valid, stamp = item.get_value_update()
@@ -733,10 +751,49 @@ def _read_forecast(selected_name):
         if valid and temp_valid:
             entries.append({"unix": stamp, "celsius": temp, "summary": item.get_conditions(), "sky": item.get_sky(),
                             "local_date": GLib.DateTime.new_from_unix_local(stamp).format("%b %e")})
-    require(any(x["unix"] > time.time() for x in entries), "real forecast has no future dated content")
+    if not any(x["unix"] > time.time() for x in entries):
+        return unavailable("no-future-forecast")
     return {"location": location.get_name(), "station": location.get_code(), "celsius": temperature,
             "summary": info.get_conditions(), "sky": info.get_sky(), "forecast": entries,
-            "attribution": info.get_attribution(), "providers": int(providers), "observed_unix": time.time()}
+            "attribution": info.get_attribution(), "providers": int(providers), "observed_unix": time.time(),
+            "available": True, "provider_messages": messages}
+
+
+FORECAST_SERVICES_SECONDS = 15
+
+
+def _forecast_services(station, latitude, longitude):
+    """Ask the two services libgweather uses, directly and once each."""
+    requests = {
+        "metar": ("https://aviationweather.gov/api/data/dataserver?dataSource=metars&requestType=retrieve"
+                  "&format=xml&hoursBeforeNow=3&mostRecent=true&fields=raw_text&stationString=" + station, b"<raw_text>"),
+        "met.no": ("https://api.met.no/weatherapi/locationforecast/2.0/classic?lat=%.4f&lon=%.4f"
+                   % (latitude, longitude), b"<weatherdata"),
+    }
+    results = {}
+
+    def ask(service, url, expected):
+        request = urllib.request.Request(url, headers={"User-Agent": "TunaCoreAppQualification/397"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                status, body = response.status, response.read(1024 * 1024)
+            ok = status == 200 and expected in body
+            results[service] = {"ok": ok, "status": status, "error": None if ok else "no observation in the answer"}
+        except (OSError, http.client.HTTPException) as error:
+            results[service] = {"ok": False, "status": getattr(error, "code", None), "error": _bounded(error, 160)}
+
+    # urlopen's timeout is per socket operation and skips name lookup, so the
+    # total is bounded here, below the helper's own limits. Daemon threads do
+    # not hold up the exit.
+    threads = [threading.Thread(target=ask, args=(service, *request), daemon=True)
+               for service, request in requests.items()]
+    deadline = time.monotonic() + FORECAST_SERVICES_SECONDS
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    return {service: results.get(service, {"ok": False, "status": None, "error": "timed out"})
+            for service in requests}
 
 
 def _help_content(context):
@@ -864,6 +921,13 @@ def dispatch(operation, arguments, context):
         return _map_image(arguments, context)
     if operation == "forecast":
         return _forecast(arguments, context)
+    if operation == "forecast-services":
+        station = arguments.get("station")
+        # A city without its own METAR code is checked at New York's Central Park.
+        station = station if re.fullmatch(r"[A-Z0-9]{4}", str(station)) else "KNYC"
+        value = context.user(["python3", str(Path(__file__).resolve()), "--forecast-services", station,
+                              str(float(arguments["latitude"])), str(float(arguments["longitude"]))], timeout=28)
+        return json.loads(value.stdout)
     if operation == "help-content":
         return _help_content(context)
     raise ValueError("unknown core-apps web operation: " + operation)
@@ -880,6 +944,8 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "--forecast":
         require(sys.argv[2] == "New York", "unknown forecast comparison city")
         print(json.dumps(_read_forecast(sys.argv[2]), ensure_ascii=False))
+    elif len(sys.argv) == 5 and sys.argv[1] == "--forecast-services":
+        print(json.dumps(_forecast_services(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]))))
     elif len(sys.argv) == 4 and sys.argv[1] == "--serve":
         _serve(Path(sys.argv[2]), sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "--location-watch":

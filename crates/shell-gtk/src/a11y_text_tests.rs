@@ -311,15 +311,14 @@ fn keyring_prompt(app: &adw::Application) -> Surface {
 }
 
 fn network_prompt(app: &adw::Application) -> Surface {
-    let ui = network_agent::NetworkAgent::preview(
+    let ui = network_agent::NetworkDialog::preview(
         app.upcast_ref(),
         &network_agent::wifi_message("Conference Centre Guest Network 5 GHz"),
-        vec![network_secrets::Field {
-            key: Some("psk".to_owned()),
+        &[tuna_shell_agents::network_agent::ViewField {
             label: "Password".to_owned(),
-            value: Default::default(),
             password: true,
-            validator: None,
+            editable: true,
+            stored: false,
         }],
     );
     window("network prompt", "tuna-network-agent", vec![Box::new(ui)])
