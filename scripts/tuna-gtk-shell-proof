@@ -155,9 +155,12 @@
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --share-prompt-isolation-only runs panel readiness,
-#   G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020 condition 2; needs
-#   xdg-dbus-proxy, xev, root or sudo and a bus that reports ProcessFD) and
-#   G-SHELL-STABLE only.
+#   G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020 condition 2),
+#   G-CLOUDDRIVE-SHARE-PROMPT-SERVICE (the built tuna-clouddrive asks the
+#   shell's prompter; a source build also builds it and its
+#   share-prompt-server example, and TUNA_PROOF_BIN_DIR must hold both) and
+#   G-SHELL-STABLE only. Needs xdg-dbus-proxy, xev, root or sudo and a bus
+#   that reports ProcessFD.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
 #   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD,
@@ -1638,6 +1641,9 @@ cleanup() {
     if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
     if [ -n "${SP_PROXY_PID:-}" ]; then kill "$SP_PROXY_PID" 2>/dev/null || true; fi
     if [ -n "${SP_XEV_PID:-}" ]; then kill "$SP_XEV_PID" 2>/dev/null || true; fi
+    for sp_pid in ${SP_SERVICE_PID:-} ${SP_IDENTITY_PID:-} ${SP_SERVER_PID:-}; do
+        kill "$sp_pid" 2>/dev/null || true
+    done
     if [ -n "${SP_DIR:-}" ]; then rm -rf "$SP_DIR"; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
@@ -4686,6 +4692,7 @@ if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then
         fail G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION "desktop never became ready"
     sleep 3
     share_prompt_isolation_gate
+    share_prompt_service_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
