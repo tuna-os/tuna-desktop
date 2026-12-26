@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-thumbnails | --overview-drag | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --notifications | --settings-scenes | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-thumbnails | --overview-drag | --overview-dash | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --notifications | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -82,6 +82,12 @@
 # target/gnome-reference-overview-drag);
 # scripts/tuna-overview-drag-reference turns them into
 # tests/gnome-reference/overview-drag-reference.json.
+# --overview-dash runs overview-dash.js: an app's dash item added and removed and
+# a dash label faded in and out in the window picker, sampled at fixed animation
+# times into DIR/overview-dash.json and frames (default DIR
+# target/gnome-reference-overview-dash);
+# scripts/tuna-overview-dash-reference turns them into
+# tests/gnome-reference/overview-dash-reference.json.
 # --overview-hover-panel runs overview-hover-panel.js: the pointer onto a window
 # preview in the window picker and off it, sampled at fixed animation times into
 # DIR/overview-hover-panel.json and frames (default DIR
@@ -152,6 +158,7 @@ while [ $# -gt 0 ]; do
         --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
         --overview-thumbnails) SCRIPT=overview-thumbnails.js; DONE='GREF overview thumbnails done'; shift ;;
         --overview-drag) SCRIPT=overview-drag.js; DONE='GREF overview drag done'; shift ;;
+        --overview-dash) SCRIPT=overview-dash.js; DONE='GREF overview dash done'; shift ;;
         --overview-hover-panel) SCRIPT=overview-hover-panel.js; DONE='GREF overview hover panel done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
@@ -160,7 +167,7 @@ while [ $# -gt 0 ]; do
         --notifications) SCRIPT=notifications.js; DONE='GREF notifications done'; shift ;;
         --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,133p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,139p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -179,6 +186,7 @@ if [ -z "$OUT" ]; then
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         overview-thumbnails.js) OUT="$ROOT/target/gnome-reference-overview-thumbnails" ;;
         overview-drag.js) OUT="$ROOT/target/gnome-reference-overview-drag" ;;
+        overview-dash.js) OUT="$ROOT/target/gnome-reference-overview-dash" ;;
         overview-hover-panel.js) OUT="$ROOT/target/gnome-reference-overview-hover-panel" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
