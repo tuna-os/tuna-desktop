@@ -706,6 +706,8 @@ mod tests {
         assert!(session.connection.close_reason().is_none());
     }
 
+    const FORWARD_DELAY: Duration = Duration::from_millis(20);
+
     /// Datagrams from a client to `server`, sent on from a socket that
     /// `moved` switches from 127.0.0.1 to 127.0.0.2.
     async fn forwarder(
@@ -727,6 +729,9 @@ mod tests {
                     Ok((n, from)) = front.recv_from(&mut a) => {
                         client = Some(from);
                         let out = if *moved.borrow() { &far } else { &near };
+                        // Slower than any direct path, as on a busy machine,
+                        // so iroh would take one if there were one to take.
+                        sleep(FORWARD_DELAY).await;
                         let _ = out.send_to(&a[..n], server).await;
                     }
                     Ok((n, _)) = near.recv_from(&mut b) => if let Some(to) = client {
@@ -747,14 +752,18 @@ mod tests {
     /// iroh or noq, the check may now see a migration: update the ADR.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_migrated_path_is_not_seen_by_the_path_check() {
-        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let server = wire::endpoint(Some(loopback), vec![SESSION_ALPN.to_vec()])
+        // Neither end can start a datagram to the other: each sends one only
+        // within its own /32, or in answer to one. So the only path is through
+        // the forwarder. Otherwise iroh's NAT traversal opens a direct one, and
+        // the forwarder is left unused.
+        let apart = [Subnet::new(Ipv4Addr::new(127, 0, 0, 3).into(), 32)];
+        let server = wire::endpoint_on(&apart, vec![SESSION_ALPN.to_vec()])
             .await
             .unwrap();
-        let client = wire::endpoint(Some(loopback), Vec::new()).await.unwrap();
+        let client = wire::endpoint_on(&only(1), Vec::new()).await.unwrap();
         let (move_it, moved) = watch::channel(false);
-        let (address, mut far_heard) = forwarder(server.bound_sockets()[0], moved).await;
-        let address = EndpointAddr::from_parts(server.id(), [TransportAddr::Ip(address)]);
+        let (front, mut far_heard) = forwarder(server.bound_sockets()[0], moved).await;
+        let address = EndpointAddr::from_parts(server.id(), [TransportAddr::Ip(front)]);
         let dial = async {
             let connection = client.connect(address, SESSION_ALPN).await.unwrap();
             let (mut send, recv) = connection.open_bi().await.unwrap();
@@ -774,15 +783,26 @@ mod tests {
             send: accepted.1,
             recv: accepted.2,
         };
-        let mut host = Session::start(Role::Host, host, QUICK, Some(only(1)));
+        // Longer than the test waits: a busy machine must not end it.
+        let patient = Timing {
+            silence: WAIT * 2,
+            ..QUICK
+        };
+        let mut host = Session::start(Role::Host, host, patient, Some(only(1)));
         let helper = Link {
             endpoint: client,
             connection,
             send,
             recv,
         };
-        let mut helper = Session::start(Role::Helper, helper, QUICK, None);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut helper = Session::start(Role::Helper, helper, patient, None);
+        // Both sessions run, and hear each other through the forwarder.
+        assert!(helper.send(Notice::Keyframe));
+        let heard = timeout(WAIT, host.event()).await.unwrap();
+        assert_eq!(heard, SessionEvent::Keyframe);
+        assert!(host.send(Notice::Viewing));
+        let heard = timeout(WAIT, helper.event()).await.unwrap();
+        assert_eq!(heard, SessionEvent::Viewing);
 
         move_it.send_replace(true);
         // The host now answers 127.0.0.2, outside its one subnet.
@@ -795,6 +815,13 @@ mod tests {
             );
         }
         assert!(far_heard.len() > 3, "traffic still goes to the new address");
+        let paths = helper.connection.paths();
+        assert!(
+            paths
+                .iter()
+                .all(|path| *path.remote_addr() == TransportAddr::Ip(front)),
+            "a path goes around the forwarder: {paths:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
