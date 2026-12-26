@@ -4387,9 +4387,11 @@ jobs:
       # Flatpak's accessibility proxy and XTEST reach neither its button nor
       # it. In this job, not gtk-shell: the caller check needs the bus's
       # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
-      - name: Prove the share confirmation dialog's isolation
+      # Then the built cloud drive service with that dialog
+      # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088); sending stays off.
+      - name: Prove the share confirmation dialog's isolation and service
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common

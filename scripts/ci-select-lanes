@@ -832,6 +832,8 @@ OWNED = [
     # client. orca-speech runs it: its Ubuntu 26.04 bus reports ProcessFD.
     ("scripts/lib/tuna-share-prompt-isolation-proof.sh", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech"]),
+    # The compositor of G-CLOUDDRIVE-SHARE-PROMPT-SERVICE there.
+    ("scripts/lib/tuna-share-identity-stub.py", ["orca-speech"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
@@ -878,7 +880,9 @@ OWNED = [
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
-    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    # orca-speech runs it with the shell's share prompter
+    # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088).
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs", "orca-speech"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
     # desktop-proofs checks them against the shell and the service

@@ -781,14 +781,18 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
 (`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
-warning are on screen one at a time, in that order of precedence. The service and
-the GTK shell's prompter have not been tested together: each is tested with
-stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
+warning are on screen one at a time, in that order of precedence. The built
+service and the GTK shell's prompter are tested together as far as a no
+(`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE`): in a nested shell, with a stand-in
+compositor and server and both executable checks unchanged, each kind of request
+opens the real dialog, a no reaches the caller as `Declined` and the server
+receives no change. **A yes with the real shell is still untested**, and so
+are `ShowLink` and `Warn` between the two. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
 code has had its [security review](#review-of-the-services-share-code), which
-says what shows each [condition](#conditions). Sending stays off because the
-service has not been tested with the shell's prompter, and turning it on is a
+says what shows each [condition](#conditions). Sending stays off because no
+test has confirmed a change with the shell's prompter, and turning it on is a
 slice of its own. Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
@@ -2507,8 +2511,9 @@ code at
 fix below was made with it.
 
 **Verdict: passed with the fix below, for the service's share code.** This does
-not turn sending on: the shipped service has no switch. The service and the
-shell's prompter have still not been tested together.
+not turn sending on: the shipped service has no switch. At that commit the
+service and the shell's prompter had not been tested together; since then
+`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, not a yes.
 
 #### Covered
 

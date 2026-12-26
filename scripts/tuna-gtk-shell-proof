@@ -1638,6 +1638,9 @@ cleanup() {
     if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
     if [ -n "${SP_PROXY_PID:-}" ]; then kill "$SP_PROXY_PID" 2>/dev/null || true; fi
     if [ -n "${SP_XEV_PID:-}" ]; then kill "$SP_XEV_PID" 2>/dev/null || true; fi
+    for sp_pid in ${SP_SERVICE_PID:-} ${SP_IDENTITY_PID:-} ${SP_SERVER_PID:-}; do
+        kill "$sp_pid" 2>/dev/null || true
+    done
     if [ -n "${SP_DIR:-}" ]; then rm -rf "$SP_DIR"; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
@@ -4686,6 +4689,7 @@ if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then
         fail G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION "desktop never became ready"
     sleep 3
     share_prompt_isolation_gate
+    share_prompt_service_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

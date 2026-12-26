@@ -1116,6 +1116,19 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run))
 
+    def test_the_share_prompts_service_gate_runs_in_orca_speech(self):
+        # #3088: G-CLOUDDRIVE-SHARE-PROMPT-SERVICE runs the built service
+        # with the shell's prompter, in the isolation gate's slice.
+        for path in ("crates/clouddrive/src/service/confirm.rs",
+                     "crates/clouddrive/src/drive/share.rs",
+                     "crates/clouddrive/Cargo.toml",
+                     "crates/clouddrive/examples/share-prompt-server.rs",
+                     "crates/clouddrive/tests/support/webdav.rs",
+                     "scripts/lib/tuna-share-identity-stub.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run))
+
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
         # lanes every Nautilus plugin selects.

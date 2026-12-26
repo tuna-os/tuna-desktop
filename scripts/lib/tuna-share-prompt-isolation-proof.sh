@@ -12,21 +12,48 @@
 # Not shown here: that host input confirms. A nested compositor's event times
 # never do, so an unanswered click proves nothing; XTEST Escape, which no
 # delay holds back, is the probe.
+#
+# Then, with the shell restarted:
+#   G-CLOUDDRIVE-SHARE-PROMPT-SERVICE  the built tuna-clouddrive, a root-owned
+#               copy beside the copy of the shell, asks the real prompter for
+#               each kind of share change of a file on a stand-in server
+#               (crates/clouddrive/examples/share-prompt-server.rs), and a no
+#               reaches its caller as Declined. Both executable checks apply
+#               to these two unchanged; a stand-in named tuna-compositor
+#               (tuna-share-identity-stub.py) declares the shell's connection.
+#               Sending is off, and nothing confirms here (see above).
 
 SP_DIR=""
 SP_PROXY_PID=""
 SP_XEV_PID=""
+SP_SERVICE_PID=""
+SP_IDENTITY_PID=""
+SP_SERVER_PID=""
+# The shell's deliberate restarts, for G-SHELL-STABLE.
+SP_SHELL_RESTARTS=0
+
+# sp_install_root SOURCE NAME: a root-owned copy in the slice's directory.
+sp_install_root() {
+    set -- install -o root -g root -m 755 "$1" "$SP_DIR/$2"
+    [ "$(id -u)" = 0 ] || set -- sudo -n "$@"
+    "$@"
+}
 
 # Before the shell starts.
 share_prompt_isolation_install() {
     local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION
     SP_DIR="$(mktemp -d /tmp/tuna-share-prompt.XXXXXX)"
     chmod 755 "$SP_DIR"
-    cp "${TUNA_PROOF_SHELL_BIN:-${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-shell-gtk}" \
-        "$SP_DIR/tuna-shell-gtk" || fail "$gate" "could not copy the shell"
-    set -- install -o root -g root -m 755 "$(readlink -f "$PY")" "$SP_DIR/tuna-clouddrive"
-    [ "$(id -u)" = 0 ] || set -- sudo -n "$@"
-    "$@" ||
+    # The service of the second gate, and its drive.
+    if [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
+        cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-clouddrive \
+            --bin tuna-clouddrive --example share-prompt-server ||
+            fail "$gate" "could not build the cloud drive service"
+    fi
+    # Root's, as the service requires of the shell it asks.
+    sp_install_root "${TUNA_PROOF_SHELL_BIN:-${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-shell-gtk}" \
+        tuna-shell-gtk || fail "$gate" "could not install the root-owned shell (needs root or sudo)"
+    sp_install_root "$(readlink -f "$PY")" tuna-clouddrive ||
         fail "$gate" "could not install the root-owned stand-in (needs root or sudo)"
     export TUNA_PROOF_SHELL_BIN="$SP_DIR/tuna-shell-gtk"
 }
@@ -95,8 +122,30 @@ sp_xev_click() {
         "$ARTIFACTS/share-prompt-xev.log" | grep -Fq "root:($1,$2)"
 }
 
+# sp_probe GATE: an X11 window of the session, mapped before a dialog, to show
+# where XTEST input goes. Sets SP_X11 and SP_WINDOW.
+sp_probe() {
+    local gate="$1" tool
+    # An X11 window of the session, mapped before the dialog, to show where
+    # XTEST input goes.
+    cstate '.x11_display != null' "xwayland" 30 || fail "$gate" "XWayland never came up"
+    SP_X11="$(jq -r '.x11_display' "$CSTATE")"
+    DISPLAY="$SP_X11" stdbuf -oL xev -geometry 1200x700 -name "Tuna XTEST Probe" \
+        >"$ARTIFACTS/share-prompt-xev.log" 2>&1 &
+    SP_XEV_PID=$!
+    SP_WINDOW=""
+    for _ in $(seq 1 60); do
+        for tool in $(DISPLAY="$SP_X11" xdotool search --name '^Tuna XTEST Probe$' 2>/dev/null); do
+            jq -e "any(.windows[]; .x11_window_id == $tool)" "$CSTATE" >/dev/null && SP_WINDOW="$tool"
+        done
+        [ -n "$SP_WINDOW" ] && break
+        sleep 0.5
+    done
+    [ -n "$SP_WINDOW" ] || fail "$gate" "the X11 probe window never mapped"
+}
+
 share_prompt_isolation_gate() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION tool x11 window asked key point points cancel
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION tool asked key point points cancel
     local found="$ARTIFACTS/share-prompt-found.json"
     local a11y="$ROOT/scripts/lib/tuna-share-prompt-a11y.py"
     local registry=org.a11y.atspi.Registry
@@ -118,22 +167,7 @@ share_prompt_isolation_gate() {
     grep -q ready "$ARTIFACTS/clouddrive-isolation-stub.log" ||
         fail "$gate" "the cloud drive stand-in did not start"
 
-    # An X11 window of the session, mapped before the dialog, to show where
-    # XTEST input goes.
-    cstate '.x11_display != null' "xwayland" 30 || fail "$gate" "XWayland never came up"
-    x11="$(jq -r '.x11_display' "$CSTATE")"
-    DISPLAY="$x11" stdbuf -oL xev -geometry 1200x700 -name "Tuna XTEST Probe" \
-        >"$ARTIFACTS/share-prompt-xev.log" 2>&1 &
-    SP_XEV_PID=$!
-    window=""
-    for _ in $(seq 1 60); do
-        for tool in $(DISPLAY="$x11" xdotool search --name '^Tuna XTEST Probe$' 2>/dev/null); do
-            jq -e "any(.windows[]; .x11_window_id == $tool)" "$CSTATE" >/dev/null && window="$tool"
-        done
-        [ -n "$window" ] && break
-        sleep 0.5
-    done
-    [ -n "$window" ] || fail "$gate" "the X11 probe window never mapped"
+    sp_probe "$gate"
 
     asked=$(date +%s)
     # The positive control: without the proxy the dialog is there to be found.
@@ -168,20 +202,20 @@ share_prompt_isolation_gate() {
 
     # XTEST from an X client of the session: as the focus stands, then with
     # the X focus on the probe window, which shows that the events arrive.
-    DISPLAY="$x11" xdotool key Escape
+    DISPLAY="$SP_X11" xdotool key Escape
     sp_open "XTEST Escape"
-    DISPLAY="$x11" timeout 5 xdotool windowfocus "$window" ||
+    DISPLAY="$SP_X11" timeout 5 xdotool windowfocus "$SP_WINDOW" ||
         fail "$gate" "could not give the X11 probe the X input focus"
     sleep 0.5
     for key in Escape Return space; do
-        DISPLAY="$x11" xdotool key "$key"
+        DISPLAY="$SP_X11" xdotool key "$key"
         sp_open "XTEST $key"
     done
     sp_xev_key '0xff1b, Escape' && sp_xev_key '0xff0d, Return' && sp_xev_key '0x20, space' ||
         fail "$gate" "XTEST keys did not reach the X11 window, so they prove nothing"
     points="$(sp_points "$found" "$CSTATE")" || fail "$gate" "could not place the dialog's buttons"
     for point in $points; do
-        DISPLAY="$x11" xdotool mousemove "${point%,*}" "${point#*,}" click 1
+        DISPLAY="$SP_X11" xdotool mousemove "${point%,*}" "${point#*,}" click 1
         sp_open "an XTEST click at $point"
         sp_xev_click "${point%,*}" "${point#*,}" ||
             fail "$gate" "the XTEST click at $point did not reach the X11 window"
@@ -214,4 +248,201 @@ share_prompt_isolation_gate() {
     SP_XEV_PID=""
     cd_stop
     pass "$gate" "(nested session, stand-in service beside a copy of the shell) Confirm from an accepted caller shows its dialog; through xdg-dbus-proxy with Flatpak 1.16.1's accessibility rules a client cannot list applications, walk any bus name, synthesise a key or invoke Share even given its bus name and path, while without the proxy the buttons are found; XTEST Escape, Return, space and clicks on both buttons from an X client of the session reach an X11 window and leave the dialog open and unanswered; Escape from host input answers no, and on a second dialog a host click at the point XTEST clicked on Cancel answers no. Not shown: that any host input confirms"
+}
+
+# sp_prompter: the connection that owns the prompter's name, or nothing.
+sp_prompter() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetNameOwner org.tuna.Shell.SharePrompter 2>/dev/null || true
+}
+
+# A new shell process has no dialog, and none of the pauses.
+sp_restart_shell() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE old owner now
+    old="$(a11y_shell_pid)" || fail "$gate" "expected exactly one owned shell"
+    owner="$(sp_prompter)"
+    kill -KILL "$old"
+    SP_SHELL_RESTARTS=$((SP_SHELL_RESTARTS + 1))
+    for _ in $(seq 1 100); do
+        now="$(sp_prompter)"
+        [ -n "$now" ] && [ "$now" != "$owner" ] && break
+        sleep 0.2
+    done
+    [ -n "$now" ] && [ "$now" != "$owner" ] || fail "$gate" "the restarted shell has no prompter"
+    # For it to learn that the session is unlocked and active.
+    sleep 3
+}
+
+# sp_service_call MEMBER ARG...
+sp_service_call() {
+    local member="$1"
+    shift
+    gdbus call --session --timeout 150 --dest org.tuna.CloudDrive \
+        --object-path /org/tuna/CloudDrive --method "org.tuna.CloudDrive1.$member" "$@"
+}
+
+sp_service_stop() {
+    [ -n "$SP_SERVICE_PID" ] || return 0
+    kill "$SP_SERVICE_PID" 2>/dev/null || true
+    wait "$SP_SERVICE_PID" 2>/dev/null || true
+    SP_SERVICE_PID=""
+}
+
+# A new service process, which has none of the pauses, once its drive has
+# synced plan.odt.
+sp_service_start() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE state=""
+    sp_service_stop
+    HOME="$SP_DIR/home" XDG_STATE_HOME="$SP_DIR/home/state" XDG_DATA_HOME="$SP_DIR/home/data" \
+        "$SP_DIR/tuna-clouddrive" >>"$ARTIFACTS/share-prompt-service.log" 2>&1 &
+    SP_SERVICE_PID=$!
+    for _ in $(seq 1 100); do
+        state="$(sp_service_call GetState "$SP_DIR/home/Nextcloud/plan.odt" 2>/dev/null || true)"
+        case "$state" in *"'synced'"*|*"'online-only'"*) return 0 ;; esac
+        kill -0 "$SP_SERVICE_PID" 2>/dev/null || break
+        sleep 0.2
+    done
+    fail "$gate" "the service did not sync plan.odt: '$state' $(tail -3 "$ARTIFACTS/share-prompt-service.log")"
+}
+
+# sp_request NAME CONFIRM TEXTS MEMBER ARG...: restarts the service and calls
+# MEMBER about plan.odt, which must open a dialog with the confirming button
+# CONFIRM and a label for each line of TEXTS. Records it in
+# share-prompt-service-NAME.json, the reply in SP_REPLY.
+sp_request() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE name="$1" confirm="$2" texts="$3" member="$4"
+    local found="$ARTIFACTS/share-prompt-service-$1.json" text
+    shift 4
+    sp_service_start
+    SP_REPLY="$ARTIFACTS/share-prompt-service-$name.reply"
+    : >"$SP_REPLY"
+    sp_service_call "$member" "$SP_DIR/home/Nextcloud/plan.odt" "$@" >"$SP_REPLY" 2>&1 &
+    SP_CALL_PID=$!
+    rm -f "$found"
+    for _ in $(seq 1 30); do
+        "$PY" "$ROOT/scripts/lib/tuna-share-prompt-a11y.py" find "$AT_SPI_BUS_ADDRESS" \
+            "$found" "$confirm" 2>"$ARTIFACTS/share-prompt-find.log" && break
+        kill -0 "$SP_CALL_PID" 2>/dev/null ||
+            fail "$gate" "$member ($name) was answered with no dialog: $(cat "$SP_REPLY")"
+        sleep 0.5
+    done
+    [ -s "$found" ] ||
+        fail "$gate" "no dialog for $member ($name): $(tail -1 "$ARTIFACTS/share-prompt-find.log")"
+    scrot -o "$ARTIFACTS/share-prompt-service-$name.png" >/dev/null
+    while IFS= read -r text; do
+        jq -e --arg text "$text" 'any(.texts[]; . == $text)' "$found" >/dev/null ||
+            fail "$gate" "the dialog of $member ($name) does not show '$text': $(jq -c .texts "$found")"
+    done <<<"$texts"
+}
+
+# sp_unanswered WHAT: the caller still waits.
+sp_unanswered() {
+    sleep 1
+    kill -0 "$SP_CALL_PID" 2>/dev/null ||
+        fail G-CLOUDDRIVE-SHARE-PROMPT-SERVICE "$1 answered the request: $(cat "$SP_REPLY")"
+}
+
+# sp_declined WHAT: the caller got Declined.
+sp_declined() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE
+    for _ in $(seq 1 40); do kill -0 "$SP_CALL_PID" 2>/dev/null || break; sleep 0.25; done
+    ! kill -0 "$SP_CALL_PID" 2>/dev/null || fail "$gate" "$1 did not answer the request"
+    wait "$SP_CALL_PID" 2>/dev/null || true
+    grep -Fq 'org.tuna.CloudDrive.Error.Declined' "$SP_REPLY" ||
+        fail "$gate" "$1 did not give the caller Declined: $(cat "$SP_REPLY")"
+}
+
+# sp_button NAME share|cancel: the screen point "X,Y" of that button.
+sp_button() {
+    local points
+    points="$(sp_points "$ARTIFACTS/share-prompt-service-$1.json" "$CSTATE")" ||
+        fail G-CLOUDDRIVE-SHARE-PROMPT-SERVICE "could not place the dialog's buttons"
+    if [ "$2" = share ]; then head -1; else tail -1; fi <<<"$points"
+}
+
+# Host input: a click on Cancel.
+sp_cancel() {
+    local point
+    point="$(sp_button "$1" cancel)"
+    xdotool mousemove --window "$WID" "${point%,*}" "${point#*,}" click 1
+    sp_declined "a click on Cancel ($1)"
+}
+
+share_prompt_service_gate() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-SERVICE point key log
+    log="$ARTIFACTS/share-prompt-server-requests.log"
+    mkdir -p "$SP_DIR/home"
+    sp_install_root "$(readlink -f "$PY")" tuna-compositor &&
+        sp_install_root "${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-clouddrive" tuna-clouddrive ||
+        fail "$gate" "could not install the root-owned service and compositor (needs root or sudo)"
+    : >"$log"
+    : >"$ARTIFACTS/share-prompt-service.log"
+    "${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/examples/share-prompt-server" "$log" \
+        >"$ARTIFACTS/share-prompt-server.log" 2>&1 &
+    SP_SERVER_PID=$!
+    "$SP_DIR/tuna-compositor" "$ROOT/scripts/lib/tuna-share-identity-stub.py" \
+        >"$ARTIFACTS/share-prompt-identity.log" 2>&1 &
+    SP_IDENTITY_PID=$!
+    for _ in $(seq 1 40); do
+        grep -q ready "$ARTIFACTS/share-prompt-server.log" &&
+            grep -q ready "$ARTIFACTS/share-prompt-identity.log" && break
+        sleep 0.25
+    done
+    grep -q ready "$ARTIFACTS/share-prompt-server.log" &&
+        grep -q ready "$ARTIFACTS/share-prompt-identity.log" ||
+        fail "$gate" "the stand-ins did not start"
+    sp_probe "$gate"
+
+    # The shell pauses for 10 minutes after 3 dialogs in a row without a yes,
+    # and the first gate has had two.
+    sp_restart_shell
+    sp_request person Share $'plan.odt\nSam Person\nsam7\ncan view' \
+        RequestShare person sam7 view
+    xdotool key Escape
+    sp_declined "Escape"
+
+    # Past the shell's pause after a dialog.
+    sleep 11
+    sp_request link Share $'plan.odt\nAnyone with the link\ncan view' \
+        RequestShare public-link "''" view
+    sp_cancel link
+
+    sleep 11
+    sp_request change "Change Access" $'plan.odt\nSam Person\ns3cret-id\nAlice\nalice-id\ncan view\ncan edit' \
+        RequestShareChange "'7'" edit
+    # Past the confirming button's delay: XTEST from an X client of the
+    # session, with the X focus on its own window, and on the button.
+    sleep 2
+    DISPLAY="$SP_X11" timeout 5 xdotool windowfocus "$SP_WINDOW" ||
+        fail "$gate" "could not give the X11 probe the X input focus"
+    for key in Return space; do
+        DISPLAY="$SP_X11" xdotool key "$key"
+        sp_unanswered "XTEST $key"
+    done
+    sp_xev_key '0xff0d, Return' && sp_xev_key '0x20, space' ||
+        fail "$gate" "XTEST keys did not reach the X11 window, so they prove nothing"
+    point="$(sp_button change share)"
+    DISPLAY="$SP_X11" xdotool mousemove "${point%,*}" "${point#*,}" click 1
+    sp_unanswered "an XTEST click at $point"
+    xdotool key Escape
+    sp_declined "Escape"
+
+    # The third dialog of this shell without a yes.
+    sp_restart_shell
+    sp_request removal "Remove Access" $'plan.odt\nAnyone with the link\nfor 8\nAlice\nalice-id\nThis share ends.' \
+        RequestShareRemoval "'8'"
+    sp_cancel removal
+
+    grep -q '^GET .*/apps/files_sharing/api/v1/shares' "$log" ||
+        fail "$gate" "the server log has no read of the shares, so it shows nothing"
+    ! grep -E '^(POST|PUT|DELETE) ' "$log" ||
+        fail "$gate" "the service sent a change to the server"
+
+    sp_service_stop
+    kill "$SP_IDENTITY_PID" "$SP_SERVER_PID" "$SP_XEV_PID" 2>/dev/null || true
+    wait "$SP_IDENTITY_PID" "$SP_SERVER_PID" "$SP_XEV_PID" 2>/dev/null || true
+    SP_IDENTITY_PID=""
+    SP_SERVER_PID=""
+    SP_XEV_PID=""
+    pass "$gate" "(nested session, stand-in compositor and server) the built tuna-clouddrive beside a copy of the shell, both passing the unchanged executable checks, opens the real dialog for RequestShare for a person and for a public link, RequestShareChange and RequestShareRemoval, showing the file and the recipient or 'Anyone with the link' from the server; Escape and Cancel give the caller Declined, XTEST Return, space and a click on the confirming button leave the request unanswered, and the server receives no POST, PUT or DELETE. Not shown: that any input confirms; sending is off"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION's helpers, without a session: where the
+"""The helpers of G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION and -SERVICE, without a session: where the
 XTEST clicks go, and what the accessibility client records and accepts."""
 import importlib.util
 import json
@@ -74,6 +74,17 @@ class Client(unittest.TestCase):
             found = client.find(None)
         self.assertEqual(found["card"]["bounds"], [0, 0, 480, 300])
         self.assertEqual(found["share"]["path"], "share")
+        # The labels below the card, as the service gate reads them.
+        self.assertEqual(found["texts"], ["Share"])
+
+        # A dialog whose confirming button has another label.
+        nodes["card"] = nodes["window"] = ("Remove Access", "alert", [0, 0, 480, 300])
+        nodes["title"] = ("Remove Access", "label", [0, 0, 40, 20])
+        nodes["share"] = ("Remove Access", "button", [222, 203, 210, 43])
+        with mock.patch.object(client, "call", call):
+            found = client.find(None, "Remove Access")
+        self.assertEqual(found["share"]["path"], "share")
+        self.assertEqual(found["texts"], ["Remove Access"])
 
     def test_press_fails_unless_the_action_was_performed(self):
         client = load_client()
