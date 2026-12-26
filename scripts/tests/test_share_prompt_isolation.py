@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION's helpers, without a session: where the
+"""The helpers of G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION and -SERVICE, without a session: where the
 XTEST clicks go, and what the accessibility client records and accepts."""
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,17 @@ def load_client():
     with mock.patch.dict(sys.modules, {"gi": types.ModuleType("gi"), "gi.repository": repository}):
         spec.loader.exec_module(module)
     return module
+
+
+class PosixShell(unittest.TestCase):
+    def test_the_slice_has_no_bash_only_strings(self):
+        # The proof is #!/bin/sh: dash stops at `<<<` and keeps `$'...'` as
+        # text. Where sh is bash, the test below passes all the same.
+        text = (ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh").read_text()
+        found = [number for number, line in enumerate(text.splitlines(), 1)
+                 # `$'` opens a word; `'^name$'` only ends a pattern.
+                 if not line.lstrip().startswith("#") and re.search(r"<<<|(?<![^\s=(])\$'", line)]
+        self.assertEqual(found, [], "bash-only <<< or $'...' in a POSIX sh library")
 
 
 class Points(unittest.TestCase):
@@ -74,6 +86,17 @@ class Client(unittest.TestCase):
             found = client.find(None)
         self.assertEqual(found["card"]["bounds"], [0, 0, 480, 300])
         self.assertEqual(found["share"]["path"], "share")
+        # The labels below the card, as the service gate reads them.
+        self.assertEqual(found["texts"], ["Share"])
+
+        # A dialog whose confirming button has another label.
+        nodes["card"] = nodes["window"] = ("Remove Access", "alert", [0, 0, 480, 300])
+        nodes["title"] = ("Remove Access", "label", [0, 0, 40, 20])
+        nodes["share"] = ("Remove Access", "button", [222, 203, 210, 43])
+        with mock.patch.object(client, "call", call):
+            found = client.find(None, "Remove Access")
+        self.assertEqual(found["share"]["path"], "share")
+        self.assertEqual(found["texts"], ["Remove Access"])
 
     def test_press_fails_unless_the_action_was_performed(self):
         client = load_client()

@@ -494,6 +494,8 @@ shell_stable_gate() {
             fail G-SHELL-STABLE "the deliberate extension-gate restart logged $guard_exits shell exits, not one"
         shell_allowed=$((shell_allowed + 1))
     fi
+    # G-CLOUDDRIVE-SHARE-PROMPT-SERVICE's kills, in its own session.
+    shell_allowed=$((shell_allowed + ${SP_SHELL_RESTARTS:-0}))
     [ "$shell_exits" = "$shell_allowed" ] ||
         fail G-SHELL-STABLE "the shell exited during the journey: $((shell_exits - shell_allowed)) time(s) outside the deliberate restart"
     if [ "$shell_allowed" != 0 ]; then
