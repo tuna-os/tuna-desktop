@@ -137,7 +137,7 @@ struct App {
     service: zbus::Connection,
     /// The app's unique name.
     name: String,
-    _bus: Bus,
+    bus: Bus,
 }
 
 async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
@@ -162,7 +162,8 @@ impl App {
         let (press, presses) = async_channel::unbounded();
         let (show, screens) = async_channel::unbounded();
         std::thread::spawn(move || {
-            async_io::block_on(client::run(connection, presses, move |screen| {
+            let connect = std::future::ready(Ok(connection));
+            async_io::block_on(client::run(connect, presses, move |screen| {
                 let _ = show.try_send(screen.clone());
             }))
         });
@@ -172,7 +173,7 @@ impl App {
             stand,
             service,
             name,
-            _bus: bus,
+            bus,
         };
         assert_eq!(app.screen().await, Screen::Start);
         app
@@ -200,6 +201,12 @@ impl App {
 
     async fn over(&self, why: &'static str) {
         while self.screen().await != Screen::Over(why) {}
+    }
+
+    /// Takes the bus away, and waits for the window to be given up.
+    async fn lose_the_bus(&mut self) {
+        self.bus.daemon.kill().unwrap();
+        while self.screen().await != Screen::Closed {}
     }
 }
 
@@ -269,7 +276,7 @@ fn another_connections_signals_are_ignored() {
     async_io::block_on(async {
         let app = App::start(Stand::default()).await;
         app.invite().await;
-        let other = app._bus.connect().await;
+        let other = app.bus.connect().await;
         signal(&other, &app.name, "StateChanged", &("paired", KEY, "")).await;
         signal(&other, &app.name, "SessionEnded", &("host", "lost")).await;
         // A round trip through the daemon, so that both have been routed.
@@ -302,5 +309,27 @@ fn an_error_name_and_a_service_that_leaves_are_said() {
         app.invite().await;
         app.service.release_name(NAME).await.unwrap();
         app.over(model::LOST).await;
+    });
+}
+
+#[test]
+fn a_bus_that_goes_away_leaves_no_button_that_does_nothing() {
+    async_io::block_on(async {
+        // Before anything was asked for, and in an invitation.
+        let mut app = App::start(Stand::default()).await;
+        app.lose_the_bus().await;
+        let mut app = App::start(Stand::default()).await;
+        app.invite().await;
+        app.lose_the_bus().await;
+
+        // No bus at all.
+        let (_press, presses) = async_channel::unbounded();
+        let mut shown = Vec::new();
+        let connect = std::future::ready(Err(zbus::Error::Unsupported));
+        within(client::run(connect, presses, |screen| {
+            shown.push(screen.clone())
+        }))
+        .await;
+        assert_eq!(shown, [Screen::Closed]);
     });
 }

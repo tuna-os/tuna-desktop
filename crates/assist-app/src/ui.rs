@@ -9,7 +9,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gdk, glib};
 use libadwaita as adw;
 
-use crate::model::{Helper, Press, Screen};
+use crate::model::{Helper, Press, Screen, CLOSED};
 
 /// The widget and the accessible name of a status: stable across screens,
 /// with the text as the description.
@@ -24,6 +24,10 @@ fn status(name: &str, text: &str) -> gtk4::Label {
         .max_width_chars(40)
         .name(name)
         .build();
+    // A hyphen at a break would read as part of the ID, key or code.
+    let plain_breaks = gtk4::pango::AttrList::new();
+    plain_breaks.insert(gtk4::pango::AttrInt::new_insert_hyphens(false));
+    label.set_attributes(Some(&plain_breaks));
     label.update_property(&[
         accessible::Property::Label(name),
         accessible::Property::Description(text),
@@ -168,6 +172,10 @@ impl View {
             Screen::Over(why) => {
                 self.say(why);
                 Some(self.button("Invite a helper", Press::Invite))
+            }
+            Screen::Closed => {
+                self.say(CLOSED);
+                None
             }
         };
         if let Some(button) = safe {

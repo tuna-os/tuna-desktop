@@ -396,7 +396,10 @@ Steps 1 to 4b-i send no screen content; step 4b-ii does. Each step also adds its
 only to `org.tunaos.Assist1`, on one connection. It invites, shows the code and label with Cancel,
 shows the prompt once `paired` is reported, and ends the session. `Allow` comes only from a press of
 View only; Enter and the initial focus are on Refuse, Escape refuses, and closing the window calls
-nothing. Signals name no invitation, so the client reads replies and signals in the order the bus
+nothing. A verified Matrix ID with any character outside printable ASCII is not drawn, because it
+could read as another ID: the prompt shows the key with no mark. No hyphen is inserted where the ID,
+key or code wraps. If the app loses the session bus, it shows that the window no longer works and
+offers no button. Signals name no invitation, so the client reads replies and signals in the order the bus
 sent them and takes no signal while a `StartInvitation` reply is awaited. The host gets no signal
 when the screen starts to be sent, so the session screen does not say that the helper is viewing.
 

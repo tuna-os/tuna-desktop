@@ -54,7 +54,7 @@ pub enum Signal {
 /// Who asks to help, as ADR 0028 decision 2 shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Helper {
-    /// The Matrix ID the service verified.
+    /// The Matrix ID the service verified, all of it printable ASCII.
     Verified(String),
     /// The whole identity key, in groups of four.
     Key(String),
@@ -62,7 +62,10 @@ pub enum Helper {
 
 impl Helper {
     fn new(peer_key: &str, user_id: &str) -> Self {
-        if !user_id.is_empty() {
+        // Only printable ASCII is drawn as it is written. A bidirectional
+        // control, an invisible character or a lookalike letter would make the
+        // person read another ID than the verified one.
+        if !user_id.is_empty() && user_id.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Self::Verified(user_id.into());
         }
         let digits: Vec<char> = peer_key.chars().collect();
@@ -100,6 +103,8 @@ pub enum Screen {
     Ending,
     /// Over, or it could not start: why, in plain words.
     Over(&'static str),
+    /// The app can no longer reach the bus: nothing in this window works.
+    Closed,
 }
 
 /// The code is left out.
@@ -116,6 +121,7 @@ impl fmt::Debug for Screen {
             Self::Session(helper) => write!(f, "Session({helper:?})"),
             Self::Ending => f.write_str("Ending"),
             Self::Over(why) => write!(f, "Over({why:?})"),
+            Self::Closed => f.write_str("Closed"),
         }
     }
 }
@@ -130,6 +136,7 @@ pub const BUSY: &str = "Another invitation or help session is already open on th
 pub const UNAVAILABLE: &str = "The remote help service is not available.";
 pub const LOST: &str = "The remote help service stopped.";
 pub const REFUSED: &str = "You refused the request.";
+pub const CLOSED: &str = "Remote help is not working in this window. Close it and open it again.";
 pub const UNDONE: &str = "That did not work. Close this window to make sure nothing stays open.";
 
 /// Why a session ended, for `SessionEnded`'s reason.

@@ -2651,6 +2651,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/assist"
           if cargo test --locked -p tuna-assist-app --lib -- --exact \
             model::tests::a_verified_helper_is_shown_by_matrix_id_and_another_by_the_whole_key \
+            model::tests::a_matrix_id_that_could_read_as_another_is_shown_as_the_key_without_the_mark \
             model::tests::no_prompt_is_shown_before_paired_is_reported \
             model::tests::only_the_view_only_press_asks_for_allow \
             model::tests::refuse_and_cancel_ask_for_their_methods \
@@ -2661,20 +2662,21 @@ jobs:
             model::tests::every_session_end_reason_has_its_own_words \
             model::tests::a_failed_allow_ends_the_session_and_a_lost_service_is_said \
             model::tests::the_code_is_not_in_debug_output > "$RUNNER_TEMP/assist/app.log" 2>&1 \
-            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/app.log" \
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/assist/app.log" \
             && cargo test --locked -p tuna-assist-app --test bus -- --exact \
             nothing_calls_allow_without_the_press \
             refuse_and_cancel_call_their_methods \
             an_earlier_invitations_signals_bring_nothing_back \
             another_connections_signals_are_ignored \
-            an_error_name_and_a_service_that_leaves_are_said > "$RUNNER_TEMP/assist/app-bus.log" 2>&1 \
-            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/app-bus.log" \
+            an_error_name_and_a_service_that_leaves_are_said \
+            a_bus_that_goes_away_leaves_no_button_that_does_nothing > "$RUNNER_TEMP/assist/app-bus.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/app-bus.log" \
             && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
               cargo test --locked -p tuna-assist-app --test window -- --exact \
               only_an_explicit_press_of_view_only_allows > "$RUNNER_TEMP/assist/app-window.log" 2>&1 \
             && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log"; then
             cat "$RUNNER_TEMP"/assist/app*.log
-            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/app*.log
             exit 1

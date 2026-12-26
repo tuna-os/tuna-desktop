@@ -50,6 +50,32 @@ fn a_verified_helper_is_shown_by_matrix_id_and_another_by_the_whole_key() {
 }
 
 #[test]
+fn a_matrix_id_that_could_read_as_another_is_shown_as_the_key_without_the_mark() {
+    for id in [
+        // Bidirectional overrides and isolates reorder what is read.
+        "@\u{202e}gro.elpmaxe:mas@\u{202c}:evil.org\u{202e}",
+        "@sam:\u{2066}example.org\u{2069}",
+        // Nothing to see.
+        "@sam\u{200b}:example.org",
+        "@sam:exam\u{ad}ple.org",
+        // A Cyrillic letter that looks like a Latin one.
+        "@s\u{430}m:example.org",
+    ] {
+        let screen = prompted(id).screen().clone();
+        assert!(
+            matches!(screen, Screen::Prompt(Helper::Key(_))),
+            "{id:?}: {screen:?}"
+        );
+    }
+    // Every printable ASCII character stays.
+    let id = "@a.b_c=d-e/f+g!~:matrix.example.org:8448";
+    assert_eq!(
+        *prompted(id).screen(),
+        Screen::Prompt(Helper::Verified(id.into()))
+    );
+}
+
+#[test]
 fn no_prompt_is_shown_before_paired_is_reported() {
     let mut model = waiting();
     for press in [Press::ViewOnly, Press::Refuse, Press::End, Press::Invite] {

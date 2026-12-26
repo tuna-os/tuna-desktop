@@ -26,6 +26,24 @@ fn button(view: &View, name: &str) -> gtk4::Button {
         .unwrap_or_else(|| panic!("no {name} button"))
 }
 
+/// Whether `name`'s label may draw a hyphen that is not in its text.
+fn hyphenates(view: &View, name: &str) -> bool {
+    let label: gtk4::Label = widgets(view.window.upcast_ref())
+        .into_iter()
+        .filter(|widget| widget.widget_name() == name)
+        .find_map(|widget| widget.downcast().ok())
+        .unwrap_or_else(|| panic!("no {name} label"));
+    let forbidden = label.attributes().is_some_and(|list| {
+        list.attributes().iter().any(|attribute| {
+            attribute.attr_class().type_() == gtk4::pango::AttrType::InsertHyphens
+                && attribute
+                    .downcast_ref::<gtk4::pango::AttrInt>()
+                    .is_some_and(|int| int.value() == 0)
+        })
+    });
+    !forbidden
+}
+
 fn settle() {
     while glib::MainContext::default().iteration(false) {}
 }
@@ -41,6 +59,8 @@ fn only_an_explicit_press_of_view_only_allows() {
     view.window.present();
     view.show(&Screen::Prompt(Helper::Verified("@sam:example.org".into())));
     settle();
+
+    assert!(!hyphenates(&view, "Helper identity"));
 
     let refuse = button(&view, "Refuse");
     assert_eq!(
@@ -77,6 +97,11 @@ fn only_an_explicit_press_of_view_only_allows() {
     button(&view, "View only").emit_clicked();
     assert_eq!(presses.try_recv(), Ok(Press::ViewOnly));
 
+    // A window that lost the bus offers nothing to press.
+    view.show(&Screen::Closed);
+    let buttons = widgets(view.window.upcast_ref());
+    assert!(!buttons.iter().any(|w| w.widget_name() == "Invite a helper"));
+
     // Each screen's status and control keeps its name.
     for (screen, names) in [
         (
@@ -95,6 +120,11 @@ fn only_an_explicit_press_of_view_only_allows() {
         let found = widgets(view.window.upcast_ref());
         for name in names {
             assert!(found.iter().any(|w| w.widget_name() == *name), "{name}");
+        }
+        for name in names {
+            if !["View only", "Refuse", "Cancel"].contains(name) {
+                assert!(!hyphenates(&view, name), "{name}");
+            }
         }
         let marked = found.iter().any(|w| w.widget_name() == "Verified mark");
         assert!(!marked, "an unverified helper has no mark");

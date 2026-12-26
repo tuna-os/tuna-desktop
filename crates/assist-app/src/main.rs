@@ -18,17 +18,8 @@ fn main() -> glib::ExitCode {
         app.add_window(&view.window);
         view.window.present();
         glib::spawn_future_local(async move {
-            let served = async {
-                let connection = zbus::Connection::session().await?;
-                let drawn = view.clone();
-                client::run(connection, presses, move |screen| drawn.show(screen)).await
-            };
-            if let Err(error) = served.await {
-                eprintln!("tuna-assist-app: {error}");
-                view.show(&tuna_assist_app::model::Screen::Over(
-                    tuna_assist_app::model::UNAVAILABLE,
-                ));
-            }
+            let connect = zbus::Connection::session();
+            client::run(connect, presses, move |screen| view.show(screen)).await;
         });
     });
     app.run()

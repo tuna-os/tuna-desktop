@@ -6,6 +6,7 @@
 //! earlier one's late signal from this one's.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::num::NonZeroU32;
 
 use async_channel::Receiver;
@@ -129,14 +130,28 @@ impl Client {
     }
 }
 
-/// Runs the app's side of `org.tunaos.Assist1` on `connection`: takes
-/// `presses`, and gives `show` each new screen. Returns when `presses` closes.
-/// Dropping the connection then ends the invitation or session.
+/// Runs the app's side of `org.tunaos.Assist1` on the connection that
+/// `connect` makes: takes `presses`, and gives `show` each new screen. Returns
+/// when `presses` closes, or when the bus can no longer be used: nothing reads
+/// `presses` after that, so the last screen shown is [`Screen::Closed`], which
+/// has no button. Dropping the connection ends the invitation or session.
 pub async fn run(
-    connection: Connection,
+    connect: impl Future<Output = zbus::Result<Connection>>,
     presses: Receiver<Press>,
     mut show: impl FnMut(&Screen),
+) {
+    if let Err(error) = converse(connect, presses, &mut show).await {
+        eprintln!("tuna-assist-app: {error}");
+        show(&Screen::Closed);
+    }
+}
+
+async fn converse(
+    connect: impl Future<Output = zbus::Result<Connection>>,
+    presses: Receiver<Press>,
+    show: &mut impl FnMut(&Screen),
 ) -> zbus::Result<()> {
+    let connection = connect.await?;
     // Both before the first call, so that nothing the service says is missed:
     // its signals are sent to this connection alone.
     let mut messages = MessageStream::from(&connection);
@@ -170,9 +185,7 @@ pub async fn run(
             Next::Message(Some(Ok(message))) => client.receive(&message),
             Next::Message(Some(Err(error))) => return Err(error),
             Next::Message(None) => {
-                client.model.lost();
-                show(client.model.screen());
-                return Ok(());
+                return Err(zbus::Error::Failure("the bus connection closed".into()))
             }
         };
         if let Some(call) = call {
