@@ -2196,6 +2196,25 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" || true
             exit 1
           fi
+      # No client draws over the share confirmation while it keeps the
+      # keyboard (ADR 0020, #3175): its delay would not start again. Appends
+      # to the assertions of the steps above.
+      - name: Verify that nothing covers the share confirmation
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          log="$RUNNER_TEMP/clouddrive/share-prompt-cover.log"
+          if cargo test --locked -p tuna-compositor --test layer only_what_takes_the_keyboard_covers_the_share_prompt > "$log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$log" \
+            && cargo test --locked -p tuna-compositor --test data_device a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor > "$log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$log"; then
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-COVER pass While a share prompt is up, the compositor keeps notification banners and other shell overlays that take no keyboard below it, and draws no client drag icon or client cursor surface over it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$log"
+            exit 1
+          fi
       # The service's search for the shell's overview (#1978), on the same
       # stand-ins, and the shipped provider files as the shell reads them.
       # Appends to the assertions of the step above.
@@ -3116,7 +3135,7 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
-          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, dated by the event and not by when it was handled, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, also again after another window had the focus, dated by the event and not by when it was handled, not once the screen has become too small for the card, long names that fit are shown in full with both buttons, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi

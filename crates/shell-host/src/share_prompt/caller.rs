@@ -180,6 +180,18 @@ mod tests {
         assert!(!other.accepted(&elsewhere.path().join("missing"), uid));
     }
 
+    /// The link's text is what a process in another mount namespace could
+    /// make read as the installed path: here the file it ran is gone, and
+    /// another has the very name the kernel then reports.
+    #[test]
+    fn share_prompt_caller_refuses_an_exe_link_that_reads_as_the_installed_path() {
+        let (directory, installed, uid, service) = genuine();
+        std::fs::remove_file(&installed).unwrap();
+        let link = std::fs::read_link(format!("/proc/{}/exe", service.child.id())).unwrap();
+        std::fs::rename(copy(directory.path()), &link).unwrap();
+        assert!(!service.accepted(&link, uid));
+    }
+
     #[test]
     fn share_prompt_caller_refuses_a_file_others_may_write_or_of_another_user() {
         let (_directory, installed, uid, service) = genuine();

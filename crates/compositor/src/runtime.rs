@@ -5912,7 +5912,7 @@ impl Runtime {
     /// What the pointer looks like over the unlocked session.
     fn session_pointer(&self) -> crate::cursor::Pointer {
         crate::cursor::Pointer::resolve(
-            &self.state.cursor_image,
+            &self.state.drawn_cursor_image(&self.state.cursor_image),
             self.manager.hover_cursor(&self.state),
             self.state.pointer_focused(),
         )
@@ -10622,6 +10622,7 @@ impl Runtime {
                     let own = self.state.lock_client_cursor(&image);
                     crate::cursor::Pointer::resolve_locked(&image, own)
                 } else {
+                    let image = self.state.drawn_cursor_image(&image);
                     crate::cursor::Pointer::resolve(&image, None, true).busy(busy)
                 };
                 (what, *pos)
@@ -10636,7 +10637,7 @@ impl Runtime {
             )
         } else if cursor_shown {
             crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
+                &self.state.drawn_cursor_image(&self.state.cursor_image),
                 self.manager.hover_cursor(&self.state),
                 self.state.pointer_focused(),
             )
@@ -12307,7 +12308,7 @@ where
     R: smithay::backend::renderer::Renderer + smithay::backend::renderer::ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let Some(icon) = state.dnd_icon() else {
+    let Some(icon) = state.drawn_dnd_icon() else {
         return Vec::new();
     };
     let size = smithay::wayland::compositor::with_states(&icon, |states| {
@@ -12486,6 +12487,11 @@ fn switcher_elements(
     thumbnails: &[tuna_shell_control::SwitcherThumbnail],
     excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
+    // Window images are a client's content: none over a share prompt
+    // (ADR 0020).
+    if state.share_prompt_open() {
+        return Vec::new();
+    }
     let mut icons = Vec::new();
     for (surface, (x, y)) in switcher_icon_layers(state, thumbnails) {
         let origin = view.physical(f64::from(x), f64::from(y));
