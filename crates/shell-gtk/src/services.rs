@@ -23,7 +23,7 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-pub use crate::bus_names::{bus_watch_name, own_name, watch_name, WatchBus};
+pub use crate::bus_names::{bus_watch_name, watch_name, WatchBus};
 use crate::logic;
 use crate::privacy_enforcer::Enforcer;
 

@@ -3224,7 +3224,7 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, also again after another window had the focus, dated by the event and not by when it was handled, not once the screen has become too small for the card, long names that fit are shown in full with both buttons, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
-          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests:: >"$out/link.txt" 2>&1 || status=$?
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter:: >"$out/link.txt" 2>&1 || status=$?
           cat "$out/link.txt"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -q '^test result: ok. 18 passed' "$out/link.txt"

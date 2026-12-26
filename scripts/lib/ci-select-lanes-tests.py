@@ -1106,6 +1106,7 @@ class Selection(unittest.TestCase):
         # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
         # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.
         for path in ("crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-gtk/src/share_prompter/service.rs",
                      "crates/shell-host/src/share_prompt.rs",
                      "crates/shell-host/src/share_prompt/caller.rs",
                      "scripts/lib/tuna-share-prompt-isolation-proof.sh",

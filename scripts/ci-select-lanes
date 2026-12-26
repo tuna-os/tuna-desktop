@@ -372,6 +372,7 @@ CODE_OWNED = [
     ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech"]),
     # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs only in orca-speech.
     ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/share_prompter/*", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt.rs", ["orca-speech"]),
     ("crates/shell-host/src/share_prompt/*", ["orca-speech"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
