@@ -10,8 +10,6 @@ use rune::edit::{Key, KeyEvent};
 use rune::*;
 use tuna_shell_agents::Secret as NetworkSecret;
 
-use crate::network_secrets::Field;
-
 /// Text somebody typed as an answer, also when it was not masked.
 pub struct Typed(SecretString);
 
@@ -69,7 +67,7 @@ never!(Typed: serde::Serialize);
 #[cfg(test)]
 never!(Typed: serde::de::DeserializeOwned);
 
-// NetworkManager's agent is the GTK shell's file, so its secrets are guarded here.
+// NetworkManager's agent is shared with the GTK shell, so its secrets are guarded here.
 never!(NetworkSecret: Clone);
 never!(NetworkSecret: PartialEq);
 never!(NetworkSecret: fmt::Display);
@@ -78,7 +76,6 @@ never!(NetworkSecret: std::ops::Deref);
 never!(NetworkSecret: serde::Serialize);
 #[cfg(test)]
 never!(NetworkSecret: serde::de::DeserializeOwned);
-never!(Field: Clone);
 
 /// A field for an answer: masked, or for something anybody may read, such as a user name.
 pub enum Entry {
