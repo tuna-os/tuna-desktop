@@ -696,6 +696,11 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/write_executable.rs"
+    ));
+
     fn false_cmd() -> Command {
         Command::new("/bin/false")
     }
@@ -957,9 +962,7 @@ mod tests {
             "#!/bin/sh\necho \"${{{name}:-none}}\" >>{}\n",
             log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        write_executable(&bin, &script);
         let mut driver = ShellDriver::new(
             RestartPolicy::new(5, 10, 10),
             bin,

@@ -221,3 +221,6 @@ Remaining differences that need a new GNOME 51 capture, dash first:
 - a held swipe's card corner radius and shadow;
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
+
+A capture mode for the first two now exists (`scripts/tuna-gnome-reference --overview-dash`, `gnome-reference-capture` mode `overview-dash`), but it has never been run against GNOME.
+The dash's item add and remove frames and its hover label fades are still unmeasured and uncompared; the placeholder frames are not in that capture.

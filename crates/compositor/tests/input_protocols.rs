@@ -2311,7 +2311,12 @@ fn a_copied_helper_on_a_public_connection_cannot_claim_input_method_authority() 
     let name = bridge.client.input_method_name.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let copy = directory.path().join("tuna-ibus-bridge");
-    std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+    // `cp` writes it, so it runs without ETXTBSY (#3276).
+    let copied = std::process::Command::new("cp")
+        .arg(std::env::current_exe().unwrap())
+        .arg(&copy)
+        .status();
+    assert!(copied.unwrap().success());
     let (server, stream) = UnixStream::pair().unwrap();
     comp.add_client(server);
     // Same executable bytes under a spoofed helper name, in a distinct real

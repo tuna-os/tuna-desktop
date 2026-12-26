@@ -43,6 +43,11 @@ const SOCKET: &str = "tuna-remote-touch-runtime";
 const SIZE: (i32, i32) = (800, 600);
 const SESSION: u64 = 1;
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
+
 /// How far the client has got; the probe acts on each step.
 const MAPPED: u8 = 1;
 const HAS_TOUCH: u8 = 2;
@@ -246,8 +251,7 @@ fn proof() {
     // A shell that only stays alive: without one the recovery overlay
     // takes the input.
     let shell = root.path().join("shell");
-    std::fs::write(&shell, "#!/bin/sh\nexec sleep 60\n").expect("shell");
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&shell, "#!/bin/sh\nexec sleep 60\n");
     let mut session = NestedSession::new(SOCKET.into(), SIZE.0, SIZE.1);
     session.shell_bin = Some(shell);
     run_auth_owner_probe(&session, |probe| {

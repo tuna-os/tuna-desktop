@@ -230,6 +230,14 @@ preview, the dash and the thumbnails strip the same way.
 `gnome-reference-capture` workflow runs both with mode `overview-drag`. The
 capture mode exists, but no reference has been taken or compared yet.
 
+`scripts/tuna-gnome-reference --overview-dash`
+(`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a
+favorite, and moves a virtual pointer onto a favorite and off it, sampling the
+dash item or its label, and the neighbouring items, the same way.
+`scripts/tuna-overview-dash-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-dash`. The
+capture mode exists, but it has never been run against GNOME.
+
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
 window preview in the window picker and off it again, and samples the preview's
