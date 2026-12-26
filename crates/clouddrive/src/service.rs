@@ -121,7 +121,7 @@ pub enum Error {
     Busy(String),
     /// Nobody can be asked to confirm a share change.
     NoConfirmation(String),
-    /// What was to be confirmed changed. Not returned yet.
+    /// What was to be confirmed changed.
     Changed(String),
     UnsupportedShare(String),
     /// The server may hold a share that was not confirmed. Not returned yet.

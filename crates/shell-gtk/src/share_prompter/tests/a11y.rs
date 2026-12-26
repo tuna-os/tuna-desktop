@@ -29,8 +29,12 @@ impl Surface for Plain {
     fn copy(&self, _: &str) {}
 }
 
-// The rules Flatpak gives a sandboxed app on the accessibility bus: flatpak,
-// common/flatpak-run-dbus.c, `flatpak_run_add_a11y_dbus_args`.
+// The `--call` rules on the registry that Flatpak gives a sandboxed app on the
+// accessibility bus: flatpak, common/flatpak-run-dbus.c,
+// `flatpak_run_add_a11y_dbus_args`. Its other rules are left out, as none
+// reaches the dialog: two `--broadcast` rules for the registry's
+// `EventListenerRegistered` and `EventListenerDeregistered` signals, and a
+// `--call` rule for `Socket.Embedded` on the app's own `Sandboxed` names.
 const SOCKET: &str = "org.a11y.atspi.Socket";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const CONTROLLER: &str = "org.a11y.atspi.DeviceEventController";

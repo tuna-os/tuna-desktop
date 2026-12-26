@@ -84,7 +84,7 @@ Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `NoSharing`, `WebOnly`, `Offline`,
 `HeldChanged`, `UnsyncedChanged`, `Declined`, `Busy`, `NoConfirmation`,
 `Changed`, `UnsupportedShare`, `CheckShare` or `Failed`. Of the last six before
-`Failed`, only `NoConfirmation` and `UnsupportedShare` are returned so far. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+`Failed`, only `CheckShare` is not returned yet. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
 returns; any other, such as that of a closed drive, is `InvalidPath`.
 `HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
 paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
