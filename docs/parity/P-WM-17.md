@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** per-output strips (slices 3 to 8 of `docs/adr/0019-scroll-mode-output-model.md`) remain, tracked in #1669.
+**Owner:** per-output strips (secondary edge previews of slice 3, and slices 5 to 8 of `docs/adr/0019-scroll-mode-output-model.md`) remain, tracked in #1669.
 
 **Tests:**
 
@@ -30,6 +30,24 @@
 - cargo:unplugging_the_primary_keeps_its_columns_on_their_workspaces
 - cargo:a_window_of_a_secondary_column_goes_to_no_other_workspace
 - proof:H-SCROLL-OUTPUTS
+- cargo:strips_survive_unplug_replug_primary_and_scale_changes
+- cargo:strip_drag_rehomes_a_displaced_column_only_when_its_place_changes
+- cargo:a_floating_window_dragged_into_the_strip_is_rehomed
+- cargo:a_window_opening_in_a_displaced_column_takes_its_home
+- cargo:a_column_entering_scroll_mode_takes_its_first_windows_home
+- cargo:a_column_leaving_scroll_mode_is_on_one_output
+- cargo:a_column_left_by_its_first_window_stays_on_its_output
+- cargo:a_column_leaving_scroll_mode_keeps_its_disconnected_home
+- cargo:dialogs_leave_scroll_mode_with_their_parents_column
+- cargo:a_floating_windows_dialog_leaves_scroll_mode_with_its_home
+- cargo:a_dialog_opened_in_scroll_mode_leaves_it_on_its_parents_output
+- cargo:a_column_resized_onto_another_output_takes_it_as_home
+- cargo:a_dialog_losing_its_parent_becomes_a_column_of_its_home
+- cargo:a_kept_strip_view_is_dropped_with_the_last_home_on_its_output
+- cargo:a_kept_strip_offset_is_clamped_to_the_new_extent
+- cargo:an_old_primary_returning_as_a_secondary_keeps_its_view
+- cargo:strips_come_back_whatever_order_three_outputs_go_and_return_in
+- proof:H-SCROLL-REPLUG
 - cargo:strip_popups_are_constrained_to_the_strips_output
 - cargo:strip_submenus_are_constrained_to_the_strips_output
 - cargo:strip_tab_indicators_stay_off_the_neighbouring_output
@@ -62,4 +80,4 @@ The desktop proof runs the workspace-view regression.
 Each strip also has its own drawn position and animation, so a switch does not slide one workspace's view in from another's, and a strip left mid-animation settles (part of `docs/adr/0019-scroll-mode-output-model.md` slice 3).
 Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
 A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
-A strip is laid out where its output is, the primary's wherever the primary is, with its edge preview (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on their owner's output, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output. Every output has a strip and view of its own, the focused window's being the active one. With `workspaces-only-on-primary` on, the default, a secondary output's strip is shown on every workspace; with it off, each workspace has its own. An unplugged output's columns are appended to the primary's, each on its workspace for a disconnected primary. A change of primary moves no column between outputs; only the views are keyed anew. A window of a secondary strip shown on every workspace cannot be moved to another one (part of slice 3; H-SCROLL-OUTPUTS). A client drag scrolls the strip of the output the pointer is on. Edge previews show only at the primary's edges, for its own strip. Edge previews on a secondary, restoring columns on replug, focusing an empty output and dragging between outputs are not implemented.
+A strip is laid out where its output is, the primary's wherever the primary is, with its edge preview (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on their owner's output, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output. Every output has a strip and view of its own, the focused window's being the active one. With `workspaces-only-on-primary` on, the default, a secondary output's strip is shown on every workspace; with it off, each workspace has its own. An unplugged output's columns are appended to the primary's, each on its workspace for a disconnected primary. A change of primary moves no column between outputs; only the views are keyed anew. A window of a secondary strip shown on every workspace cannot be moved to another one (part of slice 3; H-SCROLL-OUTPUTS). A client drag scrolls the strip of the output the pointer is on. Edge previews show only at the primary's edges, for its own strip. A replugged output takes back the columns whose home it is, in their current order, and its kept views, clamped to their strips; its views are kept by name while a window has its home there (slice 4; H-SCROLL-REPLUG). Edge previews on a secondary, focusing an empty output and dragging between outputs are not implemented.

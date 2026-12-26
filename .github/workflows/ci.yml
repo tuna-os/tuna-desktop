@@ -774,6 +774,7 @@ jobs:
       # The proof steps of the gtk-shell shards, without a session (#2840);
       # the system interpreter, for PIL.
       - run: /usr/bin/python3 scripts/tests/test_gtk_shell_shard_gates.py
+      - run: python3 scripts/tests/test_share_prompt_isolation.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
@@ -2620,7 +2621,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 11 passed' "$log" \
+            && grep -q '^test result: ok. 14 passed' "$log" \
+            && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
+            && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
+            && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_goes_and_comes_with_the_account \.\.\. ok$' "$log" \
             && grep -q '^test catalogue_lists_offline_after_a_restart \.\.\. ok$' "$log" \
             && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
@@ -2632,6 +2636,7 @@ jobs:
             cat "$log"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -4058,7 +4063,7 @@ jobs:
     runs-on: *runner-26
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4151,6 +4156,17 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: /usr/bin/python3 scripts/tuna-initial-setup-proof --orca-only --artifacts orca-speech-artifacts/initial-setup
+      # ADR 0020's condition 2 on the share confirmation dialog (#3175):
+      # Flatpak's accessibility proxy and XTEST reach neither its button nor
+      # it. In this job, not gtk-shell: the caller check needs the bus's
+      # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
+      - name: Prove the share confirmation dialog's isolation
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
+          $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
+          scripts/tuna-gtk-shell-proof --share-prompt-isolation-only --artifacts orca-speech-artifacts/share-prompt-isolation
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -6276,6 +6292,7 @@ jobs:
             --assertions ledger-in/orca-speech/assertions.txt \
             --assertions ledger-in/orca-speech/greeter/assertions.txt \
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/orca-speech/share-prompt-isolation/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
             --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
