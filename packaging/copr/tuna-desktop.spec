@@ -52,6 +52,8 @@ BuildRequires:  libXfixes-devel
 BuildRequires:  libXi-devel
 BuildRequires:  libsecret-devel
 BuildRequires:  libcanberra-devel
+BuildRequires:  gstreamer1-devel
+BuildRequires:  gstreamer1-plugins-base-devel
 
 Requires:       python3
 Requires:       gnome-session
@@ -66,6 +68,10 @@ Requires:       libcanberra-backend-pulse
 # The D-Bus filter of extensions that declare dbus-talk, in-tree ones
 # included; without it they do not start.
 Requires:       xdg-dbus-proxy
+# tuna-assisted's encoder (#1825, ADR 0028): videoconvert (base), vp8enc and
+# vp8dec (good).
+Requires:       gstreamer1-plugins-base
+Requires:       gstreamer1-plugins-good
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome

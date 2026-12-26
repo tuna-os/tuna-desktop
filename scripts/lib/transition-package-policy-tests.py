@@ -601,6 +601,10 @@ printf 'optdepends %s\n' "${optdepends[@]%%:*}"
         # In-tree extensions that declare dbus-talk do not start without it.
         self.assertIn('depends xdg-dbus-proxy', lines)
         self.assertNotIn('optdepends xdg-dbus-proxy', lines)
+        # tuna-assisted's encoder: videoconvert, vp8enc and vp8dec are required.
+        for name in ('gstreamer', 'gst-plugins-base', 'gst-plugins-good'):
+            self.assertIn('depends ' + name, lines)
+        self.assertNotIn('optdepends gst-plugins-good', lines)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,8 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3 and 4a are built. There is no app, so nothing calls
-  `Allow` for a person yet, and no screen content is read or sent. The acceptance is an agent's
+- Status: Accepted. Delivery steps 1 to 3, 4a and 4b-i are built. There is no app, so nothing calls
+  `Allow` for a person yet. Nothing captures the screen yet, and no screen content is read or
+  sent. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
   [security review of step 3](#security-review-of-step-3). Step 2's path check does **not** see a
   helper that migrates its path ([Threats](#threats)): that limit is
@@ -180,7 +181,7 @@ would be asked for (`no-lock-state`), and so does losing it after that.
 its own. Ending it closes the pending request and the portal session, then that connection: the
 portal drops what a client that left the bus asked for, so a late reply cannot leave a grant. A
 cancelled or failed request, the session's `Closed`, and the portal frontend leaving the bus end
-the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4b adds it with the encoder.
+the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4b-ii adds it.
 
 ### As built (step 4a)
 
@@ -201,6 +202,25 @@ service sends no frame and no `viewing`.
 - No frame is written before the path check has passed once.
 - On every ending the host's unsent frame data is discarded: it resets the stream before it says
   goodbye or closes the connection, and a dropped `Session` closes the connection at once.
+
+### As built (step 4b-i)
+
+[`encoder.rs`](../../crates/assisted/src/encoder.rs): the encoder alone, fed with a source the
+caller gives. Nothing gives it one outside tests, which use test pictures. Nothing captures the
+screen yet, and the service sends no frame and no `viewing`.
+
+- The pipeline is the source, `videoconvert`, `vp8enc` (`deadline` 1, no look-ahead, constant
+  4 Mbit/s) and an app sink that feeds the `FrameSender`, in process. The bit rate and speed
+  settings are first choices; how they do at desktop resolutions is still *(to verify)*.
+- A probe before `videoconvert` takes the frame's place and drops the raw frame when there is
+  none.
+- An encoded frame over 4 MiB is not sent. A keyframe is asked for, and nothing is sent until one
+  fits.
+- A source over 7680×4320 is refused, also if it grows while running: none of its larger frames
+  is encoded.
+- The end of the session, of the source, a pipeline error, or dropping the encoder sets the
+  pipeline to Null.
+- A helper's `keyframe` message does not reach the encoder yet.
 
 ## Threats
 
@@ -281,7 +301,8 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 2 (built) | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
 | 3 (built) | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
 | 4a (built) | The frame stream, fed with bytes. No capture, encoder or new dependency | Over loopback: a frame arrives intact; an over-long one ends the session; a stalled receiver does not grow the queue; no frame arrives after an ending; control messages still pass | `G-ASSIST-FRAMES`, `desktop-proofs` | Yes |
-| 4b | The encoder, the portal node, sending to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
+| 4b-i (built) | The encoder, sending to a test receiver; the package dependencies. No capture | Over loopback: a frame decodes to the test picture; a stalled receiver drops raw frames; no frame after the session ends; an oversize source is refused; the install checks | `G-ASSIST-ENCODE`, `desktop-proofs`; `G-ASSIST-INSTALL` | Yes |
+| 4b-ii | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
 | 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
@@ -328,7 +349,16 @@ proof-script changes. There is no finding that needs a code change before merge.
 path-migration limit is unchanged. It blocked step 4 until the
 [later ruling](#ruling-on-the-path-check-limit-for-step-4). This review does not cover step 4.
 
-Steps 1 to 4a send no screen content. Each step also adds its rows to
+#### Security review of step 4a
+
+Reviewed on 2026-12-26 by Claude, as the decider acting under the maintainer's delegation; not an
+independent audit by a person. Scope read: [`frames.rs`](../../crates/assisted/src/frames.rs), the
+non-test changes to [`session.rs`](../../crates/assisted/src/session.rs), and
+[`wire.rs`](../../crates/assisted/src/wire.rs). The length is checked before allocation, the queue
+is bounded, the frame stream is reset on ending, and only a session's helper accepts a
+unidirectional stream. No finding needs a code change. This review does not cover step 4b.
+
+Steps 1 to 4b-i send no screen content. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
 
 ## Consequences
