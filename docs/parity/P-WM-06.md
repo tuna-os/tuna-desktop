@@ -11,6 +11,7 @@
 - cargo:popup_is_configured_where_the_positioner_asked
 - cargo:press_on_another_client_dismisses_the_grab_and_is_consumed
 - cargo:a_window_whose_grabbed_popup_holds_the_keyboard_stays_focused
+- cargo:a_bar_under_a_fullscreen_window_opens_no_menu
 - cargo:a_popover_fields_cursor_belongs_to_its_window_for_the_keyboard_slide
 - proof:G-APP-POPOVER
 - proof:G-CAL-OPEN

@@ -443,9 +443,12 @@ fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizont
     }
 }
 
-/// A drop shadow in CSS terms (`0 dy blur spread rgba(0, 0, 0, alpha)`).
+/// A drop shadow in CSS terms (`0 dy blur spread rgba(0, 0, 0, alpha)`)
+/// of a shape whose corners are rounded to `corner`, apart from the card's
+/// own radius.
 #[derive(Debug, Clone, Copy)]
 pub struct Shadow {
+    pub corner: f32,
     pub dy: f32,
     pub blur: f32,
     pub spread: f32,
@@ -495,14 +498,15 @@ pub struct ShadowSlices {
     pub inner: u32,
 }
 
-/// The [`ShadowSlices`] of a card rounded to `radius` under `shadow`.
+/// The [`ShadowSlices`] of a card rounded to at most `radius` under
+/// `shadow`: what such a card leaves uncovered keeps its shadow.
 pub fn card_shadow(radius: f32, shadow: Shadow) -> ShadowSlices {
     let margin = shadow.margin();
     // Past the corner's arc and the blur, an edge's profile is constant.
-    let inner = (radius + shadow.dy.abs() + 1.5 * shadow.blur).ceil() as u32 + 1;
+    let inner = (radius.max(shadow.corner) + shadow.dy.abs() + 1.5 * shadow.blur).ceil() as u32 + 1;
     let card = 2 * inner + SHADOW_STRETCH;
     let size = card + 2 * margin;
-    let mask = shadow_mask(card, card, margin, radius, shadow);
+    let mask = shadow_mask(card, card, margin, shadow);
     let mut pixels = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
@@ -533,9 +537,9 @@ pub fn card_shadow(radius: f32, shadow: Shadow) -> ShadowSlices {
 }
 
 /// The coverage mask of a `w` x `h` card's shadow, `margin` around it:
-/// the card's rounded shape grown by `spread`, moved by `dy`, blurred
+/// the shadow's shape grown by `spread`, moved by `dy`, blurred
 /// (CSS blur radius is twice the Gaussian sigma).
-fn shadow_mask(w: u32, h: u32, margin: u32, radius: f32, shadow: Shadow) -> image::GrayImage {
+fn shadow_mask(w: u32, h: u32, margin: u32, shadow: Shadow) -> image::GrayImage {
     let (cw, ch) = (w + 2 * margin, h + 2 * margin);
     let mut mask = image::GrayImage::new(cw, ch);
     let grow = shadow.spread;
@@ -548,7 +552,7 @@ fn shadow_mask(w: u32, h: u32, margin: u32, radius: f32, shadow: Shadow) -> imag
                 py + grow,
                 w as f32 + 2.0 * grow,
                 h as f32 + 2.0 * grow,
-                radius + grow,
+                shadow.corner + grow,
             );
             mask.put_pixel(x, y, image::Luma([(cov * 255.0).round() as u8]));
         }
@@ -596,7 +600,7 @@ pub fn card(
     };
     let margin = shadow.margin();
     let (cw, ch) = (w + 2 * margin, h + 2 * margin);
-    let mask = shadow_mask(w, h, margin, radius, shadow);
+    let mask = shadow_mask(w, h, margin, shadow);
     let mut out = vec![0u8; (cw * ch * 4) as usize];
     for y in 0..ch {
         for x in 0..cw {
@@ -929,6 +933,7 @@ mod tests {
     #[test]
     fn cards_round_their_corners_over_a_shadow() {
         let shadow = Shadow {
+            corner: 20.0,
             dy: 4.0,
             blur: 16.0,
             spread: 4.0,
@@ -963,6 +968,7 @@ mod tests {
     #[test]
     fn cards_name_only_opaque_pixels_opaque() {
         let shadow = Shadow {
+            corner: 20.0,
             dy: 4.0,
             blur: 16.0,
             spread: 4.0,
@@ -1008,6 +1014,7 @@ mod tests {
     #[test]
     fn card_shadows_slice_around_any_card() {
         let shadow = Shadow {
+            corner: 20.0,
             dy: 4.0,
             blur: 16.0,
             spread: 4.0,
@@ -1037,6 +1044,7 @@ mod tests {
     #[test]
     fn cards_keep_their_picture_apart_from_rounding_and_shadow() {
         let shadow = Shadow {
+            corner: 20.0,
             dy: 4.0,
             blur: 16.0,
             spread: 4.0,
@@ -1056,6 +1064,7 @@ mod tests {
             argb[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
         }
         let shadow = Shadow {
+            corner: 0.0,
             dy: 0.0,
             blur: 0.0,
             spread: 0.0,
