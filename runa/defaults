@@ -71,6 +71,21 @@ set_ org.gnome.desktop.search-providers disable-external true
 set_ org.tuna.shell.dock enabled true
 set_ org.tuna.shell.blur enabled true
 check "the shell says what is blurred" logs "runa-tuna: shell blur: panel true dash true quick settings true"
+# is EXPRESSION: of `s`, what the compositor says of itself.
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+is() { "$python" -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(not eval(sys.argv[2]))' "$state" "$1"; }
+bms=org.tuna.shell.blur-my-shell
+check "the lock screen has no effects of its own" is 's["lock_effects"] is None'
+set_ $bms pipelines "{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'a'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>, <{'type': <'color'>, 'id': <'b'>, 'params': <{'color': <(1.0, 0.0, 0.0, 0.5)>, 'blend_mode': <0>}>}>]>}}"
+check "until a pipeline tints it" is 's["lock_effects"]["color_rgba_milli"] == [1000, 0, 0, 500]'
+agent run gsettings reset $bms pipelines >/dev/null
+check "and none again" is 's["lock_effects"] is None'
+set_ $bms.applications blur true
+set_ $bms.applications enable-all true
+check "windows are sharp in the overview" is 's["overview_window_blur"] is False'
+set_ $bms.applications blur-on-overview true
+check "until they are to be blurred there" is 's["overview_window_blur"] is True'
+agent run gsettings reset-recursively $bms.applications >/dev/null
 check "the dock shows" last "dock " shown
 check "with the trash" shows 'button "Trash"'
 agent open gnome-calculator >/dev/null

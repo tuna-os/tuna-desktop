@@ -137,6 +137,11 @@ dash and dock, quick settings, menus, banners, dialogs, the switcher, the on-scr
 the on-screen keyboard are glass, each with the setting it has in the GTK shell. Menus are `xdg_popup`s,
 which need `rune-popup-blur.patch`.
 
+The compositor also gets the settings for what it draws itself: the refraction of glass, the lock
+screen's effects and the windows of the overview (`Told` in `runa/src/blur.rs`). A light or transparent
+`overview-component-style` gives the search, the folders and the dash of the overview Blur my Shell's
+colours (`adw::shell::OverviewStyle`).
+
 Runa says in its log what it blurs when that changes, and when a dock that hides itself shows, in the
 GTK shell's words after its own name.
 
