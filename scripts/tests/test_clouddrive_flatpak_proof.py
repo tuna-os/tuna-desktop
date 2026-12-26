@@ -71,6 +71,13 @@ class Paths(unittest.TestCase):
         self.assertEqual(proof.temporaries(names), [".xdp-report.txt-AB12CD",
                                                     "PUT /cloud/.xdp-new.txt-X"])
 
+    def test_the_servers_paths_and_requests_answers_make_one_list_of_names(self):
+        names = proof.server_names({"paths": ["a.txt"]}, {"requests": ["PUT /cloud/.xdp-a.txt-X"]})
+        self.assertEqual(names, ["a.txt", "PUT /cloud/.xdp-a.txt-X"])
+        self.assertEqual(proof.temporaries(names), ["PUT /cloud/.xdp-a.txt-X"])
+        with self.assertRaises(TypeError):
+            proof.server_names(["a.txt"], {"requests": []})
+
 
 class Offline(unittest.TestCase):
     """What the chooser answered when the server was unreachable."""

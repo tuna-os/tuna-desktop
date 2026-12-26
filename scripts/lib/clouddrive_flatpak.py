@@ -41,6 +41,12 @@ def last_json_line(text):
     return answer
 
 
+def server_names(paths_answer, requests_answer):
+    """The paths and the requests that the server's two answers hold, as one
+    list of names."""
+    return list(paths_answer["paths"]) + list(requests_answer["requests"])
+
+
 def is_document_path(path, folder):
     """Whether `path` is below the document portal's folder and not at the
     drive's own place, which a sandbox without access cannot see."""

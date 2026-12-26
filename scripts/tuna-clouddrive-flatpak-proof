@@ -288,7 +288,7 @@ class Proof:
         return wait_for(lambda: self.ask(f"read {path}").get("content") == content, 60, 0.5)
 
     def no_temporaries(self):
-        server = self.ask("paths") + self.ask("requests")
+        server = helpers.server_names(self.ask("paths"), self.ask("requests"))
         require(not helpers.temporaries(server), f"the server was sent {helpers.temporaries(server)}")
 
     def scenario(self):
