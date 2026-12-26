@@ -37,6 +37,9 @@ struct Seen {
     confirms: Vec<Values>,
     cancels: usize,
     listings: usize,
+    hold_listing: bool,
+    /// The `ListShellNames` that waits to be answered.
+    held: Option<zbus::Message>,
     /// The names that the compositor says the shell declared.
     declared: Vec<String>,
 }
@@ -97,6 +100,20 @@ impl Shell {
         self.seen.lock().unwrap().listings
     }
 
+    /// The next `ListShellNames` waits for [`release`](Self::release).
+    pub fn hold_listing(&self) {
+        self.seen.lock().unwrap().hold_listing = true;
+    }
+
+    /// Answers the `ListShellNames` that is held.
+    pub fn release(&self) {
+        let (held, names) = {
+            let mut seen = self.seen.lock().unwrap();
+            (seen.held.take().unwrap(), seen.declared.clone())
+        };
+        zbus::block_on(self.compositor.reply(&held.header(), &names)).unwrap();
+    }
+
     pub fn stop_compositor(self) {
         zbus::block_on(self.compositor.close()).unwrap();
     }
@@ -120,9 +137,16 @@ fn serve(address: &str, name: &'static str, seen: &Arc<Mutex<Seen>>) -> Connecti
                         let names = {
                             let mut seen = seen.lock().unwrap();
                             seen.listings += 1;
-                            seen.declared.clone()
+                            if std::mem::take(&mut seen.hold_listing) {
+                                seen.held = Some(call.clone());
+                                None
+                            } else {
+                                Some(seen.declared.clone())
+                            }
                         };
-                        own.reply(&header, &names).await.unwrap();
+                        if let Some(names) = names {
+                            own.reply(&header, &names).await.unwrap();
+                        }
                     }
                     "Cancel" => {
                         seen.lock().unwrap().cancels += 1;

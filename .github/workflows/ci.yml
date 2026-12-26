@@ -2100,8 +2100,9 @@ jobs:
             only_a_checked_and_declared_prompter_is_asked_over_the_bus \
             every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
             three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
-            closing_the_drive_closes_the_dialog_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 45 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            closing_the_drive_closes_the_dialog_over_the_bus \
+            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 46 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
             && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \

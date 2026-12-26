@@ -19,6 +19,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2664,15 +2665,27 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
 
 /// The time that the pauses go by, moved only by hand.
 #[derive(Clone)]
-struct Clock(Arc<Mutex<Instant>>);
+struct Clock {
+    now: Arc<Mutex<Instant>>,
+    reads: Arc<AtomicUsize>,
+}
 
 impl Clock {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
+        Self {
+            now: Arc::new(Mutex::new(Instant::now())),
+            reads: Arc::default(),
+        }
+    }
+
+    /// How often the service has asked for the time: when a request begins
+    /// and when a dialog has closed.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 
     fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap() += by;
+        *self.now.lock().unwrap() += by;
     }
 
     /// Checks that take the stand-ins for genuine, but for one `refused`.
@@ -2680,7 +2693,10 @@ impl Clock {
         let clock = self.clone();
         Confirmation {
             genuine: Arc::new(move |role, _| Some(role) != refused),
-            now: Arc::new(move || *clock.0.lock().unwrap()),
+            now: Arc::new(move || {
+                clock.reads.fetch_add(1, Ordering::SeqCst);
+                *clock.now.lock().unwrap()
+            }),
             answer_time,
         }
     }
@@ -2718,6 +2734,17 @@ impl Sharing {
     }
 }
 
+/// Closes a connection, and waits until the bus has told of it.
+fn leave(client: Connection, bus: &Connection) {
+    let name = client.unique_name().unwrap().to_string();
+    zbus::block_on(client.close()).unwrap();
+    let bus = zbus::block_on(zbus::fdo::DBusProxy::new(bus)).unwrap();
+    wait_until("the caller to be gone", || {
+        let name = name.as_str().try_into().unwrap();
+        !zbus::block_on(bus.name_has_owner(name)).unwrap()
+    });
+}
+
 fn send_request(client: &Connection, body: &(String, &str, &str, &str)) {
     let call = zbus::Message::method_call("/org/tuna/CloudDrive", "RequestShare")
         .destination("org.tuna.CloudDrive")
@@ -2727,11 +2754,14 @@ fn send_request(client: &Connection, body: &(String, &str, &str, &str)) {
     zbus::block_on(client.send(&call)).unwrap();
 }
 
+const NO_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// A drive as [`sharing_session`]'s, with a compositor and a prompter.
 fn asking_session(refused: Option<Role>) -> (DavServer, Sharing, Shell, Clock) {
     let (server, mut session) = sharing_session();
     let clock = Clock::new();
-    session.confirm_with(clock.confirmation(refused, Duration::from_secs(5)));
+    // Longer than any wait here, so that no timeout passes for another end.
+    session.confirm_with(clock.confirmation(refused, NO_TIMEOUT));
     let shell = Shell::start(&session.bus.address);
     (server, session, shell, clock)
 }
@@ -2935,13 +2965,13 @@ fn every_way_a_dialog_closes_is_followed_by_busy_over_the_bus() {
     let other = session.ask_from_another();
     wait_until("the dialog", || shell.shown() > shown);
     refused_as(session.ask(), "Busy");
+    let reads = clock.reads();
     zbus::block_on(other.close()).unwrap();
-    wait_until("the dialog to close", || shell.cancels() == 1);
-    wait_until("the pause to start", || {
-        clock.advance(QUIET);
-        session.ask() != Err(busy())
-    });
-    clock.advance(QUIET);
+    // The dialog's end is recorded, so the wait after it has begun.
+    wait_until("the dialog to close", || clock.reads() > reads);
+    assert_eq!(shell.cancels(), 1);
+    just_closed(&session, &shell);
+    confirmed(&session, &shell);
 
     // No answer in time.
     session.confirm_with(clock.confirmation(None, Duration::from_millis(300)));
@@ -2962,6 +2992,45 @@ fn every_way_a_dialog_closes_is_followed_by_busy_over_the_bus() {
     refused_as(session.ask(), "Busy");
     clock.advance(QUIET);
     refused_as(session.ask(), "NoConfirmation");
+    only_reads(&server);
+}
+
+#[test]
+fn a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus() {
+    // The clock stands still, so the next request may ask only if the one
+    // before showed no dialog, and then its dialog is the only one.
+    let next_is_the_first_dialog = |session: &Sharing, shell: &Shell| {
+        wait_until("the request to end", || session.ask() != Err(busy()));
+        assert_eq!(shell.shown(), 1);
+    };
+    let (server, session, shell, _) = asking_session(None);
+
+    // While the server is asked, before the service watches the caller.
+    let (arrived, arrival) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut held = false;
+    server.answer(move |request| {
+        if request.target.starts_with(SHARES) && !std::mem::replace(&mut held, true) {
+            arrived.send(()).unwrap();
+            released.recv().unwrap();
+        }
+        None
+    });
+    let other = session.ask_from_another();
+    arrival.recv_timeout(Duration::from_secs(20)).unwrap();
+    leave(other, &session.client);
+    release.send(()).unwrap();
+    next_is_the_first_dialog(&session, &shell);
+    only_reads(&server);
+
+    // While the compositor is asked.
+    let (server, session, shell, _) = asking_session(None);
+    shell.hold_listing();
+    let other = session.ask_from_another();
+    wait_until("the question", || shell.listings() == 1);
+    leave(other, &session.client);
+    shell.release();
+    next_is_the_first_dialog(&session, &shell);
     only_reads(&server);
 }
 
@@ -3018,7 +3087,7 @@ fn closing_the_drive_closes_the_dialog_over_the_bus() {
     std::fs::create_dir(&state).unwrap();
     let client = zbus::block_on(connect(&bus.address).build()).unwrap();
     let clock = Clock::new();
-    let confirmation = clock.confirmation(None, Duration::from_secs(60));
+    let confirmation = clock.confirmation(None, NO_TIMEOUT);
     let builder = connect(&bus.address);
     let builder = service::serve_with_confirmation(builder, Vec::new(), confirmation);
     let service = zbus::block_on(builder.build()).unwrap();
@@ -3029,13 +3098,33 @@ fn closing_the_drive_closes_the_dialog_over_the_bus() {
 
     let file = home.canonicalize().unwrap().join("Nextcloud/docs/a.txt");
     let file = file.to_str().unwrap().to_owned();
-    wait_until("the file", || {
-        call::<_, String>(&client, "GetState", &(&file,)).is_ok()
+    let served = || call::<_, String>(&client, "GetState", &(&file,)).is_ok();
+    let body = (file.clone(), "person", "bob", "view");
+    let ask = || call::<_, ()>(&client, "RequestShare", &body);
+    wait_until("the file", served);
+
+    // Before the dialog, while the compositor does not answer.
+    shell.hold_listing();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(ask);
+        wait_until("the question", || shell.listings() == 1);
+        goa.switch_files("account_1", false);
+        refused_as(asked.join().unwrap(), "Declined");
     });
+    assert_eq!(shell.shown(), 0);
+
+    goa.switch_files("account_1", true);
+    wait_until("the file again", served);
     shell.answer(Answer::Never);
-    send_request(&client, &(file, "person", "bob", "view"));
+    send_request(&client, &body);
     wait_until("the dialog", || shell.shown() == 1);
+    let reads = clock.reads();
     goa.switch_files("account_1", false);
-    wait_until("the dialog to close", || shell.cancels() == 1);
+    wait_until("the dialog to close", || clock.reads() > reads);
+    assert_eq!(shell.cancels(), 1);
+    clock.advance(QUIET - Duration::from_millis(1));
+    refused_as(ask(), "Busy");
+    clock.advance(Duration::from_millis(1));
+    refused_as(ask(), "InvalidPath");
     only_reads(&server);
 }
