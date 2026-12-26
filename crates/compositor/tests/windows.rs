@@ -29864,6 +29864,48 @@ fn a_swipe_during_a_strip_navigation_moves_the_strip_under_the_pointer() {
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 }
 
+/// ADR 0019 slice 5: a finger's swipe from the top bar moves the strip under
+/// the finger, wherever the mouse pointer rests.
+#[test]
+fn a_finger_swipe_moves_the_strip_under_the_finger_not_the_pointer() {
+    for columns_under_pointer in [true, false] {
+        let mut f = two_output_strips();
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        let mut clients = Vec::new();
+        if columns_under_pointer {
+            click_at(&mut f, (1800.0, 400.0), 100);
+            for title in ["delta", "epsilon", "eta"] {
+                let (conn, mut queue, mut client) = connect(&mut f.comp);
+                map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+                f.manager.reconcile(&mut f.comp.state);
+                clients.push((conn, queue, client));
+            }
+        }
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager
+            .pointer_motion(&mut f.comp.state, (1800.0, 400.0).into(), 200);
+        let primary = output_offset(&f, "tuna-0");
+        let secondary = columns_under_pointer.then(|| output_offset(&f, "secondary"));
+
+        let at = Point::from((600.0, 10.0));
+        f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+        f.manager.claim_touches(&mut f.comp.state);
+        assert!(
+            f.manager
+                .strip_touch_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()),
+            "columns under the pointer: {columns_under_pointer}"
+        );
+        f.manager
+            .strip_swipe_update(&mut f.comp.state, -300.0, 1010);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(output_offset(&f, "tuna-0") < primary);
+        if let Some(secondary) = secondary {
+            assert_eq!(output_offset(&f, "secondary"), secondary);
+        }
+    }
+}
+
 /// ADR 0019 slice 5: a window a rule sends away hands focus back without
 /// taking the focused output along.
 #[test]

@@ -554,8 +554,9 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 **Partly working.** Every output has a strip of its own: keys, the column
 wheel binds and new windows go to the focused output's, the one of the window
 last focused or the one last pressed on, even where it has no columns; pointer
-motion alone does not move it in `click` mode. A sideways swipe scrolls the
-strip under the pointer and focuses a column there. A window drag stays in its strip, a client's drag-and-drop
+motion alone does not move it in `click` mode. A sideways touchpad swipe scrolls
+the strip under the pointer, a finger's swipe the strip under the finger, and
+either focuses a column there. A window drag stays in its strip, a client's drag-and-drop
 scrolls the strip under the pointer, edge previews show for the primary's
 strip only, and an unplugged output's columns join the primary's, going back
 with their order, widths, tabs and heights when it is plugged in again. With

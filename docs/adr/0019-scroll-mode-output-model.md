@@ -167,9 +167,10 @@ passing over minimized windows. The focus ring, border and selection stay on
 the window with the keyboard, wherever the focused output is.
 New windows open there too, where GNOME uses the pointer's output. That
 choice belongs in `State::new_window_output`, which also picks the scale a
-new window is told first. A sideways strip swipe acts on
-the output under the pointer, as in niri and as GNOME's own swipes do; when
-it settles, it focuses a column there. Workspace keys, wheel steps and
+new window is told first. A sideways touchpad swipe acts
+on the output under the pointer, as in niri and as GNOME's own swipes do, and
+a finger's swipe on the output under the finger; when either settles, it
+focuses a column there. Workspace keys, wheel steps and
 swipes still act on the one shared list, and `swipe_over_secondary` keeps
 its rule. A swipe ends a strip navigation before it picks the output.
 

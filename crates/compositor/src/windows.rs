@@ -14371,22 +14371,44 @@ impl WindowManager {
     /// drawn and follows the fingers from there. False, leaving the swipe
     /// unused, outside scroll mode, in the overview, under a pointer grab
     /// or with no column on the active workspace. The gesture keeps
-    /// `tuning` until it ends.
+    /// `tuning` until it ends. It is on the strip under the pointer.
     pub fn strip_swipe_begin(
         &mut self,
         state: &mut State,
         time: u32,
         tuning: crate::strip_swipe::SwipeTuning,
     ) -> bool {
+        let under = self.output_name_at(self.pointer_pos());
+        self.strip_swipe_begin_on(state, under, time, tuning)
+    }
+
+    /// [`Self::strip_swipe_begin`] for a finger dragging from the top bar:
+    /// on the strip under the finger, whose output its touch-down focused.
+    pub fn strip_touch_swipe_begin(
+        &mut self,
+        state: &mut State,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
+        let focused = self.focused_output().to_owned();
+        self.strip_swipe_begin_on(state, Some(focused), time, tuning)
+    }
+
+    /// [`Self::strip_swipe_begin`] on the strip of `output`.
+    fn strip_swipe_begin_on(
+        &mut self,
+        state: &mut State,
+        output: Option<String>,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
         // A finger that held the view lets go of it.
         self.strip_touch = None;
-        // The swipe is on the strip under the pointer.
-        let under = self.output_name_at(self.pointer_pos());
         let eligible = self.mode == SessionMode::Scroll && !self.overview_open;
-        let Some(under) = under.filter(|_| eligible && self.grab.is_none()) else {
+        let Some(output) = output.filter(|_| eligible && self.grab.is_none()) else {
             return self.begin_strip_swipe(state, time, tuning);
         };
-        let key = self.key_for(&under, self.model.active_workspace());
+        let key = self.key_for(&output, self.model.active_workspace());
         if self.strip_columns_on(&key).is_empty() {
             // Nothing to hold there: refused, with nothing changed.
             self.strip_drift = None;
@@ -14396,7 +14418,7 @@ impl WindowManager {
         // A strip navigation ends first, as for a press: it focuses its
         // selection, which may be on another output.
         self.commit_strip_preview(state);
-        self.focus_output_named(state, under);
+        self.focus_output_named(state, output);
         self.begin_strip_swipe(state, time, tuning)
     }
 
