@@ -276,7 +276,8 @@ import sys
 from PIL import Image
 shot = Image.open(sys.argv[1]).convert("L")
 column = [shot.getpixel((689, y)) for y in range(44, 456)]
-card = min(column)
+# The menu ends sooner with some fonts, with the darker desktop below it.
+card = sorted(column)[len(column) // 2]
 drawn = [y for y, light in enumerate(column, 44) if light > card + 20]
 top, high = (drawn[0], len(drawn)) if drawn else (0, 0)
 light = shot.getpixel((689, top + high // 2)) if drawn else 0

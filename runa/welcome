@@ -54,6 +54,7 @@ check() {
 }
 shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
 hides() { ! shows "$1"; }
+active() { local all; all=$(agent snapshot); grep -q "\"$1\" .*\[active\]" <<<"$all"; }
 set_key() { agent run env GSETTINGS_BACKEND=dconf gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run env GSETTINGS_BACKEND=dconf gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
@@ -96,6 +97,9 @@ check "Settings opens" grep -qx "online-accounts" "$dir/settings"
 check "the dialog becomes a window" has "not layer('$welcome') and len(s['windows']) == 2"
 check "and Settings is over it" shows '"Online Accounts"'
 check "with the other offers" shows 'button "Take Tour"'
+# A window that another one covers isn't drawn, and says nothing new, until it is seen again.
+agent key alt+Tab >/dev/null
+check "Alt+Tab goes back to it" active Welcome
 installed
 check "an agent is offered when its app is there" shows 'button "Set Up an AI Agent"'
 check "which was all that it waited for" is_set $tuna agent-offer-pending false
