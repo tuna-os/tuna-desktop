@@ -506,7 +506,11 @@ runs DRM pointer proofs a second time with `TUNA_HW_CURSOR=1`:
 `scripts/tuna-dock-monitors-proof`
 (`--out hotplug-artifacts/dock-monitors-hw-cursor`), and, inside
 `scripts/tuna-drm-smoke`, the pointer-settings and hot-corner sessions (lines
-in `hw-cursor/assertions.txt`). The `parity-ledger` job combines the three
+in `hw-cursor/assertions.txt`), `scripts/tuna-idle-wakeups-proof`
+(`--artifacts drm-smoke-artifacts/idle-wakeups-hw-cursor`) and
+`scripts/tuna-scroll-parity-proof`
+(`--artifacts drm-smoke-artifacts/scroll-parity-hw-cursor`, with
+`--assertions` in that directory). The `parity-ledger` job combines the five
 files with `scripts/lib/drm_hw_cursor.py combine` into the one gate. To run a
 pass locally, put `TUNA_HW_CURSOR=1` before the command and give it a fresh
 directory. Only DRM-backend proofs read the flag; the nested ones do not, and

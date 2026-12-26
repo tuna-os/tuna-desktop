@@ -200,6 +200,8 @@ UNLOCK_BUTTON, ADD_PRINTER_BUTTON, ADMIN_PASSWORD = "Unlock\u2026", "Add Printer
 # The dialog's frame and empty page as ci run 51782434998 dumped them. The
 # searching page's title is pp-new-printer-dialog.ui's: it was not recorded.
 ADD_DIALOG, NO_PRINTERS, SEARCHING = "Add Printer", "No Printers Found", "Searching for Printers"
+# The dialog's Wayland app_id in the compositor's scene, ci run 51920681093.
+ADD_DIALOG_APP_ID = "gnome-control-center"
 # How far into that page the first row of the device list is: GtkTreeView rows
 # are not in the accessibility tree.
 FIRST_ROW_Y = 24
@@ -403,6 +405,20 @@ def focused_node(nodes, matches):
 def window_of(scene, ident):
     rows = [w for w in scene.get("windows") or [] if w.get("id") == ident]
     return rows[0] if len(rows) == 1 else None
+
+
+def focused_settings_window(scene, toplevel=None):
+    """The focused window when it is Settings', else None. The Add Printer
+    dialog (`toplevel`) is a window of its own, named for the process rather
+    than the application (ci run 51920681093), that belongs to Settings'."""
+    window = window_of(scene, scene["focused"])
+    if window is None:
+        return None
+    if toplevel != ADD_DIALOG:
+        return window if window.get("app_id") == SETTINGS_APP_ID else None
+    owner = window_of(scene, window.get("application_window_id"))
+    ours = window.get("app_id") == ADD_DIALOG_APP_ID and owner is not None and owner.get("app_id") == SETTINGS_APP_ID
+    return window if ours else None
 
 
 def half_rects(area):
@@ -1647,9 +1663,8 @@ class ShellGates(Gates):
         self.guest("gates-profile", "settings", self.key, timeout=60)
         self.settings_focused()
 
-    def settings_focused(self):
-        self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
-                                for w in v["scene"]["windows"]), 30, "Settings never took the focus")
+    def settings_focused(self, toplevel=None):
+        self.wait(lambda v: focused_settings_window(v["scene"], toplevel), 30, "Settings never took the focus")
 
     def sound_profile(self):
         self.idle_desktop()
@@ -2081,14 +2096,14 @@ class ShellGates(Gates):
             time.sleep(0.5)
 
     def click_settings(self, role, name, toplevel=None):
-        self.settings_focused()
-        self.click_extents(self.settled_settings_node(role, name, toplevel=toplevel)["extents"], name or role)
+        self.settings_focused(toplevel)
+        self.click_extents(self.settled_settings_node(role, name, toplevel=toplevel)["extents"], name or role,
+                           toplevel=toplevel)
 
-    def click_extents(self, extents, name):
+    def click_extents(self, extents, name, toplevel=None):
         """Click the middle of `extents` in Settings' focused window."""
-        scene = self.state()["scene"]
-        window = window_of(scene, scene["focused"])
-        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+        window = focused_settings_window(self.state()["scene"], toplevel)
+        if window is None:
             raise GateError(f"Settings lost the focus before the click on {name!r}")
         self.qmp.click(*widget_point(window["rect"], extents))
 
@@ -2208,7 +2223,7 @@ class ShellGates(Gates):
                             f"the Add Printer dialog showed no printer at {address}", timeout=30)
         time.sleep(2.0)  # the other searches of that address may still add rows
         x, y, width, _ = page
-        self.click_extents([x, y, width, 2 * FIRST_ROW_Y], "the first printer")
+        self.click_extents([x, y, width, 2 * FIRST_ROW_Y], "the first printer", toplevel=ADD_DIALOG)
         self.frame("settings-printer-add-found")
         self.click_settings("button", "Add", toplevel=ADD_DIALOG)
 

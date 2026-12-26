@@ -25,6 +25,10 @@
 # for seatd and the card's ACL; vkms must be loaded. "<ID> pass|fail <detail>" is
 # appended to FILE (default DIR/assertions.txt), which the parity ledger
 # reads with drm-smoke's. Exits nonzero on failure.
+#
+# With TUNA_HW_CURSOR=1 (#1931, ADR 0015) both sessions must also have a
+# tuna-input thread and no refused cursor-plane call in their logs; no plane
+# need be in use. CI keeps that pass's assertions apart from the first's.
 set -eu
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -44,7 +48,7 @@ while [ $# -gt 0 ]; do
         --assertions) ASSERTIONS="$2"; shift 2 ;;
         --settle) SETTLE="$2"; shift 2 ;;
         --seconds) SECONDS_MEASURED="$2"; shift 2 ;;
-        --help|-h) sed -n '2,27p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,31p' "$0"; exit 0 ;;
         *) echo "tuna-idle-wakeups-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -64,6 +68,12 @@ fail() {
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-idle-wakeups-proof: $1 FAIL: $2" >&2
     exit 1
+}
+# hw_cursor_live GATE: the flag, when set, reached this session's compositor.
+hw_cursor_live() {
+    [ "${TUNA_HW_CURSOR:-}" = 1 ] || return 0
+    hw_found="$(python3 "$ROOT/scripts/lib/drm_hw_cursor.py" live "$COMP_PID" "$LOG" 2>&1)" ||
+        fail "$1" "$hw_found"
 }
 
 cleanup() {
@@ -210,6 +220,7 @@ snapshot >"$ARTIFACTS/before.txt"
 sleep "$SECONDS_MEASURED"
 snapshot >"$ARTIFACTS/after.txt"
 kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited while measured"
+hw_cursor_live D-IDLE-WAKEUPS
 
 # A thread that started meanwhile counts from zero; one that ended counts
 # what it did before the first snapshot not at all.
@@ -259,5 +270,6 @@ forced_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsEn
 forced_motion="$(shell_motion)" || fail D-ANIMATIONS-SOFTWARE "the forced session's shell reported no motion policy"
 [ "$forced_motion" = full ] ||
     fail D-ANIMATIONS-SOFTWARE "TUNA_FORCE_ANIMATIONS=1 leaves the shell animating at $forced_motion"
+hw_cursor_live D-ANIMATIONS-SOFTWARE
 pass D-ANIMATIONS-SOFTWARE "software-rendered DRM session: AnimationsEnabled false and shell motion off by default, true and full with TUNA_FORCE_ANIMATIONS=1"
 pass D-IDLE-WAKEUPS "after ${SETTLE} s settled, ${SECONDS_MEASURED} s idle: tuna-compositor $compositor_rate wakeups/s (budget $COMPOSITOR_BUDGET), tuna-shell-gtk $shell_rate wakeups/s (budget $SHELL_BUDGET), all threads"
