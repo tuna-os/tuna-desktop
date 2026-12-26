@@ -516,6 +516,130 @@ class MonitorPayloadControls(unittest.TestCase):
             guest.audio_metrics([0] * 100, 48000)
 
 
+class ShowtimeClipEndControls(unittest.TestCase):
+    """Runs 51920681093, 51919576076, 51909605761: a crosscut probe started
+    near the end of the 3:00 fixture, which ran out under its presses and
+    captures."""
+
+    class Player:
+        """A 3:00 clip on a fake clock; at its end Showtime pauses at 0:00."""
+
+        def __init__(self, starts):
+            self.starts, self.now, self.position, self.playing = starts, 0.0, 0.0, True
+            self.nonce, self.fixture, self.labels = "n", "/fixture", []
+            self.opens = 0
+
+        def clock(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+            if self.playing:
+                self.position += seconds
+                if self.position >= 180:
+                    self.position, self.playing = 0.0, False
+
+        def tree(self, actor):
+            names = ("Go Back 10 Seconds", "Go Forward 10 Seconds", "Pause" if self.playing else "Play")
+            return {"nodes": [{"name": name, "role": "button", "path": [0, index], "showing": True,
+                               "sensitive": True} for index, name in enumerate(names)]}
+
+        def keys(self, *keys):
+            pass
+
+        def press(self, actor, name, role=None):
+            self.advance(1)
+            if name.startswith("Go "):
+                step = -10 if name.startswith("Go Back") else 10
+                self.position = max(0.0, self.position + step)
+            else:
+                self.playing = name == "Play"
+
+        def press_observed(self, actor, tree, node):
+            self.press(actor, node["name"])
+
+        def guest(self, domain, operation, **arguments):
+            if operation == "showtime-position":
+                self.advance(.5)
+                return {"position_us": round(self.position * 1e6)}
+            assert operation == "monitor"
+            self.labels.append(arguments["label"])
+            self.advance(3)
+            return {"matches_tones": self.playing, "silence": not self.playing,
+                    "rms": .18 if self.playing else 0.0, "tone_amplitudes": {},
+                    "active_sink_inputs": [{}] if self.playing else []}
+
+        def await_state(self, label, read, predicate, timeout=10):
+            observed = read()
+            if predicate(observed):
+                return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        def start(self, *args):
+            return {"id": "org.gnome.Showtime", "pid": 1, "start_ticks": 1}
+
+        def open_file(self, *args, **kwargs):
+            # Only a window's first source plays by itself.
+            self.opens += 1
+            self.playing = self.opens == 1
+
+        def observe(self, *args):
+            return {}
+
+        def crosscut(self, actor, probe, restart_probe=None):
+            for phase, start in self.starts:
+                self.position, self.playing = start % 180, start < 180
+                probe(actor, phase)
+            self.playing = True  # for the retirement Pause after the crosscut
+            return {}
+
+        def result(self, *args, **kwargs):
+            return "done"
+
+    def run_probes(self, *starts):
+        d = self.Player(starts)
+        video = lambda d, actor, label: core_apps_media._monitor(d, actor, label + "-sound", True)
+        with mock.patch.object(core_apps_media.time, "monotonic", d.clock), \
+                mock.patch.object(core_apps_media, "_default_consumer", return_value={}), \
+                mock.patch.object(core_apps_media, "_audio_service_cycle",
+                                  side_effect=lambda d, actor, *a: (actor, {})), \
+                mock.patch.object(core_apps_media, "_codec_negative", return_value={}), \
+                mock.patch.object(core_apps_media, "_chooser_ime", return_value={}), \
+                mock.patch.object(core_apps_media, "_no_editable_interface", return_value={}), \
+                mock.patch.object(core_apps_media, "_wait_text"), \
+                mock.patch.object(core_apps_media, "_video", side_effect=video):
+            core_apps_media._showtime(d, {"video": "v.webm", "video_control": {}})
+        return d
+
+    def test_a_probe_near_the_end_of_the_clip_still_plays_and_pauses(self):
+        # Seconds into the clip when the failing probe's phase began.
+        for phase, start in (("scale125", 172), ("scale125", 178), ("after-unlock", 175)):
+            with self.subTest(phase=phase, start=start):
+                d = self.run_probes((phase, start))
+                self.assertIn("showtime-" + phase + "-sound", d.labels)
+
+    def test_a_clip_that_already_ran_out_is_replayed(self):
+        d = self.run_probes(("scale125", 180))
+        self.assertIn("showtime-scale125-sound", d.labels)
+
+
+class MonitorVerdictControls(unittest.TestCase):
+    def monitor(self, playing, heard):
+        row = {"matches_tones": heard, "silence": not heard, "rms": .18 if heard else 0.0,
+               "tone_amplitudes": {"997": .18 if heard else 0.0}, "signal_to_control": 2000.0 if heard else 0.0,
+               "active_sink_inputs": [{}] if heard else [], "monitor": {"description": "x" * 4000}}
+        d = SimpleNamespace(guest=lambda *a, **k: row)
+        return core_apps_media._monitor(d, {"id": "a", "pid": 1, "start_ticks": 1}, "showtime-scale125-sound", playing)
+
+    def test_wrong_output_fails_with_the_measurement_first(self):
+        for playing, expected, rms in ((True, "tones", "0.0"), (False, "silence", "0.18")):
+            with self.subTest(expected=expected), self.assertRaises(RuntimeError) as caught:
+                self.monitor(playing, not playing)
+            head = str(caught.exception)[:250]
+            for part in ("showtime-scale125-sound", "expected " + expected, "rms=" + rms, "'997': "):
+                self.assertIn(part, head)
+
+
 class SaneRasterControls(unittest.TestCase):
     def raster(self):
         # Independently build the driver's six horizontal channel bands from
