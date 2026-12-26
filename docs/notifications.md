@@ -38,10 +38,11 @@ are plain text: a tag in them is always shown as typed.
 
 A banner or a date menu card opens on one line of title and one of body, line
 breaks drawn as spaces. Expanded, by the arrow in its header, it shows up to
-six lines of body and the action buttons. The pointer coming onto a banner
-expands it and gives it the keyboard until the pointer leaves; the session's
-shortcuts keep working meanwhile, and an open menu keeps the keyboard until it
-closes.
+six lines of body and the action buttons. A banner draws that arrow only while
+the pointer is on it, and its action buttons share its width. The pointer
+coming onto a banner expands it and gives it the keyboard until the pointer
+leaves; the session's shortcuts keep working meanwhile, and an open menu keeps
+the keyboard until it closes.
 
 A click on a banner or a date menu card, or Enter or Space with the keyboard
 focus on it, runs the notification's `default` action. Without one it opens the
