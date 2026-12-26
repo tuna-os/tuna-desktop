@@ -14,6 +14,7 @@ use tuna_shell_host::model::SwitcherWorkspacePolicy;
 
 use crate::core::has;
 use crate::direction;
+use crate::live_settings::watch_and_apply;
 use crate::logic::switcher_icon_size;
 use crate::popups::Popup;
 use crate::session::Session;
@@ -95,13 +96,9 @@ pub fn watch(tell: impl Fn(SwitcherWorkspacePolicy) + 'static) {
             windows_current_workspace_only: on(&windows, usual.windows_current_workspace_only),
         });
     });
-    tell();
-    for settings in both.into_iter().flatten() {
-        let tell = tell.clone();
-        settings.connect_changed(Some(KEY), move |_, _| tell());
-        // For its signal, as long as the shell runs.
-        std::mem::forget(settings);
-    }
+    watch_and_apply(both.iter().flatten(), Some(KEY), tell);
+    // For their signals, as long as the shell runs.
+    std::mem::forget(both);
 }
 
 /// A card with a row of things in it.

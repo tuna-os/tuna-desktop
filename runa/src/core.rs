@@ -495,11 +495,13 @@ fn run(
     core.borrow_mut().input = Some(input);
     start_messages(&core, to_open);
     if let Some(calendar) = calendar {
-        let core = core.clone();
+        let changed = core.clone();
         calendar.connect_changed(None, move |calendar, _| {
-            core.borrow_mut().session.dates = Same::new(read_dates(Some(calendar)));
-            refresh(&core);
+            changed.borrow_mut().session.dates = Same::new(read_dates(Some(calendar)));
+            refresh(&changed);
         });
+        // It only promises to tell of what was read since it is listened to.
+        core.borrow_mut().session.dates = Same::new(read_dates(Some(&calendar)));
         // It signals for as long as it lives.
         std::mem::forget(calendar);
     }
@@ -2046,7 +2048,7 @@ fn watch_input_settings(core: &Shared) {
             input.iter().for_each(|i| i.sync());
         }
     };
-    send();
+    // Watched before they are read, so that no change is missed.
     for s in all.all() {
         let send = send.clone();
         s.connect_changed(None, move |_, _| {
@@ -2054,6 +2056,7 @@ fn watch_input_settings(core: &Shared) {
             glib::idle_add_local_once(send);
         });
     }
+    send();
 }
 
 fn watch_control(core: &Shared) {
@@ -3433,7 +3436,6 @@ fn set_keys(core: &Shared) {
 
 /// Asks for the keys now, and again whenever they change.
 fn watch_shortcuts(core: &Shared) {
-    set_keys(core);
     let listed = core.borrow().listed.clone();
     let layout = shortcuts::layout();
     for s in listed.all().chain(&layout) {
@@ -3446,6 +3448,7 @@ fn watch_shortcuts(core: &Shared) {
             });
         });
     }
+    set_keys(core);
     // For its signal, as long as the shell runs.
     std::mem::forget(layout);
 }
