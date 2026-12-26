@@ -318,12 +318,14 @@ class InstalledVmTest(unittest.TestCase):
         self.assertEqual(len(got["problems"]), 1, got)
         self.assertIn("tuna-compositor process", got["problems"][0])
 
-    def test_only_the_integration_leg_sets_the_flag(self):
+    def test_only_the_integration_and_colour_legs_set_the_flag(self):
         lane = ROOT / "packaging/marlin/vm-lane"
-        protocol = (lane / "Containerfile.protocol-clients").read_text()
-        self.assertRegex(protocol, r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf")
-        others = [path for path in sorted(lane.glob("Containerfile*")) if path.name != "Containerfile.protocol-clients"]
-        self.assertGreater(len(others), 5)
+        flagged = ("Containerfile.protocol-clients", "Containerfile.colour")
+        for name in flagged:
+            self.assertRegex((lane / name).read_text(),
+                             r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf", name)
+        others = [path for path in sorted(lane.glob("Containerfile*")) if path.name not in flagged]
+        self.assertGreater(len(others), 4)
         for other in others:
             self.assertFalse("TUNA_HW_CURSOR" in other.read_text(), other.name)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -340,6 +342,58 @@ class InstalledVmTest(unittest.TestCase):
         self.assertIn('"hw-cursor.json"', lane)
         self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", lane)
         self.assertNotIn('"V-HW-CURSOR', lane)
+
+
+class ColourLegTest(unittest.TestCase):
+    """The flag-on check of marlin-vm's colour leg (#1931): the guest helper's
+    `hw-cursor` action reads the compositor, colour_vm.py judges it."""
+
+    @staticmethod
+    def helper():
+        return runpy.run_path(str(ROOT / "packaging/marlin/vm-lane/tuna-vm-colour"), run_name="helper")
+
+    def probe(self, environ, threads, journal):
+        namespace = self.helper()
+        with tempfile.TemporaryDirectory() as proc:
+            task = Path(proc, "7")
+            task.joinpath("task").mkdir(parents=True)
+            task.joinpath("environ").write_bytes(environ)
+            for number, name in enumerate(threads):
+                task.joinpath("task", str(number)).mkdir()
+                task.joinpath("task", str(number), "comm").write_text(name + "\n")
+            real_path = namespace["Path"]
+            run = types.SimpleNamespace(stdout=journal)
+            with mock.patch.dict(namespace["hw_cursor"].__globals__, {
+                    "Path": lambda *parts: real_path(proc, *parts[1:]) if parts[:1] == ("/proc",) else real_path(*parts)}), \
+                    mock.patch.object(namespace["subprocess"], "run", return_value=run):
+                return namespace["hw_cursor"]({"pid": 7})
+
+    def test_without_the_flag_the_guest_reads_nothing_more(self):
+        for environ in (b"A=b\0", b"TUNA_HW_CURSOR=0\0"):
+            got = self.probe(environ, ["tuna-compositor"], "x: cursor plane y\n")
+            self.assertEqual(set(got), {"flag"})
+            self.assertIsNone(hw.guest_receipt(got, "native-colour"))
+
+    def test_the_guest_reports_the_thread_and_the_refused_lines_with_the_flag(self):
+        journal = "noise\n" + REFUSAL + "\n"
+        got = self.probe(b"TUNA_HW_CURSOR=1\0", ["tuna-compositor", "tuna-input"], journal)
+        self.assertEqual((got["flag"], got["pid"], got["threads"], got["log"]),
+                         ("1", 7, THREADS, REFUSAL))
+        self.assertEqual(hw.guest_receipt(got, "native-colour")["problems"], [REFUSAL])
+        got = self.probe(b"TUNA_HW_CURSOR=1\0", ["tuna-compositor"], "noise\n")
+        self.assertEqual(len(hw.guest_receipt(got, "native-colour")["problems"]), 1)
+        got = self.probe(b"TUNA_HW_CURSOR=1\0", THREADS, "noise\n")
+        self.assertEqual(hw.guest_receipt(got, "native-colour")["problems"], [])
+
+    def test_the_layer_the_action_and_the_host_check_agree(self):
+        lane = ROOT / "packaging/marlin/vm-lane"
+        helper = (lane / "tuna-vm-colour").read_text()
+        self.assertIn("'hw-cursor': {'nonce'}", helper)
+        host = (ROOT / "scripts/lib/colour_vm.py").read_text()
+        self.assertIn("drm_hw_cursor.guest_receipt(invoke('hw-cursor'), 'native-colour')", host)
+        self.assertIn("'hw-cursor.json'", host)
+        self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", host)
+        self.assertNotIn("D-CURSOR", host)
 
 
 class HotplugStormTest(unittest.TestCase):

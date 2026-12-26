@@ -624,6 +624,9 @@ class Selection(unittest.TestCase):
             self.assertIn(lane, pr("scripts/lib/drm_hw_cursor.py", size=0), lane)
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients", size=0))
         self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/tuna-vm-app-integration", size=0))
+        # ... and in its colour leg.
+        for path in ("packaging/marlin/vm-lane/Containerfile.colour", "packaging/marlin/vm-lane/tuna-vm-colour"):
+            self.assertIn("marlin-vm", pr(path, size=0), path)
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),

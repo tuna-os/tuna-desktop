@@ -17,6 +17,8 @@ import subprocess
 import tarfile
 import time
 
+import drm_hw_cursor  # scripts/lib, on the router's sys.path
+
 CASES = ('unit', 'pixel')
 
 def source_files(root):
@@ -216,6 +218,12 @@ def run(qmp, agent_factory, out, image, inventory, vm):
                 raise TimeoutError('actual colour matrix deadline')
         if not latest['complete'] or set(latest['cases']) != set(CASES):
             raise RuntimeError('all original positive cases are mandatory')
+        # Without the flag the guest answers with it alone and nothing is checked.
+        flag_receipt = drm_hw_cursor.guest_receipt(invoke('hw-cursor'), 'native-colour')
+        if flag_receipt is not None:
+            (destination / 'hw-cursor.json').write_text(json.dumps(flag_receipt, indent=2) + '\n')
+            if flag_receipt['problems']:
+                raise RuntimeError('TUNA_HW_CURSOR=1 did not reach the compositor: ' + '; '.join(flag_receipt['problems']))
         receipt['behavior_complete'] = True
     except BaseException as error:
         receipt['failure'] = type(error).__name__ + ': ' + str(error)
