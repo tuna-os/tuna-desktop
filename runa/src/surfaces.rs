@@ -1225,7 +1225,12 @@ pub fn run() {
         if on && s.banner.is_some() {
             let next = s.clone();
             banner.handle.update(move |b: &mut Banner, tx| {
-                if b.set(next) {
+                let was = b.open;
+                let keys = b.set(next);
+                if b.open != was {
+                    tx.animated();
+                }
+                if keys {
                     tx.focus_when_shown("banner", true);
                 }
             });

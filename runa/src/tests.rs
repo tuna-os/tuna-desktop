@@ -225,6 +225,8 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         month: 0,
         day: None,
         open_groups: Default::default(),
+        open_notices: Default::default(),
+        heights: Default::default(),
         unfolded: None,
         editing: false,
         tray: None,

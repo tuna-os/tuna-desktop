@@ -629,11 +629,11 @@ class Check:
             assert middles and max(middles) - min(middles) <= 2, f"the dash isn't in the middle: {[(l[0], l[-1]) for l in lit]}"
 
     def messages(self):
-        def send(app, title):
+        def send(app, title, text="More"):
             self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                      "--object-path", "/org/freedesktop/Notifications",
                      "--method", "org.freedesktop.Notifications.Notify",
-                     app, "0", "", title, "More", "[]", "{}", "5000")
+                     app, "0", "", title, text, "[]", "{}", "5000")
 
         self.setting("org.gnome.desktop.notifications", "show-banners", "false")
         for title in ("One", "Two"):
@@ -642,8 +642,10 @@ class Check:
         left = (250, 40, 420, 420)
         self.pointer(640, 16, "click", "1")
         self.rests("the date menu")
+        self.moves("a notification comes", left, lambda: send("Third", "New", LONG), 0.1)
+        self.moves("it shows all it says", left, lambda: self.press("button:Expand"), 0.2)
+        self.moves("and one line again", left, lambda: self.press("button:Collapse"), 0.2)
         self.moves("a group of notifications opens", left, lambda: self.press("button:Group"), 0.2)
-        self.moves("a notification comes", left, lambda: send("Third", "New"), 0.1)
         self.key("Escape")
 
 

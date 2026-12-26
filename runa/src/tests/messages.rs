@@ -276,12 +276,18 @@ fn banner(n: Notice) -> Surface<Banner> {
 
 #[test]
 fn a_banner_opens_to_its_actions() {
+    // How high the row with its actions is.
+    let shown = |banner: &Surface<Banner>| {
+        let mut all = banner.runtime.elements().into_iter();
+        let more = all.find(|e| e.key.as_deref() == Some("more"));
+        more.expect("it is there").rect[3]
+    };
     let mut banner = banner(notice());
     assert!(banner.read().contains("New message") && banner.read().contains("Hello"));
-    assert!(banner.runtime.find("action-reply").is_none());
+    assert_eq!(shown(&banner), 0.0);
     // The pointer opens it on its way, so a click closes it again.
     banner.click("expand");
-    assert!(banner.runtime.find("action-reply").is_none());
+    assert_eq!(shown(&banner), 0.0);
     banner.click("expand");
     let acts = banner.click("action-reply");
     assert!(acts.contains(&Cmd::Invoke(7, "reply".into())), "{acts:?}");
@@ -409,4 +415,64 @@ fn the_date_menu_only_has_room_for_the_cards_it_shows() {
     shell::set_look(shell::Look::default());
     assert!(without > 424.0, "{without}");
     assert_eq!(with - without, 65.0 + line - 19.0);
+}
+
+/// A message in the list shows one line and its actions only once it is open, as GNOME's.
+#[test]
+fn a_message_in_the_list_opens() {
+    let long = Notice {
+        body: Styled::read(&"many words ".repeat(40)),
+        actions: vec![("snooze".into(), "Snooze".into())],
+        listed: vec![("snooze".into(), "Snooze".into())],
+        ..notice()
+    };
+    let mut menu = date_menu(Session {
+        notices: vec![long],
+        ..session()
+    });
+    let high = |menu: &Surface<MenuState>| {
+        let mut all = menu.runtime.elements().into_iter();
+        let card = all.find(|e| e.key.as_deref() == Some("notice-7"));
+        card.expect("it is there").rect[3]
+    };
+    let closed = high(&menu);
+    assert!(!menu.read().contains("Snooze"), "{}", menu.read());
+    assert_eq!(menu.click("expand-7"), []);
+    menu.settle();
+    // Five more lines, and a row of buttons.
+    let line = adw::shell::body().line_height;
+    assert_eq!(high(&menu), closed + 5.0 * line + 34.0);
+    let invoke = [Cmd::Invoke(7, "snooze".into())];
+    assert_eq!(menu.click("does-7-snooze"), invoke);
+    menu.click("expand-7");
+    menu.settle();
+    assert_eq!(high(&menu), closed);
+}
+
+/// The button of a closed group's first message opens both.
+#[test]
+fn a_group_opens_with_its_first_message() {
+    let listed = vec![("snooze".to_owned(), "Snooze".to_owned())];
+    let first = Notice {
+        listed,
+        ..mail(9, "Third")
+    };
+    let mut menu = date_menu(Session {
+        notices: vec![first, mail(8, "Second")],
+        ..session()
+    });
+    menu.click("expand-9");
+    menu.settle();
+    let read = menu.read();
+    assert!(read.contains("Second") && read.contains("Snooze"), "{read}");
+}
+
+/// A short message without actions has nothing more to show.
+#[test]
+fn a_short_message_has_no_button_to_open_it() {
+    let menu = date_menu(Session {
+        notices: vec![mail(8, "Second")],
+        ..session()
+    });
+    assert!(menu.runtime.find("expand-8").is_none());
 }

@@ -72,6 +72,8 @@ fn menu(
         month: 0,
         day: None,
         open_groups: Default::default(),
+        open_notices: Default::default(),
+        heights: Default::default(),
         unfolded: None,
         editing: false,
         tray: None,

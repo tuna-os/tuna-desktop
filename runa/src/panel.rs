@@ -1,6 +1,6 @@
 //! The top bar and the two menus that open from it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -509,6 +509,8 @@ impl Panel {
             month: 0,
             day: None,
             open_groups: HashSet::new(),
+            open_notices: HashSet::new(),
+            heights: HashMap::new(),
             unfolded: None,
             editing: false,
             tray,
@@ -830,6 +832,9 @@ pub struct MenuState {
     pub day: Option<Date>,
     /// The groups of notifications that are open.
     pub open_groups: HashSet<String>,
+    /// The notifications that show all they say, and how high that is.
+    pub open_notices: HashSet<u64>,
+    pub heights: HashMap<u64, f32>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
     /// The editor of quick settings is in the place of the toggles.
@@ -867,6 +872,12 @@ impl MenuState {
         self.clip.follow(&self.session.clipboard);
         self.editing &= self.session.tiles.editable;
         notices::still_open(&self.session, &mut self.open_groups);
+        notices::still_there(&self.session, &mut self.open_notices, &mut self.heights);
+    }
+
+    /// How high all the text of a notification is, once that is known.
+    pub fn high(&self, id: u64) -> f32 {
+        self.heights.get(&id).copied().unwrap_or_default()
     }
 
     /// The menu, which moves in once its surface is there.

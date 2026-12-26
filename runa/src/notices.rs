@@ -3,6 +3,7 @@
 //!
 //! What they say is private: nothing in here can be printed by accident, and nothing is logged.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -156,6 +157,8 @@ pub struct Notice {
     pub received: u64,
     /// `(key, label)`, without the default action and the reply.
     pub actions: Vec<(String, String)>,
+    /// Those of them that can still be used in the list.
+    pub listed: Vec<(String, String)>,
     pub has_default: bool,
     /// It can be answered in place: what the button for that says.
     pub reply: Option<String>,
@@ -252,6 +255,36 @@ pub fn message<'a>(n: &'a Notice, time: &'a str) -> shell::Message<'a> {
     }
 }
 
+/// How many lines of its text an open message shows.
+const LINES: usize = 6;
+
+/// The text of a notification, one line of it or as much as fits. `told` hears how high the whole
+/// is.
+pub fn text<S: Sends>(n: &Notice, open: bool, high: f32, told: fn(&mut S, u64, f32)) -> El {
+    let id = n.id;
+    let all = n.body.draw::<S>(LINES, true);
+    let all = all
+        .key(format!("text-{id}"))
+        .on_layout(move |s: &mut S, [_, _, _, high]| told(s, id, high));
+    shell::expanding_text(n.body.draw::<S>(1, true), all, open, high)
+}
+
+/// Whether text this high is more than a line.
+pub fn long(high: f32) -> bool {
+    high > shell::body().line_height * 1.5
+}
+
+/// The button that shows all of a notification, which keeps its place when there is no more to
+/// see: `more`.
+pub fn expander(key: &str, open: bool, more: bool, press: impl FnOnce(El) -> El) -> El {
+    if !more && !open {
+        return el().size(28.0, 28.0);
+    }
+    let label = if open { "Collapse" } else { "Expand" };
+    let arrow = shell::message_button(key, label, "notification-expand-symbolic").expanded(open);
+    shell::expanding_arrow(press(arrow), open)
+}
+
 /// How long ago a notification came.
 pub fn age(n: &Notice) -> String {
     ago(now(), n.received)
@@ -296,7 +329,7 @@ fn group(m: &MenuState, g: &Group) -> El {
     let place = col().key(format!("place-{}", g.key)).w_full();
     if !m.open_groups.contains(&g.key) {
         return place
-            .child(stack(g, &name, number))
+            .child(stack(m, g, &name, number))
             .child(shell::group_place(false, None));
     }
     let key = g.key.clone();
@@ -319,15 +352,24 @@ fn group(m: &MenuState, g: &Group) -> El {
 }
 
 /// A closed group: one button that opens it.
-fn stack(g: &Group, name: &str, number: Option<El>) -> El {
+fn stack(m: &MenuState, g: &Group, name: &str, number: Option<El>) -> El {
     let newest = g.notices[0];
     let ids: Vec<u64> = g.notices.iter().map(|n| n.id).collect();
     let close = closing(newest.id, ids.clone());
     let time = age(newest);
     let mut message = message(newest, &time);
-    message.buttons = number.into_iter().chain([close]).collect();
-    message.title_lines = TITLE_LINES;
-    message.body = body(newest, BODY_LINES, false);
+    // It opens the group with its first message open.
+    let (key, id) = (g.key.clone(), newest.id);
+    let more = !newest.listed.is_empty() || long(m.high(id));
+    let expand = expander(&format!("expand-{id}"), false, more, |e| {
+        e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
+            m.open_groups.insert(key.clone());
+            m.open_notices.insert(id);
+            tx.animated();
+        })
+    });
+    message.buttons = [expand].into_iter().chain(number).chain([close]).collect();
+    message.body = body(m, newest, false).map(El::inert);
     let top = shell::message(message).radius(shell::MESSAGE_RADIUS);
     let count = ids.len() as u64;
     let said = match count {
@@ -346,13 +388,10 @@ fn stack(g: &Group, name: &str, number: Option<El>) -> El {
         .on_key(move |m: &mut MenuState, key, _| closes(m, key, &ids))
 }
 
-/// A message in the list shows more than a banner does.
-const TITLE_LINES: usize = 3;
-const BODY_LINES: usize = 12;
-
-fn body(n: &Notice, lines: usize, live: bool) -> Option<El> {
+fn body(m: &MenuState, n: &Notice, open: bool) -> Option<El> {
+    let told = |m: &mut MenuState, id, high| _ = m.heights.insert(id, high);
     let some = !n.body.text.is_empty();
-    some.then(|| n.body.draw::<MenuState>(lines, live))
+    some.then(|| text(n, open, m.high(n.id), told))
 }
 
 fn spoken(n: &Notice) -> String {
@@ -385,10 +424,27 @@ fn card(m: &MenuState, n: &Notice) -> El {
     let id = n.id;
     let time = age(n);
     let mut message = message(n, &time);
-    message.buttons = vec![closing(id, vec![id])];
-    message.title_lines = TITLE_LINES;
-    message.body = body(n, BODY_LINES, true);
+    let open = m.open_notices.contains(&id);
+    let more = !n.listed.is_empty() || long(m.high(id));
+    let expand = expander(&format!("expand-{id}"), open, more, |e| {
+        e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
+            if !m.open_notices.remove(&id) {
+                m.open_notices.insert(id);
+            }
+            tx.animated();
+        })
+    });
+    message.buttons = vec![expand, closing(id, vec![id])];
+    message.body = body(m, n, open);
+    let actions = n.listed.iter().take(3).map(|(action, name)| {
+        let button = shell::message_action(&format!("does-{id}-{action}"), name, true).shrink();
+        let action = action.clone();
+        button.on_press(move |m: &mut MenuState| m.send(Cmd::Invoke(id, action.clone())))
+    });
+    let actions = row().w_full().gap(6.0).children(actions);
+    let actions = (!n.listed.is_empty()).then(|| shell::expanding_rows(actions, open));
     let card = shell::message(message)
+        .children(actions)
         .radius(shell::MESSAGE_RADIUS)
         .key(format!("notice-{id}"))
         .label(n.title.clone())
@@ -454,8 +510,15 @@ fn player(m: &MenuState, p: &Player) -> El {
     m.does(card, Cmd::RaisePlayer(p.id.clone()))
 }
 
+/// The notifications that are still there, of those that were open.
+pub fn still_there(s: &Session, open: &mut HashSet<u64>, heights: &mut HashMap<u64, f32>) {
+    let there = |id: &u64| s.notices.iter().any(|n| n.id == *id);
+    open.retain(there);
+    heights.retain(|id, _| there(id));
+}
+
 /// The groups that are still there, of those that were open.
-pub fn still_open(s: &Session, open: &mut std::collections::HashSet<String>) {
+pub fn still_open(s: &Session, open: &mut HashSet<String>) {
     if !open.is_empty() {
         let groups = groups(&s.notices);
         open.retain(|key| groups.iter().any(|g| g.key == *key && g.notices.len() > 1));

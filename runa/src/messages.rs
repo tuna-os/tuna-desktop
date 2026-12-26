@@ -56,6 +56,13 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
     let others = actions
         .iter()
         .filter(|a| a.id != "default" && !replies(&a.id));
+    // The shell's own are done with once their banner is.
+    let pending = match n.shell_owned() {
+        true => Vec::new(),
+        false => n.pending_actions(),
+    };
+    let shown: Vec<_> = others.map(|a| (a.id.clone(), a.label.clone())).collect();
+    let listed = shown.iter().filter(|(id, _)| pending.contains(&&**id));
     Notice {
         id: n.id,
         source: if entry.is_empty() { &app } else { entry }.to_owned(),
@@ -66,7 +73,8 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
         title: n.summary().to_owned(),
         body: Styled::read(&n.body_pango()),
         received: n.received(),
-        actions: others.map(|a| (a.id.clone(), a.label.clone())).collect(),
+        listed: listed.cloned().collect(),
+        actions: shown,
         has_default: actions.iter().any(|a| a.id == "default"),
         reply: reply.map(|a| match a.label.as_str() {
             "" => "Reply".to_owned(),
