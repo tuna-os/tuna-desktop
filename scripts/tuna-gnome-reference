@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-thumbnails | --overview-drag | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-thumbnails | --overview-drag | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --notifications | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -112,6 +112,10 @@
 # keyring), as DIR/25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new
 # .png and .json. DIR stays target/gnome-reference, for
 # scripts/tuna-parity-capture --keyring-prompt-only, as with --close-dialog.
+# --notifications runs notifications.js: banners (collapsed, force-expanded,
+# critical) and the lock screen's list (details off, details on, an app
+# excluded) for two apps, as DIR/26*.png and 27*.png with their .json
+# (P-NT-03). DIR is target/gnome-reference.
 # --settings-scenes runs settings-scenes.js: the scenes of the P-ST-11 Marlin V-
 # gates and sort-order (background and lock colours, accent, icon theme, the
 # search-provider keys, the lock screen's power menu), with
@@ -153,9 +157,10 @@ while [ $# -gt 0 ]; do
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
+        --notifications) SCRIPT=notifications.js; DONE='GREF notifications done'; shift ;;
         --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,129p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,133p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
