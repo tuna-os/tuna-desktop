@@ -18,7 +18,7 @@ use zbus::names::{BusName, OwnedUniqueName};
 use zbus::{Connection, MatchRule, MessageStream};
 use zeroize::Zeroizing;
 
-use super::{list, open_drive, password, usable, Account, Error, Names, Usable};
+use super::{leave, list, open_drive, password, usable, Account, Error, Names, Usable};
 use super::{BUS_NAME, MANAGER_PATH};
 use crate::schedule::{Alarm, Woken};
 use crate::service::{Served, Service, Take};
@@ -113,6 +113,7 @@ pub async fn follow_with_placeholders(
     settle: Duration,
     data: &Path,
 ) -> zbus::Result<Following> {
+    leave(home, state, data, false);
     let data = Some(data.to_owned());
     start(connection, home, state, settle, Arc::new(gio_trash), data).await
 }

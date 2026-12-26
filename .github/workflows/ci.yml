@@ -2650,6 +2650,28 @@ jobs:
             cat "$RUNNER_TEMP/assist/service-session.log"
             exit 1
           fi
+      # The helper's frames on a pipe (#1825, ADR 0028 step 6a), on a private
+      # bus and loopback, fed with bytes: nothing is decoded or shown.
+      - name: Verify the attended-help frame handoff
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::frames::the_opened_pipe_gets_every_frame_intact_from_the_first \
+            service::tests::frames::only_the_browsing_caller_opens_the_frames_once_and_before_pairing \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_helper \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_host_or_the_search \
+            service::tests::frames::a_caller_that_leaves_or_the_service_stopping_closes_the_frames \
+            service::tests::frames::a_closed_frame_reader_leaves_the_frames_discarded > "$RUNNER_TEMP/assist/handoff.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/handoff.log"; then
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            printf '%s\n' 'G-ASSIST-FRAMES-HANDOFF pass On a private bus and loopback, only the browsing caller of org.tunaos.Assist1 gets a pipe from OpenFrames, once and before pairing; the frames of its session, given as bytes, arrive on it intact and in order from the first; an unread pipe delays no ending, and the helper ending it, the host ending it, the search stopping, caller loss and the service stopping each close it; a closed reader leaves the frames discarded. Nothing is decoded or shown' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            exit 1
+          fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
       # private bus, and its widgets under X11.
@@ -2851,7 +2873,14 @@ jobs:
             && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
             && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
-            && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_without_the_option_becomes_a_real_one \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_is_not_as_recorded_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_is_moved_back_by_a_service_without_the_option \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_was_moved_back_can_be_removed \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts a_crash_at_each_step_of_a_move_loses_nothing >> "$log" 2>&1 \
+            && grep -q '^test a_crash_at_each_step_of_a_move_loses_nothing \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts files_in_the_mount_point_stop_the_move >> "$log" 2>&1 \
+            && grep -q '^test files_in_the_mount_point_stop_the_move \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log" \
             && grep -q '^test mount_open_file_is_left_alone_until_closed \.\.\. ok$' "$log" \
@@ -2860,7 +2889,8 @@ jobs:
             && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
             && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step is finished at the next start, also with the option; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"

@@ -1553,10 +1553,10 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a and 3d-2b-2b are done, of the
-   sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk). The
-   service mounts new drive folders only with `--placeholders`. 3e, entering and
-   leaving, is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are done,
+   of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts new drive folders only with `--placeholders`. 3e-2, the
+   rest of entering and leaving, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1564,7 +1564,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a and 3d-2b-2b are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1682,17 +1682,31 @@ As built in 3d-2b-2b, which lifts the refusal of `link` and `symlink`:
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
-- `folders.json` records a layout only for `mounted` accounts, and is then
-  version 2; an account without one has a real folder. `entering` and `leaving`
-  refuse the whole file, as an unknown version does.
-- Nothing leaves the `mounted` state. Without the option, the account has an
-  empty folder and no drive; its files stay in the content folder.
+- `folders.json` records a layout only for `mounted` and `leaving` accounts, and
+  is then version 2; an account without one has a real folder. `entering`
+  refuses the whole file, as an unknown version does.
+- Only a start leaves the `mounted` state: without the option (3e-1, below),
+  every `mounted` folder is moved back. With it, none is.
 - Nothing unmounts when the process ends, and no dead mount is detached. After
   the service stops or crashes, the account has no drive until
   `fusermount3 -u` of its folder, or a reboot.
 - A failure is told on stderr only. There is no notification.
 - A new folder whose content folder is not empty, left from before, stays a
   real folder.
+
+As built in 3e-1, *Leaving* at start:
+
+- A start without the option moves every `mounted` or `leaving` folder back,
+  also of accounts that are disabled or removed, before any drive is opened and
+  without asking Online Accounts. A start with the option only finishes
+  `leaving` ones, and does not enter them again.
+- Nothing is unmounted. A mount point that is on another file system than the
+  home folder, as a live or dead mount is, is left alone, and so is the record.
+- A `mounted` record whose mount point is missing is left alone too: only a
+  `leaving` one can have had it removed by the service.
+- A move that fails is tried again at the next start, not at the next listing of
+  the accounts.
+- The moved folder keeps the content folder's mode, 0700.
 
 ### Mechanism
 
@@ -2073,7 +2087,7 @@ work and a missing `/dev/fuse` fails the job.
 | --- | --- | --- | --- |
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
-| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
@@ -2081,14 +2095,16 @@ work and a missing `/dev/fuse` fails the job.
 | 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_special_files_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-2b (done) | Links, as above | `mount_makes_symlinks_that_are_not_synced`, `mount_hard_links_local_files`, `mount_refuses_links_over_remote_files` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-1 (done) | Leaving at start without the option, and recovery of a move that stopped | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_crash_at_each_step_of_a_move_loses_nothing` (leaving only), `files_in_the_mount_point_stop_the_move` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-2 | Entering, leaving while the service runs, lazy unmounts, recovery of entering, stale mounts, `SIGTERM`, disabled accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
-Until 3e, no existing folder is moved, and nothing moves a `mounted` one back.
-Without the option, or if the mount fails, the service opens no drive for it and
-says so. `RemoveFolder` of it is `Failed`. The files of a disabled account's
-drive stay in the content folder, out of view, until the account is back. A
+Until 3e-2, no existing folder is entered, and only a start without the option
+moves a `mounted` one back. If that move or the mount fails, the service opens no
+drive for it and says so. `RemoveFolder` of it is `Failed`. With the option, the
+files of a disabled account's drive stay in the content folder, out of view,
+until the account is back. A
 dead mount after a crash is left for the person to detach, and its account is
 skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
 and is a real one. Making placeholders the default is not part of these, and
