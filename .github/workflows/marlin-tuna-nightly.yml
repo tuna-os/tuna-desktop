@@ -9,6 +9,10 @@ on:
         description: 'sha256 digest of ghcr.io/tuna-os/marlin to qualify (empty: newest marlin:tuna)'
         required: false
         default: ''
+      harness:
+        description: 'full 40-hex commit on main whose scripts qualify the image, instead of its release tag or published-harness pin (empty: as scheduled)'
+        required: false
+        default: ''
   # No pull_request trigger: this lane qualifies the *published* image, 179 of
   # its 193 PR runs in the 2026-10-31..11-06 week failed (6.5k hosted
   # minutes) and ci.yml's marlin-vm lane already boots the same scripts. To
@@ -57,6 +61,7 @@ jobs:
       - name: Resolve the image under test to one digest and add fixtures without replacing payload
         env:
           REQUESTED_DIGEST: ${{ inputs.digest }}
+          REQUESTED_HARNESS: ${{ inputs.harness }}
         run: |
           # A dispatch qualifies exactly the requested digest; the nightly
           # resolves the newest marlin:tuna once and pins every later step
@@ -100,6 +105,17 @@ jobs:
             git fetch --no-tags --depth=1 origin "$pin"
             harness_ref=$pin
             echo "harness pinned to $pin for $package"
+          fi
+          # A dispatch may name a main commit outright, to qualify an image
+          # before a pin exists; it must already be merged to main.
+          if [ -n "$REQUESTED_HARNESS" ]; then
+            [[ "$REQUESTED_HARNESS" =~ ^[0-9a-f]{40}$ ]] || { echo "bad harness input: not a full 40-hex commit" >&2; exit 1; }
+            git fetch --no-tags --depth=2147483647 origin main
+            git fetch --no-tags origin "$REQUESTED_HARNESS"
+            git merge-base --is-ancestor "$REQUESTED_HARNESS" origin/main \
+              || { echo "harness $REQUESTED_HARNESS is not an ancestor of origin/main" >&2; exit 1; }
+            harness_ref=$REQUESTED_HARNESS
+            echo "harness overridden to $REQUESTED_HARNESS by the dispatch input for $package"
           fi
           git worktree add --detach release-harness "$harness_ref"
           echo "$tag" | tee /mnt/vm/harness-tag

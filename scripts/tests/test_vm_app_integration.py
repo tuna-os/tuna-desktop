@@ -4193,6 +4193,81 @@ class PublishedNightly(unittest.TestCase):
         self.assertNotEqual(old, fixture)
         self.assertEqual(self.supported(old), 'supported=false\n')
 
+    def resolve_harness(self, requested, pin=None):
+        """Runs the resolve step's harness selection, from the pin lookup to the
+        worktree, in a scratch clone whose origin has a main and a side branch."""
+        step = self.step('name: Resolve the image under test')
+        script = textwrap.dedent(step.split('run: |\n', 1)[1]).replace('/mnt/vm', str(self.vm))
+        script = 'pin=$(awk' + script.split('pin=$(awk', 1)[1].split('          sudo podman build', 1)[0]
+        script = script.split('git -C release-harness rev-parse HEAD', 1)[0] + 'git -C release-harness rev-parse HEAD | tee ' \
+            + f'{self.vm}/harness-commit\n'
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        origin, clone = Path(scratch.name) / 'origin', Path(scratch.name) / 'clone'
+        (self.vm / 'harness-commit').unlink(missing_ok=True)
+        git = lambda *args, cwd=origin: subprocess.run(
+            ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args], cwd=cwd, check=True,
+            capture_output=True, text=True).stdout.strip()
+        origin.mkdir()
+        git('init', '-q', '-b', 'main')
+        git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        commits = {}
+        for name in ('release', 'merged'):
+            git('commit', '-q', '--allow-empty', '-m', name)
+            commits[name] = git('rev-parse', 'HEAD')
+        git('tag', self.TAG, commits['release'])
+        git('checkout', '-q', '-b', 'side', commits['release'])
+        git('commit', '-q', '--allow-empty', '-m', 'side')
+        commits['side'] = git('rev-parse', 'HEAD')
+        git('checkout', '-q', 'main')
+        git('clone', '-q', f'file://{origin}', str(clone), cwd=scratch.name)
+        (clone / 'packaging/marlin/vm-lane').mkdir(parents=True)
+        (clone / 'packaging/marlin/vm-lane/published-harness').write_text(pin.format(**commits) + '\n' if pin else '')
+        requested = requested.format(**commits, **{k.upper(): v.upper() for k, v in commits.items()})
+        run = subprocess.run(['bash', '-e', '-c', script], cwd=clone, capture_output=True, text=True, timeout=60, env={
+            **os.environ, 'REQUESTED_HARNESS': requested, 'tag': self.TAG, 'package': 'tuna-desktop 1.0.0beta.9-1',
+            'harness_ref': f'refs/tags/{self.TAG}^{{commit}}'})
+        used = (self.vm / 'harness-commit').read_text().strip() if (self.vm / 'harness-commit').exists() else None
+        return run, used, commits
+
+    def test_the_dispatch_harness_input_is_passed_through_env_never_run(self):
+        step = self.step('name: Resolve the image under test')
+        env, run = step.split('        run: |\n', 1)
+        self.assertIn('REQUESTED_HARNESS: ${{ inputs.harness }}', env)
+        self.assertNotIn('inputs.harness', run)
+        self.assertNotIn('inputs.harness', self.workflow.replace('REQUESTED_HARNESS: ${{ inputs.harness }}', ''))
+
+    def test_no_harness_input_keeps_the_release_tag(self):
+        run, used, commits = self.resolve_harness('')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(used, commits['release'])
+        self.assertNotIn('overridden', run.stdout)
+
+    def test_no_harness_input_keeps_the_pin(self):
+        run, used, commits = self.resolve_harness('', pin='1.0.0beta.9-1 {merged}')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(used, commits['merged'])
+
+    def test_a_malformed_harness_input_is_rejected(self):
+        for bad in ('abc1234', '{MERGED}', 'main', '--upload-pack=touch x', '-' + 'a' * 39, 'a' * 41):
+            with self.subTest(bad=bad):
+                run, used, _ = self.resolve_harness(bad)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn('bad harness input', run.stderr)
+                self.assertIsNone(used)
+
+    def test_a_harness_that_is_not_on_main_is_rejected(self):
+        run, used, _ = self.resolve_harness('{side}')
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('is not an ancestor of origin/main', run.stderr)
+        self.assertIsNone(used)
+
+    def test_a_harness_on_main_overrides_the_tag_and_the_pin(self):
+        run, used, commits = self.resolve_harness('{merged}', pin='1.0.0beta.9-1 {release}')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(used, commits['merged'])
+        self.assertIn(f"harness overridden to {commits['merged']}", run.stdout)
+
     def test_an_old_harness_is_reported_as_not_run_never_as_a_pass(self):
         results, summary = self.publish('false', 'skipped')
         line = f'not run: harness {self.TAG} has no published app-integration boot'
