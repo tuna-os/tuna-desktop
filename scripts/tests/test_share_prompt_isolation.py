@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION's helpers, without a session: where the
+XTEST clicks go, and what the accessibility client records and accepts."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_client():
+    """tuna-share-prompt-a11y.py over a stand-in gi."""
+    repository = types.ModuleType("gi.repository")
+    repository.Gio = mock.MagicMock()
+    repository.GLib = mock.MagicMock()
+    repository.GLib.Error = type("Error", (Exception,), {})
+    spec = importlib.util.spec_from_file_location(
+        "share_prompt_a11y", ROOT / "scripts/lib/tuna-share-prompt-a11y.py")
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"gi": types.ModuleType("gi"), "gi.repository": repository}):
+        spec.loader.exec_module(module)
+    return module
+
+
+class Points(unittest.TestCase):
+    def test_points_are_placed_by_size_against_the_centred_card(self):
+        # A 480x300 card, centred on 1280x720, 24px padding, two 210x43
+        # buttons. The origins are GTK 4.22's, which leave the padding out.
+        found = {"card": {"bounds": [0, 0, 480, 300]},
+                 "cancel": {"bounds": [0, 203, 210, 43]},
+                 "share": {"bounds": [222, 203, 210, 43]}}
+        state = {"layers": [{"namespace": "tuna-share-prompt", "rect": [0, 0, 1280, 720]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "found.json").write_text(json.dumps(found))
+            (Path(tmp) / "state.json").write_text(json.dumps(state))
+            out = subprocess.run(
+                ["sh", "-c", '. "$1"; sp_points "$2" "$3"', "sh",
+                 str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"),
+                 f"{tmp}/found.json", f"{tmp}/state.json"],
+                capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["751,464", "529,464"])
+
+
+class Client(unittest.TestCase):
+    def test_find_records_the_card(self):
+        client = load_client()
+        nodes = {"app": ("tuna-shell-gtk", "application", [0, 0, 0, 0]),
+                 "window": ("Share", "window", [0, 0, 1280, 720]),
+                 "card": ("Share", "alert", [0, 0, 480, 300]),
+                 "title": ("Share", "label", [0, 0, 40, 20]),
+                 "cancel": ("Cancel", "button", [0, 203, 210, 43]),
+                 "share": ("Share", "button", [222, 203, 210, 43])}
+        tree = {"app": ["window"], "window": ["card"], "card": ["title", "cancel", "share"]}
+
+        def call(_bus, name, path, _interface, member, _args=None):
+            if member == "ListNames":
+                return ([":1.1"],)
+            if member == "GetChildren":
+                if path == client.ROOT and name == client.REGISTRY:
+                    return ([(":1.1", "app")],)
+                return ([(name, child) for child in tree.get(path, [])],)
+            label, role, bounds = nodes[path]
+            return {"Get": (label,), "GetRoleName": (role,),
+                    "GetState": ([1 << client.SHOWING, 0],), "GetExtents": (bounds,)}[member]
+
+        with mock.patch.object(client, "call", call):
+            found = client.find(None)
+        self.assertEqual(found["card"]["bounds"], [0, 0, 480, 300])
+        self.assertEqual(found["share"]["path"], "share")
+
+    def test_press_fails_unless_the_action_was_performed(self):
+        client = load_client()
+        with tempfile.TemporaryDirectory() as tmp:
+            found = Path(tmp) / "found.json"
+            found.write_text(json.dumps({"share": {"bus": ":1.1", "path": "/share"}}))
+            with mock.patch.object(client, "connect"), \
+                    mock.patch.object(sys, "argv", ["a11y", "press", "unix:path=x", str(found)]):
+                with mock.patch.object(client, "call", return_value=(True,)):
+                    client.main()
+                with mock.patch.object(client, "call", return_value=(False,)):
+                    with self.assertRaises(SystemExit) as failed:
+                        client.main()
+        self.assertTrue(failed.exception.code)
+
+
+if __name__ == "__main__":
+    unittest.main()

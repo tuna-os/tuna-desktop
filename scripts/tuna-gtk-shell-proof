@@ -154,6 +154,10 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
+#   --share-prompt-isolation-only runs panel readiness,
+#   G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020 condition 2; needs
+#   xdg-dbus-proxy, xev, root or sudo and a bus that reports ProcessFD) and
+#   G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
 #   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD,
@@ -1275,6 +1279,7 @@ BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
 CLOUD_DRIVES_ONLY=0
+SHARE_PROMPT_ISOLATION_ONLY=0
 EXTENSIONS_ONLY=0
 EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
@@ -1346,6 +1351,7 @@ while [ $# -gt 0 ]; do
         --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --cloud-drives-only) CLOUD_DRIVES_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
+        --share-prompt-isolation-only) SHARE_PROMPT_ISOLATION_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1629,6 +1635,9 @@ cleanup() {
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "${SP_PROXY_PID:-}" ]; then kill "$SP_PROXY_PID" 2>/dev/null || true; fi
+    if [ -n "${SP_XEV_PID:-}" ]; then kill "$SP_XEV_PID" 2>/dev/null || true; fi
+    if [ -n "${SP_DIR:-}" ]; then rm -rf "$SP_DIR"; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
@@ -2064,6 +2073,8 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
 . "$ROOT/scripts/lib/tuna-cloud-drives-proof.sh"
+# shellcheck source=scripts/lib/tuna-share-prompt-isolation-proof.sh
+. "$ROOT/scripts/lib/tuna-share-prompt-isolation-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
@@ -2723,6 +2734,8 @@ export TUNA_STUB_NM_LOG TUNA_STUB_BT_LOG
 # their release (G-INHIBIT-PORTAL).
 TUNA_STUB_INHIBIT_LOG="$ARTIFACTS/logind-inhibitors"
 export TUNA_STUB_INHIBIT_LOG
+# The share prompter shows a dialog only in a session logind says is active.
+if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then export TUNA_STUB_LOGIND_GET_SESSION=1; fi
 # UPower's keyboard backlight logs the levels gsd-power's stand-in sets
 # (G-QS-KBD-BACKLIGHT).
 TUNA_STUB_KBD_LOG="$ARTIFACTS/upower-kbd-calls"
@@ -2871,6 +2884,8 @@ if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example tuna-subsurface-client
     fi
 fi
+# The share prompter's accepted caller sits beside a copy of the shell.
+if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then share_prompt_isolation_install; fi
 # The frames client starts through the proof's launcher, which
 # G-X11-FRAME-RECOVERY holds while it reads the windows bare.
 x11f_launcher
@@ -4661,6 +4676,15 @@ if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then
         fail G-QS-CLOUD-DRIVES "desktop never became ready"
     sleep 3
     cloud_drives_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "share prompt desktop ready" ||
+        fail G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION "desktop never became ready"
+    sleep 3
+    share_prompt_isolation_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
