@@ -27,7 +27,7 @@ use crate::mount_rules;
 use crate::secret::Typed;
 use crate::session::{Cmd, Dialog, FieldKind, Needs, Prompt, PromptField};
 use crate::shortcut_consent;
-use crate::words::{later, tr, trs};
+use crate::words::{fill, later, tr, trs};
 
 /// Who asks for something to be typed. Each has one question at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,7 +283,7 @@ impl NetworkView {
     /// Shows the fields with `values`, one for each: what is stored for them.
     fn show_fields(&self, view: &network::View, values: Vec<Secret>) {
         let field = |(f, value): (&network::ViewField, &Secret)| PromptField {
-            label: f.label.clone(),
+            label: network_label(&f.label),
             fixed: !f.editable,
             kind: match f.password {
                 true => FieldKind::Secret {
@@ -309,8 +309,8 @@ impl NetworkView {
         self.board.put(
             Source::Network,
             Prompt {
-                title: view.title.clone(),
-                body: view.message.clone(),
+                title: network_title(&view.title),
+                body: network_message(&view.message),
                 fields: shown,
                 cancel: tr("Cancel"),
                 ok: tr("Connect"),
@@ -335,6 +335,46 @@ impl network::Surface for NetworkView {
     fn close(&self) {
         self.known.borrow_mut().clear();
         self.board.remove(Source::Network);
+    }
+}
+
+const WIFI_MESSAGE: &str =
+    later("Passwords or encryption keys are required to access the wireless network “%s”");
+
+/// A label of the agent in the user's language, when it is one of GNOME's own. A VPN's stays.
+fn network_label(label: &str) -> String {
+    [later("Password"), later("Key")]
+        .contains(&label)
+        .then(|| tr(label))
+        .unwrap_or_else(|| label.into())
+}
+
+fn network_title(title: &str) -> String {
+    let usual = later("Authentication required");
+    if title == usual {
+        tr(usual)
+    } else {
+        title.into()
+    }
+}
+
+/// The agent's description of a Wi-Fi network in the user's language. Any other stays as it is.
+fn network_message(message: &str) -> String {
+    let (before, after) = WIFI_MESSAGE.split_once("%s").unwrap_or_default();
+    message
+        .strip_prefix(before)
+        .and_then(|rest| rest.strip_suffix(after))
+        .filter(|ssid| !before.is_empty() && !ssid.is_empty())
+        .map_or_else(|| message.into(), |ssid| fill(WIFI_MESSAGE, &[ssid]))
+}
+
+/// The cancel button: GNOME's word when the client sent none.
+fn keyring_cancel(label: &str) -> String {
+    let usual = later("Cancel");
+    if label == usual {
+        tr(usual)
+    } else {
+        label.into()
     }
 }
 
@@ -369,7 +409,7 @@ impl keyring::Surface for KeyringView {
                 check: some(&props.choice_label).map(|label| (label, props.choice_chosen)),
                 // Under a password there is always room for it.
                 error: some(&props.warning).or((view.kind == Kind::Password).then(String::new)),
-                cancel: props.cancel_label.clone(),
+                cancel: keyring_cancel(&props.cancel_label),
                 ok: props.continue_label.clone(),
                 open: true,
                 ..Default::default()
@@ -997,5 +1037,19 @@ pub(crate) mod tests {
         assert_ne!(p.permission().unwrap().cancel, first);
         view.hide();
         assert!(p.permission().is_none());
+    }
+
+    #[test]
+    fn the_agents_own_words_are_translated_and_a_clients_are_not() {
+        let wifi = tuna_shell_agents::network_agent::wifi_message("Caf\u{e9} %s");
+        assert_eq!(network_message(&wifi), wifi);
+        let vpn = "Authentication is required to connect to “Work”";
+        assert_eq!(network_message(vpn), vpn);
+        assert_eq!(network_message(""), "");
+        assert_eq!(network_label("Key"), "Key");
+        assert_eq!(network_label("Gateway"), "Gateway");
+        assert_eq!(network_title("Work VPN"), "Work VPN");
+        assert_eq!(keyring_cancel("_Abort"), "_Abort");
+        assert_eq!(keyring_cancel("Cancel"), "Cancel");
     }
 }
