@@ -1356,7 +1356,7 @@ fn spread_in_box(
     // GNOME lets the icon and title below a window reach out of the box
     // until the grid (`set_clip`).
     let mut clip = bounds;
-    clip.size.h += (PREVIEW_SPACING - 6.0) * (1.0 - q);
+    clip.size.h += ICON_OVERHANG * (1.0 - q);
     for (id, path) in previews {
         // The window's preview on the active card of an end frame.
         let on_card = |layout: &OverviewLayout, in_picker: bool| {
@@ -3145,10 +3145,14 @@ pub fn shown_workspaces(workspaces: &[u32], windows: &[OverviewWindow]) -> Vec<u
 
 /// Preview scale cap (`WINDOW_PREVIEW_MAXIMUM_SCALE`).
 const MAX_PREVIEW_SCALE: f64 = 0.95;
+/// How far the app icon hangs below its window: 30% of 64px
+/// (`ICON_OVERLAP`) and GNOME's 5px hover growth
+/// (`WINDOW_ACTIVE_SIZE_INC`).
+const ICON_OVERHANG: f64 = (1.0 - 0.7) * 64.0 + 5.0;
 /// Space between previews: the window picker's 6px plus the preview
-/// chrome's largest overhang, the app icon below (64px, 70% overlapping
-/// the window) and GNOME's 5px hover growth (`WINDOW_ACTIVE_SIZE_INC`).
-const PREVIEW_SPACING: f64 = 6.0 + (1.0 - 0.7) * 64.0 + 5.0;
+/// chrome's largest overhang (`_adjustSpacingAndPadding`): half the 42px
+/// close button and the hover growth, more than [`ICON_OVERHANG`].
+const PREVIEW_SPACING: f64 = 6.0 + 42.0 / 2.0 + 5.0;
 /// GNOME's layout tradeoff weights (`LAYOUT_SCALE_WEIGHT`, `_SPACE_`).
 const LAYOUT_SCALE_WEIGHT: f64 = 1.0;
 const LAYOUT_SPACE_WEIGHT: f64 = 0.1;
@@ -4791,13 +4795,8 @@ mod tests {
     /// at 540,80; opacity 255 throughout). Rectangles and opacity are
     /// compared at every sampled time; pixels are not.
     ///
-    /// GNOME's rests fit 32 px between previews (6 px of CSS spacing and
-    /// half a 42 px close button grown by 5 px), Tuna's are
-    /// [`PREVIEW_SPACING`], 30.2 px (docs/parity/P-AN-07.md). So each slot
-    /// spread in a smaller box is wider in Tuna by the window's share of
-    /// the 1.8 px, and a preview by `(1 - q)^2` of that: the expected size
-    /// allows for exactly this. Positions are within GNOME's whole-pixel
-    /// floor of the box, size within a whole pixel.
+    /// Positions are within GNOME's whole-pixel floor of the box, sizes
+    /// within a whole pixel.
     #[test]
     fn the_app_grid_swap_previews_match_the_gnome_51_capture() {
         const T_MS: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0];
@@ -4855,12 +4854,22 @@ mod tests {
         let windows = [win(1, 0, 40, 80, 640, 360), win(2, 0, 540, 80, 360, 560)];
         let picker = layout(output(), 32, &[0], 0, &windows);
         let grid = app_grid_layout(output(), 32, &[0], 0, &windows);
-        // Each window's width in a slot per pixel of the row: its frame's,
-        // times GNOME's small-window boost, over the row's.
-        let boosted = windows
-            .map(|w| f64::from(w.geometry.size.w) * window_scale_for(w.geometry.size.h, 800));
-        let spacing = 32.0 - PREVIEW_SPACING;
         let mut wrong = Vec::new();
+        for (window, gnome) in PICKER.iter().enumerate() {
+            let id = window as u64 + 1;
+            let r = picker.previews.iter().find(|p| p.id == id).unwrap().exact;
+            let drawn = [r.loc.x, r.loc.y, r.size.w, r.size.h];
+            if drawn
+                .into_iter()
+                .zip(gnome)
+                .zip([1.01, 1.01, 1.0, 1.0])
+                .any(|((a, b), tolerance)| (a - b).abs() > tolerance)
+            {
+                wrong.push(format!(
+                    "picker rest window {id}: {drawn:?}, GNOME {gnome:?}"
+                ));
+            }
+        }
         for (name, showing, gnome) in [("show", true, SHOW), ("hide", false, HIDE)] {
             let mut motion = OverviewMotion::default();
             opened(&mut motion);
@@ -4882,24 +4891,11 @@ mod tests {
                     let id = window as u64 + 1;
                     let preview = scene.previews.iter().rfind(|p| p.id == id).unwrap();
                     assert_eq!(f64::from(preview.alpha) * 255.0, 255.0);
-                    let eased = ease_out_sine((t / SIDE_CONTROLS_MS).min(1.0));
-                    let q = if showing { eased } else { 1.0 - eased };
-                    let mut expected = samples[i];
-                    // Neither rest differs in size: the picker's previews
-                    // are capped, or compared as they are, and the grid's
-                    // are miniatures.
-                    if q > 0.0 && q < 1.0 {
-                        let wider = spacing * boosted[window] / (boosted[0] + boosted[1]);
-                        let size = windows[window].geometry.size;
-                        let m = (1.0 - q) * (1.0 - q);
-                        expected[2] += m * wider;
-                        expected[3] += m * wider * f64::from(size.h) / f64::from(size.w);
-                    }
                     let r = preview.exact;
                     let drawn = [r.loc.x, r.loc.y, r.size.w, r.size.h];
                     let off = drawn
                         .into_iter()
-                        .zip(expected)
+                        .zip(samples[i])
                         .zip([1.01, 1.01, 1.0, 1.0])
                         .any(|((a, b), tolerance)| (a - b).abs() > tolerance);
                     // Nothing of the window is cut away.
@@ -5177,7 +5173,7 @@ mod tests {
                 let card = last.cards.iter().find(|c| c.active).unwrap().rect.to_f64();
                 let margin = BACKGROUND_MARGIN * (1.0 - q) * (1.0 - q);
                 let side = margin * card.size.w / card.size.h;
-                let room = (PREVIEW_SPACING - 6.0) * (1.0 - q);
+                let room = ICON_OVERHANG * (1.0 - q);
                 let bounds = Rectangle::<f64, Logical>::new(
                     (card.loc.x - side - 2.0, card.loc.y - margin - 2.0).into(),
                     (
