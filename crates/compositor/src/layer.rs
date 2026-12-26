@@ -459,7 +459,7 @@ impl WlrLayerShellHandler for State {
             .map(|bound| bound.name())
             .or_else(|| {
                 opens_on_current_output(&namespace)
-                    .then(|| self.new_window_output().map(|entry| entry.name.clone()))
+                    .then(|| self.pointer_focus_output().map(|entry| entry.name.clone()))
                     .flatten()
             });
         // A close dialog's namespace is its role and its window.
