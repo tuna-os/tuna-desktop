@@ -12,6 +12,7 @@ pointer is kept moving so that the screen keeps changing.
 
 Usage: tuna-assist-consent-proof.py OUT TUNA_ASSISTED DRIVER
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -42,6 +43,10 @@ def check(truth, what):
     print("ok: " + what, flush=True)
 
 
+class TimedOut(RuntimeError):
+    """until() gave up, as opposed to what it was asking failing."""
+
+
 def until(done, what, seconds=30.0):
     deadline = time.monotonic() + seconds
     while True:
@@ -49,7 +54,7 @@ def until(done, what, seconds=30.0):
         if value:
             return value
         if time.monotonic() >= deadline:
-            raise RuntimeError("timed out waiting for " + what)
+            raise TimedOut("timed out waiting for " + what)
         time.sleep(0.05)
 
 
@@ -107,6 +112,10 @@ class Process:
     def stop(self):
         self.process.kill()
         self.process.wait()
+        # Words the program never read would otherwise be reported at exit,
+        # after the reason the run failed.
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
 
 
 class Pair:
@@ -247,15 +256,48 @@ class Proof:
         pair.move()
         until(lambda: pair.frames()[0] and pair.frames()[1], f"{label}: a frame")
 
+        answer = []
+
         def pictured():
-            ok, fields = pair.helper.ask("colour", *MAGENTA)
+            answer[:] = pair.helper.ask("colour", *MAGENTA)
+            ok, fields = answer
             return ok and tuple(fields[:2]) == MONITOR and int(fields[2]) >= 50 and fields
 
-        width, height, share = until(pictured, f"{label}: the picture of the monitor")
+        try:
+            width, height, share = until(pictured, f"{label}: the picture of the monitor")
+        except TimedOut as error:
+            raise RuntimeError(f"{error}: {self.unpictured(pair, label, answer)}") from error
         check(True, f"{label}: a decoded frame is {width}x{height}, {share}/1000 the window")
         count = pair.frames()[1]
         until(lambda: pair.frames()[1] > count, f"{label}: frames go on")
         return pair
+
+    def unpictured(self, pair, label, answer):
+        """Where the picture stopped: what was last decoded, which is kept with
+        the run's artifacts, and the frames. It does not raise, so that the
+        timeout is what gets reported."""
+        ok, fields = answer
+        if ok:
+            width, height, share = fields
+            decoded = f"the last picture is {width}x{height}, {share}/1000 magenta"
+        else:
+            decoded = f"no decoded picture ({' '.join(fields)})"
+        try:
+            viewing, count, age = pair.frames()
+        except Exception as why:
+            # Nothing more is asked: a late answer would be read as the next one.
+            return f"{decoded}; the driver stopped answering ({why})"
+        report = f"viewing {viewing}, {count} frames, the last {age:.2f} s ago; {decoded}"
+        if not ok:
+            return report
+        name = f"picture-{label}.ppm"
+        try:
+            saved, why = pair.helper.ask("save", str(self.out / name))
+        except Exception as error:
+            saved, why = False, [str(error)]
+        if not saved:
+            return report + ", the picture could not be saved: " + " ".join(why)
+        return report + ", kept as " + name
 
     def withdraws(self, label, act, pair):
         began = time.monotonic()
