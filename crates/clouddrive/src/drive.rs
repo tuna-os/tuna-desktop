@@ -13,6 +13,7 @@
 //! A web-only item has a stand-in beside its path, `<name>.tuna-web`, which
 //! opens its page. It is not a file of the drive: it is never uploaded.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
@@ -145,6 +146,8 @@ pub enum DriveError {
     /// The local file may be another account's
     /// ([`Drive::local_files_held`]) and is not what the remote has.
     Held,
+    /// The download may not start now ([`crate::guard`]).
+    Limited,
     /// The files listed for [`Drive::accept_held_files`] are not the ones
     /// held, or those are not known yet.
     HeldChanged,
@@ -179,6 +182,7 @@ impl fmt::Display for DriveError {
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
+            Self::Limited => f.write_str("too many downloads at once, so try again later"),
             Self::HeldChanged => f.write_str("these are not the held files"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
@@ -1128,13 +1132,30 @@ impl Drive {
 
     /// Opens a file for reading, downloading a placeholder first.
     pub fn open(&self, path: &str, sink: Sink) -> Result<File, DriveError> {
+        self.open_within(path, sink, &|| true)
+    }
+
+    /// [`Self::open`], asking `admit` before it starts a download. A file that
+    /// is local by now asks nothing.
+    pub(crate) fn open_within(
+        &self,
+        path: &str,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<File, DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
         self.saving(&mut store, || {
             if let Some(file) = self.tree.read(&path)? {
                 return Ok(file);
             }
-            self.sync_item(&path, true, sink)?;
+            // Once, also if the remote changes and it is looked at again.
+            let admitted = Cell::new(false);
+            let once = || {
+                admitted.set(admitted.get() || admit());
+                admitted.get()
+            };
+            self.sync_item_within(&path, true, sink, &once)?;
             self.tree.read(&path)?.ok_or(DriveError::NotFound)
         })
     }
@@ -1328,9 +1349,20 @@ impl Drive {
     /// Brings one file in step and reports its state. `fetch` downloads a
     /// placeholder even if it is not pinned.
     fn sync_item(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
+        self.sync_item_within(path, fetch, sink, &|| true)
+    }
+
+    /// `admit` is asked before the download of a file that is not there.
+    fn sync_item_within(
+        &self,
+        path: &RelPath,
+        fetch: bool,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<(), DriveError> {
         let mut result = Err(EngineError::RevisionMismatch.into());
         for _ in 0..ATTEMPTS {
-            result = self.sync_once(path, fetch, sink);
+            result = self.sync_once(path, fetch, sink, admit);
             // The remote changed since it was asked: look again.
             if !matches!(
                 result,
@@ -1360,6 +1392,7 @@ impl Drive {
                 | Err(
                     DriveError::Held
                     | DriveError::WebOnly
+                    | DriveError::Limited
                     | DriveError::Engine(EngineError::Offline),
                 ) => Activity::Idle,
                 Err(_) => Activity::Failed,
@@ -1369,7 +1402,13 @@ impl Drive {
         result
     }
 
-    fn sync_once(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
+    fn sync_once(
+        &self,
+        path: &RelPath,
+        fetch: bool,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<(), DriveError> {
         let mut local = self.tree.digest(path)?;
         let remote = self.remote_revision(path)?;
         if let Some(content) = local.filter(|local| self.is_stand_in_content(path, local)) {
@@ -1400,6 +1439,9 @@ impl Drive {
             }
             (None, Some(revision)) => {
                 if fetch || pinned {
+                    if !admit() {
+                        return Err(DriveError::Limited);
+                    }
                     return self.download(path, None, sink);
                 }
                 let mut records = lock(&self.records);
