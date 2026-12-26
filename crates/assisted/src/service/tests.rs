@@ -1312,7 +1312,7 @@ async fn only_the_caller_that_invited_may_answer_and_end_the_session() {
         let again = again.unwrap_err();
         assert!(again.starts_with(&error("Failed")), "{again}");
     }
-    // Nothing is granted: the helper is not told it is viewing.
+    // Granted: the helper is told it is viewing, and the session goes on.
     assert_eq!(session.event().await, SessionEvent::Viewing);
     lasts(&mut session, Duration::from_millis(500)).await;
     for client in [&caller, &other] {

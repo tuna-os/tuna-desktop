@@ -1,6 +1,6 @@
 //! The pairing handshake of attended remote help on the LAN: its transport,
 //! discovery and service (ADR 0023, delivery steps 3a and 3b), and the session
-//! a pairing leads to (ADR 0028, steps 1, 2 and 4a; #1825).
+//! a pairing leads to (ADR 0028, steps 1 to 3, 4a, 4b-i and 4b-ii; #1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks

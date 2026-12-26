@@ -1,8 +1,9 @@
 # ADR 0028: Consent and view-only for remote assistance
 
 - Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i and 4b-ii are built. There is no app, so nothing calls
-  `Allow` for a person yet. Nothing captures the screen yet, and no screen content is read or
-  sent. The acceptance is an agent's
+  `Allow` for a person yet. After `Allow`
+  and the portal grant, the service sends the screen to the paired helper, view only. There is no
+  viewer: the helper's service discards the frames. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
   [security review of step 3](#security-review-of-step-3). Step 2's path check does **not** see a
   helper that migrates its path ([Threats](#threats)): that limit is
@@ -128,9 +129,9 @@ Rules for (b):
 - Nothing is written to disk. The viewer offers no recording, but it cannot stop a helper from
   recording their own screen.
 - **New dependencies**, to add in the step that uses them: the `gstreamer` and `gstreamer-app`
-  Rust crates (none is in the workspace today), with GStreamer development headers to build. At run
+  Rust crates (none was in the workspace then), with GStreamer development headers to build. At run
   time, GStreamer with `videoconvert`, `vp8enc`, `vp8dec` and `pipewiresrc`. The packages that
-  install `tuna-assisted` must require these; Arch now lists the two plugin packages as optional
+  install `tuna-assisted` must require these; Arch then listed the two plugin packages as optional
   ([PKGBUILD](../../packaging/arch/PKGBUILD)). The Fedora, Debian and nixpkgs package names are
   *(to verify)*. An in-process pipeline is chosen over a `gst-launch` child so that no encoder can
   outlive the service.
@@ -185,8 +186,8 @@ the session (`portal`). `OpenPipeWireRemote` was added by step 4b-ii.
 
 ### As built (step 4a)
 
-[`frames.rs`](../../crates/assisted/src/frames.rs): the frame stream alone, fed with bytes. The
-service sends no frame and no `viewing`.
+[`frames.rs`](../../crates/assisted/src/frames.rs): the frame stream alone, fed with bytes. At this step
+the service sent no frame and no `viewing`; [step 4b-ii](#as-built-step-4b-ii) added both.
 
 - A host's `Session` gives a `FrameSender`. Its source takes the one waiting place (`reserve`)
   before it encodes, and drops the raw frame when there is none. One more frame may be in the
@@ -206,8 +207,9 @@ service sends no frame and no `viewing`.
 ### As built (step 4b-i)
 
 [`encoder.rs`](../../crates/assisted/src/encoder.rs): the encoder alone, fed with a source the
-caller gives. Nothing gives it one outside tests, which use test pictures. Nothing captures the
-screen yet, and the service sends no frame and no `viewing`.
+caller gives. At this step nothing gave it one outside tests, which use test pictures: nothing
+captured the screen, and the service sent no frame and no `viewing`.
+[Step 4b-ii](#as-built-step-4b-ii) gives it the portal's stream.
 
 - The pipeline is the source, `videoconvert`, `vp8enc` (`deadline` 1, no look-ahead, constant
   4 Mbit/s) and an app sink that feeds the `FrameSender`, in process. The bit rate and speed
@@ -282,9 +284,9 @@ selected.
   handshake (`peer_may_migrate` in noq-proto 1.7.0; from the source, not tested).
 - **So** a paired, hostile helper (or whoever can rewrite its datagrams on the way) can have the
   host send the session's traffic off the local network for as long as the session lasts, up to 60
-  minutes, and this check will not notice. So far that traffic is `alive` and QUIC's own frames.
-  From step 4b it will be the screen. A helper can also forward what it receives by any other
-  means, which no check here can stop.
+  minutes, and this check will not notice. Since
+  step 4b-ii that traffic includes the screen. A helper can also forward what it receives by any
+  other means, which no check here can stop.
 - **Also not covered:** replies to a datagram with a routed or spoofed source address, as in ADR
   0023; IPv6, which no test reaches; and probes of addresses on the local subnets.
 
@@ -328,7 +330,10 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
-`Allow` only records the answer: it sends no `viewing`, as there are no frames. The 60 s run from
+At step 2
+`Allow` only recorded the answer: it sent no `viewing`, as there were no frames. Since
+[step 3](#as-built-step-3) it leads to the portal request, and since
+[step 4b-ii](#as-built-step-4b-ii) the grant leads to `viewing` and frames. The 60 s run from
 the claim; the Matrix ID lookup does not extend them, and `Allow` is refused until the pairing has
 been reported. A session that ends first cuts that lookup short, and the pairing is reported with
 no Matrix ID. The helper's session lives in its search, so `StopBrowsing` ends it too. The owning
@@ -340,7 +345,8 @@ cuts the helper's link: both built sides ended the session 1.50 s later in one l
 screen saver: they show what is asked, with which options, and what is closed, not what the real
 portal does. `G-ASSIST-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py)) runs the
 packaged service against the installed GNOME portal and checks Cancel, Stop Screen Sharing, `End`,
-caller loss, a killed service and a lock.
+caller loss, a killed service and a lock. Step 4b-ii changed this gate; what follows is of its
+step 3 version, and the changed gate has not run yet.
 
 It passed in [run 51874372973](https://github.com/tuna-os/tuna-desktop/actions/runs/51874372973),
 dispatched on commit `1db611594`, with xdg-desktop-portal 1.22.2, xdg-desktop-portal-gnome 51.0,
