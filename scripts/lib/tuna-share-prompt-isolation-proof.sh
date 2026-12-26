@@ -19,14 +19,14 @@ SP_XEV_PID=""
 
 # Before the shell starts.
 share_prompt_isolation_install() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION as_root=""
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION
     SP_DIR="$(mktemp -d /tmp/tuna-share-prompt.XXXXXX)"
     chmod 755 "$SP_DIR"
     cp "${TUNA_PROOF_SHELL_BIN:-${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-shell-gtk}" \
         "$SP_DIR/tuna-shell-gtk" || fail "$gate" "could not copy the shell"
-    [ "$(id -u)" = 0 ] || as_root="sudo -n"
-    # shellcheck disable=SC2086
-    $as_root install -o root -g root -m 755 "$(readlink -f "$PY")" "$SP_DIR/tuna-clouddrive" ||
+    set -- install -o root -g root -m 755 "$(readlink -f "$PY")" "$SP_DIR/tuna-clouddrive"
+    [ "$(id -u)" = 0 ] || set -- sudo -n "$@"
+    "$@" ||
         fail "$gate" "could not install the root-owned stand-in (needs root or sudo)"
     export TUNA_PROOF_SHELL_BIN="$SP_DIR/tuna-shell-gtk"
 }
@@ -34,6 +34,42 @@ share_prompt_isolation_install() {
 # How many replies the stand-in's Confirm has had.
 sp_answers() {
     grep -c " answer Confirm " "$CD_LOG" || true
+}
+
+# sp_ask FOUND.json: the stand-in calls Confirm, and the dialog it opens is
+# recorded in FOUND.json. Without the proxy it is there to be found.
+sp_ask() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION before
+    before="$(sp_answers)"
+    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.AskConfirm >/dev/null ||
+        fail "$gate" "the stand-in could not call Confirm"
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-share-prompt-a11y.py" find "$AT_SPI_BUS_ADDRESS" "$1" \
+            2>"$ARTIFACTS/share-prompt-find.log" && break
+        [ "$(sp_answers)" = "$before" ] ||
+            fail "$gate" "Confirm was answered with no dialog: $(grep ' answer Confirm ' "$CD_LOG")"
+        sleep 0.5
+    done
+    [ -s "$1" ] ||
+        fail "$gate" "no Confirm dialog on the accessibility bus: $(tail -1 "$ARTIFACTS/share-prompt-find.log")"
+}
+
+# sp_points FOUND.json COMPOSITOR-STATE.json: the screen points "X,Y" of Share
+# and of Cancel. GTK's AT-SPI origins depend on its version (4.22 leaves out
+# the ancestors' padding) but its sizes are right and the card is centred on
+# the layer surface, so place the buttons by size against its edges, as
+# close_dialog_button does.
+sp_points() {
+    jq -er --slurpfile found "$1" '
+        (.layers[] | select(.namespace == "tuna-share-prompt") | .rect) as $layer
+        | $found[0] as $f | $f.card.bounds as $card
+        | [$f.share.bounds, $f.cancel.bounds] as $row
+        | ([$row[] | .[0]] | min) as $left
+        | (($card[2] - ([$row[] | .[0] + .[2]] | max) + $left) / 2) as $pad
+        | $row[]
+        | "\($layer[0] + ($layer[2] - $card[2]) / 2 + $pad + .[0] - $left + .[2] / 2 | floor),\($layer[1] + ($layer[3] + $card[3]) / 2 - $pad - .[3] / 2 | floor)"
+        ' "$2"
 }
 
 # sp_open WHAT: the dialog is still up and Confirm unanswered.
@@ -60,7 +96,7 @@ sp_xev_click() {
 }
 
 share_prompt_isolation_gate() {
-    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION tool x11 window asked key point
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION tool x11 window asked key point points cancel
     local found="$ARTIFACTS/share-prompt-found.json"
     local a11y="$ROOT/scripts/lib/tuna-share-prompt-a11y.py"
     local registry=org.a11y.atspi.Registry
@@ -73,10 +109,10 @@ share_prompt_isolation_gate() {
     : >"$CD_LOG"
     "$SP_DIR/tuna-clouddrive" "$ROOT/scripts/lib/tuna-clouddrive-stub.py" "$CD_LOG" \
         >"$ARTIFACTS/clouddrive-isolation-stub.log" 2>&1 &
-    # shellcheck disable=SC2034 # tuna-gtk-shell-proof's cleanup reads it.
     CD_STUB_PID=$!
     for _ in $(seq 1 40); do
         grep -q ready "$ARTIFACTS/clouddrive-isolation-stub.log" 2>/dev/null && break
+        kill -0 "$CD_STUB_PID" 2>/dev/null || break
         sleep 0.25
     done
     grep -q ready "$ARTIFACTS/clouddrive-isolation-stub.log" ||
@@ -99,19 +135,9 @@ share_prompt_isolation_gate() {
     done
     [ -n "$window" ] || fail "$gate" "the X11 probe window never mapped"
 
-    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
-        --method org.tuna.Proof.Fixture.AskConfirm >/dev/null ||
-        fail "$gate" "the stand-in could not call Confirm"
     asked=$(date +%s)
     # The positive control: without the proxy the dialog is there to be found.
-    for _ in $(seq 1 20); do
-        "$PY" "$a11y" find "$AT_SPI_BUS_ADDRESS" "$found" 2>"$ARTIFACTS/share-prompt-find.log" && break
-        [ "$(sp_answers)" = 0 ] ||
-            fail "$gate" "Confirm was answered with no dialog: $(grep ' answer Confirm ' "$CD_LOG")"
-        sleep 0.5
-    done
-    [ -s "$found" ] ||
-        fail "$gate" "no Confirm dialog on the accessibility bus: $(tail -1 "$ARTIFACTS/share-prompt-find.log")"
+    sp_ask "$found"
     scrot -o "$ARTIFACTS/share-prompt-isolation.png" >/dev/null
     # Past the confirming button's delay.
     sleep 2
@@ -153,7 +179,8 @@ share_prompt_isolation_gate() {
     done
     sp_xev_key '0xff1b, Escape' && sp_xev_key '0xff0d, Return' && sp_xev_key '0x20, space' ||
         fail "$gate" "XTEST keys did not reach the X11 window, so they prove nothing"
-    for point in $(jq -r '(.share, .cancel).bounds | "\((.[0] + .[2] / 2) | floor),\((.[1] + .[3] / 2) | floor)"' "$found"); do
+    points="$(sp_points "$found" "$CSTATE")" || fail "$gate" "could not place the dialog's buttons"
+    for point in $points; do
         DISPLAY="$x11" xdotool mousemove "${point%,*}" "${point#*,}" click 1
         sp_open "an XTEST click at $point"
         sp_xev_click "${point%,*}" "${point#*,}" ||
@@ -168,10 +195,23 @@ share_prompt_isolation_gate() {
     grep -q " answer Confirm false$" "$CD_LOG" ||
         fail "$gate" "Escape from host input did not answer no: '$(grep ' answer Confirm ' "$CD_LOG")'"
 
+    # The control for the clicks: a second dialog, past the 10 s pause, has
+    # its buttons at the same points, and a host click on Cancel's answers no.
+    sleep 11
+    sp_ask "$ARTIFACTS/share-prompt-found-again.json"
+    sleep 1
+    [ "$(sp_points "$ARTIFACTS/share-prompt-found-again.json" "$CSTATE")" = "$points" ] ||
+        fail "$gate" "the second dialog's buttons are not where the first's were"
+    cancel="$(printf '%s\n' "$points" | tail -1)"
+    xdotool mousemove --window "$WID" "${cancel%,*}" "${cancel#*,}" click 1
+    for _ in $(seq 1 20); do [ "$(sp_answers)" = 2 ] && break; sleep 0.25; done
+    [ "$(grep -c " answer Confirm false$" "$CD_LOG")" = 2 ] ||
+        fail "$gate" "a host click at Cancel's point $cancel did not answer no, so the XTEST clicks prove nothing"
+
     kill "$SP_PROXY_PID" "$SP_XEV_PID" 2>/dev/null || true
     wait "$SP_PROXY_PID" "$SP_XEV_PID" 2>/dev/null || true
     SP_PROXY_PID=""
     SP_XEV_PID=""
     cd_stop
-    pass "$gate" "(nested session, stand-in service beside a copy of the shell) Confirm from an accepted caller shows its dialog; through xdg-dbus-proxy with Flatpak 1.16.1's accessibility rules a client cannot list applications, walk any bus name, synthesise a key or invoke Share even given its bus name and path, while without the proxy the buttons are found; XTEST Escape, Return, space and clicks on both buttons from an X client of the session reach an X11 window and leave the dialog open and unanswered; Escape from host input answers no. Not shown: that any host input confirms"
+    pass "$gate" "(nested session, stand-in service beside a copy of the shell) Confirm from an accepted caller shows its dialog; through xdg-dbus-proxy with Flatpak 1.16.1's accessibility rules a client cannot list applications, walk any bus name, synthesise a key or invoke Share even given its bus name and path, while without the proxy the buttons are found; XTEST Escape, Return, space and clicks on both buttons from an X client of the session reach an X11 window and leave the dialog open and unanswered; Escape from host input answers no, and on a second dialog a host click at the point XTEST clicked on Cancel answers no. Not shown: that any host input confirms"
 }

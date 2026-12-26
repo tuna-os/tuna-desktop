@@ -2734,10 +2734,10 @@ export TUNA_STUB_NM_LOG TUNA_STUB_BT_LOG
 # their release (G-INHIBIT-PORTAL).
 TUNA_STUB_INHIBIT_LOG="$ARTIFACTS/logind-inhibitors"
 export TUNA_STUB_INHIBIT_LOG
-# UPower's keyboard backlight logs the levels gsd-power's stand-in sets
-# (G-QS-KBD-BACKLIGHT).
 # The share prompter shows a dialog only in a session logind says is active.
 if [ "$SHARE_PROMPT_ISOLATION_ONLY" = 1 ]; then export TUNA_STUB_LOGIND_GET_SESSION=1; fi
+# UPower's keyboard backlight logs the levels gsd-power's stand-in sets
+# (G-QS-KBD-BACKLIGHT).
 TUNA_STUB_KBD_LOG="$ARTIFACTS/upower-kbd-calls"
 export TUNA_STUB_KBD_LOG
 "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" >"$ARTIFACTS/stubs.log" 2>&1 &

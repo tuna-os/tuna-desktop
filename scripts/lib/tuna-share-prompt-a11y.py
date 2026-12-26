@@ -6,10 +6,11 @@ run with and without xdg-dbus-proxy in between.
 Usage:
   tuna-share-prompt-a11y.py find ADDRESS FOUND.json
       The positive control, unproxied: walk the shell's accessible tree and
-      record the dialog's showing Share and Cancel buttons, and every name on
-      the bus. Fails unless there is exactly one of each button.
+      record the dialog's card and its showing Share and Cancel buttons, and
+      every name on the bus. Fails unless there is exactly one of each button.
   tuna-share-prompt-a11y.py press ADDRESS FOUND.json
-      Unproxied: invoke the recorded Share button's first action.
+      Unproxied: invoke the recorded Share button's first action. Fails
+      unless the action was performed.
   tuna-share-prompt-a11y.py denied ADDRESS FOUND.json
       Through the proxy: a call Flatpak allows succeeds, and every way to the
       dialog is refused by the proxy, even given the button's exact bus name
@@ -59,6 +60,7 @@ def find(bus):
     todo = [(n, p) for n, p in children(bus, REGISTRY, ROOT)
             if accessible_name(bus, n, p) == APP]
     seen = set()
+    cards = []  # the dialog and its window are both named Share
     while todo and len(seen) < 20000:
         node = todo.pop()
         if node in seen:
@@ -66,20 +68,27 @@ def find(bus):
         seen.add(node)
         try:
             label = accessible_name(bus, *node)
-            if label in found and "button" in call(bus, *node, ACCESSIBLE, "GetRoleName")[0]:
+            if label in found:
+                role = call(bus, *node, ACCESSIBLE, "GetRoleName")[0]
                 states = call(bus, *node, ACCESSIBLE, "GetState")[0]
-                if states[0] & (1 << SHOWING):
+                if role != "label" and states[0] & (1 << SHOWING):
                     bounds = call(bus, *node, "org.a11y.atspi.Component", "GetExtents",
                                   GLib.Variant("(u)", (1,)))[0]  # window coordinates
-                    found[label].append({"bus": node[0], "path": node[1], "bounds": bounds})
+                    entry = {"bus": node[0], "path": node[1], "bounds": bounds}
+                    if "button" in role:
+                        found[label].append(entry)
+                    elif label == "Share" and bounds[2] > 0:
+                        cards.append(entry)
             todo.extend(children(bus, *node))
         except GLib.Error:
             continue  # a node can go away mid-walk
-    if any(len(nodes) != 1 for nodes in found.values()):
-        sys.exit(f"tuna-share-prompt-a11y: not one Share and one Cancel button: {found}")
+    if any(len(nodes) != 1 for nodes in found.values()) or not cards:
+        sys.exit(f"tuna-share-prompt-a11y: not one card, Share and Cancel button: {cards} {found}")
     names = call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                  "org.freedesktop.DBus", "ListNames")[0]
-    return {"share": found["Share"][0], "cancel": found["Cancel"][0],
+    # The window covers the screen; the card is the narrower of the two.
+    return {"card": min(cards, key=lambda card: card["bounds"][2]),
+            "share": found["Share"][0], "cancel": found["Cancel"][0],
             "names": [n for n in names if n.startswith(":")]}
 
 
@@ -123,8 +132,10 @@ def main():
         found = json.load(fh)
     if mode == "press":
         share = found["share"]
-        print(call(bus, share["bus"], share["path"], ACTION, "DoAction",
-                   GLib.Variant("(i)", (0,)))[0])
+        done = call(bus, share["bus"], share["path"], ACTION, "DoAction",
+                    GLib.Variant("(i)", (0,)))[0]
+        if done is not True:
+            sys.exit(f"tuna-share-prompt-a11y: DoAction on Share was not performed: {done}")
     elif mode == "denied":
         denied(bus, found)
     else:
