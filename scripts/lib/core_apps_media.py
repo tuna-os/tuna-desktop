@@ -683,37 +683,46 @@ def _check_llvmpipe_crash(record, main_pid):
              "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
 
 
-def _launch_crash(d, guard, failed):
-    """The recorded crash behind a failed Snapshot launch, or None.
+# Each leg-wide crash is the same upstream race, hit at a different step.
+MAX_LLVMPIPE_CRASHES = 4
 
-    A second one raises, so that it fails by its name rather than as the
-    launch deadline it caused (run 51936931350). A read that fails names
-    nothing: the launch error stands, with the read error as its note.
+
+def _crashed_again(guard):
+    return RuntimeError("Snapshot crashed again after %d llvmpipe relaunch(es)" % len(guard["crashes"]))
+
+
+def _launch_crash(d, guard, failed):
+    """The new recorded crash behind a failed Snapshot launch, or None.
+
+    One that is past the leg's cap raises, so that it fails by its name
+    rather than as the launch deadline it caused (run 51936931350). A read
+    that fails names nothing: the launch error stands, with the read error
+    as its note. A core already recorded is not new.
     """
-    spent = guard["crash"]
     try:
         record = d.guest("media", "camera-launch-crash")
     except Exception as unread:
         failed.add_note("launch crash core unread: " + repr(unread)[:2000])
         return None
-    # The newest stored core may still be the one already relaunched after.
-    if not record.get("ready") or (
-            spent is not None and record["journal"]["pid"] == spent["journal"]["pid"]):
+    # The newest stored core may still be one already relaunched after.
+    if not record.get("ready") or record["journal"]["pid"] in (
+            seen["journal"]["pid"] for seen in guard["crashes"]):
         return None
     _check_llvmpipe_crash(record, record["journal"]["pid"])
-    if spent is not None:
-        raise RuntimeError("Snapshot crashed again after its one llvmpipe relaunch") from failed
+    if len(guard["crashes"]) >= MAX_LLVMPIPE_CRASHES:
+        raise _crashed_again(guard) from failed
     return record
 
 
-def _snapshot_start(d, guard):
-    """Start Snapshot, absorbing the one characterised launch-time llvmpipe crash.
+def _snapshot_start(d, guard, _retried=False):
+    """Start Snapshot, absorbing a characterised launch-time llvmpipe crash.
 
     A launch that dies to the recorded dma-buf use-after-unmap before owning
     its bus (run 46384884068: SIGSEGV right after window 57 mapped, so
     discover polls application-bus-not-owned until one poll also hits the
     guest-exec retirement race) relaunches once, exactly like a mid-run
-    crash. No stored matching crash, or a second crash, fails the leg.
+    crash. No stored matching crash, a second crash in the same start, or
+    one past the leg's cap fails the leg.
     """
     try:
         return d.start("org.gnome.Snapshot", "Camera")
@@ -721,34 +730,45 @@ def _snapshot_start(d, guard):
         record = _launch_crash(d, guard, failed)
         if record is None:
             raise
-        guard["crash"] = record
-        return _snapshot_start(d, guard)
+        if _retried:
+            raise RuntimeError("Snapshot crashed again after its llvmpipe relaunch") from failed
+        guard["crashes"].append(record)
+        return _snapshot_start(d, guard, _retried=True)
 
 
 def _snapshot_restart(d, guard, actor):
-    """Restart Snapshot. A restart gets no relaunch; a second crash in one is named."""
+    """Restart Snapshot; a crash that took the old process is relaunched once."""
     try:
         return d.restart(actor, "Camera")
     except Exception as failed:
-        if guard["crash"] is not None:
-            _launch_crash(d, guard, failed)
-        raise
+        try:
+            departed = d.guest("desktop", "departed", actor=actor)["original_process_departed"]
+        except Exception as unread:
+            failed.add_note("departure unread: " + repr(unread)[:2000])
+            raise failed
+        if departed is not True:
+            raise
+        record = _launch_crash(d, guard, failed)
+        if record is None or record["journal"]["pid"] == actor["pid"]:
+            raise
+        guard["crashes"].append(record)
+        return _snapshot_start(d, guard, _retried=True)
 
 
 def _llvmpipe_crash(d, guard, actor, failed):
-    """The one Mesa llvmpipe crash a leg's Snapshot may take, or None.
+    """A Mesa llvmpipe crash a leg's Snapshot may take, or None.
 
     On software GL GTK draws Snapshot's camera dma-bufs through its EGL
     downloader. PipeWire exports Vivid's buffers read-only, so llvmpipe
     imports them through dri_sw's per-map mmap, and it munmaps a texture
     on the next sampler bind while a queued scene still samples it
     (docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md). That crash is
-    recorded once, by its exact signature: SIGSEGV in runtime-generated
+    recorded by its exact signature: SIGSEGV in runtime-generated
     llvmpipe shader code, the fault inside a camera buffer plane in the
     hole its munmap left, the main thread in gdk_texture_downloader inside
-    libgallium. Anything else, or a second crash, fails the leg. A read that
-    fails names no crash: the run's own error stands, with the read error
-    as its note.
+    libgallium. Anything else, a core already recorded, or one past the
+    leg's cap fails the leg. A read that fails names no crash: the run's
+    own error stands, with the read error as its note.
     """
     try:
         if not d.guest("desktop", "departed", actor=actor)["original_process_departed"]:
@@ -761,13 +781,15 @@ def _llvmpipe_crash(d, guard, actor, failed):
         failed.add_note("crash record unread: " + repr(unread)[:2000])
         return None
     _check_llvmpipe_crash(record, actor["pid"])
-    _require(guard["crash"] is None, "Snapshot crashed again after its one llvmpipe relaunch")
-    guard["crash"] = record
+    _require(actor["pid"] not in (seen["journal"]["pid"] for seen in guard["crashes"])
+             and len(guard["crashes"]) < MAX_LLVMPIPE_CRASHES,
+             "Snapshot crashed again after its llvmpipe relaunches")
+    guard["crashes"].append(record)
     return record
 
 
 def _streaming(d, guard, live, run):
-    """run(actor, relaunched) on a streaming Snapshot; one llvmpipe crash relaunches it."""
+    """run(actor, relaunched) on a streaming Snapshot; a llvmpipe crash relaunches it once."""
     try:
         return run(live[0], False)
     except Exception as failed:
@@ -932,7 +954,7 @@ def _camera(d):
     device = d.guest("media", "camera-device", mode="prepare")
     d.guest("media", "camera-pattern", mode="bars")
     d.guest("media", "camera-permission", action="delete")
-    guard = {"crash": None}
+    guard = {"crashes": []}
     actor = _snapshot_start(d, guard)
     initial_files = _camera_inventory(d)
     denied_reply = d.portal(actor, interface="Camera", response="deny")
@@ -1058,7 +1080,8 @@ def _camera(d):
         return d.crosscut(actor, probe, restart_probe=restarted,
                           restart=lambda current, search: _snapshot_restart(d, guard, current))
     evidence["crosscut"] = _streaming(d, guard, live, crosscut)
-    evidence["llvmpipe_dmabuf_unmap_crash"] = guard["crash"]
+    evidence["llvmpipe_dmabuf_unmap_crashes"] = guard["crashes"]
+    evidence["llvmpipe_dmabuf_unmap_crash"] = guard["crashes"][0] if guard["crashes"] else None
     return d.result(live[0], "native-portal-vivid-capture-pattern-controls", evidence,
                     ime_applicability=evidence["ime"], physical_camera_qualified=False,
                     installed_signed_release_qualified=False)
