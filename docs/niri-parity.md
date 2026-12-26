@@ -141,9 +141,10 @@ PaperWM's `edge-preview-*` does
 `crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
 size, level with the pointer. It stays while the pointer is on it, and a click
 focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
-column partly in view gets none. Previews show only at the primary output's
-edges, for the primary's strip, even while another output's strip has the
-focus; a secondary output's edges have none yet.
+column partly in view gets none. Previews show at the left and right edges of
+every output, for the strip visible there, whichever output has the focus; a
+click or dwell also makes that output the focused one
+(`H-SCROLL-EDGE-SECONDARY`).
 
 With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
 keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
