@@ -81,6 +81,7 @@ runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks,
 runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
+runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings

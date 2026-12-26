@@ -109,6 +109,7 @@ mod shared {
     pub mod updates;
     pub mod user_switch;
     pub mod weather;
+    pub mod welcome_offers;
     pub mod welcome_rules;
     pub mod wellbeing;
     pub mod window_attention;
@@ -134,8 +135,8 @@ use shared::{
     screencast_recorder, screensaver, screenshot_rules, screenshot_screens, screenshot_selection,
     shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
     strip_focus_mode, strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt,
-    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_rules, wellbeing,
-    window_attention, workspace_names, wwan,
+    tray_identity, tray_switch, uninstall, updates, user_switch, weather, welcome_offers,
+    welcome_rules, wellbeing, window_attention, workspace_names, wwan,
 };
 mod a11y;
 #[cfg(test)]

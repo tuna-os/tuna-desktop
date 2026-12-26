@@ -46,6 +46,7 @@ use crate::input::Input;
 use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
 use crate::layout_guide::{self, Tour};
+use crate::layout_mode::Layout;
 use crate::layout_tour::{self, DesktopEvent, Request};
 use crate::light::Light;
 use crate::lock_notices;
@@ -84,6 +85,8 @@ use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tiles::{self, Tiles};
 use crate::tray::{Tray, TrayItem};
+use crate::welcome::Greeter;
+use crate::welcome_offers::Offer;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
@@ -280,6 +283,8 @@ struct Core {
     layout_tour: Option<Rc<Tour>>,
     /// Mosaic's has the key that opens a window.
     window_key: bool,
+    /// Welcomes the user, once.
+    greeter: Option<Rc<Greeter>>,
     clipboard: Clipboard,
     permits: Permits,
     /// What is blurred behind the shell.
@@ -460,6 +465,7 @@ fn run(
         strip: None,
         layout_tour: None,
         window_key: false,
+        greeter: None,
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
@@ -1058,6 +1064,7 @@ fn refresh(core: &Shared) {
         c.session.practice = tour.windows();
         c.session.tours = true;
     }
+    c.session.welcome = c.greeter.as_ref().and_then(|g| g.view());
     c.clipboard.follow(c.control.as_mut());
     c.session.clipboard = c.clipboard.view.clone();
     follow_switcher(core, c);
@@ -1084,9 +1091,15 @@ fn follow_tour(core: &Shared) {
         let apps = c.session.overview && c.session.app_grid && !c.session.searching;
         let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
         let desktop = control.map(|c| layout_guide::desktop(c.model(), apps));
-        (desktop, c.session.locked, c.session.welcome.is_some())
+        let welcome = c.greeter.as_ref().and_then(|g| g.view());
+        let modal = welcome.is_some_and(|w| w.modal);
+        (desktop, c.session.locked, modal)
     };
     tour.follow(desktop, locked, welcoming);
+    let greeter = core.borrow().greeter.clone();
+    if let Some(greeter) = greeter.filter(|_| !tour.running()) {
+        greeter.tour_over();
+    }
     let key = tour.needs_window_key();
     if std::mem::replace(&mut core.borrow_mut().window_key, key) != key {
         set_keys(core);
@@ -1683,8 +1696,16 @@ fn start_own_notices(core: &Shared) {
     let shell = core.borrow().shell.clone();
     if let Some(shell) = &shell {
         let core = core.clone();
-        crate::welcome::start(shell, move |welcome| {
-            core.borrow_mut().session.welcome = Some(welcome);
+        let tour = core.borrow().layout_tour.is_some();
+        let changed = {
+            let core = core.clone();
+            move || {
+                let core = core.clone();
+                glib::idle_add_local_once(move || refresh(&core));
+            }
+        };
+        Greeter::start(shell, tour, Rc::new(changed), move |greeter| {
+            core.borrow_mut().greeter = Some(greeter);
             refresh(&core);
         });
     }
@@ -2527,11 +2548,30 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         return;
     }
-    if let Cmd::Welcomed(tour) = cmd {
-        core.borrow_mut().session.welcome = None;
-        if tour {
-            crate::welcome::take_tour();
-            execute(core, Cmd::CloseOverview);
+    if let Cmd::Welcomed(id, offer) = cmd {
+        let greeter = core.borrow().greeter.clone();
+        let was_modal = core
+            .borrow()
+            .session
+            .welcome
+            .as_ref()
+            .is_some_and(|w| w.modal);
+        let Some(offer) = greeter.and_then(|g| g.choose(id, offer)) else {
+            return;
+        };
+        execute(core, Cmd::CloseOverview);
+        match offer {
+            Offer::Tour => {
+                let whole = layout_guide::Answer::Take(Layout::Windowed);
+                execute(core, Cmd::LayoutTour(whole));
+            }
+            // It comes up over the window that the dialog becomes first.
+            _ if was_modal => {
+                let wait = adw::shell::time(adw::shell::FADE) + 0.25;
+                let open = move || offer.open();
+                glib::timeout_add_local_once(Duration::from_secs_f32(wait), open);
+            }
+            _ => offer.open(),
         }
         return;
     }

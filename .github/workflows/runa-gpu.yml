@@ -350,6 +350,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/tours bin bin/runa-tuna >session-report/tours.log 2>&1 || s=$?
           cat session-report/tours.log; exit "$s"
+      - name: The welcome of a new user
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/welcome bin bin/runa-tuna >session-report/welcome.log 2>&1 || s=$?
+          cat session-report/welcome.log; exit "$s"
       - name: A finger on the app grid
         if: '!cancelled()'
         env: *programs

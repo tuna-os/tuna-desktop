@@ -71,6 +71,8 @@ pub fn show(wanted: &[(u64, String)]) {
 fn window(id: u64, title: &str) -> WindowHandle {
     let spec = AppSpec {
         families: adw::FONTS,
+        // Its default is higher than the window.
+        min_size: Some((360.0, 294.0)),
         ..AppSpec::without_init(title.to_owned(), SIZE, |s: &adw::Shell<Paper>, cx| {
             s.view(cx)
         })

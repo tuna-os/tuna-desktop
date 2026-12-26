@@ -288,6 +288,7 @@ mod wall_clock;
 mod weather;
 mod weather_section;
 mod welcome;
+mod welcome_offers;
 mod welcome_rules;
 mod wellbeing;
 mod wifi;

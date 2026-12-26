@@ -205,6 +205,10 @@ impl Tour {
         self.guide.new_window()
     }
 
+    pub fn running(&self) -> bool {
+        self.guide.tour_layout().is_some()
+    }
+
     /// Whether Mosaic's tour runs, which needs the scrolling layout's "new window" key.
     pub fn needs_window_key(&self) -> bool {
         self.guide.tour_layout() == Some(Layout::Mosaic)

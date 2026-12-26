@@ -59,8 +59,12 @@ agent start --welcome --bin-dir "$dir/bin" >/dev/null
 check "a new user is welcomed" shows '"Welcome to '
 check "and offered the tour" shows 'button "Take Tour"'
 agent key Return >/dev/null
-check "Enter takes the tour" logged "Tour"
+check "Enter takes the tour" shows 'frame "Tuna Tour"'
 check "and closes the welcome" hides 'button "Take Tour"'
+agent click "button:End Tour" >/dev/null
+check "until the tour ends" shows 'button "Take Tour"'
+agent click button:Skip >/dev/null
+check "and then for good" hides 'button "Take Tour"'
 agent run gsettings get org.gnome.shell welcome-dialog-last-shown-version | grep -q "'51" ||
     fail "the welcome would come again"
 echo "ok: it doesn't come again"

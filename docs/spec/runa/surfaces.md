@@ -18,7 +18,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Window menu | All of its rows | |
 | [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held | |
 | [Tours](#tours) | Of the desktop, the scrolling layout and Mosaic, with windows to practise on | |
-| Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | |
+| Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with the tour, online accounts and an AI agent | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?), with the [tours](#tours); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
@@ -442,7 +442,11 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 - A network with a login page. A click opens GNOME's portal helper, where that is installed.
 - A drive that was mounted, with the apps for what is on it. An encrypted one [asks for its
   password](prompts.md) first.
-- The welcome, once for a user who isn't root and where GNOME's tour is installed.
+- The welcome, once for a user who isn't root and not on a live medium. It offers the whole
+  [tour](#tours), online accounts and setting up an AI agent, each where it is there
+  (`welcome_offers.rs`). Choosing one sets the dialog aside in a window (`runa/src/welcome.rs`),
+  which the tour takes away until it ends. An agent whose app is still to be installed is offered
+  once, when it comes. `runa/welcome` checks this.
 
 What is louder than 100 % is turned down when the shell starts and when the user doesn't allow it
 any more, and stays muted if it was.

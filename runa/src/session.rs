@@ -977,8 +977,8 @@ pub enum Cmd {
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.
     Device(Option<Device>, bool),
-    /// Closes the welcome, and takes the tour or not.
-    Welcomed(bool),
+    /// Takes one of the offers in the welcome of this number, or closes it.
+    Welcomed(u64, Option<crate::welcome_offers::Offer>),
     /// Something about the popup of Super+P.
     Monitors(Request),
     /// The same for Ctrl+Alt+Tab.

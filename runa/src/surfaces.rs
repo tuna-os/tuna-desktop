@@ -928,6 +928,8 @@ pub fn run() {
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
     let practised = RefCell::new(Vec::new());
+    let greeted = RefCell::new(None);
+    let greets = cmds.clone();
     let sheet_on = RefCell::new(DisplayTarget::Primary);
     let stacked = Cell::new(popups::osd_size());
     // Which part of the overview gets the keyboard as soon as it is there.
@@ -1220,6 +1222,11 @@ pub fn run() {
             tour.handle.update(move |_, tx| tx.set_title(title));
             a11y::say(&tour.handle, card.words(before.as_ref()));
         }
+        let greeting = s.welcome.as_ref().is_some_and(|w| w.modal);
+        if greeted.replace(s.welcome.clone()) != s.welcome {
+            let (welcome, cmds) = (s.welcome.clone(), greets.clone());
+            bar.update(move |_, _| welcome::set_aside(welcome.as_ref(), &cmds));
+        }
         if practised.replace(s.practice.clone()) != s.practice {
             let windows = s.practice.clone();
             bar.update(move |_, _| practice::show(&windows));
@@ -1241,7 +1248,7 @@ pub fn run() {
             (&window_menu, on && s.window_menu.is_some()),
             (&aid, on && s.aid.is_some()),
             (&devices, on && s.devices.is_some()),
-            (&welcomed, on && s.welcome.is_some()),
+            (&welcomed, on && greeting),
         ] {
             if on {
                 let next = s.clone();
@@ -1294,11 +1301,12 @@ pub fn run() {
                 .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
         }
         welcomed.handle.resize(s.screen);
-        if welcomed.set(on && s.welcome.is_some()) {
+        if welcomed.set(on && greeting) {
+            let first = s.welcome.as_ref().map_or("skip", |w| w.first());
             welcomed.handle.request_keys();
             welcomed
                 .handle
-                .update(|_: &mut Popup, tx| tx.focus_when_shown(welcome::TOUR, true));
+                .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
         }
         let frozen = s.shot.open.as_ref().filter(|_| on);
         let primary = frozen.map_or(0, |f| f.primary());
