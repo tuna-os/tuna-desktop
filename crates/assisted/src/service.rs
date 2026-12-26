@@ -2,8 +2,8 @@
 //! help (ADR 0023, step 3b-ii, and ADR 0028, steps 2, 3 and 4b-ii).
 //! `tuna-assisted` serves it. It pairs, holds the session, asks the ScreenCast
 //! portal for the screen and, once granted, sends it to the helper as VP8
-//! frames. There is no viewer yet: the helper's side takes the frames and
-//! discards them.
+//! frames. There is no viewer yet: the helper's side hands the frames to its
+//! caller on a pipe, if it asked with `OpenFrames`, and discards them if not.
 //!
 //! The person who wants help uses these:
 //!
@@ -70,8 +70,20 @@
 //!   no local network, or none that holds an address of the host.
 //!   `…Error.Failed`, with no detail about the host's side, means the run did
 //!   not pair or was stopped, or the identity service or the endpoint failed.
+//! - `OpenFrames() -> h`: the read end of a new pipe for the frames of the
+//!   caller's next session, to be called before `Pair`. Each frame is a
+//!   four-byte big-endian length, then that many bytes of one VP8 frame (at
+//!   most [`MAX_FRAME_LEN`](crate::MAX_FRAME_LEN)), from the first one the
+//!   host sends. It fails with `…Error.Failed` while the search already has a
+//!   pipe no session has taken, while a pairing runs or its session is live,
+//!   and if no pipe can be made. A run that does not pair leaves the pipe for
+//!   the next `Pair`. The write end is closed when the session or the search
+//!   ends, so the reader then gets the end of the pipe, after at most what the
+//!   pipe still holds; the last frame may be cut short. A reader that does not
+//!   read holds up the host's frames and nothing else. Once the read end is
+//!   closed, the frames are discarded.
 //!
-//! `StopBrowsing`, `ListHosts` and `Pair` fail with `…Error.AccessDenied` for
+//! `StopBrowsing`, `ListHosts`, `OpenFrames` and `Pair` fail with `…Error.AccessDenied` for
 //! any other connection. Browsing, pairing and the session also end when their
 //! caller leaves the bus or the service stops.
 //!
@@ -104,6 +116,7 @@
 //! buffers; the D-Bus library's copies of the messages are not.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::os::fd::{AsRawFd, RawFd};
@@ -117,6 +130,8 @@ use iroh::Endpoint;
 use n0_future::StreamExt;
 use p2panda_core::{Signature, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tokio::io::AsyncWriteExt;
+use tokio::net::unix::pipe;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch, Mutex};
 use tokio::task::JoinHandle;
@@ -491,6 +506,8 @@ struct Browsing {
     id: u64,
     owner: OwnedUniqueName,
     hosts: Vec<FoundHost>,
+    /// The write end of `OpenFrames`' pipe, until a session takes it.
+    frames: Option<pipe::Sender>,
     /// Reads discovery's events, then waits for the owner to leave.
     task: Option<JoinHandle<()>>,
 }
@@ -789,6 +806,7 @@ impl Assist1 {
                 id,
                 owner,
                 hosts: Vec::new(),
+                frames: None,
                 task: Some(self.shared.runtime.spawn(task)),
             });
         }
@@ -812,6 +830,30 @@ impl Assist1 {
     async fn list_hosts(&self, #[zbus(header)] header: Header<'_>) -> Result<Vec<Listed>, Error> {
         let mut slots = self.shared.slots.lock().await;
         Ok(listed(&slots.browsed_by(&header)?.hosts))
+    }
+
+    async fn open_frames(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<zbus::OwnedFd, Error> {
+        let mut slots = self.shared.slots.lock().await;
+        slots.browsed_by(&header)?;
+        if slots.pairing.as_ref().is_some_and(|p| !p.say.is_closed()) {
+            return Err(Error::Failed(
+                "a pairing is running or its session is live".into(),
+            ));
+        }
+        let browsing = slots.browsed_by(&header)?;
+        if browsing.frames.is_some() {
+            return Err(Error::Failed("the frames are already open".into()));
+        }
+        // The pipe is registered with tokio, and this is not its executor.
+        let _runtime = self.shared.runtime.enter();
+        let failed = |error| Error::Failed(format!("no pipe: {error}"));
+        let (write, read) = pipe::pipe().map_err(failed)?;
+        let read = read.into_blocking_fd().map_err(failed)?;
+        browsing.frames = Some(write);
+        Ok(read.into())
     }
 
     async fn pair(
@@ -840,6 +882,7 @@ impl Assist1 {
                 .parse()
                 .map_err(|_| Error::InvalidCode("this is not an invitation code".into()))?;
             let owner = caller(&header)?;
+            let search = slots.browsed_by(&header)?.id;
             let (say, said) = watch::channel(Say::Nothing);
             let paired = Arc::new(AtomicBool::new(false));
             slots.pairing = Some(Pairing {
@@ -849,6 +892,7 @@ impl Assist1 {
             });
             let (reply, run) = oneshot::channel();
             let run_of = Run {
+                search,
                 owner,
                 host,
                 code,
@@ -1222,6 +1266,8 @@ fn no_network() -> Error {
 
 /// A run the person asked for.
 struct Run {
+    /// The search it was asked in.
+    search: u64,
     owner: OwnedUniqueName,
     host: FoundHost,
     code: InvitationCode,
@@ -1239,6 +1285,7 @@ async fn one_run(
     reply: oneshot::Sender<Ran>,
 ) {
     let Run {
+        search,
         owner,
         host,
         code,
@@ -1254,10 +1301,14 @@ async fn one_run(
         }
     };
     paired.store(true, Ordering::SeqCst);
-    // There is no viewer yet. It ends with the session.
-    if let Some(frames) = session.take_frames() {
-        tokio::spawn(discard(frames));
-    }
+    // With the search gone, so is its pipe.
+    let pipe = shared
+        .slots
+        .lock()
+        .await
+        .browsing_of(search)
+        .and_then(|browsing| browsing.frames.take());
+    let frames = session.take_frames();
     // The host has claimed: stopping now only cuts the lookup short. A stop
     // that came after the last message is still there to be seen.
     let mut lookup_said = said.clone();
@@ -1274,7 +1325,12 @@ async fn one_run(
         let _ = reply.send(Ok((peer.clone(), user_id)));
     };
     let kept = async {
-        let why = keep(&mut session, &mut said, None, None).await;
+        // Beside `keep`, so that a blocked write holds up nothing else, and
+        // dropped with it, which closes the pipe however the session ended.
+        let why = tokio::select! {
+            why = keep(&mut session, &mut said, None, None) => why,
+            never = forward(frames, pipe) => match never {},
+        };
         drop(over);
         why
     };
@@ -1283,10 +1339,27 @@ async fn one_run(
     session.closed().await;
 }
 
-/// Takes the host's frames as they come and keeps none, so that the host is
-/// not held up and nothing piles up here.
-async fn discard(mut frames: FrameReceiver) {
-    while frames.next().await.is_some() {}
+/// Writes the host's frames to `pipe` as they come, and keeps none. With no
+/// pipe, or once its reader has closed it, they are discarded, so that the host
+/// is not held up and nothing piles up here. It does not return, so that the
+/// pipe stays open for as long as it is polled.
+async fn forward(frames: Option<FrameReceiver>, mut pipe: Option<pipe::Sender>) -> Infallible {
+    if let Some(mut frames) = frames {
+        while let Some(frame) = frames.next().await {
+            if let Some(open) = &mut pipe {
+                if write_frame(open, &frame).await.is_err() {
+                    pipe = None;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
+async fn write_frame(pipe: &mut pipe::Sender, frame: &[u8]) -> std::io::Result<()> {
+    // The session gives out no frame whose length does not fit.
+    pipe.write_all(&(frame.len() as u32).to_be_bytes()).await?;
+    pipe.write_all(frame).await
 }
 
 /// The run itself. Returns the session and the host's identity key.

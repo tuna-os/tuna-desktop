@@ -2655,6 +2655,28 @@ jobs:
             cat "$RUNNER_TEMP/assist/service-session.log"
             exit 1
           fi
+      # The helper's frames on a pipe (#1825, ADR 0028 step 6a), on a private
+      # bus and loopback, fed with bytes: nothing is decoded or shown.
+      - name: Verify the attended-help frame handoff
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::frames::the_opened_pipe_gets_every_frame_intact_from_the_first \
+            service::tests::frames::only_the_browsing_caller_opens_the_frames_once_and_before_pairing \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_helper \
+            service::tests::frames::a_stalled_frame_reader_delays_no_ending_by_the_host_or_the_search \
+            service::tests::frames::a_caller_that_leaves_or_the_service_stopping_closes_the_frames \
+            service::tests::frames::a_closed_frame_reader_leaves_the_frames_discarded > "$RUNNER_TEMP/assist/handoff.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/handoff.log"; then
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            printf '%s\n' 'G-ASSIST-FRAMES-HANDOFF pass On a private bus and loopback, only the browsing caller of org.tunaos.Assist1 gets a pipe from OpenFrames, once and before pairing; the frames of its session, given as bytes, arrive on it intact and in order from the first; an unread pipe delays no ending, and the helper ending it, the host ending it, the search stopping, caller loss and the service stopping each close it; a closed reader leaves the frames discarded. Nothing is decoded or shown' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/handoff.log"
+            exit 1
+          fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
       # private bus, and its widgets under X11.
@@ -4423,9 +4445,11 @@ jobs:
       # Flatpak's accessibility proxy and XTEST reach neither its button nor
       # it. In this job, not gtk-shell: the caller check needs the bus's
       # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
-      - name: Prove the share confirmation dialog's isolation
+      # Then the built cloud drive service with that dialog
+      # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088); sending stays off.
+      - name: Prove the share confirmation dialog's isolation and service
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
