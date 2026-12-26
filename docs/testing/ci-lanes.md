@@ -1158,12 +1158,15 @@ the merged artifacts under the same names. Review the diff: every removed
 line is a gate CI no longer passes.
 
 Pull requests do not run the full proofs, so the `check-scripts` job reads the
-gate names from the scripts instead. A name a script passes, fails or asserts
-literally (`pass G`, `fail G`, `assert_state G`, `x_gate=G`, `"G pass …"`)
-needs a manifest line, or an entry in
+gate names instead, from the scripts and from the `gtk-shell` and journey jobs
+of `ci.yml`. It sees a literal name that is passed, failed or asserted
+(`pass G`, `fail G`, `assert_state G`), assigned or passed as a gate
+(`gate = "G"`, `x_gate=G`, `gate("G", …)`), written as an assertions line or
+marker (`G pass …`), or mentioned anywhere outside a comment line with a `G-`,
+`WL-`, `MD-` or `MP-` prefix. Each needs a manifest line, or an entry in
 `scripts/lib/tuna-proof-gates-elsewhere.txt` if no `gtk-shell` or `journey`
-run passes it. The failure prints the lines to add; add them by hand, in the
-same pull request. Run it locally with
+artifact holds it. The failure prints the lines to add; add them by hand, in
+the same pull request. Run it locally with
 
     python3 scripts/lib/tuna-proof-shards.py names \
       --manifest scripts/lib/tuna-proof-shards.manifest \
@@ -1172,7 +1175,7 @@ same pull request. Run it locally with
 It does not see a name built from a variable, or a listed gate that a second
 run (the installed package) or a second assertions file also passes: the full
 run still checks those. `scripts/lib/tuna-proof-shards-tests.py` covers the
-merge, the check and the names.
+merge and the check, `scripts/lib/tuna-proof-gate-names-tests.py` the names.
 
 ## Parity ledger check
 
