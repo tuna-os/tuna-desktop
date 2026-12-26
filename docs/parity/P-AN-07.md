@@ -240,6 +240,6 @@ These show no difference.
 The capture's frames do show one, not fixed yet: GNOME lays the item's button out in the scaled width and then scales it again, so the icon shrinks faster than the item.
 Measured in the frames, the started app's icon is 7, 30, 43 and 52 px wide at 50, 100, 125 and 150 ms and 60 px at rest, which fits `(80 * scale - 16) * scale` for the 64 px icon;
 `DashItem::size_allocate` gives the child its whole size and scales it once, so Tuna's icon is `64 * scale` (28 px, not 8, at 50 ms).
-The capture's values are written into those two tests; no reference file is committed.
+The run's file is `tests/gnome-reference/overview-dash-reference.json`; those two tests hold copies of its values and do not read it.
 Not compared: Tuna's pixels, the neighbours' own positions (they depend on where each shell lays out its dash, and GNOME's inner neighbours round by up to 1 px more), the label's rectangle and the hover timeout.
 The placeholder frames are not in that capture ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
