@@ -209,6 +209,8 @@ How one feature matches GNOME 51 and how it is proved. New notes go in
   effects.
 - [xwayland-on-demand.md](xwayland-on-demand.md) — XWayland socket
   activation.
+- [testing/accessible-bounds.md](testing/accessible-bounds.md) — padded
+  containers whose controls GTK 4.22 reports off their drawn positions.
 - [testing/bluefin-atspi-scope.md](testing/bluefin-atspi-scope.md) —
   pinned Project Bluefin AT-SPI scenario inventory and dispositions (not a
   pass result).
