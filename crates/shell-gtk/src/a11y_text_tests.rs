@@ -502,16 +502,33 @@ struct Text {
 }
 
 /// Whether `widget` lies inside `container`, sideways and (with `both`)
-/// downwards too. Both are compared as their ancestors place them.
+/// downwards too. Both are compared as their ancestors place them, in the
+/// surface that draws the widget: a menu's is its popover, not the window
+/// under it, which GTK 4.14 gives a widget in a popover no bounds in (#3308).
 fn within(widget: &gtk::Widget, container: &gtk::Widget, both: bool) -> bool {
-    let top = widget.root().expect("on screen").upcast::<gtk::Widget>();
-    let inner = widget.compute_bounds(&top).expect("same window");
-    let outer = container.compute_bounds(&top).expect("same window");
+    let top = widget.native().expect("on screen").upcast::<gtk::Widget>();
+    let inner = widget.compute_bounds(&top).expect("same surface");
+    let outer = container.compute_bounds(&top).expect("same surface");
     let sideways = inner.x() >= outer.x() - 1.0
         && inner.x() + inner.width() <= outer.x() + outer.width() + 1.0;
     let downwards = inner.y() >= outer.y() - 1.0
         && inner.y() + inner.height() <= outer.y() + outer.height() + 1.0;
     sideways && (!both || downwards)
+}
+
+/// [`within`] answers both ways for a label in a menu.
+fn within_in_a_menu() {
+    let inside = gtk::Label::new(Some("inside"));
+    let beside = gtk::Label::new(Some("beside"));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.append(&inside);
+    row.append(&beside);
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&row));
+    let surface = menu("control menu", &popover, Vec::new());
+    assert!(within(inside.upcast_ref(), row.upcast_ref(), true));
+    assert!(!within(inside.upcast_ref(), beside.upcast_ref(), false));
+    close(surface);
 }
 
 /// The surface's labels, and what is cut off.
@@ -570,6 +587,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         return;
     }
     let app = app("org.tuna.TextScaleProof");
+    within_in_a_menu();
     let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
         &|| end_session(&app, 2),

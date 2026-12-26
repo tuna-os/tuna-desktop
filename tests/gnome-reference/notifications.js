@@ -131,12 +131,49 @@ function send(app, urgency) {
         Gio.SubprocessFlags.NONE));
 }
 
+// What the shell holds when a lock-screen wait fails, and that state's frame.
+// Nothing here may take the place of the wait's own error.
+async function diagnoseLock() {
+    const tell = (what, read) => {
+        try {
+            printerr(`GREF lock ${what}: ${JSON.stringify(read())}`);
+        } catch (error) {
+            printerr(`GREF lock ${what}: unreadable: ${error?.message ?? error}`);
+        }
+    };
+    tell('sources', () => Main.messageTray.getSources().map(source => ({
+        title: source.title,
+        notifications: source.notifications.length,
+        unseen: source.unseenCount,
+        showInLockScreen: source.policy.showInLockScreen,
+    })));
+    // In the order sent; an exited process has no identifier.
+    tell('clients alive', () => clients.map(client => client.get_identifier() !== null));
+    tell('shield locked', () => Main.screenShield.locked);
+    tell('notification box visible',
+        () => Main.screenShield._dialog?._notificationsBox?.visible ?? null);
+    try {
+        await lockShot('27x-notify-lock-failure');
+    } catch (error) {
+        printerr(`GREF lock failure frame: ${error?.message ?? error}`);
+    }
+}
+
+async function lockWait(what, ready) {
+    try {
+        await waitFor(what, ready);
+    } catch (error) {
+        await diagnoseLock();
+        throw error;
+    }
+}
+
 // The lock screen lists sources and their notifications in the order they
 // arrive, and the senders race: wait for each before sending the next, so every
 // run draws the same list.
 async function deliver(app, urgency, title, count) {
     send(app, urgency);
-    await waitFor(`the ${app} ${urgency} notification was not listed`, () =>
+    await lockWait(`the ${app} ${urgency} notification was not listed`, () =>
         Main.messageTray.getSources().find(s => s.title === title)?.notifications.length === count);
 }
 
@@ -157,6 +194,8 @@ async function banner(state, app, urgency, expanded) {
     if (Main.messageTray._banner.expanded !== expanded)
         throw new Error(`the ${app} ${urgency} banner is ${expanded ? 'not ' : ''}expanded`);
     await shot(state);
+    if (!shows(`${app} ${urgency} summary`))
+        throw new Error(`the ${app} ${urgency} banner left while ${state} was taken`);
     await quitClients();
 }
 
@@ -197,7 +236,7 @@ export async function run() {
         await deliver('mail', 'normal', MAIL, 1);
         await deliver('mail', 'critical', MAIL, 2);
         await deliver('chat', 'normal', CHAT, 1);
-        await waitFor('the lock screen does not name both apps',
+        await lockWait('the lock screen does not name both apps',
             () => shows(MAIL) && shows(CHAT) && labels().includes('2'));
         if (shows('summary') || shows('body:'))
             throw new Error('the lock screen shows details that are off');
@@ -205,13 +244,13 @@ export async function run() {
 
         mail.set_boolean('details-in-lock-screen', true);
         chat.set_boolean('details-in-lock-screen', true);
-        await waitFor('details on did not show both apps\' notifications',
+        await lockWait('details on did not show both apps\' notifications',
             () => shows('mail normal summary') && shows('mail critical summary') &&
                 shows('chat normal summary'));
         await lockShot('27b-notify-lock-details');
 
         chat.set_boolean('show-in-lock-screen', false);
-        await waitFor('the excluded app stayed on the lock screen',
+        await lockWait('the excluded app stayed on the lock screen',
             () => shows('mail normal summary') && shows('mail critical summary') &&
                 !shows(CHAT) && !shows('chat normal'));
         await lockShot('27c-notify-lock-excluded');

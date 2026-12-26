@@ -165,10 +165,12 @@ window.tuna-greeter .login-dialog-message.login-dialog-message-hint {
   color: #dedee4;
 }
 
-/* .login-dialog-bottom-button-group: 32px padding; the icon buttons are
+/* .login-dialog-bottom-button-group: GNOME pads it 32px; a margin here,
+   as GTK leaves a parent's padding out of accessible bounds and screen
+   readers and pointer tools would miss the buttons. The icon buttons are
    %system_button with 16px padding, round. */
 window.tuna-greeter .login-dialog-bottom-button-group {
-  padding: 32px;
+  margin: 32px;
 }
 window.tuna-greeter menubutton.login-dialog-button > button {
   padding: 16px;
