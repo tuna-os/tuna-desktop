@@ -4063,6 +4063,19 @@ jobs:
                   raise RuntimeError('grid tick/paint observer did not emit actual clock and populated scheduler observations')
               (artifacts / 'assertions.txt').write_text(text[text.index(marker):].splitlines()[0] + '\n')
           PY
+      # Its own process: the test starts GTK and the production login
+      # screen window.
+      - name: Prove the login screen's controls are reported where they are drawn (#3312)
+        run: |
+          cargo test --locked -p tuna-greeter --bin tuna-greeter --no-run
+          out=gtk-shell-artifacts/greeter-bounds
+          mkdir -p "$out"
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory TUNA_REQUIRE_GREETER_BOUNDS=1 timeout 90 cargo test --locked -p tuna-greeter --bin tuna-greeter -- --exact bounds_tests::actual_gtk_login_screen_controls_are_reported_where_they_are_drawn --test-threads=1 --nocapture > "$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          [ "$status" = 0 ]
+          grep -q '1 passed; 0 failed; 0 ignored' "$out/output.txt"
+          grep -o 'GREETER-BOUNDS pass .*' "$out/output.txt" > "$out/assertions.txt"
       - name: Prove real MediaKeys callback completion and forced clamp interleave
         run: |
           /usr/bin/python3 scripts/tuna-media-completion-proof --admission gtk-shell-artifacts/a11y/bin/build-admission.json --cargo-json "$RUNNER_TEMP/tuna-gtk-a11y-build.json" --artifacts gtk-shell-artifacts/media-completion
@@ -6408,6 +6421,7 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \

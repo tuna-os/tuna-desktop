@@ -18,6 +18,8 @@
 mod a11y;
 mod accounts;
 mod auth_ui;
+#[cfg(test)]
+mod bounds_tests;
 mod branding;
 mod channel;
 mod chrome;
@@ -1604,14 +1606,7 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         if let Some(display) = gtk::gdk::Display::default() {
-            // The login dialog's style and the on-screen keyboard's.
-            let provider = gtk::CssProvider::new();
-            provider.load_from_string(&[include_str!("style.css"), tuna_osk::STYLE].concat());
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
+            load_style(&display);
             // The login screen's own icons (build.rs).
             if let Err(error) = gio::resources_register_include!("icons.gresource") {
                 eprintln!("tuna-greeter: icons: {error}");
@@ -1633,6 +1628,17 @@ fn main() -> glib::ExitCode {
         GREETER.with(|g| *g.borrow_mut() = Some(greeter));
     });
     app.run_with_args::<&str>(&[])
+}
+
+/// The login dialog's style and the on-screen keyboard's.
+fn load_style(display: &gtk::gdk::Display) {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&[include_str!("style.css"), tuna_osk::STYLE].concat());
+    gtk::style_context_add_provider_for_display(
+        display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 }
 
 /// Whether this process has ever held a GDM channel.
