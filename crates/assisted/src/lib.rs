@@ -17,7 +17,8 @@
 //! frames to the helper's (step 4a), and an [`Encoder`] turns a video source
 //! into such frames (step 4b-i). Once the portal has granted the screen, the
 //! service gives the encoder that stream as its source and sends the frames
-//! (step 4b-ii). There is no viewer: the helper's service discards them.
+//! (step 4b-ii). There is no viewer: the helper's service hands them to its
+//! caller on a pipe (step 6a), or discards them.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
