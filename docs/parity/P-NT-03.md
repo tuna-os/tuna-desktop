@@ -131,8 +131,8 @@ Deviations seen in the frames, open and none accepted:
 
 - 26: the collapsed body is still cut off at a slightly different point ("line ..." against "line...").
 - All banners: "Just now" sits 1 px higher in Tuna, and the card's shadow differs faintly.
-- 26b, 26c: Tuna's "Reply" button is filled darker (RGB 101,101,106 against 109,109,115 at x=500, y=170).
-- 27, 27b, 27c: Tuna's source boxes, and their icons and text, sit 1 px to the right (x 424–856 against 423–855).
+- 26b, 26c: Fixed in source, pending the next paired capture (15% white fill, `%notification_button`): Tuna's "Reply" button is filled darker (RGB 101,101,106 against 109,109,115 at x=500, y=170).
+- 27, 27b, 27c: Fixed in source, pending the next paired capture (even container width): Tuna's source boxes, and their icons and text, sit 1 px to the right (x 424–856 against 423–855).
 - 27, 27b, 27c: Tuna's clock and date (and, in 27b and 27c, "Click or press a key") sit 10 px lower, and its blurred wallpaper shows the hexagon shapes more distinctly.
 - 27: Tuna's frame has no "Click or press a key" line, which GNOME's has, although Tuna's accessible tree lists it as showing.
 

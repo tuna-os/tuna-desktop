@@ -250,17 +250,21 @@ def _click_entry(desktop, actor, node):
             raise RuntimeError("native keyboard action did not focus exactly one editable entry")
 
 
-def _entry_with_text(desktop, actor, value):
+def _entry_with_text(desktop, actor, value, directory=False):
     # The write's own proof is the text in the entry, not the AT-SPI
     # focused flag: after a display-scale change System Monitor's
     # entry holds the typed text while never reporting focused (run
     # 48944140730), so _focused_entry convicts a write that landed.
     # Exactly one editable entry must hold exactly the written text;
     # anything else is the same failure the old read reported.
+    # A directory path typed into Nautilus's location bar is completed
+    # with a trailing slash (run 51950852837), so directory writes accept it.
+    accepted = (value, value + "/") if directory else (value,)
+
     def matches(tree):
         entries = [n for n in _visible(tree) if n.get("editable")
                    and n.get("role") != "password text"]
-        return len(entries) == 1 and entries[0].get("text") == value
+        return len(entries) == 1 and entries[0].get("text") in accepted
 
     try:
         tree = desktop.await_state("write-entry-text", lambda: desktop.tree(actor), matches, timeout=10)
@@ -386,11 +390,11 @@ def _clear_entry(desktop, actor, node, reopen_search=False):
     raise failure from expired
 
 
-def _write_entry(desktop, actor, node, value, reopen_search=False):
+def _write_entry(desktop, actor, node, value, reopen_search=False, directory=False):
     _click_entry(desktop, actor, node)
     _clear_entry(desktop, actor, node, reopen_search)
     desktop.type_ascii(value)
-    return _entry_with_text(desktop, actor, value)
+    return _entry_with_text(desktop, actor, value, directory)
 
 
 def _search(desktop, actor, query, reopen_search=False):
@@ -416,12 +420,18 @@ def _ime_search(desktop, actor, query, reopen_search=False):
     return {"composition": result, "restored": restored}
 
 
-def _copy_entry(desktop, actor, expected):
-    _require(_focused_entry(desktop, actor).get("text") == expected, "clipboard source entry is not focused exact text")
+def _copy_entry(desktop, actor, expected, directory=False):
+    # directory=True accepts the path with one trailing slash, as
+    # _entry_with_text does: Nautilus completes the location entry
+    # asynchronously, so the entry may gain the slash between the write's
+    # read and this copy. Source and clipboard are each checked against
+    # the same accepted set rather than the state the write happened to see.
+    accepted = (expected, expected + "/") if directory else (expected,)
+    _require(_focused_entry(desktop, actor).get("text") in accepted, "clipboard source entry is not focused exact text")
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
     result = desktop.clipboard()
-    _require(base64.b64decode(result["base64"]).decode() == expected, "native clipboard does not contain selected app text")
+    _require(base64.b64decode(result["base64"]).decode() in accepted, "native clipboard does not contain selected app text")
     return result
 
 
@@ -1397,8 +1407,8 @@ def _baobab(desktop):
     entry = _focused_entry(desktop, picker)
     evidence["portal_ime"] = {"actor": picker, "caller": actor,
                             "composition": desktop.ime(picker, entry.get("name", ""), field_path=entry["path"])}
-    _write_entry(desktop, picker, _focused_entry(desktop, picker), fixture["scanned"]["path"])
-    evidence["path_clipboard"] = _copy_entry(desktop, picker, fixture["scanned"]["path"])
+    _write_entry(desktop, picker, _focused_entry(desktop, picker), fixture["scanned"]["path"], directory=True)
+    evidence["path_clipboard"] = _copy_entry(desktop, picker, fixture["scanned"]["path"], directory=True)
     _click(desktop, picker, "Close", roles=("push button", "button"))
     evidence["ime_cancel_preserved_scan"] = inspected(actor, "after-ime-cancel")
     original_interface = desktop.tree(actor)
