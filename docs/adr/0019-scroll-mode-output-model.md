@@ -241,8 +241,9 @@ its home.
   insert hint and scrolls at its edges. Dropping puts the window there, as a
   new column or into one, and makes that output its home. A gap on an empty
   output gives its first column. Escape, or an output change during the
-  drag, cancels it back to its old place (`strip_pointer_valid`). A resize
-  stays on its own output.
+  drag, cancels it back to its old place (`strip_pointer_valid`). A client's
+  xdg-toplevel drag of a column's window does the same, scrolling at the
+  edges as other client drags do. A resize stays on its own output.
 - **Pointer crossing outputs.** Crossing alone focuses nothing in `click`
   mode. In `sloppy` and `mouse` modes, `focus-follows-mouse-max-scroll` is
   measured against the hovered column's own strip.
@@ -409,8 +410,9 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      during the drag.
    - Lane: `H-SCROLL-DRAG`. A Super+drag from A to B moves the column, and
      it returns to B after a replug.
-   - Implemented. A client's xdg-toplevel drag still drops only into its own
-     strip.
+   - Implemented, for a client's xdg-toplevel drag too:
+     `a_toplevel_dragged_strip_window_drops_into_another_outputs_strip` and
+     `H-SCROLL-TOPLEVEL-DRAG`.
 7. **Super+Shift+Ctrl+arrows move the column (#2005).**
    - `move_to_monitor` uses the same move in scroll mode.
      `set_fullscreen_on` keeps `move_to_strip`, which takes one window out of
@@ -511,6 +513,12 @@ Slice 6 is implemented:
   `a_strip_move_over_another_output_scrolls_that_strip_at_its_edges` in
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-DRAG` in `scripts/tuna-hotplug-stress`.
+- For a client's xdg-toplevel drag:
+  `a_toplevel_dragged_strip_window_drops_into_another_outputs_strip`,
+  `a_cancelled_toplevel_drag_over_another_output_puts_the_window_back` and
+  `a_toplevel_drag_over_another_output_scrolls_that_strip_at_its_edges` in
+  `crates/compositor/tests/windows.rs`, and `H-SCROLL-TOPLEVEL-DRAG` in
+  `scripts/tuna-hotplug-stress`.
 
 Slice 7 is implemented:
 

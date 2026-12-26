@@ -1861,11 +1861,13 @@ impl WindowManager {
     /// drawn and take input in. A column being moved under the pointer is
     /// shown wherever the pointer takes it.
     fn strip_clip(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        let root = self.application_window(id);
         let moved = matches!(
             self.grab,
-            Some(PointerGrab::StripMove { owner, .. })
-                if self.application_window(id) == Some(owner.id)
-        );
+            Some(PointerGrab::StripMove { owner, .. }) if root == Some(owner.id)
+        ) || self
+            .toplevel_strip_dragged()
+            .is_some_and(|lifted| root == Some(lifted));
         self.on_strip_owner_rect(id).filter(|_| !moved)
     }
 
@@ -7181,13 +7183,14 @@ impl WindowManager {
         &self,
         state: &State,
         owner: StripPointer,
+        at: Point<f64, Logical>,
     ) -> Option<Rectangle<i32, Logical>> {
         const SIZE: i32 = 300;
         let gap = self.strip_layout_gap();
-        let key = self.strip_move_key(owner, self.grab_point());
+        let key = self.strip_move_key(owner, at);
         let area = self.strip_area(Self::output_work_area(state, &key.output));
         let left = self.strip_left_window().is_some();
-        let (columns, insert) = self.strip_insert_target(owner.id, &key, self.grab_point(), left);
+        let (columns, insert) = self.strip_insert_target(owner.id, &key, at, left);
         let drawn = |id: &u64| self.strip_drop_rect(*id, left);
         match insert {
             StripInsert::Tile { column, tile } => {
@@ -8386,7 +8389,15 @@ impl WindowManager {
                 return None;
             }
             return self
-                .strip_insert_hint(state, owner)
+                .strip_insert_hint(state, owner, self.grab_point())
+                .map(|hint| (owner.id, hint));
+        }
+        // A strip window a client's toplevel drag holds shows it too.
+        if let Some((owner, _, at)) = self.toplevel_strip_move(state) {
+            return self
+                .insert_hint
+                .then(|| self.strip_insert_hint(state, owner, at))
+                .flatten()
                 .map(|hint| (owner.id, hint));
         }
         // update_move: no tile preview while snapping.
@@ -13265,8 +13276,7 @@ impl WindowManager {
     }
 
     /// Whether `at` is over another output than the one of strip window
-    /// `id`'s strip. A client's toplevel drag drops into no strip there, and
-    /// a column aimed at the floating layer goes back.
+    /// `id`'s strip. A column aimed at the floating layer there goes back.
     fn strip_drag_left_output(&self, id: u64, at: Point<f64, Logical>) -> bool {
         let owner = self.strip_owner(id);
         self.strip_output_rects
@@ -14236,13 +14246,6 @@ impl WindowManager {
             return None;
         }
         let (pos, work) = self.client_dnd_edge?;
-        // A column a toplevel drag holds scrolls only its own strip.
-        if self
-            .toplevel_strip_dragged()
-            .is_some_and(|id| self.strip_drag_left_output(id, pos))
-        {
-            return None;
-        }
         Some(StripEdgeSource {
             output: self.strip_output_at(pos)?.to_owned(),
             pos,

@@ -30880,3 +30880,221 @@ fn super_shift_arrows_focus_a_monitor_only_on_an_axis_with_one() {
     assert_eq!(columns(&f).0, vec![vec![a, b], vec![c]]);
     assert_eq!(f.manager.model().focused(), Some(a));
 }
+
+/// ADR 0019 slice 6 for a client's `xdg_toplevel_drag_v1`: the lifted strip
+/// window drops into another output's strip as a pointer move does.
+mod toplevel_drag_outputs {
+    use std::sync::{Arc, Mutex};
+
+    use wayland_client::protocol::{
+        wl_data_device::{self, WlDataDevice},
+        wl_data_device_manager::{DndAction, WlDataDeviceManager},
+        wl_data_offer::WlDataOffer,
+        wl_data_source::WlDataSource,
+    };
+    use wayland_protocols::xdg::toplevel_drag::v1::client::{
+        xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1,
+        xdg_toplevel_drag_v1::XdgToplevelDragV1,
+    };
+
+    use super::*;
+
+    /// The globals a second registry binds for the drag.
+    type Globals = Arc<
+        Mutex<(
+            Option<WlDataDeviceManager>,
+            Option<XdgToplevelDragManagerV1>,
+        )>,
+    >;
+
+    impl Dispatch<WlRegistry, Globals> for Client {
+        fn event(
+            _: &mut Self,
+            registry: &WlRegistry,
+            event: <WlRegistry as wayland_client::Proxy>::Event,
+            globals: &Globals,
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name, interface, ..
+            } = event
+            {
+                let mut globals = globals.lock().unwrap();
+                match interface.as_str() {
+                    "wl_data_device_manager" => globals.0 = Some(registry.bind(name, 3, qh, ())),
+                    "xdg_toplevel_drag_manager_v1" => {
+                        globals.1 = Some(registry.bind(name, 1, qh, ()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<WlDataDevice, ()> for Client {
+        fn event(
+            _: &mut Self,
+            _: &WlDataDevice,
+            _: wl_data_device::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+
+        wayland_client::event_created_child!(Client, WlDataDevice, [
+            wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+        ]);
+    }
+
+    wayland_client::delegate_noop!(Client: ignore WlDataDeviceManager);
+    wayland_client::delegate_noop!(Client: ignore WlDataOffer);
+    wayland_client::delegate_noop!(Client: ignore WlDataSource);
+    wayland_client::delegate_noop!(Client: ignore XdgToplevelDragManagerV1);
+    wayland_client::delegate_noop!(Client: ignore XdgToplevelDragV1);
+
+    fn sync_a(f: &mut ThreeFixture) {
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    }
+
+    fn motion(f: &mut ThreeFixture, at: Point<f64, Logical>) {
+        f.manager.on_input(
+            &mut f.comp.state,
+            ManagerInput::Motion { pos: at, time: 20 },
+        );
+        f.manager.step_strip_view(0.0);
+    }
+
+    fn button(f: &mut ThreeFixture, pressed: bool) {
+        f.manager.on_input(
+            &mut f.comp.state,
+            ManagerInput::Button {
+                button: BTN_LEFT,
+                pressed,
+                time: 21,
+            },
+        );
+    }
+
+    /// Alpha's client presses on its window, starts a drag and attaches
+    /// that window to it.
+    fn start(f: &mut ThreeFixture) {
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.step_strip_view(0.0);
+        let at = strip_drawn_geometry(&f.manager, f.id_a).unwrap().loc;
+        let globals = Globals::default();
+        let qh = f.queue_a.handle();
+        f.conn_a.display().get_registry(&qh, globals.clone());
+        sync_a(f);
+        let (data, drags) = globals.lock().unwrap().clone();
+        let (data, drags) = (data.unwrap(), drags.unwrap());
+        let device = data.get_data_device(f.client_a.seat.as_ref().unwrap(), &qh, ());
+        motion(f, (f64::from(at.x + 60), f64::from(at.y + 25)).into());
+        button(f, true);
+        sync_a(f);
+        let source = data.create_data_source(&qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(DndAction::Move);
+        let drag = drags.get_xdg_toplevel_drag(&source, &qh, ());
+        device.start_drag(
+            Some(&source),
+            f.client_a.surface.as_ref().unwrap(),
+            None,
+            f.client_a.pointer_press_serial.expect("press delivered"),
+        );
+        sync_a(f);
+        assert!(f.comp.client_dnd_active(), "start_drag must be accepted");
+        drag.attach(f.client_a.toplevel.as_ref().unwrap(), 60, 25);
+        sync_a(f);
+        f.manager.reconcile(&mut f.comp.state);
+    }
+
+    fn drop_drag(f: &mut ThreeFixture) {
+        button(f, false);
+        sync_a(f);
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_strip_view(0.0);
+    }
+
+    #[test]
+    fn a_toplevel_dragged_strip_window_drops_into_another_outputs_strip() {
+        for only_on_primary in [true, false] {
+            let mut f = two_output_strips();
+            set_only_on_primary(&mut f, only_on_primary);
+            f.manager.reconcile(&mut f.comp.state);
+            let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+            start(&mut f);
+            motion(&mut f, (1800.0, 400.0).into());
+            assert_eq!(f.manager.geometry(a).unwrap().loc, (1740, 375).into());
+            assert_eq!(f.manager.window_clip(a), None, "drawn under the pointer");
+            let (id, hint) = f.manager.tile_preview(&f.comp.state).expect("a hint");
+            assert_eq!(id, a);
+            assert!(hint.loc.x >= 1280, "{hint:?}");
+
+            drop_drag(&mut f);
+            assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+            assert_eq!(output_columns(&f, "secondary"), [[a]]);
+            assert!(f.manager.geometry(a).unwrap().loc.x >= 1280);
+            assert_eq!(f.manager.model().focused(), Some(a));
+            assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+
+            // That output is its home now.
+            assert!(f.comp.state.remove_output("secondary"));
+            f.manager.reapply_derived_layouts(&mut f.comp.state);
+            f.manager.reconcile(&mut f.comp.state);
+            f.comp.state.add_output("secondary", None, 1024, 768);
+            f.comp.state.set_output_location("secondary", (1280, 0));
+            f.manager.reapply_derived_layouts(&mut f.comp.state);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(output_columns(&f, "secondary"), [[a]]);
+        }
+    }
+
+    #[test]
+    fn a_cancelled_toplevel_drag_over_another_output_puts_the_window_back() {
+        for unplug in [false, true] {
+            let mut f = two_output_strips();
+            let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+            assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+            f.manager.set_motion_allowed(false);
+            f.manager.step_strip_view(0.0);
+            let rect = f.manager.geometry(a);
+            let offset = f.manager.strip_offset();
+            start(&mut f);
+            motion(&mut f, (1800.0, 400.0).into());
+            if unplug {
+                assert!(f.comp.state.remove_output("secondary"));
+                f.manager.reapply_derived_layouts(&mut f.comp.state);
+                f.manager.reconcile(&mut f.comp.state);
+                drop_drag(&mut f);
+            } else {
+                // The runtime's Escape path.
+                assert!(f.comp.cancel_client_dnd(30));
+                sync_a(&mut f);
+                f.manager.reconcile(&mut f.comp.state);
+                f.manager.step_strip_view(0.0);
+            }
+            assert_eq!(output_columns(&f, "tuna-0"), [[a], [b], [c]]);
+            assert_eq!(f.manager.geometry(a), rect, "unplug {unplug}");
+            assert_eq!(f.manager.strip_offset(), offset);
+            assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+        }
+    }
+
+    #[test]
+    fn a_toplevel_drag_over_another_output_scrolls_that_strip_at_its_edges() {
+        let (mut f, d, _client) = two_overflowing_strips();
+        assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+        start(&mut f);
+        let primary = output_offset(&f, "tuna-0");
+        let secondary = output_offset(&f, "secondary");
+        assert!(secondary > 0.0);
+        motion(&mut f, (1282.0, 400.0).into());
+        f.manager.set_client_dnd_edge(&f.comp.state, true);
+        edge_frames(&mut f);
+        assert!(output_offset(&f, "secondary") < secondary);
+        assert_eq!(output_offset(&f, "tuna-0"), primary);
+    }
+}
