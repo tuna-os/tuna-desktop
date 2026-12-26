@@ -337,7 +337,7 @@ def run(qmp, agent_factory, out, image, inventory, vm):
         display = drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display')
         proof = drm_hw_cursor.guest_receipt(sample['proof'], 'native-explicit-sync-proof')
         if display is not None or proof is not None:
-            found = [] if display is None else display['problems']
+            found = [] if display is None else list(display['problems'])
             found += [] if proof is None else ['proof compositor: ' + problem for problem in proof['problems']]
             if display is not None and proof is None:
                 found.append('proof compositor did not inherit the flag')

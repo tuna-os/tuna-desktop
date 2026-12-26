@@ -355,13 +355,18 @@ class SecondCompositorDisambiguation(unittest.TestCase):
 
     def test_a_compositor_without_the_thread_or_the_flag_fails_the_leg(self):
         refused = 'tuna-compositor: drm: Virtual-1: cursor plane call refused, drawing the cursor'
-        for sample in ({'display': self.hw_sample(), 'proof': self.hw_sample(threads=('tuna-compositor',))},
-                       {'display': self.hw_sample(log=refused), 'proof': self.hw_sample()},
-                       {'display': self.hw_sample(), 'proof': {'flag': None}}):
+        for sample, display_is_healthy in (
+                ({'display': self.hw_sample(), 'proof': self.hw_sample(threads=('tuna-compositor',))}, True),
+                ({'display': self.hw_sample(log=refused), 'proof': self.hw_sample()}, False),
+                ({'display': self.hw_sample(), 'proof': {'flag': None}}, True)):
             written = {}
             with self.subTest(sample=sample), self.assertRaisesRegex(RuntimeError, 'TUNA_HW_CURSOR=1 did not reach'):
                 self.run_mocked(hw_cursor=sample, destination=written)
             self.assertIn('hw-cursor.json', written)
+            record = json.loads(written['hw-cursor.json'])
+            # The proof compositor's failures stay out of the display's own record.
+            self.assertEqual(record['display']['problems'] == [], display_is_healthy)
+            self.assertFalse(any('proof compositor' in problem for problem in record['display']['problems']))
 
     def test_rejects_proof_sharing_display_pid_card_or_socket(self):
         for mutator in (
