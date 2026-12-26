@@ -347,8 +347,9 @@ mod tests {
     }
 
     fn fake_bootc(root: &Path, script: &str) {
-        // Creates the parent directory; the child then fills the file.
-        let path = write(root, BOOTC, "");
+        // Only the child may open the file (#3276), so not `write` above.
+        let path = root.join(BOOTC);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
     }
 
