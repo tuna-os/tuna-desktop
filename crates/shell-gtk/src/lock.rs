@@ -699,7 +699,12 @@ impl LockUi {
         let Some(source) = self.notifications.borrow().clone() else {
             return;
         };
-        let entries = source();
+        // The boxes' fill is the lock's, not one monitor's: hidden and
+        // newly plugged screens' boxes follow what was built before.
+        let entries = crate::lock_notifications::keep_fill(
+            self.shown_entries.borrow().as_deref().unwrap_or_default(),
+            &source(),
+        );
         for screen in screens.iter() {
             screen.notifications.show(&entries);
         }

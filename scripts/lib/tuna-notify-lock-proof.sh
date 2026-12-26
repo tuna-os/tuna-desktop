@@ -15,8 +15,10 @@
 #                        screen, or disabled, is absent from the tree
 #   G-NOTIFY-LOCK-PIXELS a redacted source's pixels do not depend on its
 #                        text (a replaced title and body change nothing);
-#                        allowing details changes them, and taking them
-#                        back restores the redacted frame exactly
+#                        allowing details changes them; taking them back
+#                        builds the box anew, with the critical fill it
+#                        did not have, and a second round restores that
+#                        frame exactly
 #   G-NOTIFY-LOCK-PUSH   a list taller than the room under the clock
 #                        raises the clock (UnlockDialogLayout stackY), at
 #                        most to a tenth of the height from the top, and
@@ -270,6 +272,9 @@ notify_lock_proof() {
     showing "$nl_locked" "Tuna Lock Detailed" || fail G-NOTIFY-LOCK "the detailed source is not named"
     # Two unseen, one of them critical: a count, nothing more.
     showing "$nl_locked" "2" || fail G-NOTIFY-LOCK "the redacted source does not count its two notifications"
+    # GNOME's 433px box, less its padding and icon (docs/parity/P-NT-03.md).
+    jq -e 'any(.[]; .showing and .name == "Detailed Summary Detailed body text" and .bounds[2] == 369)' \
+        "$nl_locked" >/dev/null || fail G-NOTIFY-LOCK "a source box is not as wide as GNOME's"
     # No title or body of a redacted, hidden or disabled source anywhere
     # in the tree, shown or not.
     for nl_secret in "Private Summary" "Private Critical" "PRIVATE-BODY" \
@@ -315,9 +320,21 @@ notify_lock_proof() {
     nl_until redacted-again '(any(.[]; .showing and .name == "Tuna Lock Private")) and (any(.[]; (.name // "") | contains("Much Longer")) | not)' G-NOTIFY-LOCK-PIXELS ||
         fail G-NOTIFY-LOCK-PIXELS "details-in-lock-screen off did not take the details back"
     nl_shot redacted-again
-    nl_band_same "$ARTIFACTS/notify-lock-replaced.png" "$ARTIFACTS/notify-lock-redacted-again.png" "$nl_top" ||
+    # As GNOME, a redacted box built before its critical notification
+    # keeps the faint fill; taking details back builds it anew.
+    if nl_band_same "$ARTIFACTS/notify-lock-replaced.png" "$ARTIFACTS/notify-lock-redacted-again.png" "$nl_top"; then
+        fail G-NOTIFY-LOCK-PIXELS "a rebuilt redacted box did not take the critical fill"
+    fi
+    tuna_gsettings_set "$(nl_app tuna-lock-private)" details-in-lock-screen true
+    nl_until detailed-again 'any(.[]; .showing and (.name // "" | contains("Much Longer")))' G-NOTIFY-LOCK-PIXELS ||
+        fail G-NOTIFY-LOCK-PIXELS "details-in-lock-screen on did not show the details again"
+    tuna_gsettings_set "$(nl_app tuna-lock-private)" details-in-lock-screen false
+    nl_until redacted-third '(any(.[]; .showing and .name == "Tuna Lock Private")) and (any(.[]; (.name // "") | contains("Much Longer")) | not)' G-NOTIFY-LOCK-PIXELS ||
+        fail G-NOTIFY-LOCK-PIXELS "details-in-lock-screen off did not take the details back again"
+    nl_shot redacted-third
+    nl_band_same "$ARTIFACTS/notify-lock-redacted-again.png" "$ARTIFACTS/notify-lock-redacted-third.png" "$nl_top" ||
         fail G-NOTIFY-LOCK-PIXELS "taking details back did not restore the redacted frame"
-    pass G-NOTIFY-LOCK-PIXELS "a redacted source's pixels are the same whatever its text; details change them and taking them back restores the frame exactly"
+    pass G-NOTIFY-LOCK-PIXELS "a redacted source's pixels are the same whatever its text; details change them and taking them back restores the rebuilt box's frame exactly"
 
     # A list taller than the room under the clock raises the clock, up to
     # a tenth of the height from the top; only the rest scrolls.
