@@ -72,6 +72,8 @@ Requires:       xdg-dbus-proxy
 # vp8dec (good).
 Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
+# Its video source, pipewiresrc.
+Requires:       pipewire-gstreamer
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome

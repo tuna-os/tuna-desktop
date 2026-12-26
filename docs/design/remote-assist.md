@@ -4,11 +4,12 @@ Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
 mDNS discovery and both sides of the `tuna-assisted` service
 (`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
-service (step 3c-ii), for LAN use only: no app, consent prompt of our own or media. Since step 2 of
+service (step 3c-ii), for LAN use only: no app, viewer or consent prompt of our own. Since step 2 of
 [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
 a pairing leads to, and since step 3 it asks the ScreenCast portal for the screen after the host's
-`Allow`, without reading a frame. Step 4a lets a session carry frames, but nothing
-feeds it from the screen. The decisions are in
+`Allow`. Step 4a lets a session carry frames, step 4b-i encodes a video source to
+VP8, and since step 4b-ii the service sends the granted screen to the paired
+helper, view only. The helper's service discards the frames. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -290,7 +291,10 @@ requires.
    (`G-ASSIST-SERVICE-SESSION`, `G-ASSIST-NET-SESSION`). The path check does not see a migrated
    path. So is its step 3: the portal request after `Allow` and its withdrawal (`G-ASSIST-CONSENT`).
    So is step 4a: the frame stream, fed with bytes (`G-ASSIST-FRAMES`).
-   This slice is partial: there is no app, and no screen content is read or sent.
+   So is step 4b-i: the VP8 encoder, tested with test pictures (`G-ASSIST-ENCODE`).
+   So is step 4b-ii: after the portal grant the screen is sent to the paired helper, view only
+   (`G-ASSIST-VIEW`).
+   This slice is partial: there is no app and no viewer, so nobody can see that picture.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

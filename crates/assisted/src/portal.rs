@@ -1,7 +1,9 @@
-//! The screen of an allowed session (ADR 0028, step 3): the ScreenCast portal
-//! is asked for one monitor, as an ordinary client, and the request and the
-//! grant are withdrawn when the session ends. The PipeWire node is not
-//! opened or read, so nothing is encoded or sent.
+//! The screen of an allowed session (ADR 0028, steps 3 and 4b-ii): the
+//! ScreenCast portal is asked for one monitor, as an ordinary client, and the
+//! request and the grant are withdrawn when the session ends. After the grant
+//! the portal's PipeWire remote is opened, and it and the one stream's node are
+//! handed to the caller as a [`Grant`]. [`pipewire_source`] reads that node on
+//! that remote and nothing else.
 //!
 //! Each session asks on a bus connection of its own, which is closed when the
 //! session ends. The portal drops what a client that left the bus had asked
@@ -13,14 +15,18 @@
 
 use std::collections::HashMap;
 use std::future::{pending, Future};
+use std::os::fd::{OwnedFd, RawFd};
 use std::time::Duration;
 
+use gstreamer as gst;
 use n0_future::StreamExt;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::proxy::{MethodFlags, SignalStream};
 use zbus::{Connection, OwnedVariant, Proxy, Variant};
+
+use crate::encoder::EncodeError;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -45,6 +51,33 @@ const LOCKED: &str = "locked";
 const NO_LOCK_STATE: &str = "no-lock-state";
 const REFUSED_BY_PORTAL: &str = "portal";
 
+/// What the portal granted.
+pub(crate) struct Grant {
+    /// The monitor's PipeWire node, on `remote`.
+    pub(crate) node: u32,
+    /// The connection to PipeWire the portal opened, closed when dropped.
+    pub(crate) remote: OwnedFd,
+}
+
+/// A `pipewiresrc` that reads `node` on the portal's `remote`. The element
+/// takes a copy of the descriptor, which the caller keeps open for as long as
+/// the element runs and closes after. It is never left to connect by itself:
+/// a `remote` of -1 would be the default PipeWire connection, and no
+/// descriptor is negative.
+pub(crate) fn pipewire_source(remote: RawFd, node: u32) -> Result<gst::Element, EncodeError> {
+    let unavailable = |error: &dyn std::fmt::Display| EncodeError::Unavailable(error.to_string());
+    gst::init().map_err(|error| unavailable(&error))?;
+    if remote < 0 {
+        return Err(EncodeError::Pipeline("no PipeWire remote".into()));
+    }
+    gst::ElementFactory::make("pipewiresrc")
+        .property("fd", remote)
+        .property("path", node.to_string())
+        .property("do-timestamp", true)
+        .build()
+        .map_err(|error| unavailable(&error))
+}
+
 /// What has been asked for and may have to be closed.
 #[derive(Default)]
 struct Opened {
@@ -54,11 +87,12 @@ struct Opened {
 }
 
 /// The screen of one host session, from the claim until `stop` is sent or
-/// dropped. The portal is asked only once `allowed` is sent. When the session
-/// is to end, `ended` is told why.
+/// dropped. The portal is asked only once `allowed` is sent, and `granted` is
+/// given what it grants. When the session is to end, `ended` is told why.
 pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
     connect: impl Fn() -> C,
     allowed: oneshot::Receiver<()>,
+    granted: oneshot::Sender<Grant>,
     ended: oneshot::Sender<&'static str>,
     stop: oneshot::Receiver<()>,
 ) {
@@ -67,7 +101,7 @@ pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
     let why = tokio::select! {
         biased;
         _ = stop => None,
-        why = run(connect, allowed, &mut connection, &mut opened) => Some(why),
+        why = run(connect, allowed, granted, &mut connection, &mut opened) => Some(why),
     };
     // First, so that the session does not wait for the portal.
     if let Some(why) = why {
@@ -82,6 +116,7 @@ pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
 async fn run<C: Future<Output = zbus::Result<Connection>>>(
     connect: impl Fn() -> C,
     mut allowed: oneshot::Receiver<()>,
+    granted: oneshot::Sender<Grant>,
     kept: &mut Option<Connection>,
     opened: &mut Opened,
 ) -> &'static str {
@@ -118,7 +153,7 @@ async fn run<C: Future<Output = zbus::Result<Connection>>>(
         // The lock first: with the screen locked, nothing is asked.
         biased;
         why = lock.ended() => why,
-        _ = share(&connection, opened) => REFUSED_BY_PORTAL,
+        _ = share(&connection, opened, granted) => REFUSED_BY_PORTAL,
     }
 }
 
@@ -225,9 +260,27 @@ where
     }
 }
 
+/// The node of the one monitor `Start` granted. Anything else is refused. A
+/// stream that does not say what it is was still asked for as a monitor.
+fn monitor(results: &HashMap<String, OwnedVariant>) -> zbus::Result<u32> {
+    let streams = results.get("streams").ok_or(zbus::Error::InvalidReply)?;
+    let streams = <Vec<(u32, HashMap<String, OwnedVariant>)>>::try_from(streams.try_clone()?)?;
+    let [(node, stream)] = streams.as_slice() else {
+        return Err(zbus::Error::InvalidReply);
+    };
+    match stream.get("source_type").map(|kind| u32::try_from(&**kind)) {
+        None | Some(Ok(1)) => Ok(*node),
+        _ => Err(zbus::Error::InvalidReply),
+    }
+}
+
 /// Asks for the screen, and holds it until the portal takes it away. It
 /// returns only then, or when the portal did not grant it.
-async fn share(connection: &Connection, opened: &mut Opened) -> zbus::Result<()> {
+async fn share(
+    connection: &Connection,
+    opened: &mut Opened,
+    granted: oneshot::Sender<Grant>,
+) -> zbus::Result<()> {
     let session = path(connection, "session", "tuna_session")?;
     let proxy: Proxy<'_> = Proxy::new(connection, PORTAL, session.clone(), SESSION).await?;
     let mut closed = proxy.receive_signal("Closed").await?;
@@ -282,8 +335,25 @@ async fn share(connection: &Connection, opened: &mut Opened) -> zbus::Result<()>
         )
         .await?;
         let start = (&handle, "", options("tuna_start"));
-        request(connection, opened, "Start", "tuna_start", &start).await?;
-        // Granted. The node is not opened.
+        let results = request(connection, opened, "Start", "tuna_start", &start).await?;
+        let node = monitor(&results)?;
+        // Not a request: its reply is the descriptor.
+        let remote = {
+            let options = HashMap::<&str, Variant<'_>>::new();
+            let reply = connection
+                .call_method(
+                    Some(PORTAL),
+                    PORTAL_PATH,
+                    Some(SCREEN_CAST),
+                    "OpenPipeWireRemote",
+                    &(&handle, options),
+                )
+                .await?;
+            let remote: zbus::OwnedFd = reply.body().deserialize()?;
+            OwnedFd::from(remote)
+        };
+        // With no receiver, the descriptor is closed here.
+        let _ = granted.send(Grant { node, remote });
         pending::<zbus::Result<()>>().await
     };
     tokio::select! {
@@ -305,4 +375,31 @@ async fn close(connection: Connection, opened: Opened) {
         let _ = timeout(CLOSE, call).await;
     }
     let _ = timeout(CLOSE, connection.close()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use gst::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn the_source_reads_only_the_given_remote_and_node() {
+        // Never the default connection, which -1 would mean to `pipewiresrc`.
+        assert!(matches!(
+            pipewire_source(-1, 42),
+            Err(EncodeError::Pipeline(_))
+        ));
+        match pipewire_source(100, 42) {
+            Ok(source) => {
+                assert_eq!(source.property::<i32>("fd"), 100);
+                assert_eq!(
+                    source.property::<Option<String>>("path").as_deref(),
+                    Some("42")
+                );
+            }
+            // Without the PipeWire plugin, the session ends with `no-video`.
+            Err(error) => assert!(matches!(error, EncodeError::Unavailable(_)), "{error}"),
+        }
+    }
 }

@@ -3,7 +3,7 @@ name = "tuna-assisted"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. A VP8 encoder, but nothing captures the screen and there is no app yet (ADR 0028 step 4b-i, #1825)"
+description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. After the portal grant the screen is sent as VP8; there is no app or viewer yet (ADR 0028 step 4b-ii, #1825)"
 
 [dependencies]
 # The VP8 encoder, in process (ADR 0028 decision 3).

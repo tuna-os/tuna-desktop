@@ -203,6 +203,7 @@ const KEY_A: u32 = 30;
 #[derive(Default)]
 struct ClipClient {
     compositor: Option<WlCompositor>,
+    layer_shell: Option<ZwlrLayerShellV1>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
@@ -267,6 +268,10 @@ impl ClipClient {
     }
 }
 
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+};
+
 macro_rules! clip_empty {
     ($iface:ty) => {
         impl Dispatch<$iface, ()> for ClipClient {
@@ -283,6 +288,8 @@ macro_rules! clip_empty {
     };
 }
 
+clip_empty!(ZwlrLayerShellV1);
+clip_empty!(ZwlrLayerSurfaceV1);
 clip_empty!(WlDisplay);
 clip_empty!(WlCompositor);
 clip_empty!(WlSurface);
@@ -309,6 +316,9 @@ impl Dispatch<WlRegistry, ()> for ClipClient {
                 "wl_compositor" => {
                     state.compositor =
                         Some(registry.bind::<WlCompositor, _, _>(name, version.min(6), qh, ()));
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(registry.bind(name, 1, qh, ()));
                 }
                 "wl_seat" => {
                     let seat = registry.bind::<WlSeat, _, _>(name, version, qh, ());
@@ -3072,4 +3082,86 @@ fn a_touch_drag_ignores_a_second_fingers_corner_motion() {
     assert_eq!(rig.touch_corner(0, (2.0, 3.0)), TriggerAction::Open);
     rig.touch_up(1);
     rig.touch_up(0);
+}
+
+/// ADR 0020: while the share confirmation is up, no client draws over it. A
+/// drag icon and a cursor image, both drawn over every layer surface and of
+/// any size, are left out; the shell's own cursor stays.
+#[test]
+fn a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor() {
+    use smithay::input::pointer::CursorImageStatus;
+    use smithay::reexports::wayland_server::Resource;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer as ClientLayer;
+
+    let mut rig = DragRig::new(false);
+    let at = rig.center(rig.dragger_id);
+    rig.motion(at);
+    rig.time += 1;
+    rig.manager.on_input(
+        &mut rig.comp.state,
+        ManagerInput::Button {
+            button: 0x110,
+            pressed: true,
+            time: rig.time,
+        },
+    );
+    rig.settle();
+    let serial = *rig.dragger.2.buttons.last().expect("real pointer serial");
+    {
+        let (_, queue, client) = &mut rig.dragger;
+        let qh = queue.handle();
+        let source = client.manager.as_ref().unwrap().create_data_source(&qh, ());
+        let icon = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        client.device.as_ref().unwrap().start_drag(
+            Some(&source),
+            client.surface.as_ref().unwrap(),
+            Some(&icon),
+            serial,
+        );
+        client.source = Some(source);
+    }
+    rig.settle();
+    assert!(rig.comp.client_dnd_active());
+    assert!(rig.comp.state.drawn_dnd_icon().is_some(), "drawn as usual");
+
+    // A client's surface as its cursor, and the shell's.
+    let app = rig.comp.state.toplevels()[0].wl_surface().clone();
+    let image = CursorImageStatus::Surface(app.clone());
+    let drawn = |comp: &TestCompositor| match comp.state.drawn_cursor_image(&image) {
+        CursorImageStatus::Surface(surface) => Some(surface.id()),
+        _ => None,
+    };
+    assert_eq!(drawn(&rig.comp), Some(app.id()));
+
+    let (server_stream, client_stream) = UnixStream::pair().unwrap();
+    rig.comp.add_shell_client(server_stream);
+    let conn = Connection::from_socket(client_stream).unwrap();
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut shell = ClipClient::default();
+    conn.display().get_registry(&qh, ());
+    pump_one(&mut rig.comp, &mut queue, &mut shell, |c| c.ready());
+    let surface = shell.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let prompt = shell.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        ClientLayer::Overlay,
+        tuna_shell_control::SHARE_PROMPT_NAMESPACE.to_owned(),
+        &qh,
+        (),
+    );
+    conn.display().sync(&qh, ());
+    pump_one(&mut rig.comp, &mut queue, &mut shell, |c| c.synced);
+    assert!(rig.comp.state.drawn_dnd_icon().is_none());
+    assert_eq!(drawn(&rig.comp), None);
+
+    prompt.destroy();
+    shell.synced = false;
+    conn.display().sync(&qh, ());
+    pump_one(&mut rig.comp, &mut queue, &mut shell, |c| c.synced);
+    assert!(
+        rig.comp.state.drawn_dnd_icon().is_some(),
+        "the drag goes on"
+    );
+    assert_eq!(drawn(&rig.comp), Some(app.id()));
 }

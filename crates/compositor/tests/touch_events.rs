@@ -976,7 +976,7 @@ fn a_top_bar_touch_drag_cancels_the_bar_and_scrolls_the_strip() {
                 Output::Claim(gesture) => {
                     assert_eq!(gesture, Gesture::StripSwipe);
                     f.manager.claim_touches(&mut f.comp.state);
-                    assert!(f.manager.strip_swipe_begin(
+                    assert!(f.manager.strip_touch_swipe_begin(
                         &mut f.comp.state,
                         time,
                         SwipeTuning::default()

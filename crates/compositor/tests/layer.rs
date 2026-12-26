@@ -751,3 +751,96 @@ fn the_pointer_focus_names_the_layer_surface_under_the_pointer() {
         Some(PANEL_NAMESPACE)
     );
 }
+
+/// Attach a full-screen overlay surface of `namespace`.
+fn attach_overlay(
+    comp: &mut TestCompositor,
+    queue: &mut EventQueue<Client>,
+    client: &mut Client,
+    namespace: &str,
+    keyboard: ClientKeyboard,
+) {
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer_surface = client.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        ClientLayer::Overlay,
+        namespace.to_owned(),
+        &qh,
+        (),
+    );
+    layer_surface.set_anchor(
+        ClientAnchor::Top | ClientAnchor::Bottom | ClientAnchor::Left | ClientAnchor::Right,
+    );
+    layer_surface.set_exclusive_zone(-1);
+    layer_surface.set_keyboard_interactivity(keyboard);
+    client.configured_size = None;
+    surface.commit();
+    client.surface = Some(surface);
+    client.layer_surface = Some(layer_surface);
+    pump(comp, queue, client, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0)
+    });
+    for _ in 0..8 {
+        pump(comp, queue, client, |_, _| true);
+    }
+}
+
+/// ADR 0020: the share confirmation restarts its delay when covered, so
+/// nothing that leaves it the keyboard may be drawn over it. A notification
+/// banner, which any app can fill, stays under it though mapped later; a
+/// later dialog that takes the keyboard goes over it, and the prompt
+/// notices.
+#[test]
+fn only_what_takes_the_keyboard_covers_the_share_prompt() {
+    use tuna_compositor::layer::exclusive_keyboard_layer;
+    use tuna_compositor::layer::pointer_focus_namespace;
+    use tuna_shell_control::{
+        GTK_BANNERS_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, OSK_NAMESPACE, SHARE_PROMPT_NAMESPACE,
+    };
+
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    let (_conn, mut queue, mut client) = connect(&mut comp);
+    let mut attach = |comp: &mut TestCompositor, namespace: &str, keyboard| {
+        attach_overlay(comp, &mut queue, &mut client, namespace, keyboard);
+        (client.layer_surface.clone(), client.surface.clone())
+    };
+    let mut time = 0;
+    let mut on_top = |comp: &mut TestCompositor| {
+        time += 1;
+        let at = (600.0 + f64::from(time), 400.0);
+        manager.pointer_motion(&mut comp.state, at.into(), time);
+        pointer_focus_namespace(&comp.state)
+    };
+
+    attach(&mut comp, "tuna-run-dialog", ClientKeyboard::Exclusive);
+    attach(&mut comp, SHARE_PROMPT_NAMESPACE, ClientKeyboard::Exclusive);
+    let prompt = exclusive_keyboard_layer(&comp.state);
+    // A banner asks for the keyboard while hovered, focused or replied to.
+    attach(&mut comp, GTK_BANNERS_NAMESPACE, ClientKeyboard::Exclusive);
+    attach(&mut comp, "tuna-osd", ClientKeyboard::None);
+    assert_eq!(on_top(&mut comp).as_deref(), Some(SHARE_PROMPT_NAMESPACE));
+    assert_eq!(exclusive_keyboard_layer(&comp.state), prompt);
+
+    let (polkit_layer, polkit) = attach(&mut comp, "tuna-polkit", ClientKeyboard::Exclusive);
+    assert_eq!(on_top(&mut comp).as_deref(), Some("tuna-polkit"));
+
+    // The prompt has lost the keyboard, so what types into the dialog
+    // above it goes over that dialog.
+    for typing in [OSK_NAMESPACE, IBUS_CANDIDATES_NAMESPACE] {
+        attach(&mut comp, typing, ClientKeyboard::None);
+        assert_eq!(on_top(&mut comp).as_deref(), Some(typing));
+    }
+
+    // And back under the prompt once it has the keyboard again.
+    polkit_layer.unwrap().destroy();
+    polkit.unwrap().destroy();
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    assert_eq!(on_top(&mut comp).as_deref(), Some(SHARE_PROMPT_NAMESPACE));
+    assert_eq!(exclusive_keyboard_layer(&comp.state), prompt);
+}

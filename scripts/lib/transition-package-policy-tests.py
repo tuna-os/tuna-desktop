@@ -605,6 +605,8 @@ printf 'optdepends %s\n' "${optdepends[@]%%:*}"
         for name in ('gstreamer', 'gst-plugins-base', 'gst-plugins-good'):
             self.assertIn('depends ' + name, lines)
         self.assertNotIn('optdepends gst-plugins-good', lines)
+        # Its video source, pipewiresrc.
+        self.assertIn('depends gst-plugin-pipewire', lines)
 
 
 if __name__ == '__main__':

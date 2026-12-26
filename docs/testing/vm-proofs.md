@@ -648,7 +648,12 @@ both are in A's once B is unplugged. It then turns both back.
 reads the state's `strips` list. It must have the same entries, in any order,
 after B is unplugged and plugged back, and after all three connectors are.
 
-`H-SCROLL-ORIGIN`, `H-SCROLL-CLIP`, `H-SCROLL-OUTPUTS` and `H-SCROLL-REPLUG`
+`H-SCROLL-FOCUSED-OUTPUT` plugs B to the right of A, ends B's client, turns
+scroll mode on, presses on the empty B and opens the client again with the
+pointer back on A: its column must be on B.
+
+`H-SCROLL-ORIGIN`, `H-SCROLL-CLIP`, `H-SCROLL-OUTPUTS`, `H-SCROLL-REPLUG` and
+`H-SCROLL-FOCUSED-OUTPUT`
 each leave A the only connected output, whether they pass or fail.
 
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of

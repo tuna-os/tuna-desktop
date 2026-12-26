@@ -1495,6 +1495,12 @@ pub struct WindowManager {
     /// The primary output's name, which the strip is on; the last one
     /// while no output is connected.
     strip_primary: String,
+    /// The output keys and new windows go to in scroll mode (ADR 0019), by
+    /// connector name: the last one pressed or focused.
+    focused_output: String,
+    /// The window whose output that is, so that it follows the window's
+    /// moves; `None` after a press away from the focused window.
+    focused_output_window: Option<u64>,
     /// Every output's name and rectangle, as last seen with one connected:
     /// what a strip's owner is drawn and takes input on.
     strip_output_rects: Vec<(String, Rectangle<i32, Logical>)>,
@@ -2249,6 +2255,8 @@ impl WindowManager {
             mode: SessionMode::Gnome,
             strip_views: HashMap::new(),
             strip_primary: String::new(),
+            focused_output: String::new(),
+            focused_output_window: None,
             strip_output_rects: Vec::new(),
             animations_enabled: true,
             column_animations: HashMap::new(),
@@ -2930,9 +2938,10 @@ impl WindowManager {
     /// focused last in the other layer. False when that has none.
     fn switch_strip_layer(&mut self, state: &mut State) -> bool {
         let floating = self
-            .model
-            .focused()
+            .strip_focused()
             .is_some_and(|id| self.floats_over_strip(id));
+        // In scroll mode, on the focused output only.
+        let output = self.active_strip_output();
         let hidden = self.hidden_by_minimize();
         let target = self
             .focus_history
@@ -2944,6 +2953,7 @@ impl WindowManager {
                     && !hidden.contains(id)
                     && !self.is_launcher(*id)
                     && self.floats_over_strip(*id) != floating
+                    && self.strip_owner(*id) == output
             });
         if target.is_some() {
             self.apply_focus(state, target);
@@ -4256,6 +4266,7 @@ impl WindowManager {
     }
 
     pub fn reconcile(&mut self, state: &mut State) {
+        self.sync_focused_output(state);
         if self
             .grab
             .and_then(Self::strip_grab_owner)
@@ -4566,13 +4577,29 @@ impl WindowManager {
                     .copied()
                     .find(|id| visible.contains(id))
             });
-        self.pre_overview_focus = None;
+        // The window focused before, or picked since, is gone: the one
+        // that takes over gains focus like any other.
+        let replaced = self
+            .pre_overview_focus
+            .take()
+            .is_some_and(|id| Some(id) != restore && !self.is_launcher(id));
         if let Some(old) = self.overview_activated.take() {
             if Some(old) != restore {
                 self.deactivate(old);
             }
         }
-        self.apply_focus(state, restore);
+        if replaced {
+            self.apply_focus(state, restore);
+            if let Some(id) = restore {
+                self.focus_output_of(id);
+            }
+            self.sync_focused_output(state);
+        } else {
+            // A pick in the overview moved the focused output already.
+            self.keeping_focused_output(state, |manager, state| {
+                manager.apply_focus(state, restore);
+            });
+        }
         if *WINDOW_TRACE {
             eprintln!("tuna-compositor: overview focus restored");
         }
@@ -4841,6 +4868,8 @@ impl WindowManager {
         // as in GNOME; otherwise the pre-overview window would win.
         if self.overview_held.is_some() {
             self.focus_parked(Some(id));
+            // Parked as activated, so the call below sees a reassertion.
+            self.focus_output_of(id);
         }
         self.focus_raise_keeping_grab(state, Some(id), true);
     }
@@ -5014,8 +5043,16 @@ impl WindowManager {
             if self.pre_overview_focus == Some(id) {
                 self.focus_parked(previous);
             }
+            // The overview has the keyboard. A window keeping the model's
+            // focus would be stranded there, and the replacement picked for
+            // it would take the focused output along.
+            if self.model.focused() == Some(id) {
+                self.model.set_focused(None);
+            }
         } else if self.model.focused() == Some(id) {
-            self.apply_focus(state, previous);
+            self.keeping_focused_output(state, |manager, state| {
+                manager.apply_focus(state, previous);
+            });
         }
         let opened_in = self.windows.get(&id).map(|window| window.strip_column);
         self.move_to_workspace(state, id, workspace);
@@ -6191,6 +6228,7 @@ impl WindowManager {
                 std::time::Instant::now(),
             );
         }
+        let was_launcher = self.is_launcher(id);
         let return_parent = self
             .windows
             .get(&id)
@@ -6291,10 +6329,17 @@ impl WindowManager {
                     .copied()
                     .find(|id| visible.contains(id))
             });
-        if state.shell_menu_open() {
-            self.focus_raise_keeping_grab(state, fallback, true);
+        let focus_fallback = |manager: &mut Self, state: &mut State| {
+            if state.shell_menu_open() {
+                manager.focus_raise_keeping_grab(state, fallback, true);
+            } else {
+                manager.apply_focus(state, fallback);
+            }
+        };
+        if was_launcher {
+            self.keeping_focused_output(state, focus_fallback);
         } else {
-            self.apply_focus(state, fallback);
+            focus_fallback(self, state);
         }
         if self.mode == SessionMode::Scroll {
             if was_selected {
@@ -6442,6 +6487,10 @@ impl WindowManager {
                 return false;
             }
         }
+        // Also when it has focus already, or the overview parks it.
+        if let Some(id) = id {
+            self.focus_output_of(id);
+        }
         // While the overview holds keyboard focus, an explicit choice
         // (a preview pick, a dash or search activation) becomes the
         // window restored when it closes, instead of losing to the
@@ -6576,7 +6625,7 @@ impl WindowManager {
     fn apply_focus_raise(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
         // When a launcher loses focus without another target window taking
         // over, focus returns to the previous window without raising (#1686).
-        let (id, raise) = if id.is_none()
+        if id.is_none()
             && !self.session_locked
             && !self.overview_open
             && self
@@ -6584,10 +6633,13 @@ impl WindowManager {
                 .focused()
                 .is_some_and(|prev| self.is_launcher(prev))
         {
-            (self.previous_visible_window(), false)
-        } else {
-            (id, raise)
-        };
+            if let Some(previous) = self.previous_visible_window() {
+                self.keeping_focused_output(state, |manager, state| {
+                    manager.apply_focus_raise(state, Some(previous), false);
+                });
+                return;
+            }
+        }
         // Focus moving to another window (Alt+Tab, a strip key, a click
         // through to another window, an activation) ends a popup grab
         // with its popups, as the popover's own window losing focus
@@ -6621,6 +6673,11 @@ impl WindowManager {
             self.strip_preview.clear();
         }
         self.model.set_focused(id);
+        // Gaining focus moves the focused output; a reassertion does not.
+        if let Some(id) = id.filter(|id| self.activated != Some(*id)) {
+            self.focus_output_of(id);
+        }
+        self.sync_focused_output(state);
         // meta_display_set_input_focus drops another window's auto-raise.
         if self
             .auto_raise
@@ -9000,8 +9057,13 @@ impl WindowManager {
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
                 } else {
-                    // Hovering the window a strip navigation began on
-                    // chooses it over the selected one.
+                    // Hovering the focused window brings the focused
+                    // output back to it. A strip navigation begun on it
+                    // ends there, over the selected window.
+                    if let Some(focused) = focused {
+                        self.focus_output_of(focused);
+                        self.sync_focused_output(state);
+                    }
                     self.cancel_strip_preview(state);
                 }
                 if let Some(delay) = auto_raise {
@@ -9121,6 +9183,7 @@ impl WindowManager {
     pub fn pointer_button(&mut self, state: &mut State, button: u32, pressed: bool, time: u32) {
         if pressed {
             self.cancel_edge_dwell();
+            self.focus_output_at(state, self.pointer_pos);
             // A new press ends any long press in progress; one that lands
             // on the bare wallpaper begins its own below.
             self.background.cancel();
@@ -9695,6 +9758,7 @@ impl WindowManager {
             return;
         }
         self.touch_points.insert(slot, pos);
+        self.focus_output_at(state, pos);
         // A finger coming down ends any long press in progress; the only
         // one, on the bare wallpaper, begins its own below.
         self.background.cancel();
@@ -10637,7 +10701,9 @@ impl WindowManager {
         {
             if self.is_launcher(id) {
                 let prev = self.previous_visible_window();
-                self.apply_focus_raise(state, prev, false);
+                self.keeping_focused_output(state, |manager, state| {
+                    manager.apply_focus_raise(state, prev, false);
+                });
             } else {
                 let workspace = self.model.active_workspace();
                 self.focus_topmost(state, workspace);
@@ -11379,7 +11445,7 @@ impl WindowManager {
 
     /// Close the focused window, if any.
     pub fn close_focused(&mut self) -> bool {
-        self.model.focused().is_some_and(|id| self.close_window(id))
+        self.strip_focused().is_some_and(|id| self.close_window(id))
     }
 
     /// Work area a maximized window fills: the output minus the shell
@@ -12405,7 +12471,7 @@ impl WindowManager {
     /// scroll the least that shows the focused column whole, a gap from
     /// the edge it was beyond.
     fn follow_focus(&mut self, state: &mut State) {
-        let Some(focused) = self.strip_selected() else {
+        let Some(focused) = self.strip_target() else {
             return;
         };
         self.follow_strip_column(state, focused);
@@ -12530,17 +12596,146 @@ impl WindowManager {
             .any(|(output, _)| output == name)
     }
 
+    /// The focused output (ADR 0019): the followed window's, else the one
+    /// last pressed or focused, else the focused window's, else the primary.
+    fn focused_output(&self) -> &str {
+        let connected = |name: &&str| self.strip_output_connected(name);
+        self.focused_output_window
+            .filter(|id| self.windows.contains_key(id))
+            .map(|id| self.strip_owner(id))
+            .filter(connected)
+            .or_else(|| Some(self.focused_output.as_str()).filter(connected))
+            .or_else(|| {
+                let id = self.model.focused()?;
+                Some(self.strip_owner(id)).filter(connected)
+            })
+            .unwrap_or(&self.strip_primary)
+    }
+
+    /// Window `id` took focus: so does its output. A launcher is above the
+    /// strips and moves nothing.
+    fn focus_output_of(&mut self, id: u64) {
+        if self.windows.contains_key(&id) && !self.is_launcher(id) {
+            self.focused_output_window = Some(id);
+        }
+    }
+
+    /// Run `hand_back`, which returns focus that a launcher, the overview
+    /// or a window rule took. Nobody chose that window, so the focused
+    /// output stays.
+    fn keeping_focused_output(
+        &mut self,
+        state: &mut State,
+        hand_back: impl FnOnce(&mut Self, &mut State),
+    ) {
+        let before = (self.focused_output.clone(), self.focused_output_window);
+        hand_back(self, state);
+        (self.focused_output, self.focused_output_window) = before;
+        self.sync_focused_output(state);
+    }
+
+    /// A button, finger or stylus pressed at `pos`: on a window or its
+    /// popup, that window's output, else the output under the press.
+    fn focus_output_at(&mut self, state: &mut State, pos: Point<f64, Logical>) {
+        let popup = self.popup_at(state, pos);
+        let window = if self.overview_open || self.session_locked {
+            None
+        } else if let Some(popup) = popup {
+            self.popup_window(&popup.surface)
+        } else {
+            match self.chrome_at(state, pos) {
+                // An X11 menu takes no keyboard: its client keeps it.
+                #[cfg(feature = "xwayland")]
+                Some((_, _, Chrome::Unmanaged)) => return,
+                Some((_, _, Chrome::Layer)) => None,
+                None => self.window_at(pos),
+            }
+        };
+        let owner = window
+            .map(|id| self.strip_owner(id))
+            .filter(|name| self.strip_output_connected(name))
+            .map(str::to_owned);
+        if let Some(name) = owner.or_else(|| self.output_name_at(pos)) {
+            self.focus_output_named(state, name);
+        }
+    }
+
+    /// The window whose popup `surface` is; `None` for a layer's.
+    fn popup_window(&self, surface: &WlSurface) -> Option<u64> {
+        self.presented_entries()
+            .into_iter()
+            .find(|(id, window, geometry)| {
+                window.wl_surface().is_some_and(|parent| {
+                    self.window_popups(*id, &parent, self.drawn(*id, *geometry))
+                        .iter()
+                        .any(|popup| popup.surface == *surface)
+                })
+            })
+            .map(|(id, ..)| id)
+    }
+
+    fn output_name_at(&self, pos: Point<f64, Logical>) -> Option<String> {
+        self.strip_output_rects
+            .iter()
+            .find(|(_, rect)| contains(*rect, pos))
+            .map(|(name, _)| name.clone())
+    }
+
+    fn focus_output_named(&mut self, state: &mut State, name: String) {
+        self.focused_output = name;
+        self.focused_output_window = self
+            .model
+            .focused()
+            .filter(|id| self.strip_owner(*id) == self.focused_output);
+        self.sync_focused_output(state);
+    }
+
+    /// Remember the focused output, so that it stays when its window goes
+    /// and does not return with a replugged one, and tell `state` where
+    /// scroll mode opens new windows.
+    fn sync_focused_output(&mut self, state: &mut State) {
+        // Compared first: the common idle tick must not allocate.
+        if self.focused_output() != self.focused_output {
+            self.focused_output = self.focused_output().to_owned();
+        }
+        let wanted = (self.mode == SessionMode::Scroll).then_some(self.focused_output.as_str());
+        if state.strip_focused_output.as_deref() != wanted {
+            state.strip_focused_output = wanted.map(str::to_owned);
+        }
+    }
+
+    /// The window column commands act on: the focused one while it is on
+    /// the focused output, else the last of that output's strip that is
+    /// not minimized.
+    fn strip_focused(&self) -> Option<u64> {
+        let focused = self.model.focused()?;
+        if self.mode != SessionMode::Scroll
+            || self.is_launcher(focused)
+            || self.strip_owner(focused) == self.active_strip_output()
+        {
+            return Some(focused);
+        }
+        let columns = self.strip_columns_on(&self.active_strip_key());
+        let hidden = self.hidden_by_minimize();
+        let last = columns.iter().rev();
+        // A dialog counts for its parent's column, and stays itself.
+        self.strip_recent()
+            .chain(last.flat_map(|(_, members)| members.iter().rev().copied()))
+            .find(|id| {
+                !hidden.contains(id)
+                    && Self::strip_locate(&columns, self.strip_anchor(*id)).is_some()
+            })
+    }
+
     /// The output of the active strip: the one of the window a strip drag
-    /// holds, else of the focused window, else the primary.
+    /// holds, else the focused one.
     fn active_strip_output(&self) -> &str {
         self.grab
             .and_then(Self::strip_grab_owner)
             .or(self.strip_touch.map(|touch| touch.owner))
-            .map(|owner| owner.id)
-            .or_else(|| self.model.focused())
-            .map(|id| self.strip_owner(id))
+            .map(|owner| self.strip_owner(owner.id))
             .filter(|name| self.strip_output_connected(name))
-            .unwrap_or(&self.strip_primary)
+            .unwrap_or_else(|| self.focused_output())
     }
 
     /// The strip window `id` belongs to, on `workspace`.
@@ -13120,7 +13315,7 @@ impl WindowManager {
         }
         let columns = self.strip_active_columns();
         let focused = self
-            .strip_selected()
+            .strip_target()
             .and_then(|id| Self::strip_locate(&columns, self.strip_anchor(id)))
             .map(|(column, _)| column);
         let view_w = self
@@ -14030,7 +14225,7 @@ impl WindowManager {
                 && self.strip_touch.is_none()
                 && self.strip_gesture.is_none()
                 && self.model.active_workspace() == drift.workspace
-                && self.strip_selected() == drift.focus
+                && self.strip_target() == drift.focus
                 && if drift.step < 0.0 {
                     offset > 0.0
                 } else {
@@ -14176,15 +14371,54 @@ impl WindowManager {
     /// drawn and follows the fingers from there. False, leaving the swipe
     /// unused, outside scroll mode, in the overview, under a pointer grab
     /// or with no column on the active workspace. The gesture keeps
-    /// `tuning` until it ends.
+    /// `tuning` until it ends. It is on the strip under the pointer.
     pub fn strip_swipe_begin(
         &mut self,
         state: &mut State,
         time: u32,
         tuning: crate::strip_swipe::SwipeTuning,
     ) -> bool {
+        let under = self.output_name_at(self.pointer_pos());
+        self.strip_swipe_begin_on(state, under, time, tuning)
+    }
+
+    /// [`Self::strip_swipe_begin`] for a finger dragging from the top bar:
+    /// on the strip under the finger, whose output its touch-down focused.
+    pub fn strip_touch_swipe_begin(
+        &mut self,
+        state: &mut State,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
+        let focused = self.focused_output().to_owned();
+        self.strip_swipe_begin_on(state, Some(focused), time, tuning)
+    }
+
+    /// [`Self::strip_swipe_begin`] on the strip of `output`.
+    fn strip_swipe_begin_on(
+        &mut self,
+        state: &mut State,
+        output: Option<String>,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
         // A finger that held the view lets go of it.
         self.strip_touch = None;
+        let eligible = self.mode == SessionMode::Scroll && !self.overview_open;
+        let Some(output) = output.filter(|_| eligible && self.grab.is_none()) else {
+            return self.begin_strip_swipe(state, time, tuning);
+        };
+        let key = self.key_for(&output, self.model.active_workspace());
+        if self.strip_columns_on(&key).is_empty() {
+            // Nothing to hold there: refused, with nothing changed.
+            self.strip_drift = None;
+            self.strip_gesture = None;
+            return false;
+        }
+        // A strip navigation ends first, as for a press: it focuses its
+        // selection, which may be on another output.
+        self.commit_strip_preview(state);
+        self.focus_output_named(state, output);
         self.begin_strip_swipe(state, time, tuning)
     }
 
@@ -14475,7 +14709,7 @@ impl WindowManager {
     /// untouched. False with no focused strip column.
     fn cycle_preset(&mut self, state: &mut State, direction: i32) -> bool {
         self.cancel_strip_pointer(state);
-        let Some(focused) = self.model.focused() else {
+        let Some(focused) = self.strip_focused() else {
             return false;
         };
         let focused = self.strip_anchor(focused);
@@ -14566,7 +14800,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return None;
         }
-        let focused = self.strip_anchor(self.strip_selected()?);
+        let focused = self.strip_anchor(self.strip_target()?);
         if self.window_layout(focused) != Some(WindowLayout::Strip) {
             return None;
         }
@@ -14857,7 +15091,7 @@ impl WindowManager {
         if columns.is_empty() {
             return false;
         }
-        let focused = self.strip_selected();
+        let focused = self.strip_target();
         // From the floating layer a step leads back to the strip.
         if delta.abs() == 1 && self.select_strip_home(state) {
             return true;
@@ -14880,7 +15114,7 @@ impl WindowManager {
     /// focused last. False when it is in the strip, or that is empty.
     fn select_strip_home(&mut self, state: &mut State) -> bool {
         let home = self
-            .strip_selected()
+            .strip_target()
             .filter(|id| self.floats_over_strip(*id))
             .and_then(|id| self.strip_home(id));
         if let Some(home) = home {
@@ -14902,7 +15136,7 @@ impl WindowManager {
     /// The selected window's column among `columns`, itself or through a
     /// dialog.
     fn strip_selected_column(&self, columns: &[(u64, Vec<u64>)]) -> Option<usize> {
-        let anchor = self.strip_anchor(self.strip_selected()?);
+        let anchor = self.strip_anchor(self.strip_target()?);
         Self::strip_locate(columns, anchor).map(|(column, _)| column)
     }
 
@@ -15140,7 +15374,7 @@ impl WindowManager {
     /// it passes keep their order. False with no movable window.
     fn move_focused_in_strip(&mut self, state: &mut State, delta: i32) -> bool {
         self.cancel_strip_pointer(state);
-        let Some(focused) = self.model.focused() else {
+        let Some(focused) = self.strip_focused() else {
             return false;
         };
         let focused = self.strip_anchor(focused);
@@ -15175,8 +15409,7 @@ impl WindowManager {
     fn move_column_by_workspaces(&mut self, state: &mut State, delta: i32) -> bool {
         // A floating window goes alone, as in GNOME mode.
         if self
-            .model
-            .focused()
+            .strip_focused()
             .is_some_and(|id| self.strip_floated(id) == Some(true))
         {
             self.cancel_strip_pointer(state);
@@ -15195,7 +15428,7 @@ impl WindowManager {
         if target == current {
             return false;
         }
-        let Some(focused) = self.model.focused() else {
+        let Some(focused) = self.strip_focused() else {
             return false;
         };
         // A floating window goes alone.
@@ -15269,7 +15502,7 @@ impl WindowManager {
     /// The active workspace's column with the focus, in a window of it or
     /// in a dialog of one.
     fn focused_column(&self) -> Option<FocusedColumn> {
-        let focused = self.model.focused()?;
+        let focused = self.strip_focused()?;
         let current = self.model.active_workspace();
         let mut columns = self.strip_columns_on(&self.strip_key(current));
         let (index, _) = Self::strip_locate(&columns, self.strip_anchor(focused))?;
@@ -15506,6 +15739,9 @@ impl WindowManager {
                 }
             }
             self.follow_sticky_strips();
+            // The strip opens on the focused window's output.
+            self.focused_output.clear();
+            self.focused_output_window = self.model.focused();
             self.strip_views.clear();
             for workspace in self.model.workspaces().to_vec() {
                 for key in self.strips_on(workspace) {
@@ -15586,6 +15822,7 @@ impl WindowManager {
                 self.raise_family(focused);
             }
         }
+        self.sync_focused_output(state);
         // Greppable end-to-end signal for the CI proof: the mode
         // flipped (strip and floating can look alike with one narrow
         // window, so pixels alone cannot prove it).
@@ -16485,7 +16722,7 @@ impl WindowManager {
     /// Move the focused window one workspace over and follow it.
     /// Returns false with no focused window.
     pub fn move_focused_relative(&mut self, state: &mut State, delta: i32) -> bool {
-        let Some(id) = self.model.focused() else {
+        let Some(id) = self.strip_focused() else {
             return false;
         };
         let Some(entry) = self.model.window(id) else {
@@ -16634,6 +16871,10 @@ impl WindowManager {
         // overview.
         if self.overview_held.is_some() {
             self.focus_parked(topmost);
+            if let Some(id) = topmost {
+                self.focus_output_of(id);
+            }
+            self.sync_focused_output(state);
             return;
         }
         self.apply_focus(state, topmost);
@@ -18380,7 +18621,7 @@ impl WindowManager {
             && !self.is_strip_chord(state, keycode)
         {
             // GNOME's minimize binding: Super+H hides the focused window.
-            if let Some(id) = self.model.focused() {
+            if let Some(id) = self.strip_focused() {
                 self.minimize(state, id);
             }
         } else if pressed
@@ -18431,7 +18672,7 @@ impl WindowManager {
             && Self::is_arrow(keycode)
             && (builtin || self.strip_leaves_arrow(keycode))
         {
-            if let Some(id) = self.model.focused() {
+            if let Some(id) = self.strip_focused() {
                 match keycode {
                     ARROW_UP_KEYCODE => {
                         self.set_maximized(state, id, true);
@@ -18682,21 +18923,21 @@ impl WindowManager {
                 self.toggle_full_width(state);
             }
             A::ToggleFullscreen => {
-                if let Some(id) = self.model.focused() {
+                if let Some(id) = self.strip_focused() {
                     let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
             // niri's `toggle-windowed-fullscreen`.
             A::ToggleWindowedFullscreen => {
-                if let Some(id) = self.model.focused() {
+                if let Some(id) = self.strip_focused() {
                     let on = !self.is_windowed_fullscreen(id);
                     self.set_windowed_fullscreen(state, id, on);
                 }
             }
             // niri's `toggle-window-floating`.
             A::ToggleFloating => {
-                if let Some(id) = self.model.focused() {
+                if let Some(id) = self.strip_focused() {
                     self.toggle_strip_float(state, id);
                 }
             }
@@ -18794,7 +19035,7 @@ impl WindowManager {
             return None;
         }
         let workspace = self.model.active_workspace();
-        let focused = self.model.focused().map(|id| self.strip_anchor(id));
+        let focused = self.strip_focused().map(|id| self.strip_anchor(id));
         let columns: Vec<_> = self
             .strip_layout(state, &self.strip_key(workspace))
             .into_iter()
@@ -19073,7 +19314,7 @@ impl WindowManager {
             step: by,
             work: Self::output_work_area(state, self.active_strip_output()),
             workspace: self.model.active_workspace(),
-            focus: self.strip_selected(),
+            focus: self.strip_target(),
             held: 0.0,
             first_frame: true,
         });
@@ -19091,15 +19332,26 @@ impl WindowManager {
         )
     }
 
-    /// The window strip navigation has selected: the one Super's release
-    /// focuses while a navigation is under way, else the focused window.
-    /// A window that left the workspace is passed over.
+    /// The window the focus mark is on: the one Super's release focuses
+    /// while a strip navigation is under way, else the focused window,
+    /// which has the keyboard wherever the focused output is.
     pub fn strip_selected(&self) -> Option<u64> {
+        self.strip_previewed().or_else(|| self.model.focused())
+    }
+
+    /// The window strip commands start from: the navigation's selection,
+    /// else [`Self::strip_focused`].
+    fn strip_target(&self) -> Option<u64> {
+        self.strip_previewed().or_else(|| self.strip_focused())
+    }
+
+    /// The selection of a strip navigation under way. A window that left
+    /// the workspace is passed over.
+    fn strip_previewed(&self) -> Option<u64> {
         self.strip_preview
             .iter()
             .copied()
             .find(|id| self.on_active_workspace(*id))
-            .or_else(|| self.model.focused())
     }
 
     /// Whether the focused strip column shows tabs (`Super+W`).
