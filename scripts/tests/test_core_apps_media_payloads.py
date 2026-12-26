@@ -1003,6 +1003,7 @@ class CameraProcessEvidence(unittest.TestCase):
             seen = guest._camera_process(c, 7, proc=Path(scratch))
         self.assertEqual([row["tid"] for row in seen["threads"]], [7, 9])
         self.assertIn("journalctl timed out", seen["journal"])
+        self.assertTrue(seen["journal_unreadable"])
 
 
 class CameraStreamLossEvidence(unittest.TestCase):
@@ -1034,7 +1035,8 @@ class CameraStreamLossEvidence(unittest.TestCase):
 
     def test_frame_is_taken_before_the_tree_is_waited_for(self):
         d, events = self.desktop()
-        core_apps_media._camera_stream_lost(d, {"pid": 4711})
+        self.assertEqual(core_apps_media._camera_stream_lost(d, {"pid": 4711}),
+                         {"native_no_stream": {"nodes": []}})
         self.assertEqual(events, [("frame", "camera-pipewire-loss-after-stop"),
                                   ("await", "camera-real-pipewire-loss")])
 
@@ -1068,6 +1070,121 @@ class CameraStreamLossEvidence(unittest.TestCase):
     def test_outage_that_held_is_recorded(self):
         d, _ = self.desktop()
         self.assertEqual(core_apps_media._camera_outage_held(d)["units"][0]["ActiveState"], "inactive")
+
+
+class CameraSilentDisconnect(unittest.TestCase):
+    """The lost stream Snapshot did not report, reduced from run 51859607353.
+
+    Every unit inactive, the same Snapshot answering a tree read every 0.8 s
+    with its normal controls and no message, and a picture that stopped.
+    """
+
+    ACTOR = {"pid": 51201}
+    UNITS = guest.CAMERA_UNITS
+    SHUTTER = {"role": "button", "name": "Take Picture", "showing": True, "sensitive": True}
+
+    def frame(self, path, pattern):
+        image = Image.new("RGB", (800, 640), "black")
+        draw = ImageDraw.Draw(image)
+        # The viewfinder is mirrored: blue, red, magenta, green, cyan, yellow.
+        colors = ((0, 0, 255), (255, 0, 0), (255, 0, 255), (0, 255, 0), (0, 255, 255), (255, 255, 0))
+        for index, color in enumerate(colors):
+            fill = (255, 255, 255) if pattern == "white" else color
+            draw.rectangle((100 + 100 * index, 95, 199 + 100 * index, 544), fill=fill)
+        image.save(path)
+
+    def lost(self, *, unit_state="inactive", departed=False, main_state="S", journal="",
+             journal_unreadable=False, live=False, frozen="bars", photos=("a.jpeg",),
+             toast=False, label=None, read_every=0.8, stop_to_wait=2.0):
+        """_camera_stream_lost against that guest, with one fact changed."""
+        test, clock, retained, patterns = self, [100.0], {}, []
+        nodes = [{"role": "frame", "name": "Camera", "showing": True, "sensitive": True}, self.SHUTTER]
+        if label:
+            nodes.append({"role": "label", "name": label, "showing": True, "sensitive": True})
+
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                if operation == "camera-service":
+                    return {"units": [{"Id": unit, "ActiveState": unit_state} for unit in test.UNITS]}
+                if operation == "departed":
+                    return {"original_process_departed": departed}
+                if operation == "camera-process":
+                    seen = {"threads": [{"tid": 51201, "comm": "snapshot", "state": main_state,
+                                         "wchan": "do_sys_poll"}], "journal": journal}
+                    if journal_unreadable:
+                        seen["journal_unreadable"] = True
+                    return seen
+                if operation == "camera-files":
+                    return {"files": list(photos)}
+                patterns.append(arguments["mode"])
+                return {}
+            def observe(self, name, actor=None):
+                path = Path(scratch) / (name + ".png")
+                pattern = patterns[-1] if patterns else "bars"
+                test.frame(path, pattern if live else frozen)
+                return {"frame_path": str(path), "frame_bounds": [0, 0, 800, 640]}
+            def tree(self, actor):
+                return {"nodes": nodes}
+            def await_state(self, name, read, predicate, timeout):
+                end = clock[0] + timeout
+                while clock[0] + read_every < end:
+                    clock[0] += read_every
+                    tree = read()
+                    if predicate(tree):
+                        return tree
+                clock[0] = end
+                raise TimeoutError("actual readiness absolute deadline expired: " + name)
+            def retain(self, name, value):
+                retained[name] = value
+
+        if toast:
+            nodes.append({"role": "label", "name": "Could not play camera stream",
+                          "showing": True, "sensitive": True})
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(core_apps_media.time, "monotonic", lambda: clock[0]):
+            since = clock[0]
+            clock[0] += stop_to_wait
+            try:
+                result = core_apps_media._camera_stream_lost(
+                    Desktop(), self.ACTOR, photos=["a.jpeg"], since=since)
+            except TimeoutError as error:
+                result = error
+        return result, retained, patterns
+
+    def test_the_proof_and_the_guest_agree_on_the_camera_units(self):
+        self.assertEqual(core_apps_media.CAMERA_UNITS, guest.CAMERA_UNITS)
+
+    def test_observed_state_is_recorded_as_a_silent_disconnect_not_a_toast(self):
+        result, retained, patterns = self.lost()
+        self.assertEqual(list(result), ["native_silent_disconnect"])
+        self.assertEqual(result["native_silent_disconnect"]["outage"]["units"][0]["ActiveState"], "inactive")
+        self.assertEqual(patterns, ["white", "bars"])
+        self.assertIn("camera-pipewire-loss-diagnostic", retained)
+
+    def test_the_toast_is_still_accepted(self):
+        result, retained, patterns = self.lost(toast=True)
+        self.assertEqual(list(result), ["native_no_stream"])
+        self.assertEqual(patterns, [])
+        self.assertEqual(retained, {})
+
+    def test_every_other_outcome_fails(self):
+        for reason, change in (
+                ("came back", {"unit_state": "active"}),
+                ("departed", {"departed": True}),
+                ("main thread", {"main_state": "D"}),
+                ("journal", {"journal": "ERROR aperture::viewfinder: Bus Error from pipewiresrc0\n"}),
+                ("journal", {"journal_unreadable": True}),
+                ("still moving", {"live": True}),
+                ("Vivid bars", {"frozen": "white"}),
+                ("photo", {"photos": ("a.jpeg", "b.jpeg")}),
+                ("another message", {"label": "No Camera Found"}),
+                ("five-second toast", {"read_every": 6.0}),
+                ("five-second toast", {"stop_to_wait": 9.0})):
+            with self.subTest(change=change):
+                result, retained, patterns = self.lost(**change)
+                self.assertIsInstance(result, TimeoutError)
+                self.assertIn(reason, retained["camera-pipewire-loss-diagnostic"]["silent_disconnect_rejected"])
+                self.assertEqual(patterns[-1:], ["bars"] if patterns else [])
 
 
 class SnapshotLaunchStart(unittest.TestCase):

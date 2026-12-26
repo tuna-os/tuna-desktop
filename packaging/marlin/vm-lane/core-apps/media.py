@@ -745,7 +745,7 @@ def _camera_process(c, pid, proc=Path("/proc")):
     try:
         journal = c.command(["journalctl", "-b", "_PID=%d" % pid, "--no-pager", "-o", "cat", "-n", "100"]).stdout
     except Exception as error:
-        journal = repr(error)[:2000]
+        return {"threads": threads, "journal": repr(error)[:2000], "journal_unreadable": True}
     return {"threads": threads, "journal": journal}
 
 
