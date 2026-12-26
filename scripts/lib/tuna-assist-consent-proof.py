@@ -247,15 +247,40 @@ class Proof:
         pair.move()
         until(lambda: pair.frames()[0] and pair.frames()[1], f"{label}: a frame")
 
+        answer = []
+
         def pictured():
-            ok, fields = pair.helper.ask("colour", *MAGENTA)
+            answer[:] = pair.helper.ask("colour", *MAGENTA)
+            ok, fields = answer
             return ok and tuple(fields[:2]) == MONITOR and int(fields[2]) >= 50 and fields
 
-        width, height, share = until(pictured, f"{label}: the picture of the monitor")
+        try:
+            width, height, share = until(pictured, f"{label}: the picture of the monitor")
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}: {self.unpictured(pair, label, answer)}") from error
         check(True, f"{label}: a decoded frame is {width}x{height}, {share}/1000 the window")
         count = pair.frames()[1]
         until(lambda: pair.frames()[1] > count, f"{label}: frames go on")
         return pair
+
+    def unpictured(self, pair, label, answer):
+        """Where the picture stopped: the frames, then what was decoded of them,
+        which is kept with the run's artifacts."""
+        viewing, count, age = pair.frames()
+        report = f"viewing {viewing}, {count} frames, the last {age:.2f} s ago; "
+        ok, fields = answer
+        if not ok:
+            return report + f"no decoded picture ({' '.join(fields)})"
+        width, height, share = fields
+        report += f"the last picture is {width}x{height}, {share}/1000 magenta, "
+        name = f"picture-{label}.ppm"
+        try:
+            saved, why = pair.helper.ask("save", str(self.out / name))
+        except (OSError, RuntimeError) as error:
+            saved, why = False, [str(error)]
+        if not saved:
+            return report + "the picture could not be saved: " + " ".join(why)
+        return report + "kept as " + name
 
     def withdraws(self, label, act, pair):
         began = time.monotonic()

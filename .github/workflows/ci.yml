@@ -784,6 +784,7 @@ jobs:
       - run: python3 scripts/lib/tuna-proof-shards-tests.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
+      - run: python3 scripts/lib/tuna-assist-consent-proof-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
       - run: python3 scripts/lib/gtk-privacy-portal-proof-tests.py
       - run: python3 scripts/lib/gnome-brightness-tests.py
