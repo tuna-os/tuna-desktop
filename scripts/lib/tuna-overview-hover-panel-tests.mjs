@@ -69,15 +69,26 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
         }
         ease_property() {}
     }
-    const windowContainer = new Actor();
-    const title = new Actor({visible: false});
-    const close = new Actor({visible: false});
     class Preview extends Actor {
         static $gtype = {name: 'Fake_WindowPreview'};
     }
-    const preview = new Preview({window_container: windowContainer, _title: title, _closeButton: close,
-        children: [windowContainer, title, close]});
-    Object.assign(preview, {overlayEnabled: enabled, _overlayShown: false});
+    // The open test window's preview; each createTestWindow makes a new one.
+    let preview, windowContainer, title, close;
+    const windows = [];
+    const created = [];
+    const destroyed = [];
+    const openPreview = rect => {
+        windowContainer = new Actor({rect});
+        title = new Actor({visible: false});
+        close = new Actor({visible: false});
+        preview = new Preview({window_container: windowContainer, _title: title, _closeButton: close,
+            children: [windowContainer, title, close]});
+        Object.assign(preview, {overlayEnabled: enabled, _overlayShown: false});
+        if (methods) {
+            preview.showOverlay = animate => (assert(animate), overlay(true));
+            preview.hideOverlay = animate => (assert(animate), overlay(false));
+        }
+    };
     const overlay = on => {
         if (!preview.overlayEnabled || preview._overlayShown === on)
             return;
@@ -90,12 +101,10 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
         }
         windowContainer.ease({scale_x: on ? 1.1 : 1, scale_y: on ? 1.1 : 1, duration: 200, mode: 3});
     };
-    if (methods) {
-        preview.showOverlay = animate => (assert(animate), overlay(true));
-        preview.hideOverlay = animate => (assert(animate), overlay(false));
-    }
     let at = [0, 0];
     const inPreview = ([x, y]) => {
+        if (!windows.length)
+            return false;
         const [left, top, width, height] = windowContainer.rect;
         return x >= left && x < left + width && y >= top && y < top + height;
     };
@@ -145,8 +154,18 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
         },
         Scripting: {
             disableHelperAutoExit: async () => {},
-            createTestWindow: async () => {},
+            createTestWindow: async ({width, height}) => {
+                assert.equal(windows.length, 0, 'more than one test window');
+                windows.push({});
+                created.push([width, height]);
+                openPreview(width > height ? [400, 200, 400, 300] : [500, 100, 180, 280]);
+            },
             waitTestWindows: async () => {},
+            destroyTestWindows: async () => {
+                destroyed.push({overview: fakes.Main.overview.visible, pointer: at,
+                    overlay: [title.visible, close.visible]});
+                windows.length = 0;
+            },
             // GNOME hides the overlay only after an idle timeout.
             sleep: async () => {
                 if (leaving) {
@@ -161,10 +180,11 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
         },
         global: {
             get_pointer: () => [...at, 0],
+            get_window_actors: () => [...windows],
             stage: {
                 get_actor_at_pos: () => inPreview(at) ? windowContainer : null,
                 constructor: {$gtype: {name: 'FakeStage'}},
-                get_children: () => [preview],
+                get_children: () => windows.length ? [preview] : [],
                 connect: (_name, callback) => setImmediate(callback),
                 disconnect() {},
                 queue_redraw() {},
@@ -178,7 +198,7 @@ function load({hovers = true, enabled = true, methods = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, motions, saved: () => saved};
+    return {script, stdout, motions, created, destroyed, saved: () => saved};
 }
 
 // Neither the pointer nor the preview's own method starts a transition.
@@ -204,7 +224,18 @@ for (const [options, message] of [
 const fake = load();
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview hover panel done');
-const [enter, leave] = fake.saved().directions;
+const directions = fake.saved().directions;
+assert.deepEqual(directions.map(d => d.name),
+    ['hover-enter', 'hover-leave', 'hover-enter-portrait', 'hover-leave-portrait']);
+const [enter, leave, portraitEnter, portraitLeave] = directions;
+// One window at a time, replaced with the overview closed and nothing hovered.
+assert.deepEqual(fake.created, [[640, 480], [360, 560]]);
+assert.deepEqual(fake.destroyed, [{overview: false, pointer: [20, 700], overlay: [false, false]}]);
+assert.deepEqual(directions.map(d => d.preview_size),
+    [[400, 300], [400, 300], [180, 280], [180, 280]]);
+assert.deepEqual(portraitEnter.samples[0].window.rect, [500, 100, 180, 280]);
+assert.deepEqual([portraitEnter.settled.title.visible, portraitLeave.settled.title.visible], [true, false]);
+assert.equal(new Set(directions.flatMap(d => [...d.samples, d.settled].map(s => s.png))).size, 28);
 const transition = (part, property) => (
     {part, target: 'FakeActor', property, duration_ms: 200, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0});
 assert.deepEqual(enter.transitions, [transition('title', 'opacity'), transition('close_button', 'opacity'),
@@ -217,14 +248,15 @@ assert.deepEqual(enter.samples[0].window,
 assert.deepEqual([enter.settled.title.visible, leave.settled.title.visible], [true, false]);
 // Each move is a 1 px nudge and then the target.
 assert.deepEqual(fake.motions,
-    [[21, 701], [20, 700], [601, 351], [600, 350], [21, 701], [20, 700]]);
-assert.deepEqual([enter.input, leave.input], ['pointer', 'pointer']);
+    [[21, 701], [20, 700], [601, 351], [600, 350], [21, 701], [20, 700],
+        [21, 701], [20, 700], [591, 241], [590, 240], [21, 701], [20, 700]]);
+assert.deepEqual(directions.map(d => d.input), ['pointer', 'pointer', 'pointer', 'pointer']);
 
 // A preview that ignores the pointer is hovered by its own methods.
 const ignored = load({hovers: false});
 await ignored.script.run();
 assert.equal(ignored.stdout.at(-1), 'GREF overview hover panel done');
 const signalled = ignored.saved().directions;
-assert.deepEqual(signalled.map(d => d.input), ['signal', 'signal']);
-assert.deepEqual(signalled.map(d => d.transitions), [enter.transitions, leave.transitions]);
-assert.deepEqual(signalled.map(d => d.samples), [enter.samples, leave.samples]);
+assert.deepEqual(signalled.map(d => d.input), ['signal', 'signal', 'signal', 'signal']);
+assert.deepEqual(signalled.map(d => d.transitions), directions.map(d => d.transitions));
+assert.deepEqual(signalled.map(d => d.samples), directions.map(d => d.samples));
