@@ -240,9 +240,9 @@ pointer motion starts no label fade, the sampler sets the item's hover and
 records `input: signal`. Run 51888072513 measured GNOME 51.2: an item is added
 and removed over 200 ms, and its label shows over 150 ms and hides over 100 ms,
 all ease-out-quad with 0 ms delay; both label directions recorded
-`input: pointer`. The dash is now measured on GNOME, but Tuna has not yet been
-compared against it, and the run's `overview-dash-reference.json` is not yet in
-`tests/gnome-reference/`.
+`input: pointer`. Its values are written into `items_match_the_gnome_51_capture`
+and `labels_match_the_gnome_51_capture` (`crates/shell-gtk/src/dash_motion.rs`),
+which compare Tuna with them; no reference file is committed.
 
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
