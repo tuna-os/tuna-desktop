@@ -2659,20 +2659,29 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                             for s in ledger))
 
     def test_the_cloud_drive_flatpak_proof_reaches_the_ledger(self):
-        # ADR 0020 3g-1: the mounted drive in an installed Flatpak, in the
-        # job that has the nested session's packages.
-        job = self.jobs["desktop-proofs"]
+        # ADR 0020 3g-1: the mounted drive in an installed Flatpak, on the
+        # hosted runner that has /dev/fuse (desktop-proofs' container pods
+        # have none), with the nested session's packages.
+        job = self.jobs["clouddrive-mount"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         step = next(s for s in job["steps"] if "tuna-clouddrive-flatpak-proof" in str(s.get("run", "")))
         self.assertIn("--example flatpak-proof-app", step["run"])
         self.assertIn("--example flatpak-proof-server", step["run"])
         deps = next(s for s in job["steps"] if s.get("id") == "clouddrive-flatpak-deps")
-        self.assertIn("fuse3", deps["run"])
+        for package in ("flatpak", "xdg-desktop-portal", "xdg-desktop-portal-gtk", "bubblewrap"):
+            self.assertIn(package, deps["run"].split())
         self.assertIn("/dev/fuse", deps["run"])
         self.assertIn("clouddrive-flatpak", m._upload_names(job))
+        # No job on the container fleet runs it.
+        for name, other in self.jobs.items():
+            if name != "clouddrive-mount":
+                self.assertFalse(any("tuna-clouddrive-flatpak-proof" in str(s.get("run", ""))
+                                     for s in other.get("steps", [])), name)
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("clouddrive-flatpak", [s.get("with", {}).get("name") for s in ledger])
         self.assertTrue(any("--assertions ledger-in/clouddrive-flatpak/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
+        self.assertIn("clouddrive-mount", self.jobs["parity-ledger"]["needs"])
 
     def test_python_packages_are_installed_by_hash(self):
         # What a workflow step fetches from PyPI runs on the runner, and

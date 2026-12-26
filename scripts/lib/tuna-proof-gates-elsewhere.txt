@@ -20,6 +20,7 @@ scripts/tuna-accounts-flatpak-proof
 scripts/tuna-accounts-portal-proof
 scripts/tuna-agent-proof
 scripts/tuna-blur-parity
+scripts/tuna-clouddrive-flatpak-proof
 scripts/tuna-dock-monitors-proof
 scripts/tuna-drm-dual
 scripts/tuna-drm-smoke

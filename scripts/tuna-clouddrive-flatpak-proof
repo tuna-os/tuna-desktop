@@ -337,7 +337,9 @@ class Proof:
         self.ask("offline")
         try:
             picked = self.choose_open("open-offline", self.drive / "offline.txt")
-            if picked.get("response") == 0 and picked.get("paths"):
+            outcome = helpers.offline_pick(picked)
+            require(outcome != "unproven", f"the offline try neither failed nor gave a file: {picked}")
+            if outcome == "read":
                 picked["read"] = self.run_app("read", picked["paths"][0])
                 require("error" in picked["read"], f"the file was read offline: {picked}")
             require(not helpers.files_named(self.data, "offline.txt"),

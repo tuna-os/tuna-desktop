@@ -72,5 +72,28 @@ class Paths(unittest.TestCase):
                                                     "PUT /cloud/.xdp-new.txt-X"])
 
 
+class Offline(unittest.TestCase):
+    """What the chooser answered when the server was unreachable."""
+
+    def test_a_failed_portal_or_response_is_a_clean_failure(self):
+        self.assertEqual(proof.offline_pick({"portal_error": "no such file"}), "failed")
+        self.assertEqual(proof.offline_pick({"response": 2, "paths": []}), "failed")
+        self.assertEqual(proof.offline_pick({"response": 2}), "failed")
+
+    def test_a_file_that_was_given_must_still_be_read(self):
+        self.assertEqual(proof.offline_pick({"response": 0, "paths": ["/run/user/1/doc/a/offline.txt"]}),
+                         "read")
+
+    def test_a_success_without_a_file_is_not_a_failure(self):
+        for picked in ({"response": 0, "paths": []}, {"response": 0}, {"response": 0, "paths": None}):
+            with self.subTest(picked=picked):
+                self.assertEqual(proof.offline_pick(picked), "unproven")
+
+    def test_a_cancel_or_an_empty_answer_proves_nothing(self):
+        for picked in ({"response": 1, "paths": []}, {}, {"paths": ["/doc/a/offline.txt"]}):
+            with self.subTest(picked=picked):
+                self.assertEqual(proof.offline_pick(picked), "unproven")
+
+
 if __name__ == "__main__":
     unittest.main()

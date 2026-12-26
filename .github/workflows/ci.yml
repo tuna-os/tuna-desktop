@@ -1929,37 +1929,6 @@ jobs:
           name: accounts-flatpak
           path: ${{ runner.temp }}/accounts-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # The cloud drive's mounted folder (ADR 0020, 3g-1, #1977) used by an
-      # installed Flatpak without filesystem access, in the same kind of
-      # nested session: the real file chooser and document portals, FUSE, and
-      # the built service against a WebDAV test server that is also the
-      # stand-in for Online Accounts. Needs /dev/fuse, so a runner without
-      # it fails here and says so.
-      - name: Install fuse3 for the cloud drive Flatpak proof
-        id: clouddrive-flatpak-deps
-        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
-        run: |
-          scripts/ci-apt-get install -y --no-install-recommends fuse3
-          test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
-          command -v fusermount3
-      - name: Cloud drive files in an installed Flatpak, through the file chooser and document portals
-        if: ${{ !cancelled() && steps.clouddrive-flatpak-deps.outcome == 'success' }}
-        timeout-minutes: 15
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
-        run: |
-          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
-            -p tuna-wallpaper-svg -p tuna-x11-frames
-          cargo build --locked -p tuna-clouddrive --bin tuna-clouddrive \
-            --example flatpak-proof-server --example flatpak-proof-app
-          /usr/bin/python3 scripts/tuna-clouddrive-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
-            --artifacts "$RUNNER_TEMP/clouddrive-flatpak"
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: clouddrive-flatpak
-          path: ${{ runner.temp }}/clouddrive-flatpak/
-          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2959,10 +2928,16 @@ jobs:
   # real FUSE mounts, so it runs on a hosted runner, not in the container
   # fleet. Part of the desktop-proofs lane.
   clouddrive-mount:
+    # The job's env is the desktop-proofs job's, so that the cache of the
+    # Flatpak proof's build is its own.
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     runs-on: ubuntu-24.04
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs') }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -3069,6 +3044,51 @@ jobs:
         with:
           name: clouddrive-mount
           path: ${{ runner.temp }}/clouddrive-mount/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The mounted folder used by an installed Flatpak without filesystem
+      # access (ADR 0020, 3g-1, #1977), in the nested session of the Accounts
+      # portal's Flatpak proof: the real file chooser and document portals over
+      # FUSE, and the built service against a WebDAV test server that is also
+      # the stand-in for Online Accounts. It needs /dev/fuse, so it runs here
+      # and not in desktop-proofs, whose container pods have none. bubblewrap
+      # and apparmor make the sandbox, as for the Accounts portal proof.
+      # The build dependencies of the shell, and the layer-shell library it
+      # links, as the desktop-proofs job has them; its cache is only restored.
+      - *check-cache-platform
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ${{ steps.cache-platform.outputs.distro }}-desktop-proofs
+          workspaces: . -> target/ci-grid/fixed
+          cache-bin: "false"
+          save-if: "false"
+      - *check-apt
+      - *check-apt-meson
+      - name: Install the cloud drive Flatpak proof's sandbox and portals
+        id: clouddrive-flatpak-deps
+        if: ${{ !cancelled() }}
+        run: |
+          scripts/ci-apt-get install -y --no-install-recommends apparmor bubblewrap flatpak python3-gi xdg-desktop-portal xdg-desktop-portal-gtk
+          test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
+          command -v fusermount3
+      - *check-tool-checkout
+      - *check-layer-shell
+      - name: Cloud drive files in an installed Flatpak, through the file chooser and document portals
+        if: ${{ !cancelled() && steps.clouddrive-flatpak-deps.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames
+          cargo build --locked -p tuna-clouddrive --bin tuna-clouddrive \
+            --example flatpak-proof-server --example flatpak-proof-app
+          /usr/bin/python3 scripts/tuna-clouddrive-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/clouddrive-flatpak"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive-flatpak
+          path: ${{ runner.temp }}/clouddrive-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   grid-cancel-comparison:

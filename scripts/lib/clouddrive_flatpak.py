@@ -60,3 +60,16 @@ def temporaries(names):
     """The document portal's temporary files among `names`, or among the last
     parts of the paths."""
     return [name for name in names if os.path.basename(str(name)).startswith(".xdp-")]
+
+
+def offline_pick(picked):
+    """What the chooser's answer shows when the server was unreachable:
+    "failed" (the portal or the chooser reported a failure), "read" (a file
+    was given, so reading it must fail) or "unproven" (a cancel, or a success
+    without a file, shows no failure and must not pass the gate)."""
+    if "portal_error" in picked:
+        return "failed"
+    response = picked.get("response")
+    if response == 0:
+        return "read" if picked.get("paths") else "unproven"
+    return "failed" if isinstance(response, int) and response >= 2 else "unproven"

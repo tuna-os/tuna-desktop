@@ -2186,6 +2186,8 @@ clippy --all-targets` leaves it out without saying so. Run it with `cargo test
 `clouddrive-mount` job of the `desktop-proofs` lane lints the target and runs
 it, on a hosted `ubuntu-24.04` runner with `fuse3` installed, where the mounts
 work and a missing `/dev/fuse` fails the job.
+The Flatpak proof of 3g-1 runs in the same job, for the same reason: the
+container pods of `desktop-proofs` have no `/dev/fuse`.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
