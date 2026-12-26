@@ -27,8 +27,6 @@ use crate::lock_notices::LockNotice;
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::mount_rules::parse_pim;
-use crate::network_agent::WifiSecret;
-use crate::network_secrets::Field;
 use crate::notices::{Icon, Notice, Player};
 use crate::pad_osd::{Pad, PadAsk};
 use crate::parts;
@@ -44,6 +42,7 @@ use crate::switcher::Switcher;
 use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
 use crate::welcome::Welcome;
+use tuna_shell_agents::network_agent::{ViewField, WifiSecret};
 
 /// An installed application.
 #[derive(Clone, Debug)]
@@ -788,13 +787,13 @@ impl PromptField {
             Needs::Nothing => true,
             Needs::Something => !text.is_empty(),
             Needs::Pim => parse_pim(text).is_some(),
-            // The rules are the agent's, which knows a field that is only for reading by its
-            // missing key.
-            Needs::Network { pin, validator } => Field {
-                key: (!self.fixed).then(|| if *pin { "pin" } else { "" }.into()),
+            // The rules are the agent's.
+            Needs::Network { pin, validator } => ViewField {
                 label: String::new(),
-                value: Default::default(),
                 password: true,
+                editable: !self.fixed,
+                stored: false,
+                pin: *pin,
                 validator: validator.clone(),
             }
             .valid(text),

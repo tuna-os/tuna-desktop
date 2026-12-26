@@ -159,10 +159,8 @@ mod tests {
     /// The Rust files of Runa, without their tests.
     fn sources() -> Vec<(String, String)> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let files = [src.join("agents"), src]
-            .into_iter()
-            .flat_map(|folder| std::fs::read_dir(folder).unwrap());
-        files
+        std::fs::read_dir(src)
+            .unwrap()
             .map(|f| f.unwrap().path())
             .filter_map(|path| {
                 let name = path.file_name()?.to_str()?.to_owned();

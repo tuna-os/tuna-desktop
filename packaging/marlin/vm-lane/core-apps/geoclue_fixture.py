@@ -474,6 +474,29 @@ def _verify_prepared(session, state):
     return current
 
 
+def _reactivate_after_idle_exit(session):
+    """Start the packaged unit again when it exited cleanly for lack of clients.
+
+    GeoClue quits after 60 s without clients (`--timeout`, default 60), so a
+    prepared fixture outlives its daemon whenever other work runs for longer.
+    Only that clean exit is undone: the owned inputs must be unchanged, and a
+    crash, a signal or a unit that never ran still fails the observation.
+    """
+    _owned_file(session.conf_path, _CONF_BYTES)
+    _owned_file(_LOCATION, _LOCATION_BYTES)
+    properties = ("ActiveState", "SubState", "Result", "ExecMainCode", "ExecMainStatus")
+    reply = session.run(["systemctl", "show", "geoclue.service", "--no-pager",
+                         "--property=" + ",".join(properties)])
+    unit = dict(line.split("=", 1) for line in reply.stdout.splitlines() if "=" in line)
+    # ExecMainCode 1 is CLD_EXITED: the daemon ran and returned status 0.
+    if (unit.get("ActiveState") != "inactive" or unit.get("Result") != "success"
+            or unit.get("ExecMainCode") != "1" or unit.get("ExecMainStatus") != "0"):
+        return
+    session.run(["systemctl", "start", "geoclue.service"], timeout=15)
+    session.receipt["reactivated_after_idle_exit"] = {
+        "before": unit, "reason": "GeoClue exits after 60 s without clients"}
+
+
 def _restore_locked(session, state):
     session.receipt["original"] = state["original"]
     # A failed restart must not prevent putting the original input files back.
@@ -623,6 +646,7 @@ def observe(context):
         try:
             state = session.load()
             if state is not None and state["phase"] == "prepared":
+                _reactivate_after_idle_exit(session)
                 current = _verify_prepared(session, state)
             else:
                 current = _observation(session)
