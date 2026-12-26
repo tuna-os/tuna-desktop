@@ -1,6 +1,6 @@
 //! Asking the person to confirm a share change (ADR 0020, "The path to the
 //! person" and "No answer, no share"). The shell's prompter shows the dialog.
-//! Every doubt refuses, and **nothing here changes a share, also after a yes**.
+//! Every doubt refuses, and **nothing here changes a share**.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -321,21 +321,21 @@ impl Confirmations {
     }
 
     /// Asks the person about `values` for the connection `caller`, unless it
-    /// leaves or the drive closes. Always an error: see the yes below.
+    /// leaves or the drive closes. `Ok` only for a yes.
     pub(super) async fn ask(
         &self,
         connection: &Connection,
         caller: UniqueName<'_>,
         closed: &Gone,
         values: Values,
-    ) -> Error {
+    ) -> Result<(), Error> {
         let Ok(bus) = DBusProxy::new(connection).await else {
-            return no_confirmation();
+            return Err(no_confirmation());
         };
         let filter = [(0, caller.as_str())];
         let changes = bus.receive_name_owner_changed_with_args(&filter);
         let Ok(mut changes) = changes.await else {
-            return no_confirmation();
+            return Err(no_confirmation());
         };
         let left = async {
             // Asked after subscribing, so that leaving is not missed. A unique
@@ -359,7 +359,7 @@ impl Confirmations {
         );
         let prompter = match found.await {
             Ok(prompter) => prompter,
-            Err(error) => return error,
+            Err(error) => return Err(error),
         };
 
         let shown = AtomicBool::new(false);
@@ -392,25 +392,22 @@ impl Confirmations {
                     let cancel = call(connection, &prompter, member, &(), &sent);
                     let _ = within(CALL_TIME, cancel).await;
                 }
-                (declined(), false)
+                (Err(declined()), false)
             }
             Answered::Reply(reply) => {
                 let error = reply.as_ref().map(Message::header);
                 let error = error.as_ref().and_then(|header| header.error_name());
                 // It shows no dialog, so none closed.
                 if error.is_some_and(|name| name.as_str() == PROMPTER_BUSY) {
-                    return busy();
+                    return Err(busy());
                 }
                 match reply
                     .as_ref()
                     .and_then(|reply| returned::<bool>(reply, "b"))
                 {
-                    // Nothing is sent after a yes either: sending waits for
-                    // the checks after it and after sending, and for the
-                    // conditions of ADR 0020.
-                    Some(true) => (no_confirmation(), true),
-                    Some(false) => (declined(), false),
-                    None => (no_confirmation(), false),
+                    Some(true) => (Ok(()), true),
+                    Some(false) => (Err(declined()), false),
+                    None => (Err(no_confirmation()), false),
                 }
             }
         };

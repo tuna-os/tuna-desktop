@@ -158,6 +158,8 @@ pub enum DriveError {
     /// A share or recipient that cannot be named to the person, or that the
     /// account may not change (ADR 0020).
     UnsupportedShare,
+    /// What the person was shown of a share request is no longer so.
+    ShareChanged,
     /// The arguments of a share request make no sense.
     InvalidRequest,
     /// A search for recipients with a control character or line or paragraph
@@ -182,6 +184,7 @@ impl fmt::Display for DriveError {
             Self::NoSharing => f.write_str("the file cannot be shared"),
             Self::NoShare => f.write_str("the file has no such share"),
             Self::UnsupportedShare => f.write_str("this share or recipient is not supported"),
+            Self::ShareChanged => f.write_str("the file or share changed, so ask again"),
             Self::InvalidRequest => f.write_str("not a valid share request"),
             Self::BadQuery => f.write_str(
                 "the search needs at least 2 visible characters and no control characters",
