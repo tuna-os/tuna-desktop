@@ -249,6 +249,14 @@ captured the screen, and the service sent no frame and no `viewing`.
   `a69c700f3`: the screen was granted and the helper had a frame, but no picture that passed (the
   monitor's size, with the magenta window) came before the wait ended (#3394). The cause is not
   known. The gate now reports the frames and what was decoded of them, and keeps the last picture.
+  [Run 51964054803](https://github.com/tuna-os/tuna-desktop/actions/runs/51964054803) then showed the
+  cause: `viewing True`, 638 frames, the last 0.01 s old, the last picture 1280x800 with 18/1000
+  magenta. The stream was fine. The stage script started `Portal Proof` and `Assist View`, both
+  640x420, and the compositor cascades a second window 50 px down and right of the first, so
+  `Portal Proof` covered all of `Assist View` but a strip (`picture-indicator.ppm` shows it). The
+  stage script now starts `Assist View` alone, which fills about 260/1000 of the monitor against
+  the 50/1000 the gate needs. This is not yet confirmed by a full run: `G-ASSIST-VIEW` has not
+  passed until `package-proofs` does on `main` (#3394).
 
 ## Threats
 
@@ -439,7 +447,7 @@ active and focused throughout.
 `G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
-app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394).
+app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394); its last failure was a window covering the picture, fixed in the stage script and not yet re-run.
 
 ## As built (step 6a)
 
