@@ -1145,13 +1145,35 @@ fn window_menu_surface(app: &adw::Application) -> Surface {
     }
 }
 
+fn screenshot(app: &adw::Application) -> Surface {
+    let (window, ui) = screenshot_ui::bounds_preview(app.upcast_ref());
+    pump(Duration::from_millis(600));
+    Surface {
+        name: "screenshot UI",
+        root: window.upcast(),
+        keep: vec![Box::new(ui)],
+    }
+}
+
+fn previews(app: &adw::Application) -> Surface {
+    let window = gtk::ApplicationWindow::new(app);
+    window.set_default_size(1280, 800);
+    let (popover, previews, dock) = dock_previews::bounds_preview(&window);
+    pump(Duration::from_millis(600));
+    Surface {
+        name: "dock previews",
+        root: popover.upcast(),
+        keep: vec![Box::new(previews), Box::new(dock), Box::new(window)],
+    }
+}
+
 #[test]
 fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
     if !admitted("TUNA_REQUIRE_MENU_BOUNDS") {
         return;
     }
     let app = app("org.tuna.MenuBoundsProof");
-    let builders: [&dyn Fn() -> Surface; 15] = [
+    let builders: [&dyn Fn() -> Surface; 18] = [
         &|| busy_date_menu(&app),
         &|| banner(&app),
         &tray_menu,
@@ -1167,6 +1189,9 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
         &|| tour_step(&app),
         &|| shortcuts(&app, SCREEN),
         &|| lock("lock media", Preview::Media),
+        &|| lock("lock parental shield", Preview::Shield),
+        &|| screenshot(&app),
+        &|| previews(&app),
     ];
     let mut off = Vec::new();
     for build in builders {
@@ -1183,7 +1208,7 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
         close(surface);
     }
     assert!(off.is_empty(), "{}", off.join("\n"));
-    println!("MENU-BOUNDS pass every button, entry, search entry, list row and message card of the date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus and lock screen is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+    println!("MENU-BOUNDS pass every button, entry, search entry, list row and message card of the date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI and dock previews is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
 #[test]

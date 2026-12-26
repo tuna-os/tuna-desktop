@@ -2226,11 +2226,12 @@ window.tuna-window-menu .popup-separator-menu-item-separator {
    sits on #56565c with square inner corners. Without these rules the
    rows fell back to libadwaita's raised buttons and the separators to
    zero height (himachal, 2026-12-04). */
-/* The tray, dwell and app menus: the 6px padding and 1px border of
-   `popover.tuna-shell-popover > contents` as the child's margin and an
-   outline, which GTK 4.22 counts in accessible bounds (#3312). */
+/* The tray, dwell and app menus and the dock previews: the 6px padding and
+   1px border of `popover.tuna-shell-popover > contents` as the child's
+   margin and an outline, which GTK 4.22 counts in accessible bounds (#3312). */
 popover.tuna-tray-menu > contents,
 popover.tuna-dwell-menu > contents,
+popover.tuna-dock-previews > contents,
 popover.tuna-app-menu > contents {
   padding: 0;
   border-width: 0;
@@ -2239,6 +2240,7 @@ popover.tuna-app-menu > contents {
 }
 popover.tuna-tray-menu > contents > *,
 popover.tuna-dwell-menu > contents > *,
+popover.tuna-dock-previews > contents > *,
 popover.tuna-app-menu > contents > * {
   margin: 7px;
 }
@@ -2446,9 +2448,21 @@ window.tuna-screenshot-ui {
 window.tuna-screenshot-ui .screenshot-ui-panel {
   color: #ffffff;
   background-color: #2e2e33;
-  border: 1px solid rgba(255, 255, 255, 0.02);
+  /* The 1px edge takes no room, and it and the padding are the children's
+     margin, so that GTK 4.22 counts them in accessible bounds (#3312). */
+  outline: 1px solid rgba(255, 255, 255, 0.02);
+  outline-offset: -1px;
   border-radius: 32px;
-  padding: 18px 18px 12px 18px;
+}
+window.tuna-screenshot-ui .screenshot-ui-panel > * {
+  margin-left: 19px;
+  margin-right: 19px;
+}
+window.tuna-screenshot-ui .screenshot-ui-panel > :first-child {
+  margin-top: 19px;
+}
+window.tuna-screenshot-ui .screenshot-ui-panel > :last-child {
+  margin-bottom: 13px;
 }
 window.tuna-screenshot-ui button.screenshot-ui-type-button {
   min-width: 53px;
@@ -2471,7 +2485,16 @@ window.tuna-screenshot-ui button.screenshot-ui-type-button:checked {
 window.tuna-screenshot-ui .screenshot-ui-shot-cast-container {
   background-color: rgba(255, 255, 255, 0.1);
   border-radius: 999px;
-  padding: 3px;
+}
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > * {
+  margin-top: 3px;
+  margin-bottom: 3px;
+}
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :first-child {
+  margin-left: 3px;
+}
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container > :last-child {
+  margin-right: 3px;
 }
 window.tuna-screenshot-ui button.screenshot-ui-shot-cast-button {
   min-width: 16px;
