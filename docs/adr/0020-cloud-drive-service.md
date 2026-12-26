@@ -790,16 +790,18 @@ opens the real dialog, a no reaches the caller as `Declined` and the server
 receives no change. A yes is tested in a DRM session
 (`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): on vkms, with the real compositor declaring
 the shell's prompter, Tab and Return from a uinput keyboard confirm
-`RequestShare` for a person and `RequestShareRemoval` of a public link, the
-caller gets `NoConfirmation` (not the `Declined` that Escape gives), and the
-server is read and receives no change. A yes by pointer or touch is not tested
+`RequestShare` for a person and `RequestShareRemoval` of a public link. The
+caller gets success, and the stand-in server, which answers as Nextcloud does,
+receives exactly one `POST` with only the confirmed file, share type, recipient
+and permissions, and exactly one `DELETE` of that share, each read back. Escape
+gives `Declined` and sends nothing. A yes by pointer or touch is not tested
 with the real shell, and **`ShowLink` and `Warn` are still untested between the
-two**, as they are only called with sending on. **Sending is implemented and off.** Only a test can turn it on, in
-process; the shipped service has no switch, so there an unchanged request with a
-yes is also `NoConfirmation` and only reading requests are sent. The sending
-code has had its [security review](#review-of-the-services-share-code), which
-says what shows each [condition](#conditions). Sending stays off: turning it
-on is a slice of its own. Turned on, the service sends the
+service and the real shell**: that gate confirms a person's share and a removal,
+which call neither. **Sending is on in the shipped service**
+(`Confirmation::default()` sets `send_share_changes`); only a test turns it off,
+to see that a yes alone then sends nothing. The sending code has had its
+[security review](#review-of-the-services-share-code), which says what shows
+each [condition](#conditions) and covers the switch-on. The service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
@@ -2585,12 +2587,25 @@ code at
 [`a429e6b32`](https://github.com/tuna-os/tuna-desktop/commit/a429e6b32), and the
 fix below was made with it.
 
-**Verdict: passed with the fix below, for the service's share code.** This does
-not turn sending on: the shipped service has no switch. At that commit the
-service and the shell's prompter had not been tested together; since then
-`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, and
-`G-CLOUDDRIVE-SHARE-PROMPT-DRM`, added later, with a yes from a keyboard, with
-sending still off.
+**Verdict: passed with the fix below, for the service's share code.** This did
+not turn sending on. At that commit the service and the shell's prompter had not
+been tested together; since then `G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as
+far as a no, and `G-CLOUDDRIVE-SHARE-PROMPT-DRM` with a yes from a keyboard.
+
+#### Switching sending on
+
+An AI agent reviewed the diff that turns sending on
+([#3088](https://github.com/tuna-os/tuna-desktop/issues/3088)); like the review
+above it is **not an independent audit by a person**. The diff makes
+`Confirmation::default()` set `send_share_changes` and extends the DRM gate; it
+adds no caller and no `tuna-mcp` tool, and Files has none. What shows each
+condition: 1 and 4 are the tests and measurements named under *Conditions*; 2 is
+`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` and `G-CLOUDDRIVE-SHARE-A11Y`; 3 is the
+identity tests; 5 is this review. `G-CLOUDDRIVE-SHARE-PROMPT-DRM` shows the
+switch itself with the real compositor, shell and service: one `POST` or
+`DELETE` with only the confirmed values after a keyboard yes, and nothing after
+Escape. Not shown: a pointer or touch yes, and `ShowLink` and `Warn` between the
+service and the real shell.
 
 #### Covered
 

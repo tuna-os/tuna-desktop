@@ -708,9 +708,9 @@ impl CloudDrive {
 
     /// Every `Request…`: refuses what breaks a rule or comes too soon, asks
     /// the person about the rest (ADR 0020), and after a yes reads again what
-    /// the dialog showed. Unless a test has [turned sending
-    /// on](Confirmation::send_share_changes), nothing is sent that changes a
-    /// share, and this is always an error.
+    /// the dialog showed. Only a test can [turn sending
+    /// off](Confirmation::send_share_changes); then nothing is sent that
+    /// changes a share, and this is always an error.
     async fn confirm(
         &self,
         path: String,
@@ -749,7 +749,7 @@ impl CloudDrive {
             move |drive: &Drive, _: &str, _: Sink| drive.recheck_share_request(&shown, &drive_name);
         let before = self.on_the_drive(&again, &emitter, recheck).await?;
         if !confirmations.sends() {
-            // Sending waits for the conditions of ADR 0020.
+            // Only a test turns sending off.
             return Err(Error::NoConfirmation(
                 "share changes cannot be sent yet".to_owned(),
             ));

@@ -4012,10 +4012,10 @@ fn a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus() {
 }
 
 #[test]
-fn the_service_process_sends_no_share_change_over_the_bus() {
+fn the_service_process_asks_no_program_that_is_not_genuine_over_the_bus() {
     // The built binary takes only installed programs of root for the
-    // compositor and the prompter, and has no switch, so these stand-ins,
-    // which would say yes, are not asked. Nothing is sent either way.
+    // compositor and the prompter, so these stand-ins, which would say yes,
+    // are not asked, and nothing is sent although the service sends.
     let bus = Bus::start();
     let server = DavServer::with(&[("docs/a.txt", "current")]);
     as_before(&server);
@@ -4035,8 +4035,8 @@ fn the_service_process_sends_no_share_change_over_the_bus() {
     refused_as(request(&client, file, NEW_PERSON), "NoConfirmation");
     assert_eq!(shell.shown(), 0);
     assert!(server.changes().is_empty());
-    // The service that it serves does not send.
-    assert!(!Confirmation::default().send_share_changes);
+    // The installed service sends a change that a yes has confirmed.
+    assert!(Confirmation::default().send_share_changes);
 }
 
 /// What the server is made to do, the request and its refusal.

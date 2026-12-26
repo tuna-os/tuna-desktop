@@ -62,6 +62,29 @@ class Points(unittest.TestCase):
         self.assertEqual(out.stdout.split(), ["751,464", "529,464"])
 
 
+class Changes(unittest.TestCase):
+    def run_helper(self, lines, seen, *expected):
+        with tempfile.TemporaryDirectory() as tmp:
+            changes = Path(tmp) / "requests.changes"
+            if lines is not None:
+                changes.write_text("".join(f"{line}\n" for line in lines))
+            return subprocess.run(
+                ["sh", "-c", '. "$1"; shift; sp_changes_are "$@"', "sh",
+                 str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"),
+                 str(changes), str(seen), *expected]).returncode == 0
+
+    def test_only_the_expected_changes_after_the_seen_ones_pass(self):
+        post = "POST /shares path=a&shareType=0&shareWith=b&permissions=1"
+        self.assertTrue(self.run_helper(None, 0))
+        self.assertTrue(self.run_helper([post], 1))
+        self.assertTrue(self.run_helper([post], 0, post))
+        self.assertTrue(self.run_helper([post, "DELETE /shares/8"], 1, "DELETE /shares/8"))
+        self.assertFalse(self.run_helper([post], 0))
+        self.assertFalse(self.run_helper([post, post], 0, post))
+        self.assertFalse(self.run_helper([post + "&expireDate="], 0, post))
+        self.assertFalse(self.run_helper([post], 0, post, "DELETE /shares/8"))
+
+
 class Gate(unittest.TestCase):
     def test_the_helpers_fail_the_gate_that_uses_them(self):
         # The DRM proof sources them: a failure must name its own gate.

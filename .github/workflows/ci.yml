@@ -1363,7 +1363,7 @@ jobs:
       - run: scripts/tuna-color-yuv-proof --artifacts drm-smoke-artifacts/colour-yuv --assertions drm-smoke-artifacts/assertions.txt
       # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088): a yes to a share change from a
       # uinput keyboard, with the real compositor, shell and cloud drive
-      # service on the vkms card; sending stays off.
+      # service on the vkms card, which sends one POST and one DELETE.
       - run: scripts/tuna-share-prompt-drm-proof --artifacts drm-smoke-artifacts/share-prompt --assertions drm-smoke-artifacts/assertions.txt
       # OV-SWIPE-STACK (#1512): a held three-finger overview swipe keeps the
       # focused window, a fullscreen client committing NV12 DMA-heap buffers,
