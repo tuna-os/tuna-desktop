@@ -719,15 +719,63 @@ def _service_process(c, unit):
             "start_ticks": proc.joinpath("stat").read_text().rsplit(")", 1)[1].split()[19]}
 
 
-def _camera_process(c, pid, proc=Path("/proc")):
+CAMERA_CAPTURE_MARK = "# tuna-core-apps camera output capture\n"
+
+
+def _camera_capture(c, mode, system=Path("/usr/share/applications")):
+    """Send the stdout and stderr of the next Snapshot launches to the journal.
+
+    The shell starts applications with both on /dev/null, so nothing Snapshot
+    logs can be read back. A per-user copy of its desktop entry runs it under
+    systemd-cat, which execs it in the same process: the launch stays the
+    ordinary one from the overview. "restore" only deletes that copy.
+    """
+    name = "org.gnome.Snapshot.desktop"
+    override = c.home / ".local/share/applications" / name
+
+    def user_file(operation, path, data=None):
+        c.user(["python3", "-c", _USER_FILE, operation, str(path)], input=data)
+
+    if mode == "restore":
+        if override.is_file() and override.read_text().startswith(CAMERA_CAPTURE_MARK):
+            user_file("remove", override)
+        return {"status": "restored"}
+    _require(mode == "install" and not override.exists(), "Snapshot already has a user desktop entry")
+    entry, count = re.subn(r"(?m)^Exec=", "Exec=systemd-cat --identifier=tuna-camera-consumer -- ",
+                           (system / name).read_text())
+    _require(count, "Snapshot desktop entry has no Exec line")
+    if not override.parent.is_dir():
+        for directory in (override.parents[2], override.parents[1], override.parent):
+            user_file("directory", directory)
+        # The shell's monitor of a directory that did not exist polls for it.
+        time.sleep(5)
+    user_file("write", override, CAMERA_CAPTURE_MARK + entry)
+    return {"status": "installed", "desktop_file": str(override)}
+
+
+def _output_in_journal(process):
+    """Whether stdout and stderr are both the journal stream systemd-cat opened."""
+    try:
+        environment = (process / "environ").read_bytes().split(b"\0")
+        outputs = {"%d:%d" % (row.st_dev, row.st_ino)
+                   for row in ((process / "fd" / number).stat() for number in ("1", "2"))}
+    except OSError:
+        return False
+    return any(outputs == {item[len(b"JOURNAL_STREAM="):].decode()}
+               for item in environment if item.startswith(b"JOURNAL_STREAM="))
+
+
+def _camera_process(c, pid, since, proc=Path("/proc")):
     """Where each thread of the camera consumer waits, and what it logged.
 
     A frame cannot tell a hung main loop from a stream that stalled without
     an error; the thread states and the app's own journal lines can. Either
     one is kept when the other cannot be read; an exited consumer has no
-    threads left and its journal still reads.
+    threads left and its journal still reads. The journal is read from
+    `since` (the stop of the backend), and says nothing about an error unless
+    output_in_journal shows that the consumer's own output reaches it.
     """
-    _require(type(pid) is int, "invalid camera consumer")
+    _require(type(pid) is int and type(since) is int, "invalid camera consumer")
     gone = (FileNotFoundError, ProcessLookupError)  # ENOENT, or ESRCH once opened
     threads = []
     try:
@@ -742,11 +790,14 @@ def _camera_process(c, pid, proc=Path("/proc")):
                             "wchan": (task / "wchan").read_text().strip()})
         except gone:
             continue  # the thread ended while it was being read
+    seen = {"threads": threads, "output_in_journal": _output_in_journal(proc / str(pid))}
     try:
-        journal = c.command(["journalctl", "-b", "_PID=%d" % pid, "--no-pager", "-o", "cat", "-n", "100"]).stdout
+        # --all: Snapshot colours its log, which journalctl otherwise hides as blob data.
+        seen["journal"] = c.command(["journalctl", "-b", "_PID=%d" % pid, "--since=@%d" % since,
+                                     "--all", "--no-pager", "-o", "cat"]).stdout
     except Exception as error:
-        return {"threads": threads, "journal": repr(error)[:2000], "journal_unreadable": True}
-    return {"threads": threads, "journal": journal}
+        seen.update(journal=repr(error)[:2000], journal_unreadable=True)
+    return seen
 
 
 def _camera_service(c, mode):
@@ -766,12 +817,13 @@ def _camera_service(c, mode):
         state["camera_units_before"] = _unit_states(c, CAMERA_UNITS)
         state["camera_stopped"] = True
         _save(c, state)
+        stopped_at = int(time.time())
         c.user(["systemctl", "--user", "stop", *CAMERA_UNITS])
         observed = c.user(["systemctl", "--user", "show", *CAMERA_UNITS,
                           "--property=Id,ActiveState,MainPID"]).stdout
         _require(observed.count("ActiveState=inactive") == len(CAMERA_UNITS),
                  "real camera backend did not stop: " + observed)
-        return {"status": "expected-service-unavailable", "baseline": before,
+        return {"status": "expected-service-unavailable", "baseline": before, "stopped_at": stopped_at,
                 "stopped": observed, "portal_owner": _owner(c, "org.freedesktop.portal.Desktop")}
     _require(mode == "restore" and state["camera_stopped"], "invalid camera service restore")
     _restore_units(c, state["camera_units_before"])
@@ -989,6 +1041,10 @@ def _cleanup(c):
                 # A failed restoration must not strand independent owned
                 # module/service effects. Retain failure, never report green.
                 errors.append(flag + ": " + str(error))
+    try:
+        _camera_capture(c, "restore")
+    except Exception as error:
+        errors.append("camera capture: " + str(error))
     if errors:
         raise RuntimeError("media cleanup incomplete: " + "; ".join(errors))
     state = _state(c)
@@ -1237,7 +1293,9 @@ def dispatch(operation, arguments, context):
     if operation == "camera-service":
         return _camera_service(c, a["mode"])
     if operation == "camera-process":
-        return _camera_process(c, a["pid"])
+        return _camera_process(c, a["pid"], a["since"])
+    if operation == "camera-capture":
+        return _camera_capture(c, a["mode"])
     if operation == "camera-device":
         return _camera_device(c, a["mode"])
     if operation == "camera-pattern":

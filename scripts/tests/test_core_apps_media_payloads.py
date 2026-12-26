@@ -20,6 +20,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import core_apps
 import core_apps_media
 from core_apps_media import video_pixels, vivid_gallery_pixels
 
@@ -951,12 +952,14 @@ class CameraProcessEvidence(unittest.TestCase):
                 (task / "wchan").write_text(wchan)
             c = mock.Mock()
             c.command.return_value = mock.Mock(stdout="Bus Error from None\n")
-            seen = guest._camera_process(c, 7, proc=Path(scratch))
+            seen = guest._camera_process(c, 7, 1000, proc=Path(scratch))
         self.assertEqual(seen["threads"], [
             {"tid": 7, "comm": "snapshot", "state": "S", "wchan": "futex_do_wait"},
             {"tid": 9, "comm": "pw-data (loop)", "state": "D", "wchan": "v4l2_ioctl"}])
         self.assertEqual(seen["journal"], "Bus Error from None\n")
-        self.assertIn("_PID=7", c.command.call_args.args[0])
+        for argument in ("_PID=7", "--since=@1000", "--all"):
+            self.assertIn(argument, c.command.call_args.args[0])
+        self.assertNotIn("-n", c.command.call_args.args[0])
 
     def consumer(self, scratch):
         for tid in ("7", "9"):
@@ -981,7 +984,7 @@ class CameraProcessEvidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             c = self.consumer(scratch)
             with mock.patch.object(Path, "read_text", ended):
-                seen = guest._camera_process(c, 7, proc=Path(scratch))
+                seen = guest._camera_process(c, 7, 1000, proc=Path(scratch))
         self.assertEqual([row["tid"] for row in seen["threads"]], [9])
         self.assertEqual(seen["journal"], "last words\n")
 
@@ -991,16 +994,17 @@ class CameraProcessEvidence(unittest.TestCase):
                 c = self.consumer(scratch)
                 if error:
                     with mock.patch.object(Path, "iterdir", side_effect=error):
-                        seen = guest._camera_process(c, 7, proc=Path(scratch))
+                        seen = guest._camera_process(c, 7, 1000, proc=Path(scratch))
                 else:
-                    seen = guest._camera_process(c, 8, proc=Path(scratch))
-                self.assertEqual(seen, {"threads": [], "journal": "last words\n"})
+                    seen = guest._camera_process(c, 8, 1000, proc=Path(scratch))
+                self.assertEqual(seen, {"threads": [], "output_in_journal": False,
+                                        "journal": "last words\n"})
 
     def test_an_unreadable_journal_keeps_the_threads(self):
         with tempfile.TemporaryDirectory() as scratch:
             c = self.consumer(scratch)
             c.command.side_effect = RuntimeError("journalctl timed out")
-            seen = guest._camera_process(c, 7, proc=Path(scratch))
+            seen = guest._camera_process(c, 7, 1000, proc=Path(scratch))
         self.assertEqual([row["tid"] for row in seen["threads"]], [7, 9])
         self.assertIn("journalctl timed out", seen["journal"])
         self.assertTrue(seen["journal_unreadable"])
@@ -1094,26 +1098,42 @@ class CameraSilentDisconnect(unittest.TestCase):
         image.save(path)
 
     def lost(self, *, unit_state="inactive", departed=False, main_state="S", journal="",
-             journal_unreadable=False, live=False, frozen="bars", photos=("a.jpeg",),
-             toast=False, label=None, read_every=0.8, stop_to_wait=2.0):
+             journal_unreadable=False, captured=True, live=False, frozen="bars", photos=("a.jpeg",),
+             toast=False, toast_at=None, label=None, label_between=None, frame_toast=False,
+             read_every=0.8, read_takes=0.0, call_takes=0.0, stop_to_wait=2.0):
         """_camera_stream_lost against that guest, with one fact changed."""
         test, clock, retained, patterns = self, [100.0], {}, []
         nodes = [{"role": "frame", "name": "Camera", "showing": True, "sensitive": True}, self.SHUTTER]
         if label:
             nodes.append({"role": "label", "name": label, "showing": True, "sensitive": True})
 
+        message = lambda name: {"role": "label", "name": name, "showing": True, "sensitive": True}
+
+        def seen():
+            now = clock[0] - 100.0
+            shown = list(nodes)
+            # An AdwToast stays for five seconds.
+            if toast or (toast_at is not None and toast_at <= now < toast_at + 5):
+                shown.append(message("Could not play camera stream"))
+            if label_between and label_between[0] <= now < label_between[1]:
+                shown.append(message("No Camera Found"))
+            return {"nodes": shown}
+
         class Desktop:
             def guest(self, domain, operation, **arguments):
+                clock[0] += call_takes
                 if operation == "camera-service":
                     return {"units": [{"Id": unit, "ActiveState": unit_state} for unit in test.UNITS]}
                 if operation == "departed":
                     return {"original_process_departed": departed}
                 if operation == "camera-process":
-                    seen = {"threads": [{"tid": 51201, "comm": "snapshot", "state": main_state,
-                                         "wchan": "do_sys_poll"}], "journal": journal}
+                    test.assertEqual(arguments["since"], 1000)
+                    process = {"threads": [{"tid": 51201, "comm": "snapshot", "state": main_state,
+                                            "wchan": "do_sys_poll"}], "journal": journal,
+                               "output_in_journal": captured}
                     if journal_unreadable:
-                        seen["journal_unreadable"] = True
-                    return seen
+                        process["journal_unreadable"] = True
+                    return process
                 if operation == "camera-files":
                     return {"files": list(photos)}
                 patterns.append(arguments["mode"])
@@ -1122,9 +1142,17 @@ class CameraSilentDisconnect(unittest.TestCase):
                 path = Path(scratch) / (name + ".png")
                 pattern = patterns[-1] if patterns else "bars"
                 test.frame(path, pattern if live else frozen)
-                return {"frame_path": str(path), "frame_bounds": [0, 0, 800, 640]}
+                value = {"frame_path": str(path), "frame_bounds": [0, 0, 800, 640]}
+                if actor:
+                    value.update(seen())
+                    if frame_toast:
+                        value["nodes"].append(message("Could not play camera stream"))
+                return value
             def tree(self, actor):
-                return {"nodes": nodes}
+                # Sampled as the read starts, answered read_takes later.
+                value = seen()
+                clock[0] += read_takes
+                return value
             def await_state(self, name, read, predicate, timeout):
                 end = clock[0] + timeout
                 while clock[0] + read_every < end:
@@ -1137,16 +1165,13 @@ class CameraSilentDisconnect(unittest.TestCase):
             def retain(self, name, value):
                 retained[name] = value
 
-        if toast:
-            nodes.append({"role": "label", "name": "Could not play camera stream",
-                          "showing": True, "sensitive": True})
         with tempfile.TemporaryDirectory() as scratch, \
                 mock.patch.object(core_apps_media.time, "monotonic", lambda: clock[0]):
             since = clock[0]
             clock[0] += stop_to_wait
             try:
                 result = core_apps_media._camera_stream_lost(
-                    Desktop(), self.ACTOR, photos=["a.jpeg"], since=since)
+                    Desktop(), self.ACTOR, photos=["a.jpeg"], since=since, journal_since=1000)
             except TimeoutError as error:
                 result = error
         return result, retained, patterns
@@ -1167,6 +1192,14 @@ class CameraSilentDisconnect(unittest.TestCase):
         self.assertEqual(patterns, [])
         self.assertEqual(retained, {})
 
+    def test_a_toast_read_after_the_wait_is_still_the_toast(self):
+        # The wait expires 32 s after the stop.
+        for change in ({"toast_at": 32.5, "call_takes": 0.5}, {"toast_at": 34.0, "call_takes": 1.0}, {"frame_toast": True}):
+            with self.subTest(change=change):
+                result, retained, patterns = self.lost(**change)
+                self.assertEqual(list(result), ["native_no_stream"])
+                self.assertIn("camera-pipewire-loss-diagnostic", retained)
+
     def test_every_other_outcome_fails(self):
         for reason, change in (
                 ("came back", {"unit_state": "active"}),
@@ -1174,6 +1207,11 @@ class CameraSilentDisconnect(unittest.TestCase):
                 ("main thread", {"main_state": "D"}),
                 ("journal", {"journal": "ERROR aperture::viewfinder: Bus Error from pipewiresrc0\n"}),
                 ("journal", {"journal_unreadable": True}),
+                ("does not reach the journal", {"captured": False}),
+                ("another message", {"label_between": (10.0, 12.0)}),
+                # Diagnostics, or two slow reads, that could hide a whole toast.
+                ("five-second toast", {"call_takes": 6.0}),
+                ("five-second toast", {"read_every": 0.1, "read_takes": 2.6}),
                 ("still moving", {"live": True}),
                 ("Vivid bars", {"frozen": "white"}),
                 ("photo", {"photos": ("a.jpeg", "b.jpeg")}),
@@ -1185,6 +1223,58 @@ class CameraSilentDisconnect(unittest.TestCase):
                 self.assertIsInstance(result, TimeoutError)
                 self.assertIn(reason, retained["camera-pipewire-loss-diagnostic"]["silent_disconnect_rejected"])
                 self.assertEqual(patterns[-1:], ["bars"] if patterns else [])
+
+
+class CameraOutputCapture(unittest.TestCase):
+    """Snapshot's output must reach the journal before its silence means anything."""
+
+    def test_only_the_stream_systemd_cat_opened_counts(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            process = Path(scratch)
+            (process / "fd").mkdir()
+            (process / "stream").write_text("")
+            row = (process / "stream").stat()
+            stream = "%d:%d" % (row.st_dev, row.st_ino)
+            for number in ("1", "2"):
+                (process / "fd" / number).symlink_to(process / "stream")
+            environ = lambda value: (process / "environ").write_bytes(
+                b"HOME=/h\0JOURNAL_STREAM=" + value.encode() + b"\0")
+            environ(stream)
+            self.assertTrue(guest._output_in_journal(process))
+            environ("8:1")  # inherited from the shell, not what the output is
+            self.assertFalse(guest._output_in_journal(process))
+            environ(stream)
+            (process / "fd" / "1").unlink()
+            (process / "fd" / "1").symlink_to("/dev/null")
+            self.assertFalse(guest._output_in_journal(process))
+            self.assertFalse(guest._output_in_journal(process / "exited"))
+
+    def test_removing_the_copy_is_allowed_after_the_leg_budget_is_spent(self):
+        self.assertTrue(core_apps._restores({"operation": "camera-capture", "arguments": {"mode": "restore"}}))
+        self.assertIn('d.guest("media", "camera-capture", mode="restore")',
+                      (ROOT / "scripts/lib/core_apps_media.py").read_text())
+
+    def test_the_copied_entry_launches_through_systemd_cat_and_is_removed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home, system = Path(scratch) / "home", Path(scratch) / "system"
+            home.mkdir()
+            system.mkdir()
+            (system / "org.gnome.Snapshot.desktop").write_text("[Desktop Entry]\nName=Camera\nExec=snapshot\n")
+
+            def user(argv, input=None):
+                subprocess.run(argv, input=input, text=True, check=True)
+
+            c = mock.Mock(home=home.resolve(), user=user)
+            with mock.patch.object(guest.time, "sleep"):
+                guest._camera_capture(c, "install", system=system)
+            override = home / ".local/share/applications/org.gnome.Snapshot.desktop"
+            self.assertIn("Exec=systemd-cat --identifier=tuna-camera-consumer -- snapshot\n",
+                          override.read_text())
+            guest._camera_capture(c, "restore")
+            self.assertFalse(override.exists())
+            override.write_text("[Desktop Entry]\nExec=mine\n")
+            guest._camera_capture(c, "restore")
+            self.assertTrue(override.exists())
 
 
 class SnapshotLaunchStart(unittest.TestCase):

@@ -22,7 +22,9 @@ The calendar leg checks that the delete reached EDS and DAV, requires exactly th
 any other departure fails.
 Upstream gap ([report](../upstream-reports/pipewire-gst-src-silent-disconnect.md)): `pipewiresrc` can stop without a bus message when PipeWire stops, so Snapshot 51 keeps its normal camera page on a frozen picture and reports nothing (run 51859607353).
 The media leg still accepts "Could not play camera stream".
-Without it, the leg requires exactly that gap: tree reads never 5 s apart, every camera unit inactive, the same Snapshot with its main thread running or idle and no error in its journal, no message on screen, an unchanged picture after the Vivid pattern is changed, and no photo.
+Without it, the leg requires exactly that gap: every camera unit inactive, the same Snapshot with its main thread running or idle, the normal shutter and no message in any read, an unchanged picture after the Vivid pattern is changed, and no photo.
+From the stop to the verdict, no tree read may end 5 s or more after the previous one started, so a five-second toast cannot fall between them; a toast read late still counts as the toast.
+The shell starts applications with their output on `/dev/null`, so for this Snapshot the leg uses a per-user copy of its desktop entry that runs it under `systemd-cat`, checks that stdout and stderr are that journal stream, and requires no error line since the stop.
 It records this as `native_silent_disconnect`, never as a toast; the shutter-refused and restore checks apply either way.
 Upstream gap, llvmpipe only ([report](../upstream-reports/mesa-llvmpipe-dmabuf-unmap.md)): on software GL, GTK downloads Snapshot's camera dma-bufs through llvmpipe.
 PipeWire exports V4L2 buffers read-only, llvmpipe's own import maps read-write and fails, and the dri_sw fallback munmaps the texture on the next sampler bind while a queued scene still samples it.

@@ -45,6 +45,8 @@ stream", so the silence is intermittent.
 
 The reproduction uses no V4L2 camera, no camera portal and no Snapshot. Run
 51859607353 recorded neither Snapshot's journal nor its thread states, so it
-does not show that no bus error was logged there. The leg accepts a missing
-message only after it has read both and found no error and a main thread that
-is running or idle.
+does not show that no bus error was logged there: the shell starts Snapshot
+with its stdout and stderr on `/dev/null`, where its log goes. The leg now runs
+that Snapshot under `systemd-cat` and accepts a missing message only after it
+has seen both streams reach the journal, found no error there since the stop,
+and found the main thread running or idle. No VM run has shown that result yet.
