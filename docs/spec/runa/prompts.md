@@ -26,6 +26,7 @@ other**. The rest are files that both shells run, in `crates/shell-gtk/src` and
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
+| `crates/shell-gtk/src/share_prompter/service.rs`, `crates/shell-host/src/share_prompt.rs` | Sharing a file of a cloud drive | The user; the cloud drive service shares | Yes |
 
 Runa's part:
 
@@ -36,6 +37,7 @@ Runa's part:
 | `runa/src/mount_operation.rs` | The questions about mounts, in the place of the GTK shell's dialogs |
 | `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
 | `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
+| `runa/src/share_prompt.rs` | The dialog about a share, and which presses confirm it |
 
 While the session is locked, a parent's approval of more screen time shows
 [on the lock screen](lock-screen.md#the-time-a-parent-allows), and polkit's other requests wait, by
@@ -106,6 +108,37 @@ Still open, in an issue of its own: no pull request runs `cargo test` in `runa/`
 
 The shell's shortcuts, and so Super+L, do nothing while a question is open. That is the
 compositor's rule for windows that take all keys, in both shells.
+
+## Sharing from a cloud drive
+
+[ADR 0020](../../adr/0020-cloud-drive-service.md) says what has to hold for the dialog that confirms
+a share, the offer to copy a new public link and the warning. Both shells run the same code for who
+may ask, what may be asked, when something shows and for how long. These are Runa's own part:
+
+| | Checked by |
+|---|---|
+| 1. Only a press on the button confirms: a pointer or a finger that goes down and up on it, or Enter or Space with the focus on it. A repeated key, a press that is taken away and another mouse button don't | `share_prompt.rs`'s tests, `runa/cloud` |
+| 2. The press begins after the dialog was on the screen with the keyboard for a second without a break | the same |
+| 3. That second begins again when the dialog loses the keyboard, is hidden or moves, or when the monitors change | `share_prompt.rs`'s tests |
+| 4. Cancel has the focus, and Enter and Escape cancel | the same, `runa/cloud` |
+| 5. The button has a name and no action for assistive technology, so a screen reader reads it and can't press it | the same, `runa/cloud` |
+| 6. All names and ids are shown in full, as plain text. What doesn't fit on the smallest monitor is refused, and if a monitor becomes too small later the button does nothing | `share_prompt.rs`'s tests |
+| 7. Locking takes it away, and nothing shows while it isn't known whether the session is locked | `runa/cloud`, `service.rs`'s tests |
+| 8. An answer counts only for the dialog it was given in | `share_prompt.rs`'s tests |
+
+The GTK shell compares the time of the press with the time the second was over. Rune doesn't tell
+when an event happened, only that it came, and that can be late if the drawing thread stood still. So
+the button opens later than after a second. It waits another 250 ms, as a tap on a touchpad is only
+told of once the finger is up. Then it asks the compositor three times for word that a new frame is
+on the screen, each time after the last answer. Events come in order. When the first answer is there,
+everything the compositor sent before it has been read; by the second it has been taken from its
+queue, and by the third the frame that handles it is done. What was pressed before the button
+opened has come by then, and counts as too early until it is let go. If no answer comes, as with a
+dark screen, the button stays shut. `share_prompt.rs`'s tests go through the orders in which a thread
+can read these queues, and `runa/cloud` stops the shell during the second, clicks, and lets it go on.
+
+`runa/cloud` needs a bus that reports `ProcessFD` for this, so it runs in the job with Orca too.
+There is only a stand-in for the service.
 
 ## Input methods
 

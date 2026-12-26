@@ -12,7 +12,7 @@ use tuna_shell_control::{
     DOCK_EDGE_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
     GTK_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, LAYOUT_TOUR_NAMESPACE, OSD_NAMESPACE,
     OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
-    STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SHARE_PROMPT_NAMESPACE, STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
     SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
@@ -40,6 +40,7 @@ use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
+use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
 use crate::spot::{Spot, screens};
 use crate::switcher;
@@ -146,6 +147,12 @@ impl Content for KeyboardShortcuts {
 }
 
 impl Content for PromptUi {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for ShareUi {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -817,6 +824,17 @@ pub fn run() {
         ),
         shell::FADE,
     );
+    let share = Moving::new(
+        app.overlay(
+            over(SHARE_PROMPT_NAMESPACE, share_prompt::view)
+                .on_focus(ShareUi::focus)
+                .poll(share_prompt::poll),
+            ShareUi::new(cmds.clone()),
+        ),
+        shell::FADE,
+    );
+    let own = share.handle.clone();
+    share.handle.update(move |ui: &mut ShareUi, _| ui.own(own));
 
     if motion::starts_in_overview() {
         // The first frame has neither, and each is on its way after it.
@@ -856,6 +874,7 @@ pub fn run() {
     }
     a11y::name(&run.handle, trs("Run a Command"));
     a11y::name(&prompt.handle, "Authentication");
+    a11y::name(&share.handle, "Cloud Drives");
     a11y::name(&shot.handle, trs_or("Screen Capture", "Screenshot"));
     for other in &shot_others {
         a11y::name(&other.handle, trs_or("Screen Capture", "Screenshot"));
@@ -931,6 +950,7 @@ pub fn run() {
         }
     });
 
+    let shares = share.handle.clone();
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let asked_aid = RefCell::new(None);
@@ -954,6 +974,7 @@ pub fn run() {
     let swiped = Cell::new(Swipe::default());
     let pulling = Cell::new(None::<(f32, Option<f32>)>);
     let recorded = Cell::new(false);
+    let copied = RefCell::new(None);
     let looked_for = Cell::new(false);
     let found = Cell::new(false);
     // Makes the search surface small again.
@@ -1453,6 +1474,7 @@ pub fn run() {
             run.drop_now();
             shortcuts.drop_now();
             prompt.drop_now();
+            share.drop_now();
         }
         prompt.handle.resize(s.screen);
         let asks = on && s.prompt.is_some();
@@ -1469,6 +1491,20 @@ pub fn run() {
                 p.wipe();
             }
         });
+        if copied.replace(s.copied.clone()) != s.copied
+            && let Some(link) = s.copied.clone()
+        {
+            // While it still has the keyboard, which the clipboard needs.
+            share
+                .handle
+                .update(move |_, tx| tx.copy(String::clone(&link)));
+        }
+        share.handle.resize(s.screen);
+        if share.set(on && s.share.is_some()) {
+            share.handle.request_keys();
+        }
+        let next = s.clone();
+        share.handle.update(move |ui, tx| ui.set(&next, tx));
         run.handle.resize(s.screen);
         if run.set(on && s.run.is_some()) {
             run.handle.request_keys();
@@ -1486,6 +1522,7 @@ pub fn run() {
     };
     core::spawn(commands, answers, show);
     app.on_displays(move |_, _| {
+        shares.update(ShareUi::moved);
         cmds.send(Cmd::Screens(screens(&displays())));
         cmds.send(Cmd::Displays);
     })

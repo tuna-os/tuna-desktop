@@ -183,8 +183,12 @@ them. When an account is gone, what was left unsynced in its folder is told of, 
 that can be done, which asks before the folder moves to the Trash. Each question lists its files and
 has the safe answer as the one of Enter and Escape. A yes sends exactly the files that were shown, and
 the service refuses it if they are others by then. Locking takes a question away, and nobody is asked
-while the screen is locked (`runa/src/cloud_drives.rs`). `runa/cloud` checks this. The share
-confirmation of the GTK shell (`share_prompter.rs`) is missing.
+while the screen is locked (`runa/src/cloud_drives.rs`). `runa/cloud` checks this.
+
+The dialog that has to be confirmed before a file is shared, the offer to copy a new public link and
+the warning after a share went wrong are those of [ADR 0020](../../adr/0020-cloud-drive-service.md),
+in the GTK shell's words (`runa/src/share_prompt.rs`). [What must hold](prompts.md#sharing-from-a-cloud-drive)
+for them is with the other questions.
 
 ## Apps from the store
 

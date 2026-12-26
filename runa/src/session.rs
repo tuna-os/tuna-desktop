@@ -37,6 +37,7 @@ use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
 use crate::sensors::Follow;
 use crate::services::Ask;
+use crate::share_prompt::Card;
 use crate::shortcuts_overlay::Entry;
 use crate::spot::{Screen, Spot};
 use crate::switcher::Switcher;
@@ -467,6 +468,10 @@ pub struct Session {
     pub on_banner: bool,
     /// The dialog asks whether to delete an app's data, and this is chosen now.
     pub delete_data: Option<bool>,
+    /// What the cloud drive service asks or tells about a share, over everything else.
+    pub share: Option<Arc<Card>>,
+    /// The link to a share that was copied last.
+    pub copied: Option<Same<String>>,
     /// The dialog asks about a folder of the cloud drives, with these files in it.
     pub files: Option<Files>,
     /// The search finds apps by some of their letters too.
@@ -907,6 +912,10 @@ pub enum Cmd {
     Grant(u64, tuna_shell_agents::clipboard_consent::Choice),
     /// Answers a question of [`crate::cloud_drives`], by its number.
     CloudAnswer(u64, bool),
+    /// Answers a card of [`crate::share_prompt`], by its number.
+    ShareAnswer(u64, bool),
+    /// Such a card is on the screen.
+    ShareShown(u64),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.

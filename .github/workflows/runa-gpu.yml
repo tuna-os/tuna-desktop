@@ -449,6 +449,16 @@ jobs:
       - run: runa/speech bin bin/runa-tuna speech-report
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+      # Here, for this runner's bus reports ProcessFD, which the check of the caller needs.
+      - name: What cloud drives ask before they share
+        if: '!cancelled()'
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+          RUNA_REQUIRE_SHARE: 1
+        run: |
+          mkdir -p speech-report; s=0
+          runa/cloud bin bin/runa-tuna >speech-report/cloud.log 2>&1 || s=$?
+          cat speech-report/cloud.log; exit "$s"
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:

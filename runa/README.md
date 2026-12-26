@@ -82,7 +82,7 @@ runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent al
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, the offer of its tour, the coding agent's key
 runa/tours target/debug runa/target/debug/runa-tuna       # each step of the tours, with keys and the pointer
 runa/welcome target/debug runa/target/debug/runa-tuna     # what a new user is offered, and what comes of it
-runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives ask before they upload or remove files
+runa/cloud target/debug runa/target/debug/runa-tuna       # what cloud drives ask before they upload, remove or share files
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
@@ -129,7 +129,7 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 | `src/surfaces.rs` | The layer-shell surfaces, and when each is shown |
 | `src/bin/tuna-settings.rs` | Tuna Settings; the app itself is in rune-adwaita |
 | `src/guard.rs` | Starts the GTK shell where Runa can't draw |
-| `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
+| `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `share_prompt.rs`, `lock.rs` | What is in them |
 | `src/lock_*.rs` | The other parts of the lock screen: its bar, keyboard, notifications, login options and swiping |
 | `src/grid.rs`, `dash.rs`, `sheet.rs`, `results.rs` | More of the overview: the app grid, what the dash does, folders and app menus, what search providers find |
 | `src/launcher.rs` | Pinned apps, folders and the order of the grid, and what menus and drags do with them |

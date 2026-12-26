@@ -92,6 +92,8 @@ mod shared {
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
+    #[path = "share_prompter/service.rs"]
+    pub mod share_service;
     /// `org.gnome.Shell`. What it asks of this shell is in `programs.rs`.
     pub mod shell_callers;
     pub mod shell_dbus;
@@ -135,10 +137,11 @@ use shared::{
     pad_diagram, pad_osd_dbus, polkit_requests, printers, privacy, privacy_enforcer,
     privacy_portal, providers, quick_layout, remote_access_rules, removable_media, rfkill,
     run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_minimap_layout, strip_position, strip_view,
-    switcheroo, thunderbolt, tray_identity, tray_switch, uninstall, updates, user_switch, weather,
-    welcome_offers, welcome_rules, wellbeing, window_attention, workspace_names, wwan,
+    screenshot_selection, share_service, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
+    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
+    updates, user_switch, weather, welcome_offers, welcome_rules, wellbeing, window_attention,
+    workspace_names, wwan,
 };
 /// By this name for the files of `shell-agents` above.
 use tuna_shell_agents::Secret;
@@ -332,6 +335,7 @@ mod secret;
 mod sensors;
 mod services;
 mod session;
+mod share_prompt;
 mod sharing;
 mod sheet;
 mod shield;

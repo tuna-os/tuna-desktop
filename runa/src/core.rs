@@ -76,6 +76,8 @@ use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
     RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
+use crate::share_prompt;
+use crate::share_service::Prompter;
 use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
@@ -273,6 +275,9 @@ struct Core {
     hint_timer: Option<glib::SourceId>,
     swipe_timer: Option<glib::SourceId>,
     prompts: Option<Rc<Prompts>>,
+    /// What the cloud drive service asks about a share.
+    share: share_prompt::Board,
+    sharer: Option<Rc<Prompter>>,
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
@@ -462,6 +467,8 @@ fn run(
         hint_timer: None,
         swipe_timer: None,
         prompts: None,
+        share: Default::default(),
+        sharer: None,
         located: None,
         input: None,
         next_click: DwellClick::Primary,
@@ -496,6 +503,7 @@ fn run(
     core.borrow_mut().services = Some(services);
     start_extras(&core);
     start_prompts(&core);
+    start_share_prompt(&core);
     start_own_notices(&core);
     start_recording(&core);
     start_thunderbolt(&core);
@@ -668,6 +676,15 @@ fn listen(
 
 fn command(core: &Shared, cmd: Cmd) {
     match cmd {
+        // What comes of these takes the core.
+        Cmd::ShareAnswer(id, yes) => {
+            let board = core.borrow().share.clone();
+            board.answer(id, yes);
+        }
+        Cmd::ShareShown(id) => {
+            let board = core.borrow().share.clone();
+            board.shown(id);
+        }
         Cmd::Displays => show_again(core),
         Cmd::Screens(screens) => {
             core.borrow_mut().screens = screens;
@@ -915,6 +932,19 @@ fn start_prompts(core: &Shared) {
     core.borrow_mut().prompts = Some(prompts);
 }
 
+/// Lets the cloud drive service ask about a share.
+fn start_share_prompt(core: &Shared) {
+    let board = core.borrow().share.clone();
+    let sharer = board.start({
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    });
+    core.borrow_mut().sharer = Some(sharer);
+}
+
 /// Rebuilds what is read rather than pushed, and hands it to the surfaces.
 fn refresh(core: &Shared) {
     follow_lock(core);
@@ -934,6 +964,7 @@ fn refresh(core: &Shared) {
         }
         core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
     }
+    follow_share_prompt(core);
     follow_tour(core);
     let c = &mut *core.borrow_mut();
     if let Some(recording) = &c.recording {
@@ -1136,6 +1167,20 @@ fn locked_now(c: &Core) -> bool {
 fn locked(c: &Core) -> Option<bool> {
     let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
     control.map(|c| c.locked())
+}
+
+/// It asks nothing unless the session is known to be unlocked.
+fn follow_share_prompt(core: &Shared) {
+    let (locked, sharer) = {
+        let c = core.borrow();
+        let outputs = c.control.iter().flat_map(|c| c.outputs());
+        let sizes = outputs.map(|o| (o.width as f32, o.height as f32));
+        c.share.follow(sizes, &c.session.fonts);
+        (locked(&c), c.sharer.clone())
+    };
+    if let Some(sharer) = sharer {
+        sharer.sync_lock(locked);
+    }
 }
 
 /// What the administrator allows now, in the menus and in a dialog that is open.
@@ -3100,6 +3145,8 @@ fn show_dialogs(c: &mut Core) {
     {
         (c.session.dialog, c.session.files) = (Some(dialog), Some(files));
     }
+    c.session.share = c.share.card().filter(|_| locked(c) == Some(false));
+    c.session.copied = c.share.copied();
     // On the lock screen it is only saved.
     c.aid = c.aid.take().filter(|_| !c.session.locked);
     c.session.aid = c.aid.map(crate::keyboard_aids::dialog);
