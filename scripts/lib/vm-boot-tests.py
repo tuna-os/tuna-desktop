@@ -2349,6 +2349,13 @@ class ColourHelper(unittest.TestCase):
         self.assertEqual(message, "guest lifecycle colour failed (exit=1): " + json.dumps(record))
         self.assertEqual(log, "tuna-vm-lane: colour failure " + json.dumps(record) + "\n")
 
+    def test_hw_cursor_failure_record_is_accepted_and_logged(self):
+        record = {"operation": "hw-cursor", "exception_type": "TimeoutExpired", "frames": [["hw_cursor", 134]]}
+        self.assertTrue(lane.guest_agent.valid_colour_error(record))
+        message, log = self.transport(json.dumps({"colour_error": record}))
+        self.assertEqual(message, "guest lifecycle colour failed (exit=1): " + json.dumps(record))
+        self.assertEqual(log, "tuna-vm-lane: colour failure " + json.dumps(record) + "\n")
+
     def test_failed_helper_prints_only_its_record(self):
         result = subprocess.run([sys.executable, str(COLOUR_HELPER), "init"],
                                 capture_output=True, text=True, timeout=10)

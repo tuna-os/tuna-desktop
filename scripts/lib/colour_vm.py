@@ -219,7 +219,7 @@ def run(qmp, agent_factory, out, image, inventory, vm):
         if not latest['complete'] or set(latest['cases']) != set(CASES):
             raise RuntimeError('all original positive cases are mandatory')
         # Without the flag the guest answers with it alone and nothing is checked.
-        flag_receipt = drm_hw_cursor.guest_receipt(invoke('hw-cursor'), 'native-colour')
+        flag_receipt = drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False), 'native-colour')
         if flag_receipt is not None:
             (destination / 'hw-cursor.json').write_text(json.dumps(flag_receipt, indent=2) + '\n')
             if flag_receipt['problems']:

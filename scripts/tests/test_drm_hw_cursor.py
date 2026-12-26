@@ -390,8 +390,10 @@ class ColourLegTest(unittest.TestCase):
         helper = (lane / "tuna-vm-colour").read_text()
         self.assertIn("'hw-cursor': {'nonce'}", helper)
         host = (ROOT / "scripts/lib/colour_vm.py").read_text()
-        self.assertIn("drm_hw_cursor.guest_receipt(invoke('hw-cursor'), 'native-colour')", host)
+        self.assertIn("drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False), 'native-colour')", host)
         self.assertIn("'hw-cursor.json'", host)
+        self.assertIn("'--grep', 'cursor plane '", helper)
+        self.assertNotIn("timeout=5,", helper.split("def hw_cursor")[1].split("def parse")[0])
         self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", host)
         self.assertNotIn("D-CURSOR", host)
 
