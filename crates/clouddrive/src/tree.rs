@@ -79,6 +79,13 @@ impl RelPath {
         &self.0
     }
 
+    /// Where this path is once `from` is renamed to `to`: `None` if it is
+    /// neither `from` nor below it.
+    pub(crate) fn moved(&self, from: &Self, to: &Self) -> Option<Self> {
+        let rest = self.0.strip_prefix(&from.0)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| Self(format!("{}{rest}", to.0)))
+    }
+
     /// The folders the path is in, outermost first.
     pub fn parents(&self) -> impl Iterator<Item = Self> + '_ {
         let ends = self.0.match_indices('/').map(|(end, _)| end);
@@ -260,7 +267,7 @@ pub enum Installed {
 type OpenFiles = Arc<Mutex<HashMap<u64, RelPath>>>;
 
 /// Keeps a path from being replaced or removed until dropped. It follows a
-/// [rename](Tree::rename_file).
+/// [rename](Tree::rename) of it or of a folder it is in.
 #[derive(Debug)]
 pub struct Held {
     open: OpenFiles,
@@ -363,16 +370,51 @@ impl Tree {
         Ok(unlinkat(&folder, path.split().1, AtFlags::empty())?)
     }
 
-    /// Renames the file at `from` to `to`, whose folder must be there,
-    /// replacing a file there unless `replace` is false. What holds it open
-    /// goes with it, in one step for [`install`](Self::install) and
+    /// Removes an empty folder.
+    pub(crate) fn remove_folder(&self, path: &RelPath) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        Ok(unlinkat(&folder, path.split().1, AtFlags::REMOVEDIR)?)
+    }
+
+    /// Whether all that is below the folder at `path` would be within
+    /// [`MAX_DEPTH`] if that folder had `components` components: a folder
+    /// below it may have one less, so that a scan enters it.
+    pub(crate) fn fits_at(&self, path: &RelPath, components: usize) -> io::Result<bool> {
+        self.fits_below(&self.descend(Some(path.as_str()), false)?, components)
+    }
+
+    /// Goes no deeper than the limit.
+    fn fits_below(&self, folder: &OwnedFd, components: usize) -> io::Result<bool> {
+        for entry in Dir::read_from(folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let fits = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory if components + 1 < MAX_DEPTH => {
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    let below = openat(folder, name, flags, Mode::empty())?;
+                    self.fits_below(&below, components + 1)?
+                }
+                FileType::Directory => false,
+                _ => components < MAX_DEPTH,
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Renames the file or folder at `from` to `to`, whose folder must be
+    /// there, replacing a file or empty folder there as `rename` does, unless
+    /// `replace` is false. What holds it, or a file below it, open goes with
+    /// it, in one step for [`install`](Self::install) and
     /// [`remove`](Self::remove).
-    pub(crate) fn rename_file(
-        &self,
-        from: &RelPath,
-        to: &RelPath,
-        replace: bool,
-    ) -> io::Result<()> {
+    pub(crate) fn rename(&self, from: &RelPath, to: &RelPath, replace: bool) -> io::Result<()> {
         let (old, new) = (self.folder(from, false)?, self.folder(to, false)?);
         let flags = match replace {
             true => RenameFlags::empty(),
@@ -380,8 +422,10 @@ impl Tree {
         };
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         renameat_with(&old, from.split().1, &new, to.split().1, flags)?;
-        for held in open.values_mut().filter(|held| *held == from) {
-            held.clone_from(to);
+        for held in open.values_mut() {
+            if let Some(moved) = held.moved(from, to) {
+                *held = moved;
+            }
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 //! A FUSE file system at a drive's public root (ADR 0020, sub-slices 3a-2a,
-//! 3d-2a and 3d-2b-1). The service mounts new drive folders with it under
+//! 3d-2a, 3d-2b-1 and 3d-2b-2a). The service mounts new drive folders with it under
 //! `--placeholders` (3a-2b).
 //!
 //! A folder shows the entries of the content folder and, where that has none
@@ -10,11 +10,12 @@
 //!
 //! Files can be written and new files and folders made, all in the content
 //! folder, from where a sync uploads them. Opening or truncating an online-only
-//! file downloads it first. Local files can be removed and renamed, in the
-//! content folder only: nothing is removed or renamed on the server, and the
-//! old name is hidden until the file changes there. Online-only files and
-//! folders cannot be removed or renamed, and nothing can be linked. Free space
-//! is that of the content folder.
+//! file downloads it first. Local files, and folders that only this device
+//! has, can be removed and renamed, in the content folder only: nothing is
+//! removed or renamed on the server, and the old name of a file is hidden until
+//! it changes there. Online-only files and server folders cannot be removed or
+//! renamed, no rename takes anything past the depth limit, and nothing can be
+//! linked. Free space is that of the content folder.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -36,7 +37,7 @@ use fuser::{
 };
 use rustix::fs::{OFlags, Stat, StatVfs, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT};
 
-use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
+use crate::catalogue::{is_below, new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
 use crate::engine::EngineError;
 use crate::guard::Guard;
@@ -564,8 +565,8 @@ impl View {
         Ok(path)
     }
 
-    /// The local file or symlink at `path`: all that can be removed or
-    /// renamed. What is online-only stays, as nothing here would change.
+    /// The local file or symlink at `path`, which can be removed or renamed.
+    /// What is online-only stays, as nothing here would change.
     fn local_file(&self, path: &RelPath) -> Result<Stat, Errno> {
         match self.item(path)? {
             Item::Local(stat) => match file_type(&stat) {
@@ -598,9 +599,74 @@ impl View {
         Ok(())
     }
 
+    /// Removes an empty folder that only this device has.
+    fn remove_folder(&self, folder: u64, name: &OsStr) -> Result<(), Errno> {
+        let path = self.child(folder, name)?;
+        match self.item(&path)? {
+            Item::Local(stat) if file_type(&stat) == Some(FileType::Directory) => {}
+            // Only the server has it.
+            Item::Listed(entry) if entry.kind == CatalogueKind::Folder => return Err(Errno::EPERM),
+            _ => return Err(Errno::ENOTDIR),
+        }
+        let removed = self.drive.remove_folder(&path);
+        removed.map_err(|error| io_errno(&error))?;
+        self.forget(&path);
+        self.drive.save_numbers();
+        Ok(())
+    }
+
+    /// Renames a folder that only this device has, with all that is in it,
+    /// over an empty one of that kind if `replace`.
+    fn rename_folder(&self, from: &RelPath, to: &RelPath, replace: bool) -> Result<(), Errno> {
+        match self.item(to) {
+            Ok(_) if !replace => return Err(Errno::EEXIST),
+            // A pipe or socket, which is not shown.
+            Ok(item) if item.kind().is_none() => return Err(Errno::EEXIST),
+            Ok(item) if item.kind() != Some(FileType::Directory) => return Err(Errno::ENOTDIR),
+            Ok(_) => {}
+            Err(error) if error.code() == Errno::ENOENT.code() => {}
+            Err(error) => return Err(error),
+        }
+        if from == to {
+            return Ok(());
+        }
+        let renamed = self.drive.rename_folder(from, to, replace);
+        renamed.map_err(|error| io_errno(&error))?;
+        // The numbers go with the folder and what is in it.
+        let moved: Vec<_> = {
+            let mut numbers = lock(&self.numbers);
+            // Of what was at the target before.
+            let replaced = numbers.by_path.keys();
+            let replaced = replaced.filter(|p| *p == to || is_below(p, to));
+            let replaced: Vec<_> = replaced.cloned().collect();
+            for path in &replaced {
+                if let Some(numbered) = numbers.by_path.remove(path) {
+                    numbers.by_inode.remove(&numbered.inode);
+                }
+            }
+            let paths = numbers.by_path.keys();
+            let paths = paths.filter_map(|p| Some((p.clone(), p.moved(from, to)?)));
+            paths.collect()
+        };
+        for (old, new) in moved {
+            let Some(mut numbered) = self.forget(&old) else {
+                continue;
+            };
+            self.drive.renumber(&old);
+            numbered.listed = false;
+            let mut numbers = lock(&self.numbers);
+            numbers.by_inode.insert(numbered.inode, new.clone());
+            numbers.by_path.insert(new.clone(), numbered);
+            self.drive.number(&new, numbered);
+        }
+        self.drive.save_numbers();
+        Ok(())
+    }
+
     /// Renames a local file in the content folder, over what is at `to`, also
-    /// an online-only file, which is not downloaded. Nothing is renamed on
-    /// the server.
+    /// an online-only file, which is not downloaded, or a folder that only
+    /// this device has ([`rename_folder`](Self::rename_folder)). Nothing is
+    /// renamed on the server.
     fn rename(
         &self,
         from: (u64, &OsStr),
@@ -612,6 +678,13 @@ impl View {
         }
         let replace = flags.is_empty();
         let from = self.child(from.0, from.1)?;
+        if let Item::Local(stat) = self.item(&from)? {
+            if file_type(&stat) == Some(FileType::Directory) {
+                // A scan does not enter a folder any deeper.
+                let to = self.target(to.0, to.1, MAX_DEPTH - 1)?;
+                return self.rename_folder(&from, &to, replace);
+            }
+        }
         let source = self.local_file(&from)?;
         let to = self.target(to.0, to.1, MAX_DEPTH)?;
         match self.item(&to) {
@@ -638,7 +711,7 @@ impl View {
         let tree = self.drive.tree();
         let renamed = tree
             .make_parents(&to)
-            .and_then(|()| tree.rename_file(&from, &to, replace));
+            .and_then(|()| tree.rename(&from, &to, replace));
         renamed.map_err(|error| io_errno(&error))?;
         // The number goes with the file.
         let numbered = self.forget(&from);
@@ -816,8 +889,7 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-/// Removing and renaming folders, linking and making special files are
-/// refused.
+/// Linking and making special files are refused.
 struct DriveFs {
     view: Arc<View>,
     handles: Arc<Handles>,
@@ -1069,8 +1141,11 @@ impl Filesystem for DriveFs {
         }
     }
 
-    fn rmdir(&self, _req: &Request, _parent: INodeNo, _name: &OsStr, reply: ReplyEmpty) {
-        reply.error(Errno::EPERM);
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.view.remove_folder(parent.0, name) {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
     }
 
     fn rename(
@@ -1783,6 +1858,197 @@ mod tests {
         }
     }
 
+    fn remove_folder(fixture: &Fixture, folder: u64, name: &str) -> Option<i32> {
+        code(fixture.view.remove_folder(folder, OsStr::new(name)))
+    }
+
+    fn folder(fixture: &Fixture, parent: u64, name: &str) -> u64 {
+        let made = fixture.view.make_folder(parent, OsStr::new(name), 0o700);
+        made.ok().unwrap().ino.0
+    }
+
+    #[test]
+    fn a_server_folder_is_neither_removed_nor_renamed() {
+        let mut fixture = fixture(&[("docs/a.txt", "one"), ("gone", "x")]);
+        let refused = Some(Os::PERM.raw_os_error());
+        // Listed, whether only online, emptied or made here.
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        fixture.view.drive.open("docs/a.txt", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, docs, "a.txt"), None);
+        assert!(fixture.names(docs).is_empty());
+        // Uploaded, and in no listing yet.
+        let up = folder(&fixture, ROOT, "up");
+        folder(&fixture, up, "sub");
+        fs::write(fixture.content.join("up/sub/new"), "new").unwrap();
+        synced(&fixture);
+        folder(&fixture, ROOT, "mine");
+        for restarted in [false, true] {
+            if restarted {
+                fixture.remote.set_offline(true);
+                fixture.restart();
+                fixture.stat("up/sub").unwrap();
+                fixture.stat("mine").unwrap();
+            }
+            for (parent, name) in [(ROOT, "docs"), (ROOT, "up"), (ROOT, "up/sub")] {
+                let (parent, name) = match name.split_once('/') {
+                    Some((_, name)) => (fixture.stat("up").unwrap().ino.0, name),
+                    None => (parent, name),
+                };
+                assert_eq!(remove_folder(&fixture, parent, name), refused, "{name}");
+                let result = renamed(&fixture, (parent, name), (ROOT, "x"));
+                assert_eq!(result, refused, "{name}");
+                let result = renamed(&fixture, (ROOT, "mine"), (parent, name));
+                assert_eq!(result, refused, "{name}");
+            }
+        }
+        // The remote may have a file of this name, which is not shown.
+        fixture.remote.set_offline(false);
+        fixture.view.drive.open("gone", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "gone"), None);
+        assert_eq!(renamed(&fixture, (ROOT, "mine"), (ROOT, "gone")), refused);
+        assert!(fixture.content.join("mine").is_dir());
+    }
+
+    #[test]
+    fn a_local_folder_is_removed_and_renamed_with_all_below_it() {
+        let mut fixture = fixture(&[]);
+        let mine = folder(&fixture, ROOT, "mine");
+        let sub = folder(&fixture, mine, "sub");
+        fs::write(fixture.content.join("mine/sub/a"), "a").unwrap();
+        let file = fixture.stat("mine/sub/a").unwrap().ino.0;
+        let other = folder(&fixture, ROOT, "other");
+        let not_empty = Some(Os::NOTEMPTY.raw_os_error());
+        assert_eq!(remove_folder(&fixture, ROOT, "mine"), not_empty);
+        let result = renamed(&fixture, (ROOT, "other"), (ROOT, "mine"));
+        assert_eq!(result, not_empty);
+        drop(made(&fixture, "plain", "p"));
+        let result = renamed(&fixture, (ROOT, "mine"), (ROOT, "plain"));
+        assert_eq!(result, Some(Os::NOTDIR.raw_os_error()));
+        let keep = RenameFlags::RENAME_NOREPLACE;
+        let result = flagged(&fixture, (ROOT, "mine"), (ROOT, "other"), keep);
+        assert_eq!(result, Some(Os::EXIST.raw_os_error()));
+
+        // Over an empty folder.
+        assert_eq!(renamed(&fixture, (ROOT, "mine"), (ROOT, "other")), None);
+        assert!(fixture.view.inode_attributes(other).is_err());
+        for restarted in [false, true] {
+            if restarted {
+                fixture.restart();
+            }
+            for (path, number) in [("other", mine), ("other/sub", sub), ("other/sub/a", file)] {
+                assert_eq!(fixture.stat(path).unwrap().ino.0, number, "{path}");
+                assert!(fixture.view.inode_attributes(number).is_ok(), "{path}");
+            }
+        }
+        assert_eq!(fixture.names(ROOT), [".nomedia", "other", "plain"]);
+        assert_eq!(remove(&fixture, sub, "a"), None);
+        assert_eq!(remove_folder(&fixture, mine, "sub"), None);
+        assert_eq!(remove_folder(&fixture, ROOT, "other"), None);
+        assert!(fixture.view.inode_attributes(mine).is_err());
+        assert_eq!(fixture.names(ROOT), [".nomedia", "plain"]);
+    }
+
+    #[test]
+    fn a_folder_rename_pushes_nothing_past_the_depth_limit() {
+        // What is in `mine`, and the deepest folder it fits below.
+        for (below, is_file, deepest) in [
+            ("a", true, MAX_DEPTH - 2),
+            ("sub", false, MAX_DEPTH - 3),
+            ("sub/a", true, MAX_DEPTH - 3),
+        ] {
+            let fixture = fixture(&[]);
+            let below = format!("mine/{below}");
+            let at = fixture.content.join(&below);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if is_file {
+                fs::write(&at, "content").unwrap();
+            } else {
+                fs::create_dir(&at).unwrap();
+            }
+            let mut parent = ROOT;
+            let mut names = Vec::new();
+            for depth in 1..=deepest + 1 {
+                parent = folder(&fixture, parent, "d");
+                names.push("d");
+                if depth < deepest {
+                    continue;
+                }
+                let moved = below.replacen("mine", &format!("{}/mine", names.join("/")), 1);
+                let result = renamed(&fixture, (ROOT, "mine"), (parent, "mine"));
+                if depth == deepest {
+                    assert_eq!(result, None, "{below}");
+                    assert!(fixture.stat(&moved).is_ok(), "{below}");
+                    let back = renamed(&fixture, (parent, "mine"), (ROOT, "mine"));
+                    assert_eq!(back, None, "{below}");
+                } else {
+                    assert_eq!(result, Some(Os::INVAL.raw_os_error()), "{below}");
+                    assert!(fixture.stat(&below).is_ok(), "{below}");
+                    assert!(!fixture.content.join(&moved).exists(), "{below}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_file_stays_protected_below_a_renamed_folder() {
+        let fixture = fixture(&[]);
+        let mine = folder(&fixture, ROOT, "mine");
+        fs::write(fixture.content.join("mine/a"), "a").unwrap();
+        let inode = fixture.stat("mine/a").unwrap().ino.0;
+        let open = fixture.view.open(inode, OFlags::RDONLY).ok().unwrap();
+        let open = open.ok().unwrap();
+        assert_eq!(renamed(&fixture, (ROOT, "mine"), (ROOT, "moved")), None);
+        let tree = fixture.view.drive.tree();
+        let path = |name| RelPath::new(name).unwrap();
+        assert!(tree.is_open(&path("moved/a")));
+        assert!(!tree.is_open(&path("mine/a")));
+        assert_eq!(fixture.view.path(mine).ok().unwrap(), Some(path("moved")));
+        synced(&fixture);
+        fixture.remote.write("moved/a", "theirs");
+        synced(&fixture);
+        assert_eq!(local(&fixture, "moved/a").as_deref(), Some("a"));
+        drop(open);
+        synced(&fixture);
+        assert_eq!(local(&fixture, "moved/a").as_deref(), Some("theirs"));
+    }
+
+    #[test]
+    fn a_folder_renamed_or_emptied_during_an_upload_loses_nothing() {
+        for rename in [true, false] {
+            let fixture = fixture(&[]);
+            let mine = folder(&fixture, ROOT, "mine");
+            fs::write(fixture.content.join("mine/a"), "content").unwrap();
+            let drive = fixture.view.drive.clone();
+            fixture.remote.during_next_upload(move || {
+                let view = View::new(drive);
+                let name = OsStr::new("mine");
+                if rename {
+                    let to = (ROOT, OsStr::new("moved"));
+                    let done = view.rename((ROOT, name), to, RenameFlags::empty());
+                    assert!(done.is_ok());
+                } else {
+                    let inode = view.attributes(&RelPath::new("mine").unwrap());
+                    let inode = inode.ok().unwrap().ino.0;
+                    assert!(view.unlink(inode, OsStr::new("a")).is_ok());
+                    // The remote gets the file, so the folder stays.
+                    let refused = code(view.remove_folder(ROOT, name));
+                    assert_eq!(refused, Some(Os::PERM.raw_os_error()));
+                }
+            });
+            synced(&fixture);
+            synced(&fixture);
+            assert_eq!(fixture.remote.read("mine/a").as_deref(), Some("content"));
+            assert_eq!(fixture.stat("mine/a"), Err(Os::NOENT.raw_os_error()));
+            if rename {
+                assert_eq!(local(&fixture, "moved/a").as_deref(), Some("content"));
+                let moved = fixture.remote.read("moved/a");
+                assert_eq!(moved.as_deref(), Some("content"));
+            } else {
+                assert!(fixture.view.inode_attributes(mine).is_ok());
+            }
+        }
+    }
+
     #[test]
     fn only_local_files_are_removed_or_renamed() {
         let fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
@@ -1794,10 +2060,12 @@ mod tests {
             assert_eq!(remove(&fixture, folder, name), refused, "{name}");
             assert_eq!(renamed(&fixture, (folder, name), (ROOT, "x")), refused);
         }
-        for name in ["docs", "mine"] {
-            assert_eq!(remove(&fixture, ROOT, name), refused, "{name}");
-            assert_eq!(renamed(&fixture, (ROOT, name), (ROOT, "x")), refused);
-        }
+        // Only the server has `docs`.
+        assert_eq!(
+            code(fixture.view.remove_folder(ROOT, OsStr::new("docs"))),
+            refused
+        );
+        assert_eq!(renamed(&fixture, (ROOT, "docs"), (ROOT, "x")), refused);
         for (name, error) in [
             (".Trash", Os::PERM),
             (".nomedia", Os::PERM),

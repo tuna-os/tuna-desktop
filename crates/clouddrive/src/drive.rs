@@ -22,9 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use rustix::io::Errno;
 use url::Url;
 
-use crate::catalogue::{catalogue_file, Catalogue, Listed, Numbered};
+use crate::catalogue::{catalogue_file, is_below, Catalogue, Listed, Numbered};
 pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
@@ -608,6 +609,66 @@ impl Drive {
         catalogue.renumber(path);
     }
 
+    /// Removes the empty folder at `path`, unless it is a
+    /// [server folder](Self::is_server_folder), which is `EPERM`.
+    pub(crate) fn remove_folder(&self, path: &RelPath) -> io::Result<()> {
+        // Held so that no upload ends in between.
+        let records = lock(&self.records);
+        if self.is_server_folder(&records, path) {
+            return Err(Errno::PERM.into());
+        }
+        self.tree.remove_folder(path)?;
+        lock(&self.catalogue).renumber(path);
+        Ok(())
+    }
+
+    /// Renames the folder at `from` to `to`, whose parents are made as needed.
+    /// `EPERM` if either is a [server folder](Self::is_server_folder) or the
+    /// remote may have a file at `to`, and `EINVAL` if something below `from`
+    /// would get deeper than [`MAX_DEPTH`] allows. A file below `from` that is being
+    /// uploaded leaves its old name [hidden](Catalogue::hide), as a renamed
+    /// file does. The caller takes the numbers along.
+    pub(crate) fn rename_folder(
+        &self,
+        from: &RelPath,
+        to: &RelPath,
+        replace: bool,
+    ) -> io::Result<()> {
+        // Held throughout, so that no upload starts or ends unseen.
+        let records = lock(&self.records);
+        if self.is_server_folder(&records, from)
+            || self.is_server_folder(&records, to)
+            || self.has_remote_file_in(&records, to)
+        {
+            return Err(Errno::PERM.into());
+        }
+        // The mount would not show it, and a sync would not find it.
+        let depth = |path: &RelPath| path.parents().count() + 1;
+        if depth(to) > depth(from) && !self.tree.fits_at(from, depth(to))? {
+            return Err(Errno::INVAL.into());
+        }
+        self.tree.make_parents(to)?;
+        self.tree.rename(from, to, replace)?;
+        let mut catalogue = lock(&self.catalogue);
+        for (path, record) in records.iter() {
+            if record.activity == Activity::Transferring && is_below(path, from) {
+                // The upload moves the mark to what it uploads.
+                catalogue.hide(path, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the remote has, or may have, a folder at `path`: the catalogue
+    /// has it, or the remote may have a file below it, such as one uploaded
+    /// since the last listing.
+    fn is_server_folder(&self, records: &Records, path: &RelPath) -> bool {
+        records.iter().any(|(below, record)| {
+            (record.base.is_some() || record.remote.is_some() || record.web_only)
+                && is_below(below, path)
+        }) || lock(&self.catalogue).has_folder(path)
+    }
+
     /// Whether the name at `path` is that of a removed file that the remote
     /// still has.
     pub(crate) fn hidden(&self, path: &RelPath) -> bool {
@@ -616,7 +677,11 @@ impl Drive {
 
     /// Whether the remote may have a file at `path`, shown or not.
     pub(crate) fn has_remote_file(&self, path: &RelPath) -> bool {
-        let recorded = lock(&self.records)
+        self.has_remote_file_in(&lock(&self.records), path)
+    }
+
+    fn has_remote_file_in(&self, records: &Records, path: &RelPath) -> bool {
+        let recorded = records
             .get(path)
             .is_some_and(|record| record.base.is_some() || record.remote.is_some());
         let catalogue = lock(&self.catalogue);
@@ -625,6 +690,11 @@ impl Drive {
             || catalogue
                 .get(path)
                 .is_some_and(|entry| entry.kind == CatalogueKind::File)
+    }
+
+    /// See [`Catalogue::renumber`].
+    pub(crate) fn renumber(&self, path: &RelPath) {
+        lock(&self.catalogue).renumber(path);
     }
 
     /// Shows the name at `path` again: something is there.
@@ -1723,7 +1793,21 @@ impl Drive {
         let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.
-        let durable = file.sync_all().and_then(|()| self.tree.sync_folder(path));
+        // A folder renamed meanwhile is no failure of the upload: the content
+        // is on disk, and no longer at this path.
+        let durable = file
+            .sync_all()
+            .and_then(|()| match self.tree.sync_folder(path) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(())
+                }
+                synced => synced,
+            });
         if durable.is_ok() {
             self.agree(path, Some(digest), Some(revision.clone()));
         }
