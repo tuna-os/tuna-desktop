@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""tuna-clouddrive-flatpak-proof — an installed Flatpak against a mounted cloud drive.
+
+Usage: scripts/tuna-clouddrive-flatpak-proof --bin-dir DIR --artifacts DIR
+
+Runs the built tuna-clouddrive --placeholders (ADR 0020, sub-slice 3g-1, #1977)
+in a nested Tuna session (scripts/lib/tuna_agent) with what a person would meet:
+
+  - a test app (crates/clouddrive/examples/flatpak-proof-app.rs) that has no
+    filesystem permission, built here on a minimal runtime, installed from a
+    local repository and run by `flatpak run`;
+  - the real xdg-desktop-portal, xdg-document-portal and xdg-permission-store;
+  - xdg-desktop-portal-gtk's file chooser, answered with the keyboard;
+  - the drive folder ~/Nextcloud, a FUSE mount of the service, on the loopback
+    WebDAV test server (crates/clouddrive/examples/flatpak-proof-server.rs),
+    which is also the stand-in for Online Accounts. No real account is used.
+
+The app picks an online-only file through the chooser, reads it, saves a change
+and saves a new file. The service is restarted, and the app reads both files
+again by their document-portal paths. With the server unreachable, picking
+another online-only file must fail without creating a file. Needs
+tuna-compositor, tuna-shell-gtk and tuna-clouddrive in --bin-dir, the two
+examples in its examples/, and flatpak, fuse3, xdg-desktop-portal,
+xdg-desktop-portal-gtk and what scripts/tuna-agent needs. Writes assertions.txt
+("<ID> pass|fail <description>"), steps.json, screenshots and logs:
+
+  G-CLOUDDRIVE-MOUNT-FLATPAK
+
+Exits 1 when it fails, a failed setup included.
+"""
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.dont_write_bytecode = True
+import clouddrive_flatpak as helpers  # noqa: E402
+from tuna_agent import Desktop, Session  # noqa: E402
+from tuna_agent.session import wait_for  # noqa: E402
+
+APP = "org.tuna.CloudDriveFlatpak"
+RUNTIME = "org.tuna.CloudDriveFlatpak.Platform"
+DIALOG = "xdg-desktop-portal-gtk"
+FOLDER = "Nextcloud"
+SESSION = "clouddrive"
+GATE = "G-CLOUDDRIVE-MOUNT-FLATPAK"
+GATE_WORDS = ("A Flatpak app without filesystem permissions picks an online-only file in a mounted "
+              "drive folder through the file chooser, reads it, saves a change and saves a new "
+              "file; after a restart of the service it reads both by their document-portal paths; "
+              "the contents reach the mock server and no .xdp-* file does; with the server "
+              "unreachable, picking an online-only file fails and creates no file")
+CHANGED = "the report, changed by the app"
+NEW_NAME, NEW_CONTENT = "saved.txt", "a new file saved by the app"
+
+
+class Failure(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Failure(message)
+
+
+class Proof:
+    def __init__(self, args, work):
+        self.args, self.artifacts, self.work = args, args.artifacts, work
+        self.desktop = self.env = self.server = self.service = self.drive = None
+        self.children, self.logs, self.steps = [], [], []
+        self.shots = 0
+
+    # -- setup ----------------------------------------------------------------
+
+    def start(self):
+        require(Path("/dev/fuse").is_char_device(), "/dev/fuse is missing")
+        require(shutil.which("fusermount3"), "fusermount3 is not installed (package fuse3)")
+        require((self.args.bin_dir / "tuna-clouddrive").exists(),
+                f"tuna-clouddrive is not built in {self.args.bin_dir}")
+        for name in ("flatpak-proof-server", "flatpak-proof-app"):
+            require((self.args.bin_dir / "examples" / name).exists(), f"example {name} is not built")
+        self.prepare_home()
+        self.desktop = Desktop(Session.start(SESSION, bin_dir=self.args.bin_dir))
+        self.env = self.desktop.session.env
+        self.home = Path(self.env["HOME"])
+        self.drive = self.home / FOLDER
+        self.data = Path(self.env.get("XDG_DATA_HOME", self.home / ".local/share")) / "tuna-clouddrive"
+        self.install_app()
+        self.start_server()
+        self.start_service()
+
+    def prepare_home(self):
+        """The session's home, before anything in it starts: portal backends
+        that need no GNOME Shell."""
+        home = Session.directory(SESSION) / "home"
+        (home / ".config/xdg-desktop-portal").mkdir(parents=True)
+        (home / ".config/xdg-desktop-portal/portals.conf").write_text("[preferred]\ndefault=gtk\n")
+
+    def install_app(self):
+        """Build the runtime and the app, and install it for the session's user."""
+        flatpak = shutil.which("flatpak") or "flatpak"
+        arch = self.tool([flatpak, "--default-arch"]).strip()
+        binary = self.args.bin_dir / "examples/flatpak-proof-app"
+        runtime, repo, tree = self.work / "runtime", self.work / "repo", self.work / APP
+        for name in ("lib", "bin", "etc"):
+            (runtime / "files" / name).mkdir(parents=True)
+        # The loader's path is /lib64/ld-linux-x86-64.so.2.
+        (runtime / "files/lib64").symlink_to("lib")
+        for library in helpers.libraries(self.tool(["ldd", binary])):
+            shutil.copy(library, runtime / "files/lib")
+        # flatpak runs it in the sandbox; Ubuntu's ldconfig is a shell script
+        # around ldconfig.real.
+        path = f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin"
+        ldconfig = shutil.which("ldconfig.real", path=path) or shutil.which("ldconfig", path=path)
+        shutil.copy(ldconfig, runtime / "files/bin/ldconfig")
+        (runtime / "files/etc/ld.so.conf").touch()
+        platform = f"{RUNTIME}/{arch}/1"
+        (runtime / "metadata").write_text(
+            f"[Runtime]\nname={RUNTIME}\nruntime={platform}\nsdk={platform}\n")
+        self.tool([flatpak, "build-export", "--disable-fsync", "--runtime", "--files=files",
+                  f"--arch={arch}", repo, runtime, "1"])
+        (tree / "files/bin").mkdir(parents=True)
+        (tree / "export").mkdir()
+        shutil.copy(binary, tree / "files/bin/flatpak-proof-app")
+        # No [Context]: no filesystem, no talk to any name but the portals.
+        (tree / "metadata").write_text(
+            f"[Application]\nname={APP}\nruntime={platform}\ncommand=flatpak-proof-app\n")
+        self.tool([flatpak, "build-export", "--disable-fsync", f"--arch={arch}", repo, tree, "1"])
+        self.tool([flatpak, "build-update-repo", repo])
+        self.tool([flatpak, "remote-add", "--user", "--no-gpg-verify", "proof", f"file://{repo}"],
+                  self.env)
+        self.tool([flatpak, "install", "--user", "-y", "--noninteractive", "proof", APP],
+                  self.env, 120)
+        granted = self.tool([flatpak, "info", "--user", "--show-permissions", APP], self.env)
+        require("filesystems" not in granted and "persistent" not in granted,
+                f"{APP} is installed with filesystem access: {granted}")
+
+    @staticmethod
+    def tool(argv, env=None, timeout=60):
+        done = subprocess.run(list(map(str, argv)), env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout)
+        require(done.returncode == 0, f"{argv[0]} {argv[1]} failed: {done.stdout}{done.stderr}")
+        return done.stdout
+
+    def spawn(self, name, argv, **options):
+        log = open(self.artifacts / f"{name}.log", "ab")
+        self.logs.append(log)
+        options = {"stdin": subprocess.DEVNULL, "stdout": log} | options
+        child = subprocess.Popen(list(map(str, argv)), env=self.env, stderr=log, **options)
+        self.children.append(child)
+        return child
+
+    def start_server(self):
+        """The stand-in for Online Accounts and the WebDAV server of its account,
+        which answers one line of this proof with one line of JSON."""
+        self.server = self.spawn("server", [self.args.bin_dir / "examples/flatpak-proof-server"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        ready = self.read_line(60)
+        require(ready and "ready" in ready, f"the server did not start: {ready!r}")
+
+    def read_line(self, seconds):
+        stdout = self.server.stdout
+        if not select.select([stdout], [], [], seconds)[0]:
+            return None
+        return stdout.readline()
+
+    def ask(self, command):
+        self.server.stdin.write(command + "\n")
+        self.server.stdin.flush()
+        line = self.read_line(15)
+        require(line, f"the server did not answer {command!r}")
+        return helpers.last_json_line(line)
+
+    def start_service(self):
+        self.service = self.spawn("service", [self.args.bin_dir / "tuna-clouddrive", "--placeholders"])
+        require(wait_for(self.drive_lists_files, 60, 0.3),
+                f"{self.drive} was not mounted with the files of the server: {self.mountinfo()}")
+
+    def mountinfo(self):
+        return Path("/proc/self/mountinfo").read_text()
+
+    def drive_lists_files(self):
+        if not helpers.is_mounted(self.mountinfo(), self.drive):
+            return False
+        try:
+            return {"report.txt", "offline.txt"} <= set(os.listdir(self.drive))
+        except OSError:
+            return False
+
+    def stop_service(self):
+        """SIGTERM, as a session's end sends it: the service unmounts the drive."""
+        self.service.send_signal(signal.SIGTERM)
+        try:
+            self.service.wait(30)
+        except subprocess.TimeoutExpired:
+            self.service.kill()
+            self.service.wait()
+            raise Failure("the service did not end on SIGTERM")
+        require(self.service.returncode == 0, f"the service ended with {self.service.returncode}")
+        require(not helpers.is_mounted(self.mountinfo(), self.drive),
+                "the drive stayed mounted after the service ended")
+
+    def stop(self):
+        for child in reversed(self.children):
+            child.terminate()
+            try:
+                child.wait(10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        if self.drive and helpers.is_mounted(self.mountinfo(), self.drive):
+            subprocess.run(["fusermount3", "-u", "-z", str(self.drive)], check=False)
+        for log in self.logs:
+            log.close()
+        # A session that failed to start keeps its logs in the same place.
+        directory = Session.directory(SESSION)
+        for name in ("session.log", "keeper.log", "state.json", "actions.jsonl"):
+            if (directory / name).exists():
+                shutil.copy(directory / name, self.artifacts)
+        if self.desktop and self.desktop.session.alive():
+            self.desktop.close()
+
+    # -- the app and the chooser ----------------------------------------------
+
+    def run_app(self, *arguments, chooser=None):
+        """What the installed app prints for `arguments`. For a chooser, the
+        dialog must appear, and `chooser` answers it."""
+        argv = ["flatpak", "run", "--user", APP, *map(str, arguments)]
+        process = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            if chooser:
+                chooser()
+            out, err = process.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            out, err = process.communicate()
+            raise Failure(f"{arguments[0]} never finished: {out}{err}") from None
+        except Exception:
+            process.kill()
+            process.communicate()
+            raise
+        with open(self.artifacts / "app.log", "a") as log:
+            log.write(f"$ {' '.join(map(str, arguments))}\n{out}{err}\n")
+        require(process.returncode == 0, f"{arguments[0]} failed: {out}{err}")
+        answer = helpers.last_json_line(out)
+        self.steps.append({"app": list(map(str, arguments)), "answer": answer})
+        return answer
+
+    def dialog(self):
+        return next((w for w in self.desktop.windows() if w["app_id"] == DIALOG), None)
+
+    def answer_dialog(self, name, path, saving):
+        """The chooser's dialog: the full path typed at the keyboard, then Return."""
+        require(wait_for(self.dialog, 40, 0.2), "no file chooser appeared")
+        self.desktop.settle()  # it fades in
+        self.shot(f"{name}-dialog")
+        # Open: the location bar. Save: the name field, which has the focus.
+        self.desktop.key("ctrl+l" if not saving else "ctrl+a")
+        self.desktop.type(str(path))
+        self.desktop.settle()
+        self.shot(f"{name}-typed")
+        self.desktop.key("Return")
+        require(wait_for(lambda: self.dialog() is None, 30, 0.2), "the file chooser stayed open")
+
+    def shot(self, name):
+        self.shots += 1
+        self.desktop.screenshot(self.artifacts / f"{self.shots:02d}-{name}.png")
+
+    def choose_open(self, name, path):
+        return self.run_app("choose-open", chooser=lambda: self.answer_dialog(name, path, False))
+
+    def choose_save(self, name, path, content):
+        return self.run_app("choose-save", path.name, content,
+                            chooser=lambda: self.answer_dialog(name, path, True))
+
+    # -- the gate -------------------------------------------------------------
+
+    def uploaded(self, path, content):
+        return wait_for(lambda: self.ask(f"read {path}").get("content") == content, 60, 0.5)
+
+    def no_temporaries(self):
+        server = helpers.server_names(self.ask("paths"), self.ask("requests"))
+        require(not helpers.temporaries(server), f"the server was sent {helpers.temporaries(server)}")
+
+    def scenario(self):
+        # The drive lists the files by their names, and has downloaded none.
+        require(set(os.listdir(self.drive)) >= {"report.txt", "offline.txt"},
+                f"the drive lists {os.listdir(self.drive)}")
+        require(not helpers.files_named(self.data, "report.txt"),
+                "report.txt was on this device before anyone opened it")
+
+        # An app without permission cannot see the drive, and is given a file.
+        direct = self.run_app("read", self.drive / "report.txt")
+        require("error" in direct, f"the sandbox reads the drive's own path: {direct}")
+        opened = self.choose_open("open-report", self.drive / "report.txt")
+        require(opened.get("response") == 0 and len(opened.get("paths", [])) == 1,
+                f"the chooser did not give the file: {opened}")
+        report = opened["paths"][0]
+        require(helpers.is_document_path(report, self.drive), f"not a document-portal path: {report}")
+        read = self.run_app("read", report)
+        require(read.get("content") == "the report, as the server has it",
+                f"the app read {read} through {report}")
+        require(helpers.files_named(self.data, "report.txt"), "opening it did not download it")
+
+        # A change saved in place, and a new file.
+        written = self.run_app("write", report, CHANGED)
+        require("error" not in written, f"the app could not save: {written}")
+        require(self.uploaded("report.txt", CHANGED), "the change did not reach the server")
+        saved = self.choose_save("save-new", self.drive / NEW_NAME, NEW_CONTENT)
+        require(saved.get("response") == 0 and len(saved.get("paths", [])) == 1
+                and "error" not in saved.get("write", {}), f"the app could not save a new file: {saved}")
+        created = saved["paths"][0]
+        require(helpers.is_document_path(created, self.drive), f"not a document-portal path: {created}")
+        require(self.uploaded(NEW_NAME, NEW_CONTENT), "the new file did not reach the server")
+        wait_for(lambda: not helpers.temporaries(os.listdir(self.drive)), 10)
+        require(not helpers.temporaries(os.listdir(self.drive)), f"{os.listdir(self.drive)}")
+        self.no_temporaries()
+
+        # A restart of the service keeps the documents.
+        self.stop_service()
+        self.start_service()
+        for path, content in ((report, CHANGED), (created, NEW_CONTENT)):
+            again = self.run_app("read", path)
+            require(again.get("content") == content, f"after the restart {path} gave {again}")
+        self.no_temporaries()
+
+        # Without the server, an online-only file cannot be picked, and none is made.
+        self.ask("offline")
+        try:
+            picked = self.choose_open("open-offline", self.drive / "offline.txt")
+            outcome = helpers.offline_pick(picked)
+            require(outcome != "unproven", f"the offline try neither failed nor gave a file: {picked}")
+            if outcome == "read":
+                picked["read"] = self.run_app("read", picked["paths"][0])
+                require("error" in picked["read"], f"the file was read offline: {picked}")
+            require(not helpers.files_named(self.data, "offline.txt"),
+                    "an offline try created offline.txt on this device")
+        finally:
+            self.ask("online")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    args = parser.parse_args()
+    args.bin_dir, args.artifacts = args.bin_dir.resolve(), args.artifacts.resolve()
+    args.artifacts.mkdir(parents=True, exist_ok=True)
+    report = args.artifacts / "assertions.txt"
+    report.unlink(missing_ok=True)
+    # A stopped run still ends the processes it started.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    verdict = "fail"
+    with tempfile.TemporaryDirectory(prefix="tuna-clouddrive-", ignore_cleanup_errors=True) as work:
+        os.environ["TUNA_AGENT_HOME"] = str(Path(work) / "agent")
+        proof = Proof(args, Path(work))
+        try:
+            try:
+                proof.start()
+                proof.scenario()
+                verdict = "pass"
+            except BaseException:  # noqa: BLE001 - any failure, a setup one included, fails the gate
+                traceback.print_exc()
+        finally:
+            line = f"{GATE} {verdict} {GATE_WORDS}"
+            report.write_text(line + "\n")
+            print(line, flush=True)
+            (args.artifacts / "steps.json").write_text(json.dumps(proof.steps, indent=2))
+            proof.stop()
+    return int(verdict != "pass")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -33,7 +33,7 @@ CASES = ('unit', 'pixel')
 SCHEMAS = {'init': {'nonce', 'pid', 'start_ticks', 'uid', 'sha256'},
            'start': {'nonce', 'case'}, 'state': {'nonce'}, 'finish': {'nonce'},
            'cleanup': {'nonce'}, 'ack': {'nonce', 'case', 'attempt', 'sha256'},
-           'file': {'nonce', 'case', 'name', 'offset'}}
+           'file': {'nonce', 'case', 'name', 'offset'}, 'hw-cursor': {'nonce'}}
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -116,6 +116,29 @@ def owner_alive(state):
             raise RuntimeError('actual original host endpoint/render-node identity changed')
     finally:
         os.close(fd)
+
+def hw_cursor(owner):
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): the flag as the original compositor
+    holds it and, only then, its thread names and the boot journal's lines
+    about the cursor plane, for scripts/lib/drm_hw_cursor.py to judge."""
+    environment = dict(part.split(b'=', 1) for part in Path('/proc', str(owner['pid']), 'environ').read_bytes().split(b'\0') if b'=' in part)
+    flag = environment.get(b'TUNA_HW_CURSOR', b'').decode(errors='replace') or None
+    if flag != '1':
+        return {'flag': flag}
+    threads = set()
+    for comm in Path('/proc', str(owner['pid']), 'task').glob('*/comm'):
+        try:
+            threads.add(comm.read_text().strip())
+        except OSError:
+            pass  # The thread ended while being read.
+    journal = subprocess.run(['journalctl', '--boot', '--no-pager', '--output=cat', '--grep', 'cursor plane '],
+                             capture_output=True, text=True, errors='replace', timeout=10)
+    # --grep exits 1 when nothing matches: the healthy boot.
+    if journal.returncode not in (0, 1):
+        raise RuntimeError('journalctl failed: ' + journal.stderr[-200:])
+    journal = journal.stdout
+    lines = [line[:400] for line in journal.splitlines() if ': cursor plane ' in line]
+    return {'flag': flag, 'pid': owner['pid'], 'threads': sorted(threads), 'log': '\n'.join(lines[-50:])}
 
 def parse(action, raw):
     if action not in SCHEMAS or len(raw.encode()) > 4096:
@@ -396,6 +419,8 @@ def dispatch(action, value):
         state = load(directory)
         if action not in ('cleanup', 'file'):
             owner_alive(state)
+        if action == 'hw-cursor':
+            return hw_cursor(state['compositor'])
         if action == 'start':
             return start(directory, state, value['case'])
         active = state['active']

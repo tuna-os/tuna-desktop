@@ -13,3 +13,9 @@ RUN pacman -S --needed --noconfirm python-gobject python-pillow dbus pipewire wi
     && test -x /usr/libexec/tuna-vm-colour
 LABEL org.opencontainers.image.title="marlin-tuna-native-colour-fixture" \
       org.opencontainers.image.description="Required same-source DEV native virgl GL colour and screenshot/cast consumers; no physical-HDR or signed-release claim"
+# The Tuna session of this leg runs with the off-main-loop hardware cursor
+# (#1931, ADR 0015): scripts/lib/colour_vm.py requires a tuna-input thread in
+# the compositor and no refused plane call, read by tuna-vm-colour's
+# `hw-cursor`. The other legs build no such layer and run without the flag.
+# Revert by deleting this.
+RUN printf 'TUNA_HW_CURSOR=1\n' >> /usr/share/tuna-vm/environment.conf

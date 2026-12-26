@@ -203,10 +203,10 @@ paused and seeked to the sample time minus its own delay. The sampled search is
 the session's second: GNOME shows the results of the first without a fade.
 The search is also shown and cleared from Show Apps (`search-show-app-grid`,
 `search-clear-app-grid`), because `search-clear` runs on the window picker,
-where the app display is hidden; the app grid's fade back in is measured only
-by `search-clear-app-grid`. These two directions have not been captured yet, so
-the comparison with Tuna waits for the next `gnome-reference-capture` run with
-mode `overview-transitions`.
+where the app display is hidden. Run 52004968303 (GNOME 51.2, image
+`9cf717a8bf1677ed151419bebb4cd140a3f07fe4489902b3951557b558d3e685`) captured
+both: 250 ms ease-out-quad on the results and the app display, no delay, and
+Tuna's search fade matches within one byte level.
 `overview-transitions.json` lists each transition's target, property, duration,
 easing and delay, and at each sample and once settled the overview state and the
 opacity and rectangle of the active workspace's card, the app display, the
@@ -235,11 +235,14 @@ The sampled values from run 51787792910 are written into
 
 `scripts/tuna-gnome-reference --overview-drag`
 (`tests/gnome-reference/overview-drag.js`) presses a window preview with a
-virtual pointer, drags it, and releases it over the wallpaper, sampling the
-preview, the dash and the thumbnails strip the same way.
+virtual pointer, drags it, and releases it over the wallpaper (`drag-begin`,
+`drag-cancel`), then drags it again and releases it over another preview of its
+workspace, which accepts the drop without moving the window (`drag-revert`, the
+750 ms revert, sampled to 900 ms with the dash's fade back that follows it),
+sampling the preview, the dash and the thumbnails strip the same way.
 `scripts/tuna-overview-drag-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-drag`. The
-capture mode exists, but no reference has been taken or compared yet.
+capture mode exists, but no reference has been taken or compared yet; `drag-revert` has not been run on GNOME 51 yet.
 
 `scripts/tuna-gnome-reference --overview-dash`
 (`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a
@@ -303,7 +306,9 @@ card shadow at the picker and grid rests. The
 GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within
-one byte level, and `G-SEARCH-FADE` samples the running shell.
+one byte level, `the_search_fades_over_show_apps_match_the_gnome_51_capture`
+does the same for both directions from Show Apps (run 52004968303), and
+`G-SEARCH-FADE` samples the running shell.
 `the_app_grid_slide_matches_the_gnome_51_capture` holds the app display's
 slide on Show Apps and back within 2 px, and `G-OV-APPGRID` samples the running
 shell ([P-AN-07](../parity/P-AN-07.md)).

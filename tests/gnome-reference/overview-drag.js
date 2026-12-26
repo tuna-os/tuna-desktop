@@ -7,7 +7,10 @@
 // overview-thumbnails.js, with a virtual pointer. In the window picker,
 // drag-begin presses a window preview and moves past the drag threshold,
 // keeping the button held; drag-cancel releases it over the wallpaper, where no
-// target accepts it, so it snaps back. There is no fallback without the pointer.
+// target accepts it, so it snaps back. drag-revert then drags it again and
+// releases it over another preview of the same workspace, whose drop target
+// accepts the window without moving it. There is no fallback without the
+// pointer.
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   dnd.js:_gestureRecognized: a preview has no getDragActor, so the preview
@@ -17,8 +20,17 @@
 //     following in scale-x's new-frame handler.
 //   dnd.js:_cancelDrag, _animateDragEnd: x, y, scale and opacity ease back over
 //     SNAP_BACK_ANIMATION_TIME (250 ms) EASE_OUT_QUAD; then the actor returns
-//     to its parent. REVERT_ANIMATION_TIME (750 ms) is for an accepted drop,
-//     which is not sampled.
+//     to its parent.
+//   dnd.js:_dragActorDropped, _restoreDragActor: a target whose acceptDrop
+//     returns true, for a draggable made with restoreOnSuccess (the preview is),
+//     sets the actor back at its source at once with opacity 0, and eases its
+//     opacity back over REVERT_ANIMATION_TIME (750 ms) EASE_OUT_QUAD. Only then
+//     does drag-end fire, and window-drag-end with it, so the dash's return to
+//     opacity 255 starts after those 750 ms: the sampler completes a held
+//     transition once the sample time reaches its end, to sample what follows.
+//   workspace.js:acceptDrop: a drop of a window of the workspace itself returns
+//     false. The script makes the workspace accept it without moving it, as a
+//     target would that has nothing to change; the real move is not measured.
 //   src/st/st-dnd-start-gesture.c: the drag starts when a motion it was given
 //     is past StSettings:drag-threshold from the press it was given.
 //   windowPreview.js: dragActorMaxSize WINDOW_DND_SIZE (256), dragActorOpacity
@@ -43,6 +55,9 @@ Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
 const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 // scripts/tuna-overview-drag-reference expects these times and names.
 const TIMES = [0, 50, 100, 125, 150, 200, 250, 300];
+// The revert lasts 750 ms and the dash fades back 125 ms after it.
+const REVERT_TIMES = [0, 125, 250, 375, 500, 625, 750, 813, 875, 900];
+const timesOf = name => name === 'drag-revert' ? REVERT_TIMES : TIMES;
 // Over the wallpaper: no workspace card, thumbnail, dash or hot corner.
 const AWAY = [20, 700];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
@@ -114,10 +129,20 @@ async function paintTwice() {
 
 async function seek(ms) {
     armed.ms = ms;
-    for (const h of armed.held.filter(attached)) {
-        const at = Math.min(Math.max(ms - h.since - h.delay, 0), h.duration);
-        h.transition.advance(at);
-        h.transition.emit('new-frame', at);
+    for (let again = true; again;) {
+        again = false;
+        for (const h of armed.held.filter(attached)) {
+            const at = Math.min(Math.max(ms - h.since - h.delay, 0), h.duration);
+            h.transition.advance(at);
+            h.transition.emit('new-frame', at);
+            if (armed.finish && !h.finished && at === h.duration && ms > h.since) {
+                // Its end starts what GNOME does next, which is held from here.
+                h.finished = true;
+                h.transition.start();
+                await Scripting.sleep(100);
+                again = true;
+            }
+        }
     }
     await paintTwice();
 }
@@ -283,46 +308,58 @@ function diagnose(preview, seen) {
 
 // Fills `result` as it goes, so a failure leaves what was measured.
 async function sample(name, preview, trigger, result, seen) {
-    Object.assign(result, {name, in_drag: false, cancelled: false, transitions: [], samples: [], settled: null});
-    const cancelled = Main.overview.connect('window-drag-cancelled', () => (result.cancelled = true));
-    const began = Main.overview.connect('window-drag-begin', () => (seen.windowDragBegin = true));
-    armed = {held: [], eases: [], ms: 0};
-    // The drag's own state, not an ease: GNOME decides what it animates.
+    Object.assign(result, {name, in_drag: false, cancelled: false, reverted: false, accepted: false,
+        transitions: [], samples: [], settled: null});
+    let ended = false;
+    const handlers = [
+        ['window-drag-cancelled', () => (result.cancelled = true)],
+        ['window-drag-begin', () => (seen.windowDragBegin = true)],
+        ['window-drag-end', () => (ended = true)],
+    ].map(([signal, callback]) => Main.overview.connect(signal, callback));
+    armed = {held: [], eases: [], ms: 0, finish: name === 'drag-revert'};
     try {
-        await trigger();
-        if (name === 'drag-begin')
-            await waitFor(`${name}: the preview to be dragged`, () => preview.inDrag);
-        else
-            await waitFor(`${name}: the drag to be cancelled`, () => result.cancelled);
-    } catch (error) {
-        if (name === 'drag-begin')
-            seen.diagnostics = diagnose(preview, seen);
-        throw error;
-    }
-    await Scripting.sleep(150); // companions GNOME issues a moment later
-    Main.overview.disconnect(began);
-    Main.overview.disconnect(cancelled);
-    result.in_drag = preview.inDrag;
-    armed.held = armed.held.filter(attached);
-    const {held} = armed;
-    const parts = new Map([[preview, 'drag_actor'], [controls().dash, 'dash']]);
-    try {
-        for (const ms of TIMES) {
-            await seek(ms);
-            const png = await screenshot(`overview-${name}-${String(ms).padStart(4, '0')}`);
-            result.samples.push({t_ms: ms, png, ...record(preview)});
+        // The drag's own state, not an ease: GNOME decides what it animates.
+        try {
+            await trigger(result);
+            if (name === 'drag-begin')
+                await waitFor(`${name}: the preview to be dragged`, () => preview.inDrag);
+            else if (name === 'drag-revert')
+                await waitFor(`${name}: the drop to be accepted`, () => result.accepted);
+            else
+                await waitFor(`${name}: the drag to be cancelled`, () => result.cancelled);
+        } catch (error) {
+            if (name === 'drag-begin')
+                seen.diagnostics = diagnose(preview, seen);
+            throw error;
         }
+        await Scripting.sleep(150); // companions GNOME issues a moment later
+        result.in_drag = preview.inDrag;
+        armed.held = armed.held.filter(attached);
+        const {held} = armed;
+        const parts = new Map([[preview, 'drag_actor'], [controls().dash, 'dash']]);
+        try {
+            for (const ms of timesOf(name)) {
+                await seek(ms);
+                const png = await screenshot(`overview-${name}-${String(ms).padStart(4, '0')}`);
+                result.samples.push({t_ms: ms, png, ...record(preview)});
+            }
+        } finally {
+            // Also what GNOME issued after a transition the sampler completed.
+            result.transitions = armed.held.map(h => ({
+                part: parts.get(h.target) ?? 'other',
+                target: h.type, property: h.name,
+                duration_ms: h.duration, mode: h.mode, delay_ms: h.delay,
+                // When GNOME issued it, in the sampled time.
+                since_ms: h.since,
+            }));
+        }
+        await release();
+        result.reverted = result.accepted && ended && !result.cancelled;
+        result.settled = {png: await screenshot(`overview-${name}-settled`), ...record(preview)};
     } finally {
-        result.transitions = held.map(h => ({
-            part: parts.get(h.target) ?? 'other',
-            target: h.type, property: h.name,
-            duration_ms: h.duration, mode: h.mode, delay_ms: h.delay,
-            // When GNOME issued it, in the sampled time.
-            since_ms: h.since,
-        }));
+        armed = null;
+        handlers.forEach(id => Main.overview.disconnect(id));
     }
-    await release();
-    result.settled = {png: await screenshot(`overview-${name}-settled`), ...record(preview)};
 }
 
 export async function run() {
@@ -363,28 +400,65 @@ export async function run() {
         // The hover growth and overlay finish before anything is held.
         await move(...start);
         await Scripting.sleep(1500);
+        // Presses the preview and moves past the drag threshold, button held.
+        const startDrag = async () => {
+            seen.press = start;
+            const unwatch = watchInput(preview, seen);
+            const sent = what => seen.steps.push({sent: what, pointer: [...global.get_pointer()]});
+            try {
+                await button(true);
+                sent('press');
+                for (let step = 1; step <= 6; step++) {
+                    await move(start[0] + 10 * step, start[1] + 10 * step);
+                    sent('motion');
+                }
+            } finally {
+                unwatch();
+            }
+        };
         const directions = [
-            ['drag-begin', async () => {
-                seen.press = start;
-                const unwatch = watchInput(preview, seen);
-                const sent = what => seen.steps.push({sent: what, pointer: [...global.get_pointer()]});
+            ['drag-begin', startDrag],
+            ['drag-cancel', async () => button(false)],
+            ['drag-revert', async result => {
+                // The workspace refuses its own windows; the script lets it accept this
+                // one, untouched, for the release only.
+                const workspace = preview._workspace;
+                const accepts = Object.getOwnPropertyDescriptor(workspace, 'acceptDrop');
+                workspace.acceptDrop = () => {
+                    result.accepted = true;
+                    return true;
+                };
                 try {
-                    await button(true);
-                    sent('press');
-                    for (let step = 1; step <= 6; step++) {
-                        await move(start[0] + 10 * step, start[1] + 10 * step);
-                        sent('motion');
-                    }
+                    await button(false);
+                    await waitFor('drag-revert: the drop to be accepted', () => result.accepted);
                 } finally {
-                    unwatch();
+                    if (accepts)
+                        Object.defineProperty(workspace, 'acceptDrop', accepts);
+                    else
+                        delete workspace.acceptDrop;
                 }
             }],
-            ['drag-cancel', async () => button(false)],
         ];
         for (const [name, trigger] of directions) {
             // Moved while nothing is held, so the release is all that is sampled.
             if (name === 'drag-cancel') {
                 await move(...AWAY);
+                await Scripting.sleep(500);
+            }
+            if (name === 'drag-revert') {
+                // Drag it again, once the cancelled one is back, and hold it over
+                // another preview of the workspace.
+                await move(...start);
+                await Scripting.sleep(1500);
+                await startDrag();
+                await waitFor('drag-revert: the preview to be dragged', () => preview.inDrag);
+                await Scripting.sleep(1500);
+                const other = findPreviews(global.stage).find(p => p.metaWindow === opened[1]);
+                if (!other)
+                    throw new Error('the second window has no preview');
+                const [ox, oy] = other.window_container.get_transformed_position();
+                const [ow, oh] = other.window_container.get_transformed_size();
+                await move(ox + ow / 2, oy + oh / 2);
                 await Scripting.sleep(500);
             }
             enter(name);

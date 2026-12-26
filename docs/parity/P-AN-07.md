@@ -87,6 +87,7 @@
 - cargo:grid_slide::tests::a_hide_never_raises_the_opacity
 - cargo:layer::tests::a_surface_with_an_open_menu_stacks_above_the_dash
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
+- cargo:search_fade::tests::the_search_fades_over_show_apps_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
 - cargo:overview::grid_search_tests::clearing_mid_fade_brings_the_still_visible_grid_back
@@ -180,8 +181,7 @@ They are fades, so Reduced Motion keeps them, animations off lands at once and t
 What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
 `the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
 G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with Reduced Motion and animations off.
-The committed capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
-The capture script now also searches from Show Apps (`search-show-app-grid`, `search-clear-app-grid` in `tests/gnome-reference/overview-transitions.js`), but those directions have not been captured: the comparison waits for a `gnome-reference-capture` run with mode `overview-transitions`.
+The committed capture clears its search on the window picker, where the app display is not visible. Run 52004968303 (GNOME 51.2, image `9cf717a8bf1677ed151419bebb4cd140a3f07fe4489902b3951557b558d3e685`, artifact `gnome51-overview-transitions`, not committed) also searched from Show Apps. In `search-show-app-grid` the results go 0 to 255 and the app display 255 to 0 at 0, 91, 163, 214, 244, 255 and 255, 163, 91, 40, 10, 0 over 250 ms ease-out-quad with no delay; in `search-clear-app-grid` the results go 255 to 0 and the app display 0 to 255 on the same series reversed. The app display stays visible at y=232 (441 px tall) throughout. `the_search_fades_over_show_apps_match_the_gnome_51_capture` writes those series into the test and holds `search_tween` to them within one byte level, both ways; `suspend_grid_for_search` and `restore_grid_after_search` fade the grid in place and keep it visible until it is gone, as GNOME does. No discrepancy was found.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
 On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity (a part-faded grid comes back to full on the way in and fades out on the way out).
@@ -257,15 +257,15 @@ The compositor now fits and grabs the dragged preview from its unrounded rectang
 As a drag begins GNOME places the preview from its scale's `new-frame` handler, so in the capture its position trails its size by one sample; Tuna places both together, and the test holds each GNOME position to where Tuna drew the sample before.
 `the_window_drag_dash_fade_matches_the_gnome_51_capture` holds the GTK shell's dash opacity to the capture within one byte level, both ways; the restore was ease-out-quad and is now ease-in-quad, as GNOME's.
 The capture's values are written into those two tests; no reference file is committed.
-Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
+Neither test compares pixels.
+The 750 ms revert of an accepted drop that changes nothing is not yet sampled: `overview-drag.js` now has a `drag-revert` direction (it drags the preview again and releases it over another preview of its workspace, whose workspace is made to accept the drop untouched; GNOME sets the actor back at once, eases its opacity over 750 ms and fades the dash back only when that ends, so the sampler completes the held transition and samples to 900 ms), and `scripts/tuna-overview-drag-reference` requires it, but no `gnome-reference-capture` run with mode `overview-drag` has recorded it yet and Tuna is not compared to it.
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
 - a held swipe between the window picker and app grid (card corner radius and shadow);
-- the app grid's fade back in as a search is cleared from Show Apps (the capture has the directions now; the comparison waits for the capture run);
-- the revert of an accepted drop that changes nothing (750 ms).
+- the revert of an accepted drop that changes nothing (750 ms): the `drag-revert` capture is implemented and awaits a `gnome-reference-capture` run with mode `overview-drag`, then a comparison.
 
 The dash's item add and remove and its hover label are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-dash`, run 51888072513, image `1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988`), at 64 px icons:
 

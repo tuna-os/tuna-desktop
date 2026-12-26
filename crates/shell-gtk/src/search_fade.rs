@@ -209,6 +209,34 @@ mod tests {
         follows("search-show", "app_display", 1.0, false);
     }
 
+    // GNOME 51.2 capture, run 52004968303 (image 9cf717a8bf17...),
+    // `search-show-app-grid` and `search-clear-app-grid`, sampled every
+    // 50 ms: `search_results` and `app_display` opacity in bytes.
+    const SAMPLES_MS: [f64; 6] = [0.0, 50.0, 100.0, 150.0, 200.0, 250.0];
+    const FADE_IN: [f64; 6] = [0.0, 91.0, 163.0, 214.0, 244.0, 255.0];
+    const FADE_OUT: [f64; 6] = [255.0, 163.0, 91.0, 40.0, 10.0, 0.0];
+
+    fn holds(from: f64, shown: bool, theirs: [f64; 6]) {
+        let tween = search_tween(from, shown, Duration::ZERO, Motion::default());
+        for (t, theirs) in SAMPLES_MS.iter().zip(theirs) {
+            let ours = byte(&tween, *t);
+            assert!(
+                (ours - theirs).abs() <= 1.0,
+                "{t} ms: {ours}, GNOME {theirs}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_search_fades_over_show_apps_match_the_gnome_51_capture() {
+        // search-show-app-grid: results 0 -> 1, app grid 1 -> 0.
+        holds(0.0, true, FADE_IN);
+        holds(1.0, false, FADE_OUT);
+        // search-clear-app-grid: results 1 -> 0, app grid 0 -> 1.
+        holds(1.0, false, FADE_OUT);
+        holds(0.0, true, FADE_IN);
+    }
+
     #[test]
     fn a_reversed_search_fade_starts_from_the_drawn_opacity() {
         let policy = Motion::default();

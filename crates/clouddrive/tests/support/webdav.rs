@@ -81,6 +81,8 @@ struct State {
     made: Vec<(String, String)>,
     /// Stops listening before it answers the next request.
     hang_up: bool,
+    /// Takes each connection and closes it unanswered.
+    offline: bool,
     rule: Option<Rule>,
 }
 
@@ -183,6 +185,9 @@ impl DavServer {
         std::thread::spawn(move || {
             loop {
                 let (stream, _) = listener.accept().unwrap();
+                if shared.lock().unwrap().offline {
+                    continue;
+                }
                 // The client may hang up at any time.
                 let Ok(answer) = serve(&stream, &shared) else {
                     continue;
@@ -411,6 +416,12 @@ impl DavServer {
     /// Makes and changes shares as asked again.
     pub fn make_as_asked(&self) {
         self.lock().made.clear();
+    }
+
+    /// Closes each connection without an answer, as a server that cannot be
+    /// reached does, until it is set back.
+    pub fn set_offline(&self, offline: bool) {
+        self.lock().offline = offline;
     }
 
     /// Answers the next request that this is called for, and is then gone:

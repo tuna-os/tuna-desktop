@@ -1574,9 +1574,9 @@ open call, not a file on disk.
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
    3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a,
-   3e-2b and 3f are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
-   The service mounts drive folders only with `--placeholders`. 3g, the VM
-   test, is next.
+   3e-2b, 3f and 3g-1 are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts drive folders only with `--placeholders`. 3g-2, the
+   second half of the VM test, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1584,7 +1584,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b and 3f are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f and 3g-1 are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1636,7 +1636,8 @@ As built in 3d-2a:
   which are made to be renamed over a file and could not be removed.
 - Until 3d-2b, an app that saves by renaming a temporary file over the file
   fails to, unless it then writes in place, as GLib is expected to
-  (*unverified*). A temporary or lock file of another name that an app makes
+  (*unverified*; the save through the document portal, which renames, is
+  checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, 3g-1, and GLib's own is not). A temporary or lock file of another name that an app makes
   stays, and is uploaded.
 - Setting an extended attribute is not supported.
 
@@ -1833,7 +1834,10 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
-  that change at a restart would break stored documents (*unverified*).
+  that change at a restart would break stored documents.
+  `G-CLOUDDRIVE-MOUNT-FLATPAK` (3g-1) restarts the service and reopens both
+  documents of its Flatpak app by their document-portal paths; its result is
+  the record, not this sentence.
 - The file is `<store>.catalogue`, such as `drive-<id>.json.catalogue`, and
   is removed with the store. New numbers are saved before they are shown, with
   a mark above all of them, past which the next start begins. It also begins no
@@ -2093,14 +2097,20 @@ for them: it works on the content folder as it did on the real one.
 ### Flatpak
 
 Read from the main branches of xdg-desktop-portal on 2026-12-25. None of this has
-been run.
+been run. Sub-slice 3g-1 now runs the first half of the test below,
+`G-CLOUDDRIVE-MOUNT-FLATPAK`, in a nested session on CI; each item it checks is
+named, and its recorded result in the ledger is the evidence.
 
 - An app without access to the home folder gets a chosen file through the
   document portal, with no extra permission. The portal runs as the same user,
-  so it can reach a FUSE mount without `allow_other` (*unverified*).
+  so it can reach a FUSE mount without `allow_other`
+  (checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`: the app reads the chosen file, and
+  first fails to read the drive's own path).
 - To register a chosen file the portal frontend *opens* it
   ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
-  So choosing an online-only file downloads it, and offline the choice fails.
+  So choosing an online-only file downloads it, and offline the choice fails
+  (both checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, which also looks for a file
+  left behind by the failed choice).
   For a new file it opens the folder, which downloads nothing. How the chooser
   behaves during a long download is *unverified*.
 - The portal checks that the descriptor and the path are the same inode
@@ -2109,20 +2119,35 @@ been run.
 - A save through the document portal writes `.xdp-<name>-XXXXXX` in the real
   folder and renames it over the file
   ([`document-portal-fuse.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal-fuse.c)).
-  The mount allows both, and the scan leaves the temporary file out.
-- Persistent documents and recent files after a restart of the service depend on
-  stable file handles (*unverified*).
+  The mount allows both, and the scan leaves the temporary file out
+  (checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`: the saved contents reach the mock
+  server, and no `.xdp-` name reaches it or stays in the mount).
+- Persistent documents after a restart of the service depend on stable file
+  handles (checked by `G-CLOUDDRIVE-MOUNT-FLATPAK`, which reopens both files by
+  their document-portal paths; the recent-files list is not read, and stays
+  *unverified*).
 - An app with home access gets the real path. Whether its sandbox sees a mount
   made or remade while it runs is *unverified*.
 - Whether a download on the document portal's thread stalls other documents is
   *unverified*.
 
-*VM test that settles these* (a stock session, packaged service): a Flatpak app
-without filesystem permissions opens an online-only file through the chooser,
-saves it, saves a new file, and after a restart of the service opens both from
-its recent list; the contents reach the mock server and no `.xdp-` file does. The
-same offline fails at the choice. A second app with `--filesystem=home`, already
-running, reads a file after the service was killed and restarted.
+*The test that settles these* has two halves.
+
+- 3g-1 (`G-CLOUDDRIVE-MOUNT-FLATPAK`, [`tuna-clouddrive-flatpak-proof`](../../scripts/tuna-clouddrive-flatpak-proof)):
+  in a nested session with the real portals, the document portal and the
+  permission store, a Flatpak app without filesystem permissions chooses an
+  online-only file through the chooser, reads it, saves a change, and saves a
+  new file. After a restart of the service it reopens both by their
+  document-portal paths. The contents reach the mock server and no `.xdp-` file
+  does. With the server unreachable, choosing an online-only file fails and
+  creates no file. The service is the built binary with `--placeholders`, and
+  Online Accounts is a stand-in. The first run on CI is what settles each item
+  above; until it is green they stay unverified.
+- 3g-2 (not done): a second app with `--filesystem=home`, already running,
+  reads a file after the service was killed and restarted; the chooser during
+  a long download and the document portal's thread; and a record of what Files,
+  its thumbnailers and LocalSearch open in a mounted drive, in a stock session
+  with the packaged service.
 
 ### Crate, runtime and packages
 
@@ -2161,6 +2186,8 @@ clippy --all-targets` leaves it out without saying so. Run it with `cargo test
 `clouddrive-mount` job of the `desktop-proofs` lane lints the target and runs
 it, on a hosted `ubuntu-24.04` runner with `fuse3` installed, where the mounts
 work and a missing `/dev/fuse` fails the job.
+The Flatpak proof of 3g-1 runs in the same job, for the same reason: the
+container pods of `desktop-proofs` have no `/dev/fuse`.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
@@ -2178,7 +2205,8 @@ work and a missing `/dev/fuse` fails the job.
 | 3e-2a (done) | Unmounting on `SIGTERM`, and detaching the service's own dead mount at start | `a_dead_mount_is_replaced`, `a_live_mount_is_not_detached`, `only_a_dead_mount_of_this_file_system_is_detached`, `sigterm_unmounts_the_folder`, `the_service_process_ends_successfully_on_sigterm` | `G-CLOUDDRIVE-MOUNT-STOP` |
 | 3e-2b (done) | Entering existing folders, recovery of entering, leaving while the service runs, lazy unmounts at run time, disabled or removed accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back`, `an_existing_folder_is_not_mounted_under_the_option`, `an_existing_folder_that_cannot_be_mounted_stays_a_real_one` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder`, `a_mounted_folder_that_cannot_be_mounted_again_is_told_once` | `G-CLOUDDRIVE-MOUNT-DEB` |
-| 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
+| 3g-1 (done) | The Flatpak half of the VM test above: a sandboxed app chooses, reads and saves in a mounted drive through the portals, across a restart, and offline | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py` | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
+| 3g-2 | A `--filesystem=home` app across a kill and restart of the service, the chooser during a long download, and what Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session | The VM test | |
 
 With the option, an existing real folder is entered, and a mounted one is moved
 back when its account is disabled, removed or has no drive (3e-2b). If a move or
@@ -2193,7 +2221,7 @@ is not opened. It posts it once for each account ID while it runs, so a later
 try, after the drive was closed and opened again, or after the account was
 removed and added again, does not repeat it, and it does not remember it across
 a restart. Making placeholders the default is not part of these, and
-needs 3g first.
+needs 3g-2 first.
 
 ## Alternatives
 

@@ -271,7 +271,7 @@ def valid_colour_error(value):
     types = COLOUR_OS_ERRORS | {"RuntimeError", "ValueError", "TypeError", "KeyError", "IndexError",
                                 "AttributeError", "StopIteration", "JSONDecodeError",
                                 "UnicodeDecodeError", "CalledProcessError", "TimeoutExpired", "OtherError"}
-    operations = {"init", "start", "state", "ack", "finish", "cleanup", "file", "unknown"}
+    operations = {"init", "start", "state", "ack", "finish", "cleanup", "file", "hw-cursor", "unknown"}
     base = {"operation", "exception_type", "frames"}
     if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno"}:
         return False
