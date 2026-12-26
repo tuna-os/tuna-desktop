@@ -31,7 +31,8 @@ depends=(
     'gnome-settings-daemon'
     'gnome-session'
     'gdk-pixbuf2'
-    # tuna-assisted's encoder (#1825, ADR 0028): the libraries, videoconvert
+    # tuna-assisted's encoder and tuna-assist-app's decoder (#1825, ADR 0028):
+    # the libraries, videoconvert
     # (base) and vp8enc and vp8dec (good, also the screen recorder's).
     'gstreamer'
     'gst-plugins-base'

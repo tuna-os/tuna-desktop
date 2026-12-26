@@ -116,7 +116,8 @@ crates = ["tuna-assist-app"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@media", "@kms"]
 reason = """The host's app for attended help (#1825, ADR 0028 step 5a) is a GTK/libadwaita client
 of org.tunaos.Assist1 and nothing else: it links no other workspace crate, so it cannot reach the
-pairing, the session or the screen except through the service."""
+pairing, the session or the screen except through the service. It decodes the helper's video with
+GStreamer (ADR 0028 step 6b)."""
 
 # --- Wire protocol ----------------------------------------------------------
 

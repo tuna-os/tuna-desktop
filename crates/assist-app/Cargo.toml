@@ -8,6 +8,9 @@ description = "The host's app for attended remote help: invite, the consent prom
 [dependencies]
 async-channel = "2"
 futures-lite = "2"
+# The helper's VP8 decoder, in process (ADR 0028 step 6b); as in tuna-assisted.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
 # v4_10: `accessible::Property`, for the stable accessible names.
 gtk4 = { workspace = true, features = ["v4_10"] }
 libadwaita.workspace = true

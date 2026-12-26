@@ -7638,6 +7638,8 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-lite",
+ "gstreamer",
+ "gstreamer-app",
  "gtk4",
  "libadwaita",
  "serde",
