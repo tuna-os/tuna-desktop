@@ -164,6 +164,13 @@ restore the leg's own changes still run, and the budget ends before the final
 cleanup. The job log also gets one line, with the seconds since `Desktop.run`
 began, when each of the leg's applications first starts and when it completes.
 
+When the leg ends, passed or failed, the job log also says where its time went
+(`native Core time:` lines, retained as `core-apps-time-profile.json`): for each
+application, its seconds, and the count and seconds of each kind of guest call.
+An application's time runs from its first start to the next one's; `setup` is
+the time before the first. What is not in a guest call is host work: waits,
+QEMU frames and input.
+
 Each leg also uploads `native-core-apps-evidence-<leg>`, a small copy to
 diagnose a failure from (`core_apps_legs.py evidence`). Its `timeline.json`
 lists every numbered file of `core-apps/` with its size, time and the gap since
