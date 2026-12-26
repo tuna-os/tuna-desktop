@@ -24,8 +24,16 @@ full unsharded run passes:
       Fail, listing the difference, unless the (assertions file, gate)
       pairs passed under the DIRs are exactly the manifest's lines for
       those artifacts, and no assertions file records a failure.
+  names --manifest FILE --elsewhere FILE [--root DIR]
+      The pull request's cheap half of `check`, which needs no run: fail if a
+      script under DIR/scripts names a gate (to pass, fail or assert it) that
+      has no manifest line, and print the line to add. --elsewhere lists the
+      scripts (by path under DIR) and the gates that never reach these
+      artifacts.
 """
 import argparse
+import collections
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -74,6 +82,58 @@ def read_manifest(path):
             raise SystemExit(f"tuna-proof-shards: {path}:{number}: expected ARTIFACT<TAB>FILE<TAB>GATE")
         entries.add(tuple(fields))
     return entries
+
+
+GATE = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+"
+# The ways a proof script names a gate literally: `pass G`, `fail G`,
+# `assert_state G`, `x_gate=G` and an assertions line "G pass ...". A name
+# built with a variable is skipped.
+GATE_NAME = re.compile(rf"""(?:\b(?:pass|fail|assert_state)[ (]+["']?|_gate=["']?)({GATE})(?![\w${{-])"""
+                       rf"""|(?<![\w${{}}-])({GATE}) pass\b""")
+
+
+def script_gates(root):
+    """{gate: scripts naming it} for every script but the scripts' own tests."""
+    found = collections.defaultdict(set)
+    for path in sorted((root / "scripts").rglob("*")):
+        rel = path.relative_to(root)
+        if (not path.is_file() or path.suffix in (".manifest", ".md", ".pyc", ".txt")
+                or "tests" in rel.parts or "-tests" in path.name or path.name.startswith("test_")):
+            continue
+        for match in GATE_NAME.finditer(path.read_text(errors="replace")):
+            found[match[1] or match[2]].add(rel.as_posix())
+    return found
+
+
+def names(args):
+    expected = read_manifest(args.manifest)
+    listed = {gate for _, _, gate in expected}
+    elsewhere = {line.strip() for line in Path(args.elsewhere).read_text().splitlines()
+                 if line.strip() and not line.startswith("#")}
+    found = script_gates(Path(args.root))
+    # A new gate most likely lands where its script's other gates do.
+    places = collections.defaultdict(collections.Counter)
+    for artifact, rel, gate in expected:
+        for script in found.get(gate, ()):
+            places[script][artifact, rel] += 1
+    unlisted = 0
+    for gate, scripts in sorted(found.items()):
+        scripts = sorted(scripts - elsewhere)
+        if gate in listed or gate in elsewhere or not scripts:
+            continue
+        unlisted += 1
+        common = [place for place, _ in places[scripts[0]].most_common(2)] or [("<ARTIFACT>", "<FILE>")]
+        print(f"UNLISTED  {gate} (in {', '.join(scripts)}); add to {args.manifest}:")
+        for place in common:
+            print("\t".join((*place, gate)))
+    if unlisted:
+        print(f"tuna-proof-shards: {unlisted} gates have no manifest line. Add the lines above that "
+              "name a run which passes the gate (see the file's other lines; keep it sorted), or, if "
+              f"no gtk-shell or journey run does, add the gate or its script to {args.elsewhere}",
+              file=sys.stderr)
+        return 1
+    print(f"tuna-proof-shards: every gate the scripts name is in {args.manifest} or {args.elsewhere}")
+    return 0
 
 
 def manifest(args):
@@ -182,6 +242,11 @@ def main(argv=None):
     command.add_argument("--manifest", required=True)
     command.add_argument("artifacts", nargs="+", metavar="ARTIFACT=DIR")
     command.set_defaults(run=check)
+    command = commands.add_parser("names")
+    command.add_argument("--manifest", required=True)
+    command.add_argument("--elsewhere", required=True)
+    command.add_argument("--root", default=".")
+    command.set_defaults(run=names)
     args = parser.parse_args(argv)
     return args.run(args)
 

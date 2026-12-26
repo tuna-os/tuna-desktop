@@ -1,0 +1,50 @@
+# Gates the scripts name that no gtk-shell or journey artifact holds, read by
+# `scripts/lib/tuna-proof-shards.py names`. Every other gate a script names
+# needs a line in tuna-proof-shards.manifest.
+# One entry per line: a gate, or a script whose gates all go elsewhere.
+
+# Proofs of other lanes, captures and hardware runs.
+scripts/ci-hdr-vkms-guest
+scripts/gtk-atspi-root-proof
+scripts/lib/colour_vm.py
+scripts/lib/grid_cancel_comparison.py
+scripts/lib/tuna-assist-consent-proof.py
+scripts/tuna-blur-parity
+scripts/tuna-capture
+scripts/tuna-drm-smoke
+scripts/tuna-extension-memory-proof
+scripts/tuna-grid-cancel-comparison
+scripts/tuna-identity-live-proof
+scripts/tuna-idle-wakeups-proof
+scripts/tuna-media-completion-proof
+scripts/tuna-minimize-proof
+scripts/tuna-orca-speech-proof
+scripts/tuna-overview-swipe-stack-proof
+scripts/tuna-screenshot-flash-proof
+scripts/tuna-scroll-parity-proof
+scripts/tuna-toplevel-drag-proof
+scripts/tuna-wellbeing-proof
+# Its cases are lettered; tuna-proof-shards-tests.py maps them to its gates.
+scripts/tuna-lock-auth-proof
+
+# Names only a failure reports.
+G-CAPTURE-GRANT
+G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION
+G-EXTENSION-SCREENSHOTS
+G-NOPANIC
+G-SWIPE-INPUT
+S-NOPANIC
+# Passed only by modes or comparisons the shards do not run.
+G-EXT-SYNCTHING
+G-GREETER-ORCA
+G-GRID-DRAG-OLD-NEG
+G-TAILSCALE-MENU
+# tuna-color-capture-proof's DRM backend, which runs in colour-native.
+D-COLOR-HDR-CAPTURE
+D-COLOR-HDR-HOTPLUG
+D-COLOR-HDR-NIGHT-LIGHT
+D-COLOR-HDR-REJECT
+D-COLOR-HDR-RESTART
+D-SDR-SCANOUT
+# Not a gate: a word the pattern matches in a comment.
+AT-SPI

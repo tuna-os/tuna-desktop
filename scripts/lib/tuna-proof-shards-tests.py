@@ -170,6 +170,58 @@ class CheckedInManifest(unittest.TestCase):
             self.assertIn(argument, workflow)
 
 
+class GateNames(unittest.TestCase):
+    """A gate a proof script names needs its manifest line in the same pull
+    request: only a full run would otherwise notice (#3368)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        write(self.root, {
+            "scripts/tuna-x-proof": 'pass G-OLD "old"\n',
+            "manifest": "gtk-shell\tx/assertions.txt\tG-OLD\n",
+            "elsewhere": "# comment\nscripts/tuna-drm\nG-ONLY-FAILS\n",
+            "scripts/tuna-drm": "pass D-ELSEWHERE ok\n",
+        })
+
+    def names(self):
+        return run("names", "--manifest", self.root / "manifest",
+                   "--elsewhere", self.root / "elsewhere", "--root", self.root)
+
+    def test_listed_and_excepted_gates_pass(self):
+        write(self.root, {"scripts/lib/y.sh": '# G-COMMENT\nfail G-ONLY-FAILS "no"\nfail "$gate" x\n'
+                                             'pass G-OLD-$n x\n',
+                          "scripts/tests/test_y.py": '"G-FIXTURE pass"\n'})
+        checked = self.names()
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_a_new_gate_fails_and_names_the_line_to_add(self):
+        for line in ('pass G-NEW "new"', 'fail G-NEW "broke"', 'lines.append("G-NEW pass ok")',
+                     'assert_state G-NEW .locked', 'kr_gate=G-NEW'):
+            write(self.root, {"scripts/tuna-x-proof": f'pass G-OLD "old"\n    {line}\n'})
+            checked = self.names()
+            self.assertEqual(checked.returncode, 1, line)
+            self.assertIn("gtk-shell\tx/assertions.txt\tG-NEW", checked.stdout, line)
+            self.assertIn("scripts/tuna-x-proof", checked.stdout)
+
+    def test_a_new_script_is_checked(self):
+        write(self.root, {"scripts/tuna-new-proof": "pass G-NEW ok\n"})
+        checked = self.names()
+        self.assertEqual(checked.returncode, 1)
+        self.assertIn("<ARTIFACT>\t<FILE>\tG-NEW", checked.stdout)
+
+    def test_the_checked_in_tree_is_in_step(self):
+        checked = run("names", "--manifest", MANIFEST, "--elsewhere",
+                      ROOT / "scripts/lib/tuna-proof-gates-elsewhere.txt", "--root", ROOT)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_the_pull_request_check_runs_these_tests(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  check-scripts:\n")[1].split("\n  check-lint:\n")[0]
+        self.assertIn("python3 scripts/lib/tuna-proof-shards-tests.py", job)
+
+
 class MediaSourceMerge(unittest.TestCase):
     """A re-run of failed jobs re-runs only the failed shard, so the shards'
     media records can come from earlier attempts of the same run."""

@@ -1155,8 +1155,24 @@ a `workflow_dispatch` of `ci` produces:
 
 A sharded run is as good as a full one for this: the aggregators upload
 the merged artifacts under the same names. Review the diff: every removed
-line is a gate CI no longer passes. `scripts/lib/tuna-proof-shards-tests.py`
-covers the merge and the check.
+line is a gate CI no longer passes.
+
+Pull requests do not run the full proofs, so the `check-scripts` job reads the
+gate names from the scripts instead. A name a script passes, fails or asserts
+literally (`pass G`, `fail G`, `assert_state G`, `x_gate=G`, `"G pass …"`)
+needs a manifest line, or an entry in
+`scripts/lib/tuna-proof-gates-elsewhere.txt` if no `gtk-shell` or `journey`
+run passes it. The failure prints the lines to add; add them by hand, in the
+same pull request. Run it locally with
+
+    python3 scripts/lib/tuna-proof-shards.py names \
+      --manifest scripts/lib/tuna-proof-shards.manifest \
+      --elsewhere scripts/lib/tuna-proof-gates-elsewhere.txt
+
+It does not see a name built from a variable, or a listed gate that a second
+run (the installed package) or a second assertions file also passes: the full
+run still checks those. `scripts/lib/tuna-proof-shards-tests.py` covers the
+merge, the check and the names.
 
 ## Parity ledger check
 
