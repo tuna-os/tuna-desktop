@@ -1129,6 +1129,29 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run))
 
+    def test_the_share_prompts_confirm_gate_runs_in_drm_smoke(self):
+        # #3383: G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM needs a compositor on the
+        # DRM backend, which drm-smoke runs on vkms.
+        for path in ("scripts/tuna-share-confirm-proof",
+                     "crates/clouddrive/tests/shell_prompter.rs",
+                     "crates/clouddrive/tests/support/webdav.rs",
+                     "crates/clouddrive/src/service.rs",
+                     "crates/clouddrive/src/service/confirm.rs",
+                     "crates/clouddrive/src/drive/share/send.rs",
+                     "crates/clouddrive/src/drive/outcome.rs",
+                     "crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/src/engine.rs",
+                     "crates/clouddrive/src/webdav.rs",
+                     "crates/shell-gtk/src/share_prompter.rs",
+                     "crates/shell-host/src/share_prompt.rs",
+                     "crates/shell-host/src/share_prompt/caller.rs",
+                     "crates/compositor/src/shell_identity_dbus.rs",
+                     "scripts/lib/tuna-uinput-keyboard.py",
+                     "scripts/lib/tuna-service-stubs.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("drm-smoke", pr(path, run=run))
+
     def test_the_share_prompts_service_gate_runs_in_orca_speech(self):
         # #3088: G-CLOUDDRIVE-SHARE-PROMPT-SERVICE runs the built service
         # with the shell's prompter, in the isolation gate's slice.

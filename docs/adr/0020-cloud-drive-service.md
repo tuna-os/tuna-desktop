@@ -787,9 +787,16 @@ service and the GTK shell's prompter are tested together as far as a no
 (`G-CLOUDDRIVE-SHARE-PROMPT-SERVICE`): in a nested shell, with a stand-in
 compositor and server and both executable checks unchanged, each kind of request
 opens the real dialog, a no reaches the caller as `Declined` and the server
-receives no change. A yes is tested in a DRM session
-(`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): on vkms, with the real compositor declaring
-the shell's prompter, Tab and Return from a uinput keyboard confirm
+receives no change. The service, that prompter and the real compositor are
+tested together on the DRM backend on vkms
+(`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`,
+[#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)): a uinput
+keyboard's press on the confirming button sends one request, and Cancel, a
+locked session, a missing prompter and an unchecked one send nothing. That
+service is a test build with sending on; the server, Online Accounts and logind
+are stand-ins. A yes is also tested with the service as shipped, whose sending
+is on (`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): on vkms, with the real compositor
+declaring the shell's prompter, Tab and Return from a uinput keyboard confirm
 `RequestShare` for a person and `RequestShareRemoval` of a public link. The
 caller gets success, and the stand-in server, which answers as Nextcloud does,
 receives exactly one `POST` with only the confirmed file, share type, recipient
@@ -810,11 +817,12 @@ without the password or expiry that it enforces. `Warn` goes only to the
 prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming
 from keyboard input (Tab and Return from a uinput keyboard) is tested with the real
 compositor, shell and service in a DRM session on vkms, with a stand-in logind
-and server (`G-CLOUDDRIVE-SHARE-PROMPT-DRM`), but confirming by pointer or touch
+and server (`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM` and
+`G-CLOUDDRIVE-SHARE-PROMPT-DRM`; the first for a new share with a person only), but confirming by pointer or touch
 and confirming in a nested shell are not tested; a press is dated by its event's time on
 `CLOCK_MONOTONIC`, which the compositor also gives the on-screen keyboard's keys
 since [#3248](https://github.com/tuna-os/tuna-desktop/pull/3248), and input
-stamped otherwise confirms nothing;
+stamped otherwise, as by a nested compositor, confirms nothing;
 the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,
 XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
@@ -2639,7 +2647,10 @@ fix below was made with it.
 **Verdict: passed with the fix below, for the service's share code.** This did
 not turn sending on. At that commit the service and the shell's prompter had not
 been tested together; since then `G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as
-far as a no, and `G-CLOUDDRIVE-SHARE-PROMPT-DRM` with a yes from a keyboard.
+far as a no, and `G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM` and
+`G-CLOUDDRIVE-SHARE-PROMPT-DRM`
+([#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)) test them
+together with the compositor, a yes included.
 
 #### Switching sending on
 
@@ -2669,7 +2680,8 @@ service and the real shell.
 **Not covered:** the shell and the compositor (their tests are only named
 below); the service with the shell's prompter; a session on real hardware; a new
 run against a real Nextcloud; a real Flatpak sandbox; the Files plugin; zbus,
-`ureq` (beyond the above), TLS and the XML parser.
+`ureq` (beyond the above), TLS and the XML parser. The service with the shell's
+prompter has been tested since this review (above).
 
 No other way was found to send a request without a yes from the checked
 prompter's own reply, to send it twice, or to remove a share that is not new.

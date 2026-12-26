@@ -375,11 +375,13 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/services.rs", ["blur-parity"]),
     ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech", "drm-smoke"]),
     # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs in orca-speech, and
-    # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088) in drm-smoke.
+    # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088) and G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM
+    # (#3383) in drm-smoke, under the DRM backend.
     ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech", "drm-smoke"]),
     ("crates/shell-gtk/src/share_prompter/*", ["orca-speech", "drm-smoke"]),
     ("crates/shell-host/src/share_prompt.rs", ["orca-speech", "drm-smoke"]),
     ("crates/shell-host/src/share_prompt/*", ["orca-speech", "drm-smoke"]),
+    ("crates/compositor/src/shell_identity_dbus.rs", ["drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
@@ -895,6 +897,25 @@ OWNED = [
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
+    # What G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM drives also runs drm-smoke (#3383).
+    ("crates/clouddrive/tests/shell_prompter.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/tests/support/*",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/service.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/service/confirm.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/drive/share*",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/drive/outcome.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/drive.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/engine.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/src/webdav.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     # orca-speech runs it with the shell's share prompter
     # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088), and drm-smoke in a DRM
     # session (G-CLOUDDRIVE-SHARE-PROMPT-DRM).
@@ -978,6 +999,7 @@ OWNED = [
     # The shell's password prompts in live sessions.
     ("scripts/tuna-prompt-entries-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
+    ("scripts/tuna-share-confirm-proof", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
     ("scripts/lib/tuna-axis-probe.c", ["drm-smoke"]),
