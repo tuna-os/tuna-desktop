@@ -508,6 +508,26 @@ impl Shared {
     }
 }
 
+/// The folders of a service that may be mounted. Does not keep them.
+pub(crate) struct Mounts(Weak<Shared>);
+
+impl Mounts {
+    /// Unmounts every served folder, lazily if it is busy. They stay served,
+    /// so this is for the end of the process.
+    pub(crate) fn unmount_all(&self) {
+        let Some(shared) = self.0.upgrade() else {
+            // Their drop has unmounted them.
+            return;
+        };
+        let state = lock(&shared.state);
+        let served: Vec<_> = state.entries.iter().map(|e| e.served.clone()).collect();
+        drop(state);
+        for served in served {
+            drop(lock(&served.folder.mounted).take());
+        }
+    }
+}
+
 /// The service on a connection, to change its folders while it runs. Holds the
 /// connection open.
 pub(crate) struct Service {
@@ -525,6 +545,10 @@ impl Service {
         let shared = service.get().await.0.clone();
         let emitter = SignalEmitter::new(connection, PATH)?.into_owned();
         Ok(Self { shared, emitter })
+    }
+
+    pub(crate) fn mounts(&self) -> Mounts {
+        Mounts(Arc::downgrade(&self.shared))
     }
 
     /// Serves one more folder, which is paused if the service is and syncs by

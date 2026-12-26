@@ -1064,21 +1064,30 @@ mod tests {
 
     /// GNOME 51.2's title and close button opacity (identical) at 0, 50,
     /// 100, 150, 200 and 250 ms, pointer onto a preview and off it
-    /// (capture run 51723243515, `overview-hover-panel.js`).
+    /// (`overview-hover-panel.js`): the landscape 608x456 preview of run
+    /// 51723243515 and the portrait 342x532 one of run 51956783548. The
+    /// fade does not depend on the preview's shape, and both captures
+    /// say so.
     #[test]
     fn the_hover_overlay_matches_the_gnome_51_capture() {
         let full = MotionPolicy::new(MotionLevel::Full, 1.0);
         let mut fades = OverlayFades::default();
         let mut now = 1_000_000;
-        for (shown, gnome) in [
-            (&[1][..], [0., 111., 191., 239., 255., 255.]),
-            (&[][..], [255., 143., 63., 15., 0., 0.]),
+        for (name, shown, gnome) in [
+            ("enter", &[1][..], [0., 111., 191., 239., 255., 255.]),
+            ("leave", &[][..], [255., 143., 63., 15., 0., 0.]),
+            (
+                "enter portrait",
+                &[1][..],
+                [0., 111., 191., 239., 255., 255.],
+            ),
+            ("leave portrait", &[][..], [255., 143., 63., 15., 0., 0.]),
         ] {
             fades.sync(&[1], shown, full);
             for (i, byte) in gnome.into_iter().enumerate() {
                 fades.step(now + i as i64 * 50_000, full);
                 let drawn = fades.opacity(1).unwrap_or(0.0) * 255.0;
-                assert!((drawn - byte).abs() <= 1.0, "{shown:?} {i}: {drawn}");
+                assert!((drawn - byte).abs() <= 1.0, "{name} {i}: {drawn}");
             }
             now += 1_000_000;
         }
@@ -1161,6 +1170,145 @@ mod tests {
                 travel.step(now + i as i64 * 50_000, full);
                 let drawn = travel.offsets(1, 608, 456, full);
                 assert_eq!(drawn, offsets(dw, dh, dh), "{hovered:?} {i}");
+            }
+            now += 1_000_000;
+        }
+    }
+
+    /// The chrome's travel measured on GNOME 51.2: the title's and close
+    /// button's rectangles at 0, 50, 100, 150, 200 and 250 ms, pointer onto
+    /// a preview and off it (`overview-hover-panel.js`), as `[x, y]` of
+    /// each (the sizes, 206x34 and 42x42, do not change). The landscape
+    /// 608x456 preview is run 51723243515, the portrait 342x532 one run
+    /// 51956783548. The travel is each rectangle's distance from where it
+    /// rests, not the formula `preview_hover_travel`: the title goes down
+    /// by the window's growth, the close button out and up by it.
+    #[test]
+    fn the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew() {
+        type Series = [[i32; 2]; 6];
+        struct Capture {
+            name: &'static str,
+            size: (i32, i32),
+            hovered: bool,
+            title: Series,
+            close: Series,
+        }
+        let captures = [
+            Capture {
+                name: "enter",
+                size: (608, 456),
+                hovered: true,
+                title: [
+                    [537, 637],
+                    [537, 638],
+                    [537, 639],
+                    [537, 640],
+                    [537, 640],
+                    [537, 640],
+                ],
+                close: [
+                    [923, 135],
+                    [925, 134],
+                    [926, 133],
+                    [927, 132],
+                    [928, 132],
+                    [928, 132],
+                ],
+            },
+            Capture {
+                name: "leave",
+                size: (608, 456),
+                hovered: false,
+                title: [
+                    [537, 640],
+                    [537, 639],
+                    [537, 637],
+                    [537, 637],
+                    [537, 637],
+                    [537, 637],
+                ],
+                close: [
+                    [928, 132],
+                    [925, 133],
+                    [924, 135],
+                    [923, 135],
+                    [923, 135],
+                    [923, 135],
+                ],
+            },
+            Capture {
+                name: "enter portrait",
+                size: (342, 532),
+                hovered: true,
+                title: [
+                    [537, 675],
+                    [537, 677],
+                    [537, 678],
+                    [537, 679],
+                    [537, 680],
+                    [537, 680],
+                ],
+                close: [
+                    [790, 97],
+                    [791, 95],
+                    [792, 94],
+                    [793, 93],
+                    [793, 92],
+                    [793, 92],
+                ],
+            },
+            Capture {
+                name: "leave portrait",
+                size: (342, 532),
+                hovered: false,
+                title: [
+                    [537, 680],
+                    [537, 677],
+                    [537, 676],
+                    [537, 675],
+                    [537, 675],
+                    [537, 675],
+                ],
+                close: [
+                    [793, 92],
+                    [791, 95],
+                    [790, 96],
+                    [790, 97],
+                    [790, 97],
+                    [790, 97],
+                ],
+            },
+        ];
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut now = 1_000_000;
+        for c in captures {
+            // The rest is the first sample going in and the last coming out.
+            let rest = if c.hovered { 0 } else { 5 };
+            let mut travel = HoverTravel::default();
+            if c.hovered {
+                travel.sync(&[1], Some(1), &[1], full);
+            } else {
+                // Start hovered, as GNOME's leave samples do.
+                travel.sync(&[1], Some(1), &[1], full);
+                travel.step(now, full);
+                travel.step(now + 1_000_000, full);
+                travel.sync(&[1], None, &[1], full);
+                now += 2_000_000;
+            }
+            for i in 0..6 {
+                travel.step(now + i as i64 * 50_000, full);
+                let (dw, dh) = (
+                    c.close[i][0] - c.close[rest][0],
+                    c.close[rest][1] - c.close[i][1],
+                );
+                let drawn = travel.offsets(1, c.size.0, c.size.1, full);
+                assert_eq!(
+                    drawn.title,
+                    (0, c.title[i][1] - c.title[rest][1]),
+                    "{} {i}",
+                    c.name
+                );
+                assert_eq!(drawn.close, (dw, -dh), "{} {i}", c.name);
             }
             now += 1_000_000;
         }

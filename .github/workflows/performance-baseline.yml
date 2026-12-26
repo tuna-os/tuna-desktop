@@ -50,6 +50,11 @@ on:
         required: false
         type: boolean
         default: false
+      hw_cursor:
+        description: Measure the Tuna sessions with TUNA_HW_CURSOR=1 (ADR 0015; #1931); uploads marlin-performance-hw-cursor, never the site's benchmark, and cannot be combined with a disk export
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -73,7 +78,13 @@ jobs:
           EXPORT_ONLY: ${{ inputs.export_only }}
           EXPORT_DISK: ${{ inputs.export_disk }}
           CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+          HW_CURSOR: ${{ inputs.hw_cursor }}
         run: |
+          # The export builds a GNOME fixture, so the flag would not reach it.
+          if [[ "$HW_CURSOR" == true && ( "$EXPORT_ONLY" == true || "$EXPORT_DISK" == stock || "$EXPORT_DISK" == diagnostic ) ]]; then
+            echo 'hw_cursor cannot be combined with a disk export' >&2
+            exit 2
+          fi
           if [[ "$EXPORT_ONLY" == true && ( "$EXPORT_DISK" != stock && "$EXPORT_DISK" != diagnostic ) ]]; then
             echo 'export_only requires one explicit stock or diagnostic profile' >&2
             exit 2
@@ -299,11 +310,14 @@ jobs:
         if: ${{ !inputs.export_only }}
         env:
           PERF_THREAD_DIAGNOSTICS: ${{ inputs.thread_diagnostics && 'true' || 'false' }}
+          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
         run: scripts/tuna-perf-profile-pairs diagnostic
       - name: Measure three alternating stock pairs
         # A rejected diagnostic capture stays a failed step. Stock still runs
         # from its separately guarded immutable image on this original host.
         if: ${{ !cancelled() && !inputs.export_only && steps.shared_payload.outcome == 'success' }}
+        env:
+          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
         run: scripts/tuna-perf-profile-pairs stock
       - name: Check budgets against the paired GNOME 51 run
         # Scheduled and dispatched runs enforce; a pull request changing the
@@ -320,6 +334,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: marlin-performance
+          # A flag-on run is not the default benchmark scripts/tuna-site publishes.
+          name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}
           path: perf-artifacts
           retention-days: 14

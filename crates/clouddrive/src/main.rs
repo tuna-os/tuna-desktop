@@ -9,10 +9,14 @@
 //! `tuna-clouddrive open <file>` is another program: it asks the running
 //! service for the page of a web-only item and opens it.
 
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use async_io::Async;
+use futures_lite::future;
+use signal_hook::consts::SIGTERM;
 use tuna_clouddrive::process::{prepare_state, Folders};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::{accounts, open, service};
@@ -50,11 +54,21 @@ async fn follow_conditions(connection: &Connection) -> Option<service::Following
     service::follow_conditions(connection, &system).await.ok()
 }
 
+/// Readable once the process gets SIGTERM, which no longer ends it by itself.
+fn sigterm() -> std::io::Result<Async<UnixStream>> {
+    let (received, sender) = UnixStream::pair()?;
+    signal_hook::low_level::pipe::register(SIGTERM, sender)?;
+    Async::new(received)
+}
+
 /// Returns when the session bus goes away, which is the normal end of a
-/// session. An error is the text to show.
+/// session, or on SIGTERM, with every folder unmounted. An error is the text to
+/// show.
 async fn serve(placeholders: bool) -> Result<(), &'static str> {
     let folders = Folders::from_environment(|name| std::env::var_os(name))
         .ok_or("HOME is not an absolute path")?;
+    // Before anything is mounted. One that comes during the start is kept.
+    let terminated = sigterm().map_err(|_| "cannot wait for SIGTERM")?;
     // First of all: two processes must never share a drive or its records, and
     // only one gets the name.
     let connection = session()
@@ -67,14 +81,19 @@ async fn serve(placeholders: bool) -> Result<(), &'static str> {
         .await
         .map_err(|_| "cannot start syncing")?;
     let (home, state, data) = (&folders.home, &folders.state, &folders.data);
-    let _accounts = if placeholders {
+    let accounts = if placeholders {
         accounts::follow_with_placeholders(&connection, home, state, accounts::SETTLE, data).await
     } else {
         accounts::leave_placeholders(home, state, data);
         accounts::follow(&connection, home, state, accounts::SETTLE).await
     }
     .map_err(|_| "cannot follow the accounts")?;
-    connection.closed().await;
+    let terminated = async {
+        // Also on an error: then it is better to end than to ignore SIGTERM.
+        let _ = terminated.readable().await;
+    };
+    future::or(connection.closed(), terminated).await;
+    accounts.close();
     Ok(())
 }
 

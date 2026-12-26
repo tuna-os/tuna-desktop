@@ -187,7 +187,9 @@ CODE_OWNED = [
     ("crates/compositor/src/strip_dbus.rs", ["desktop-proofs", "gtk-shell"]),
     # G-CLOUDDRIVE-SHELL-IDENTITY (#3174): the bus names of the supervised
     # shell, for the cloud drive service's share confirmation.
-    ("crates/compositor/src/shell_identity_dbus.rs", ["desktop-proofs"]),
+    # drm-smoke declares the real shell's prompter with it
+    # (G-CLOUDDRIVE-SHARE-PROMPT-DRM, #3088).
+    ("crates/compositor/src/shell_identity_dbus.rs", ["desktop-proofs", "drm-smoke"]),
     ("crates/compositor/tests/shell_identity_runtime.rs", ["desktop-proofs"]),
     # G-CLOUDDRIVE-SHARE-PROMPT-COVER (#3175): what the compositor draws over
     # the share confirmation; runtime.rs and data_device.rs are routed below.
@@ -371,12 +373,13 @@ CODE_OWNED = [
     # The profile the blur's power-saver key follows, and its daemon there
     # (G-SHELL-BLUR-POWER-SAVER).
     ("crates/shell-gtk/src/services.rs", ["blur-parity"]),
-    ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech"]),
-    # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs only in orca-speech.
-    ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech"]),
-    ("crates/shell-gtk/src/share_prompter/*", ["orca-speech"]),
-    ("crates/shell-host/src/share_prompt.rs", ["orca-speech"]),
-    ("crates/shell-host/src/share_prompt/*", ["orca-speech"]),
+    ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech", "drm-smoke"]),
+    # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs in orca-speech, and
+    # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088) in drm-smoke.
+    ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech", "drm-smoke"]),
+    ("crates/shell-gtk/src/share_prompter/*", ["orca-speech", "drm-smoke"]),
+    ("crates/shell-host/src/share_prompt.rs", ["orca-speech", "drm-smoke"]),
+    ("crates/shell-host/src/share_prompt/*", ["orca-speech", "drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
@@ -839,8 +842,11 @@ OWNED = [
     # Sourced by it: the --share-prompt-isolation-only slice
     # (G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION, #3175) and its accessibility
     # client. orca-speech runs it: its Ubuntu 26.04 bus reports ProcessFD.
-    ("scripts/lib/tuna-share-prompt-isolation-proof.sh", ["gtk-shell", "journey", "orca-speech"]),
-    ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech"]),
+    ("scripts/lib/tuna-share-prompt-isolation-proof.sh",
+     ["gtk-shell", "journey", "orca-speech", "drm-smoke"]),
+    ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech", "drm-smoke"]),
+    # G-CLOUDDRIVE-SHARE-PROMPT-DRM (#3088).
+    ("scripts/tuna-share-prompt-drm-proof", ["drm-smoke"]),
     # The compositor of G-CLOUDDRIVE-SHARE-PROMPT-SERVICE there.
     ("scripts/lib/tuna-share-identity-stub.py", ["orca-speech"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
@@ -890,8 +896,10 @@ OWNED = [
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
     # orca-speech runs it with the shell's share prompter
-    # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088).
-    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs", "orca-speech"]),
+    # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088), and drm-smoke in a DRM
+    # session (G-CLOUDDRIVE-SHARE-PROMPT-DRM).
+    ("crates/clouddrive/*",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
     # desktop-proofs checks them against the shell and the service

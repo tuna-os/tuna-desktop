@@ -1,0 +1,328 @@
+#!/bin/sh
+# tuna-share-prompt-drm-proof — a yes to a share change from real host input
+# (P-EX-CLOUDDRIVE, #3088), in a DRM session on a virtual KMS device (vkms).
+#
+# Usage:
+#   scripts/tuna-share-prompt-drm-proof [--artifacts DIR] [--assertions FILE]
+#
+#   G-CLOUDDRIVE-SHARE-PROMPT-DRM  root-owned copies of the built
+#       tuna-compositor, tuna-shell-gtk and tuna-clouddrive, side by side,
+#       pass the unchanged executable checks; the compositor runs on its DRM
+#       backend and declares the shell's prompter itself. A uinput keyboard,
+#       read by libinput, answers the dialog: Tab to the confirming button and
+#       Return, after the 1 second delay, is a yes, so the caller gets
+#       NoConfirmation ("share changes cannot be sent yet") and not Declined,
+#       which Escape gives. The server is read after each yes and receives no
+#       POST, PUT or DELETE. Sending is off, so ShowLink and Warn, which are
+#       only called with it on, are not shown here.
+#
+# The account is the tests' GOA stand-in on their loopback server
+# (crates/clouddrive/examples/share-prompt-server.rs) and logind is a stand-in
+# on a private system bus. Needs root (sudo) for modprobe, seatd, uinput and
+# the root-owned copies. Exits nonzero on any failure.
+set -eu
+unset CDPATH
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+ARTIFACTS="$ROOT/share-prompt-drm-artifacts"
+ASSERTIONS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --assertions) ASSERTIONS="$2"; shift 2 ;;
+        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
+        *) echo "tuna-share-prompt-drm-proof: unknown argument $1" >&2; exit 1 ;;
+    esac
+done
+mkdir -p "$ARTIFACTS"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+ASSERTIONS="${ASSERTIONS:-$ARTIFACTS/assertions.txt}"
+PY=/usr/bin/python3
+GATE=G-CLOUDDRIVE-SHARE-PROMPT-DRM
+BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}"
+LOG="$ARTIFACTS/compositor.log"
+CSTATE="$ARTIFACTS/compositor-state.json"
+SEATD_SOCK="/run/seatd.sock"
+SYSTEM_SEATD=""
+SEATD_PID=""
+SESSION_BUS_PID=""
+SYSTEM_BUS_PID=""
+STUBS_PID=""
+AT_SPI_PID=""
+COMP_PID=""
+KEYBOARD_PID=""
+KEYBOARD_OPEN=""
+SP_CALL_PID=""
+RUNTIME=""
+
+# shellcheck source=scripts/lib/tuna-share-prompt-isolation-proof.sh
+. "$ROOT/scripts/lib/tuna-share-prompt-isolation-proof.sh"
+SP_GATE="$GATE"
+
+# The DRM session has no X screen to grab: the CRTC instead, best effort.
+sp_shot() {
+    sudo ffmpeg -loglevel error -y -device "$CARD" -f kmsgrab -i - -frames:v 1 \
+        -vf 'hwdownload,format=bgra' "$1" 2>>"$ARTIFACTS/kmsgrab.log" || true
+}
+
+pass() {
+    echo "$1 pass $2" >>"$ASSERTIONS"
+    echo "tuna-share-prompt-drm-proof: $1 pass: $2"
+}
+
+# The compositor's log, which holds the shell's, the service's and the
+# compositor's state are in the artifacts.
+fail() {
+    echo "$1 fail $2" >>"$ASSERTIONS"
+    echo "tuna-share-prompt-drm-proof: $1 FAIL: $2" >&2
+    tail -40 "$LOG" "$ARTIFACTS/share-prompt-service.log" >&2 || true
+    exit 1
+}
+
+stop() {
+    [ -n "$1" ] || return 0
+    kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+cleanup() {
+    stop "$SP_CALL_PID"
+    sp_service_stop
+    # The keyboard (root) exits when its command pipe closes. One whose pipe
+    # was never opened would wait for a writer for ever.
+    exec 7>&-
+    if [ -n "$KEYBOARD_PID" ]; then
+        [ -n "$KEYBOARD_OPEN" ] || sudo kill "$KEYBOARD_PID" 2>/dev/null || true
+        wait "$KEYBOARD_PID" 2>/dev/null || true
+    fi
+    stop "$SP_SERVER_PID"
+    stop "$COMP_PID"
+    stop "$AT_SPI_PID"
+    stop "$STUBS_PID"
+    if [ -n "$SYSTEM_BUS_PID" ]; then kill "$SYSTEM_BUS_PID" 2>/dev/null || true; fi
+    if [ -n "$SESSION_BUS_PID" ]; then kill "$SESSION_BUS_PID" 2>/dev/null || true; fi
+    # Gone before the system seatd returns, as in tuna-drm-smoke.
+    if [ -n "$SEATD_PID" ]; then
+        sudo kill "$SEATD_PID" 2>/dev/null || true
+        wait "$SEATD_PID" 2>/dev/null || true
+    fi
+    if [ -n "$SYSTEM_SEATD" ]; then sudo systemctl start seatd 2>/dev/null || true; fi
+    if [ -n "$SP_DIR" ]; then rm -rf "$SP_DIR"; fi
+    if [ -n "$RUNTIME" ]; then rm -rf "$RUNTIME" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# wait_for SECONDS COMMAND...: COMMAND succeeds in time.
+wait_for() {
+    end=$(($(date +%s) + $1))
+    shift
+    until "$@" >/dev/null 2>&1; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.2
+    done
+}
+
+state() {
+    jq -e "$1" "$CSTATE"
+}
+
+# key NAME: one tap on the uinput keyboard.
+key() {
+    before="$(grep -c '^ok$' "$ARTIFACTS/keyboard.log" || true)"
+    echo "tap $1" >&7
+    end=$(($(date +%s) + 10))
+    until [ "$(grep -c '^ok$' "$ARTIFACTS/keyboard.log" || true)" -gt "$before" ]; do
+        [ "$(date +%s)" -le "$end" ] || fail "$GATE" "the uinput keyboard did not tap $1: $(cat "$ARTIFACTS/keyboard.log")"
+        sleep 0.1
+    done
+}
+
+focused() {
+    "$PY" "$ROOT/scripts/lib/tuna-share-prompt-a11y.py" focused "$AT_SPI_BUS_ADDRESS" \
+        "$ARTIFACTS/share-prompt-service-$1.json" "$2"
+}
+
+# shown NAME: the dialog of that request is on screen with Cancel focused.
+shown() {
+    wait_for 15 state '.layers | any(.namespace == "tuna-share-prompt")' ||
+        fail "$GATE" "the compositor has no share prompt surface for $1"
+    wait_for 15 focused "$1" cancel || fail "$GATE" "Cancel does not have the focus ($1)"
+}
+
+gone() {
+    wait_for 15 state '.layers | all(.namespace != "tuna-share-prompt")' ||
+        fail "$GATE" "the dialog stayed up after its answer ($1)"
+}
+
+answered() {
+    ! kill -0 "$SP_CALL_PID"
+}
+
+# confirm_yes NAME READ...: Tab to the confirming button, Return after the
+# delay. The caller gets what a confirmed, unchanged request gets with sending
+# off, and the server has had each GET of a READ since the yes.
+confirm_yes() {
+    request="$1"
+    shift
+    shown "$request"
+    key tab
+    wait_for 10 focused "$request" share || fail "$GATE" "Tab did not focus the confirming button ($request)"
+    # Past the 1 second from when it was shown with the focus.
+    sleep 2
+    sp_unanswered "waiting, with the dialog of $request"
+    seen="$(wc -l <"$REQUESTS")"
+    key enter
+    wait_for 30 answered || fail "$GATE" "Return did not answer $request"
+    wait "$SP_CALL_PID" 2>/dev/null || true
+    SP_CALL_PID=""
+    grep -Fq 'org.tuna.CloudDrive.Error.NoConfirmation: share changes cannot be sent yet' "$SP_REPLY" ||
+        fail "$GATE" "a yes to $request did not end as a confirmed request with sending off: $(cat "$SP_REPLY")"
+    for target in "$@"; do
+        tail -n +"$((seen + 1))" "$REQUESTS" | grep -q "^GET .*$target" ||
+            fail "$GATE" "no read of $target after the yes to $request: $(tail -n +"$((seen + 1))" "$REQUESTS")"
+    done
+    gone "$request"
+}
+
+for tool in jq gdbus dbus-daemon seatd ffmpeg; do
+    command -v "$tool" >/dev/null || fail "$GATE" "$tool is required but missing"
+done
+[ -x /usr/libexec/at-spi-bus-launcher ] || fail "$GATE" "the AT-SPI bus launcher is required (at-spi2-core)"
+
+sudo modprobe vkms
+CARD=""
+for dev in /sys/class/drm/card*; do
+    case "$(readlink -f "$dev/device" 2>/dev/null)" in
+        */vkms) CARD="/dev/dri/$(basename "$dev")" ;;
+    esac
+done
+[ -n "$CARD" ] || fail "$GATE" "no vkms card appeared"
+
+if [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-clouddrive \
+        --bin tuna-clouddrive --example share-prompt-server
+fi
+# Root's and side by side, as the service and the shell require of each other.
+SP_DIR="$(mktemp -d /tmp/tuna-share-prompt-drm.XXXXXX)"
+chmod 755 "$SP_DIR"
+for bin in tuna-compositor tuna-shell-gtk tuna-clouddrive; do
+    sp_install_root "$BIN/$bin" "$bin" ||
+        fail "$GATE" "could not install the root-owned $bin (needs root or sudo)"
+done
+mkdir -p "$SP_DIR/home"
+
+# As tuna-drm-smoke: our own seatd serves the socket.
+if systemctl is-active --quiet seatd 2>/dev/null; then
+    SYSTEM_SEATD=1
+    sudo systemctl stop seatd
+fi
+# The log is the caller's, not root's, so the group takes the redirect.
+{ exec sudo seatd -u "$(id -un)" -g "$(id -gn)"; } >"$ARTIFACTS/seatd.log" 2>&1 &
+SEATD_PID=$!
+wait_for 5 test -S "$SEATD_SOCK" || fail "$GATE" "seatd never listened"
+
+RUNTIME="$(mktemp -d)"
+chmod 700 "$RUNTIME"
+XDG_RUNTIME_DIR="$RUNTIME"
+XDG_CONFIG_HOME="$ARTIFACTS/config"
+GSETTINGS_BACKEND=keyfile
+XDG_SESSION_ID=c1
+export XDG_RUNTIME_DIR XDG_CONFIG_HOME GSETTINGS_BACKEND XDG_SESSION_ID
+mkdir -p "$XDG_CONFIG_HOME"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+
+SESSION_BUS="$(dbus-daemon --session --fork --print-address=1 --print-pid=1)"
+DBUS_SESSION_BUS_ADDRESS="$(printf '%s\n' "$SESSION_BUS" | sed -n 1p)"
+SESSION_BUS_PID="$(printf '%s\n' "$SESSION_BUS" | sed -n 2p)"
+SYSTEM_BUS="$(dbus-daemon --session --fork --print-address=1 --print-pid=1)"
+DBUS_SYSTEM_BUS_ADDRESS="$(printf '%s\n' "$SYSTEM_BUS" | sed -n 1p)"
+SYSTEM_BUS_PID="$(printf '%s\n' "$SYSTEM_BUS" | sed -n 2p)"
+export DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS
+# logind: the session c1 is the active one, for the shell's prompter.
+TUNA_STUB_SERVICES=logind TUNA_STUB_LOGIND_GET_SESSION=1 \
+    "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$RUNTIME/backlight" >"$ARTIFACTS/logind.log" 2>&1 &
+STUBS_PID=$!
+wait_for 10 grep -q ready "$ARTIFACTS/logind.log" || fail "$GATE" "the logind stand-in did not start"
+
+/usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+AT_SPI_PID=$!
+a11y_address() {
+    gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.a11y.Bus.GetAddress
+}
+wait_for 10 a11y_address || fail "$GATE" "no accessibility bus"
+AT_SPI_BUS_ADDRESS="$(a11y_address | sed -n "s/^('\(.*\)',)$/\1/p")"
+[ -n "$AT_SPI_BUS_ADDRESS" ] || fail "$GATE" "no accessibility bus address"
+export AT_SPI_BUS_ADDRESS
+
+REQUESTS="$ARTIFACTS/share-prompt-server-requests.log"
+: >"$REQUESTS"
+: >"$ARTIFACTS/share-prompt-service.log"
+"$BIN/examples/share-prompt-server" "$REQUESTS" >"$ARTIFACTS/share-prompt-server.log" 2>&1 &
+SP_SERVER_PID=$!
+wait_for 10 grep -q ready "$ARTIFACTS/share-prompt-server.log" || fail "$GATE" "the server did not start"
+
+LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" GTK_A11Y=atspi \
+    "$SP_DIR/tuna-compositor" --backend drm --socket tuna-share-prompt-drm \
+    --shell-bin "$SP_DIR/tuna-shell-gtk" >"$LOG" 2>&1 &
+COMP_PID=$!
+wait_for 30 state '(.layers | any(.namespace == "tuna-panel")) and .shell.pid != null' ||
+    fail "$GATE" "the shell never mapped its panel"
+grep -q 'serving org.tuna.Shell.Identity' "$LOG" ||
+    fail "$GATE" "the compositor did not take org.tuna.Shell.Identity"
+wait_for 15 gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetNameOwner org.tuna.Shell.SharePrompter ||
+    fail "$GATE" "the shell has no prompter"
+
+mkfifo "$RUNTIME/keyboard.fifo"
+: >"$ARTIFACTS/keyboard.log"
+sudo "$PY" "$ROOT/scripts/lib/tuna-uinput-keyboard.py" "$RUNTIME/keyboard.fifo" "$ARTIFACTS/keyboard.log" &
+KEYBOARD_PID=$!
+# Opening the pipe blocks until the keyboard reads it, so not before it is up.
+wait_for 15 grep -qx ready "$ARTIFACTS/keyboard.log" ||
+    fail "$GATE" "the uinput keyboard did not start: $(cat "$ARTIFACTS/keyboard.log")"
+exec 7>"$RUNTIME/keyboard.fifo"
+KEYBOARD_OPEN=1
+wait_for 15 state '.input_devices | any(.name == "Tuna Smoke Keyboard")' ||
+    fail "$GATE" "libinput did not add the keyboard: $(cat "$ARTIFACTS/keyboard.log")"
+# For the shell to learn that the session is unlocked and active.
+sleep 3
+if state '.overview_open' >/dev/null 2>&1; then
+    key esc
+    wait_for 15 state '.overview_open | not' || fail "$GATE" "the overview did not close"
+fi
+
+PERSON='plan.odt
+Sam Person
+sam7
+can view'
+sp_request person Share "$PERSON" RequestShare person sam7 view
+confirm_yes person /apps/files_sharing/api/v1/sharees /apps/files_sharing/api/v1/shares
+
+# Past the pause after a dialog, the shell's and, restarted, the service's.
+sleep 11
+# The control: a no, from the same keyboard, is told apart.
+sp_request escape Share "$PERSON" RequestShare person sam7 view
+shown escape
+key esc
+sp_declined "Escape from the uinput keyboard"
+SP_CALL_PID=""
+gone escape
+
+sleep 11
+sp_request removal "Remove Access" 'plan.odt
+Anyone with the link
+for 8
+Alice
+alice-id
+This share ends.' \
+    RequestShareRemoval "'8'"
+confirm_yes removal /apps/files_sharing/api/v1/shares
+
+! grep -E '^(POST|PUT|DELETE) ' "$REQUESTS" || fail "$GATE" "the service sent a change to the server"
+kill -0 "$COMP_PID" 2>/dev/null || fail "$GATE" "the compositor exited"
+if grep -q panicked "$LOG" "$ARTIFACTS/share-prompt-service.log"; then fail "$GATE" "something panicked"; fi
+
+pass "$GATE" "(DRM session on vkms, real compositor, stand-in server and logind) root-owned copies of the built tuna-compositor, tuna-shell-gtk and tuna-clouddrive pass the unchanged executable checks; with a uinput keyboard, Tab and Return on the real dialog of RequestShare for a person and of RequestShareRemoval of a public link are a yes: the caller gets NoConfirmation because sending is off, not Declined, which Escape gives; the server is read after each yes and receives no POST, PUT or DELETE. Not shown: a pointer or touch yes, ShowLink and Warn; sending is off"

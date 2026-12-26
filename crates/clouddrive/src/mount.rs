@@ -24,8 +24,10 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -55,6 +57,78 @@ const NOMEDIA_INODE: u64 = u64::MAX - 1;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Detaches the mount at `root` if a killed service left it there: it is of
+/// this file system, and nothing answers it. Any other mount stays, as does one
+/// that cannot be detached.
+pub(crate) fn detach_dead(root: &Path) {
+    let Ok(table) = std::fs::read("/proc/self/mountinfo") else {
+        return;
+    };
+    if is_dead_own_mount(&table, root, |root| std::fs::read_dir(root).map(drop)) {
+        // What fails shows when the folder is used. Its errors name it.
+        let _ = Command::new("fusermount3")
+            .args(["-u", "-z", "--"])
+            .arg(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Whether the mount at `root` in the `mountinfo` table is of this file system
+/// and dead. `access` is only tried on one of this file system.
+fn is_dead_own_mount(
+    table: &[u8],
+    root: &Path,
+    access: impl FnOnce(&Path) -> io::Result<()>,
+) -> bool {
+    let own = format!("fuse.{NAME}");
+    mounted_type(table, root) == Some(own.as_bytes())
+        && access(root).is_err_and(|error| {
+            error.raw_os_error() == Some(rustix::io::Errno::NOTCONN.raw_os_error())
+        })
+}
+
+/// The file system type of the mount at `point` in a `mountinfo` table, of the
+/// last one if several are stacked there: that one is on top.
+fn mounted_type<'a>(table: &'a [u8], point: &Path) -> Option<&'a [u8]> {
+    let lines = table.split(|&byte| byte == b'\n');
+    let mut types = lines.filter_map(|line| {
+        let mut fields = line.split(|&byte| byte == b' ');
+        if unescape(fields.nth(4)?) != point.as_os_str().as_bytes() {
+            return None;
+        }
+        // Optional fields, as many as there are, end with a dash.
+        fields.find(|field| *field == b"-")?;
+        fields.next()
+    });
+    types.next_back()
+}
+
+/// A path in `mountinfo` has space, tab, newline and backslash as `\ooo`.
+fn unescape(field: &[u8]) -> Vec<u8> {
+    let mut path = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&byte, after)) = rest.split_first() {
+        let octal = after.get(..3).filter(|_| byte == b'\\').and_then(|digits| {
+            let digits = std::str::from_utf8(digits).ok()?;
+            u8::from_str_radix(digits, 8).ok()
+        });
+        match octal {
+            Some(escaped) => {
+                path.push(escaped);
+                rest = &after[3..];
+            }
+            None => {
+                path.push(byte);
+                rest = after;
+            }
+        }
+    }
+    path
 }
 
 /// A mounted drive. Dropping it unmounts, lazily if a file is still open: a
@@ -1336,6 +1410,31 @@ mod tests {
     use super::*;
     use crate::drive::ItemState;
     use crate::support::MockRemote;
+
+    #[test]
+    fn only_a_dead_mount_of_this_file_system_is_detached() {
+        let table = br"22 1 0:21 / / rw shared:1 - ext4 /dev/sda rw
+40 22 0:40 / /home/a/Nextcloud\0402 rw,nosuid shared:2 master:1 - fuse.tuna-clouddrive tuna-clouddrive rw
+41 22 0:41 / /home/a/Nextcloud rw - fuse.sshfs sshfs rw
+42 22 0:42 / /home/a/Stacked rw - fuse.tuna-clouddrive tuna-clouddrive rw
+43 42 0:43 / /home/a/Stacked rw - tmpfs tmpfs rw
+44 22 0:44 / /home/a/back\134slash rw - fuse.tuna-clouddrive tuna-clouddrive rw
+";
+        let dead = |_: &Path| Err(io::Error::from_raw_os_error(Os::NOTCONN.raw_os_error()));
+        let is = |root: &str| is_dead_own_mount(table, Path::new(root), dead);
+        assert!(is("/home/a/Nextcloud 2"));
+        assert!(is("/home/a/back\\slash"));
+        // Another file system, also one on top of ours, and no mount at all.
+        for root in ["/home/a/Nextcloud", "/home/a/Stacked", "/home/a", "/", "/x"] {
+            let untouched = |_: &Path| panic!("{root} was accessed");
+            assert!(!is_dead_own_mount(table, Path::new(root), untouched));
+        }
+        // Ours, but it answers, or fails for another reason.
+        let root = Path::new("/home/a/Nextcloud 2");
+        assert!(!is_dead_own_mount(table, root, |_| Ok(())));
+        let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(!is_dead_own_mount(table, root, denied));
+    }
 
     struct Fixture {
         view: View,
