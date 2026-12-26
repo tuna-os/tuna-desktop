@@ -2,7 +2,7 @@
 
 - Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a, 6b and 6c are built: the
   [host app](#as-built-step-5a) calls `Allow` on the person's press, and since
-  [step 5b](#as-built-step-5b) the packages install it, hidden from the app grid. After `Allow`
+  [step 5b](#as-built-step-5b) the packages install it (shown in the app grid since step 6c). After `Allow`
   and the portal grant, the service sends the screen to the paired helper, view only. The
   helper's app, since [step 6c](#as-built-step-6c), shows them; the service itself still discards
   frames that nobody asked for. The acceptance is an agent's
