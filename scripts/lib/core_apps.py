@@ -9,6 +9,7 @@ import importlib
 import math
 from pathlib import Path
 import subprocess
+import sys
 import unicodedata
 import time
 
@@ -315,6 +316,8 @@ def _isolate_preedit_ink(crop):
 class Desktop(NativeDesktop):
     # The leg budget runs only inside run(), up to its cleanup.
     _run_began = _budget_ends = _budget_spent = None
+    # [application, since, {kind of guest call: [calls, seconds]}], run() only.
+    _spans = None
     _last_step = 'none'
     _announced = ()
 
@@ -364,7 +367,14 @@ class Desktop(NativeDesktop):
         if not _restores(request):
             self._within_budget(label)
             self._last_step = label
-        return super()._execute(action, arguments, label, request)
+        began = time.monotonic()
+        try:
+            return super()._execute(action, arguments, label, request)
+        finally:
+            if self._spans is not None:
+                total = self._spans[-1][2].setdefault(label, [0, 0])
+                total[0] += 1
+                total[1] += time.monotonic() - began
 
     def await_state(self, label, read, predicate, timeout=10):
         def within_budget():
@@ -375,8 +385,34 @@ class Desktop(NativeDesktop):
 
     def _announce(self, app_id, event):
         """One flushed job-log line, so a leg killed mid-application still shows where."""
+        if event == 'started' and self._spans is not None:
+            self._spans.append([app_id, time.monotonic(), {}])
         if self._run_began is not None:
             print('native Core: %s %s at %d s' % (app_id, event, time.monotonic() - self._run_began), flush=True)
+
+    def _time_profile(self):
+        """Where the leg's time went, per application and per kind of guest call.
+
+        An application's time runs from its first start to the next one's, so
+        it covers what its journey does in other applications. What is not in
+        a guest call is host work: waits, QEMU frames and input.
+        """
+        ends = [span[1] for span in self._spans[1:]] + [time.monotonic()]
+        applications = []
+        for (app, since, totals), until in zip(self._spans, ends):
+            kinds = [{'kind': kind, 'calls': calls, 'seconds': round(seconds, 1)}
+                     for kind, (calls, seconds) in sorted(totals.items(), key=lambda row: (-row[1][1], row[0]))]
+            row = {'app': app, 'seconds': round(until - since, 1),
+                   'guest_calls': sum(calls for calls, _ in totals.values()),
+                   'guest_seconds': round(sum(seconds for _, seconds in totals.values()), 1), 'kinds': kinds}
+            applications.append(row)
+            print('native Core time: %s %d s, of which %d s in %d guest calls' % (
+                app, row['seconds'], row['guest_seconds'], row['guest_calls']))
+            for kind in kinds:
+                print('native Core time: %s %s: %d calls, %d s' % (
+                    app, kind['kind'], kind['calls'], kind['seconds']))
+        sys.stdout.flush()
+        self.retain('core-apps-time-profile', {'leg': self.leg, 'applications': applications})
 
     def lifecycle(self, action):
         if action not in ('capture-input', 'lock'):
@@ -1750,6 +1786,7 @@ class Desktop(NativeDesktop):
         self._budget_spent = None
         self._last_step = 'none'
         self._announced = ()
+        self._spans = [['setup', self._run_began, {}]]
         try:
             prepared = True
             self.inventory = self.guest('desktop', 'prepare')
@@ -1796,12 +1833,14 @@ class Desktop(NativeDesktop):
                     'required actual installed Core applications remain unqualified: owed '
                     + ', '.join(self.assigned) + '; completed '
                     + (', '.join(row['app']['app_id'] for row in self._results) or 'none'))
+            self._time_profile()
         except Exception as error:
             if self._budget_spent is not None and _caused_by(error, self._budget_spent):
                 # Domains reword an expired wait; the spent budget is the cause.
                 error = self._budget_spent
             failure = error
             completed = {row['app']['app_id'] for row in self._results}
+            self._time_profile()
             self.retain('incomplete-core-apps-matrix', {
                 'source': self.metadata, 'leg': self.leg, 'completed_actual_app_results': self._results,
                 'not_qualified_apps': sorted(set(self.assigned or ()) - completed),
