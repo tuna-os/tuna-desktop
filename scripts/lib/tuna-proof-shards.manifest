@@ -591,6 +591,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 gtk-shell	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+gtk-shell	greeter/assertions.txt	G-GREETER-ENTRY-DOTS
 gtk-shell	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-GIVE-UP
 gtk-shell	greeter/assertions.txt	G-GREETER-HYGIENE
@@ -979,6 +980,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 journey-shots	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+journey-shots	greeter/assertions.txt	G-GREETER-ENTRY-DOTS
 journey-shots	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-GIVE-UP
 journey-shots	greeter/assertions.txt	G-GREETER-HYGIENE
