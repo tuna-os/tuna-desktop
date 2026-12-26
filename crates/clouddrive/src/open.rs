@@ -26,6 +26,7 @@ const LIMIT_BODY: &str = "Some were not downloaded. Try again in a minute, or us
     “Always keep on this device” for the files you need.";
 
 const KEPT_SUMMARY: &str = "Cloud drive folder kept as a normal folder";
+const CLOSED_SUMMARY: &str = "Cloud drive folder not opened";
 
 /// The item was not opened. It says no more: see [`open`].
 #[derive(Debug)]
@@ -85,12 +86,26 @@ pub(crate) fn notify_kept(name: &str) {
         "“{name}” could not be mounted for online-only files, so it is kept as a \
          normal synced folder. Nothing in it was changed."
     );
+    notify_thread(KEPT_SUMMARY, body);
+}
+
+/// Tells that the folder `name`, which was mounted, could not be mounted again,
+/// so the drive is not opened. Its files were not changed.
+pub(crate) fn notify_closed(name: &str) {
+    let body = format!(
+        "“{name}” could not be mounted for online-only files, so the drive is \
+         not opened. Nothing in it was changed."
+    );
+    notify_thread(CLOSED_SUMMARY, body);
+}
+
+fn notify_thread(summary: &'static str, body: String) {
     let tell = move || {
         futures_lite::future::block_on(async {
             let session = Builder::session().method_timeout(TIMEOUT).build();
             // Nothing to do if this fails.
             if let Ok(session) = session.await {
-                let _ = notify(&session, KEPT_SUMMARY, &body).await;
+                let _ = notify(&session, summary, &body).await;
             }
         });
     };

@@ -2187,9 +2187,12 @@ the mount fails, the service opens no drive for it and says so, and
 for the person, and its account is skipped meanwhile. A folder whose first mount
 fails is recorded as `folder` and is a real one. Then the service posts one
 notification, which names the folder and says that it is kept as a normal synced
-folder. It posts it once for each account while it runs, so a later try, after
-the drive was closed and opened again, does not repeat it, and it does not
-remember it across a restart. Making placeholders the default is not part of these, and
+folder, once the real folder is open. A folder that was mounted and cannot be
+mounted again at the start gets one notification too, which says that the drive
+is not opened. It posts it once for each account ID while it runs, so a later
+try, after the drive was closed and opened again, or after the account was
+removed and added again, does not repeat it, and it does not remember it across
+a restart. Making placeholders the default is not part of these, and
 needs 3g first.
 
 ## Alternatives

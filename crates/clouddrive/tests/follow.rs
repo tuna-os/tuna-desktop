@@ -1213,3 +1213,47 @@ fn a_failed_mount_keeps_the_real_folder() {
         }
     }
 }
+
+#[test]
+fn a_mounted_folder_that_cannot_be_mounted_again_is_told_once() {
+    let machine = Machine::new();
+    let (shown, notifications) = mpsc::channel();
+    let _notifier = zbus::block_on(
+        connect(&machine.bus.address)
+            .name("org.freedesktop.Notifications")
+            .serve_at("/org/freedesktop/Notifications", Notifications(shown))
+            .build(),
+    )
+    .unwrap();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let base = machine.home.parent().unwrap().to_owned();
+    let (state, data) = (base.join("xdg-state"), base.join("xdg-data"));
+    record_mounted(
+        &machine.home,
+        &state.join("tuna-clouddrive"),
+        &data.join("tuna-clouddrive"),
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .arg("--placeholders")
+        .env("HOME", &machine.home)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_DATA_HOME", &data)
+        .env("DBUS_SESSION_BUS_ADDRESS", &machine.bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .env("FUSERMOUNT_PATH", "/nonexistent/fusermount3")
+        .spawn()
+        .unwrap();
+    let _process = Process(Some(child));
+    let told = notifications.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (summary, body) = ("Cloud drive folder not opened", "“Nextcloud” could not be mounted for online-only files, so the drive is not opened. Nothing in it was changed.");
+    assert_eq!(told, format!("Cloud Drives|{summary}|{body}"));
+    // The drive is not opened, and the files are where they were.
+    machine.wait_for_folders(&[]);
+    let kept = data.join("tuna-clouddrive/a/files/kept.txt");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept");
+    goa.switch_files("a", false);
+    goa.switch_files("a", true);
+    give_it_time();
+    assert!(notifications.try_recv().is_err());
+}
