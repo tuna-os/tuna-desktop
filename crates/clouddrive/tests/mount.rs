@@ -9,7 +9,7 @@ mod support;
 
 use std::fs;
 use std::io::{self, Seek, Write};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -29,6 +29,7 @@ const ENETUNREACH: i32 = 101;
 const EPERM: i32 = 1;
 const EIO: i32 = 5;
 const EINVAL: i32 = 22;
+const EEXIST: i32 = 17;
 const ENOTEMPTY: i32 = 39;
 const EAGAIN: i32 = 11;
 
@@ -122,7 +123,7 @@ impl Fixture {
 }
 
 fn inode(path: PathBuf) -> u64 {
-    std::os::unix::fs::MetadataExt::ino(&stat(path).unwrap())
+    stat(path).unwrap().ino()
 }
 
 /// Runs an access through the mount, failing rather than hanging.
@@ -369,7 +370,7 @@ fn mount_write_conflict_keeps_both() {
 }
 
 #[test]
-fn mount_refuses_link_and_online_only_changes() {
+fn mount_refuses_special_files_and_online_only_changes() {
     let remote = MockRemote::with(&[
         ("online.txt", "one"),
         ("docs/kept.txt", "two"),
@@ -402,11 +403,6 @@ fn mount_refuses_link_and_online_only_changes() {
         let refused = [
             ("unlink online", fs::remove_file(&online)),
             ("rename online", rename(&online, "moved")),
-            ("link", fs::hard_link(&kept, public.join("linked"))),
-            (
-                "symlink",
-                std::os::unix::fs::symlink("online.txt", public.join("symlink")),
-            ),
             ("mknod", fifo.map_err(io::Error::from)),
             ("mkdir hidden", fs::create_dir(public.join("gone.txt"))),
         ]
@@ -427,6 +423,98 @@ fn mount_refuses_link_and_online_only_changes() {
         ["docs/kept.txt", "gone.txt", "online.txt"]
     );
     assert_eq!(fixture.remote.fetches(), 2);
+}
+
+#[test]
+fn mount_makes_symlinks_that_are_not_synced() {
+    let remote = MockRemote::with(&[("docs/a.txt", "one")]);
+    let fixture = fixture(remote);
+    let public = fixture.public.clone();
+    bounded(move || {
+        let link = public.join("docs/link");
+        std::os::unix::fs::symlink("/no/where", &link).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/no/where"));
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    });
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(fixture.remote.paths(), ["docs/a.txt"]);
+    assert_eq!(fixture.remote.fetches(), 0);
+    let link = fs::read_link(fixture.content.join("docs/link"));
+    assert_eq!(link.unwrap(), Path::new("/no/where"));
+}
+
+#[test]
+fn mount_hard_links_local_files() {
+    let remote = MockRemote::with(&[]);
+    let fixture = fixture(remote);
+    let public = fixture.public.clone();
+    // As Send to Cloud Drive saves a file.
+    bounded(move || {
+        let temporary = public.join(".goutputstream-ABC123");
+        fs::write(&temporary, "sent").unwrap();
+        fs::hard_link(&temporary, public.join("sent")).unwrap();
+        assert_eq!(stat(public.join("sent")).unwrap().nlink(), 2);
+        fs::remove_file(&temporary).unwrap();
+        assert_eq!(stat(public.join("sent")).unwrap().nlink(), 1);
+    });
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(fixture.remote.paths(), ["sent"]);
+    assert_eq!(fixture.remote.read("sent").as_deref(), Some("sent"));
+
+    // Open by one name, which then goes: a sync leaves the other alone.
+    let public = fixture.public.clone();
+    let open = bounded(move || {
+        let mut options = fs::OpenOptions::new();
+        let open = options.write(true).open(public.join("sent")).unwrap();
+        fs::hard_link(public.join("sent"), public.join("second")).unwrap();
+        open
+    });
+    fixture.drive.sync(&|_| {}).unwrap();
+    let public = fixture.public.clone();
+    bounded(move || fs::remove_file(public.join("sent")).unwrap());
+    fixture.remote.write("second", "theirs");
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert!(fixture.drive.free_up_space("second", &|_| {}).is_err());
+    let content = fixture.content.join("second");
+    assert_eq!(fs::read_to_string(&content).unwrap(), "sent");
+    bounded(move || open.write_all_at(b"more", 0).unwrap());
+    // The kernel releases a file a moment after it is closed.
+    wait_until("the update", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        fs::read_to_string(&content).unwrap() == "theirs"
+    });
+    fixture.drive.sync(&|_| {}).unwrap();
+    let copy = fixture.remote.read("second (conflicted copy)");
+    assert_eq!(copy.as_deref(), Some("more"));
+}
+
+#[test]
+fn mount_refuses_links_over_remote_files() {
+    let remote = MockRemote::with(&[("online.txt", "one"), ("gone", "two")]);
+    let fixture = fixture(remote);
+    fixture.drive.open("gone", &|_| {}).unwrap();
+    let public = fixture.public.clone();
+    let refused = bounded(move || {
+        let symlink = |name: &str| std::os::unix::fs::symlink("x", public.join(name));
+        let link = |from: &str, to: &str| fs::hard_link(public.join(from), public.join(to));
+        fs::remove_file(public.join("gone")).unwrap();
+        fs::write(public.join("mine"), "mine").unwrap();
+        symlink("link").unwrap();
+        [
+            ("symlink online", symlink("online.txt"), EEXIST),
+            ("symlink hidden", symlink("gone"), EPERM),
+            ("link online", link("online.txt", "new"), EPERM),
+            ("link over online", link("mine", "online.txt"), EEXIST),
+            ("link a symlink over hidden", link("link", "gone"), EPERM),
+        ]
+        .map(|(what, result, error)| (what, code(result), error))
+    });
+    for (what, result, error) in refused {
+        assert_eq!(result, Some(error), "{what}");
+    }
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(fixture.remote.paths(), ["gone", "mine", "online.txt"]);
+    assert_eq!(fixture.remote.read("gone").as_deref(), Some("two"));
 }
 
 /// The error of an access that is to fail.
