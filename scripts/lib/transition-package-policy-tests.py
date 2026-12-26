@@ -30,7 +30,7 @@ _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
 BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter',
-        'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted')
+        'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
 INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
@@ -39,6 +39,7 @@ IDENTITY_UNIT = 'usr/lib/systemd/user/tuna-identityd.service'
 IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
+ASSIST_ENTRY = 'usr/share/applications/org.tunaos.AssistApp.desktop'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
 CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
 CLOUDDRIVE_OPENER = 'usr/share/applications/org.tuna.CloudDrive.Open.desktop'
@@ -155,6 +156,7 @@ int main(int argc, char **argv) {
                            (IDENTITY_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Identity1.service').read_text()),
                            (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
                            (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
+                           (ASSIST_ENTRY, (ROOT / 'share/applications/org.tunaos.AssistApp.desktop').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
                            (CLOUDDRIVE_OPENER, (ROOT / 'share/applications/org.tuna.CloudDrive.Open.desktop').read_text()),
@@ -252,13 +254,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted'
+            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -304,6 +306,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (IDENTITY_ACTIVATION, 'share/dbus-1/services/org.tunaos.Identity1.service'),
                              (ASSIST_UNIT, 'share/systemd/user/tuna-assisted.service'),
                              (ASSIST_ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service'),
+                             (ASSIST_ENTRY, 'share/applications/org.tunaos.AssistApp.desktop'),
                              (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
                              (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),
                              (CLOUDDRIVE_OPENER, 'share/applications/org.tuna.CloudDrive.Open.desktop'),

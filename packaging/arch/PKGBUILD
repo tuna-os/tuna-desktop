@@ -114,7 +114,7 @@ build() {
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
-        -p tuna-assisted
+        -p tuna-assisted -p tuna-assist-app
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -125,7 +125,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -158,6 +158,10 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-assisted.service"
     install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Assist1.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tunaos.Assist1.service"
+    # The host's app for it (ADR 0028 step 5b), hidden from the app grid.
+    install -Dm0755 "$target/tuna-assist-app" "$pkgdir/usr/bin/tuna-assist-app"
+    install -Dm0644 "$root/share/applications/org.tunaos.AssistApp.desktop" \
+        "$pkgdir/usr/share/applications/org.tunaos.AssistApp.desktop"
     # The cloud drive service (#1977, ADR 0020): shipped, but nothing
     # enables or starts it.
     install -Dm0755 "$target/tuna-clouddrive" "$pkgdir/usr/bin/tuna-clouddrive"

@@ -997,7 +997,7 @@ jobs:
           printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'attended-help service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'attended-help service: D-Bus activation OK (org.tunaos.Assist1 owned, no UDP socket)' "$RUNNER_TEMP/identity-deb/clean-install.log"
-          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted is a root-owned file that group and others cannot write, its activation file and user unit name it, nothing enables it, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted and /usr/bin/tuna-assist-app are root-owned files that group and others cannot write, the activation file and user unit name the service, nothing enables it, the desktop file of the app runs it and keeps it out of the app grid, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -1828,7 +1828,7 @@ jobs:
           fi
       # The one signature the identity service gives another process
       # (P-EX-ASSIST, ADR 0023 step 2): a pairing transcript for the installed
-      # tuna-assisted, which nothing installs yet.
+      # tuna-assisted.
       - name: Verify the pairing signature and who may ask for it
         if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
         timeout-minutes: 15
@@ -2642,7 +2642,7 @@ jobs:
           fi
       # The host's app for attended help (#1825, ADR 0028 step 5a): its
       # state logic, its client against a stand-in org.tunaos.Assist1 on a
-      # private bus, and its widgets under X11. No package installs it.
+      # private bus, and its widgets under X11.
       - name: Verify the attended-help host app's logic
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2674,9 +2674,13 @@ jobs:
             && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
               cargo test --locked -p tuna-assist-app --test window -- --exact \
               only_an_explicit_press_of_view_only_allows > "$RUNNER_TEMP/assist/app-window.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log"; then
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-window.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+              cargo test --locked -p tuna-assist-app --test delay -- --exact \
+              view_only_cannot_be_pressed_until_a_second_after_the_prompt_is_drawn > "$RUNNER_TEMP/assist/app-delay.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/app-delay.log"; then
             cat "$RUNNER_TEMP"/assist/app*.log
-            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-HOST-APP-LOGIC pass Against a stand-in org.tunaos.Assist1 on a private bus, the host app calls Allow only on a press of View only and calls Refuse, End and Cancel on theirs, over one connection; signals of an earlier invitation or another connection bring no prompt; on an X display Enter and the initial focus are on Refuse, Escape refuses and closing the window presses nothing, and View only is insensitive until a second after the prompt is drawn. A Matrix ID that is not all printable ASCII is shown as the key with no mark, no hyphen is inserted where the ID, key or code wraps, and a lost bus leaves no Invite button. No real service, portal or accessibility journey is involved' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/app*.log
             exit 1
@@ -3348,6 +3352,19 @@ jobs:
           grep -qF '1 passed; 0 failed' "$out/a11y.txt"
           grep -qF 'SHARE-A11Y ran' "$out/a11y.txt"
           printf '%s\n' 'G-CLOUDDRIVE-SHARE-A11Y pass On real GTK widgets under Xvfb, a client behind xdg-dbus-proxy with the accessibility rules of Flatpak cannot list the applications, read the share confirmation dialog or invoke an action on its confirming button, which a client on the accessibility bus itself finds' >>"$out/assertions.txt"
+      # The attended-help host app's consent prompt (#1825, ADR 0028 step
+      # 5b): the built app, driven through AT-SPI against a stand-in
+      # org.tunaos.Assist1, not the real tuna-assisted.
+      - name: Prove the attended-help consent prompt through accessibility
+        if: matrix.shard == 1
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/assist-app
+        run: |
+          out=gtk-shell-artifacts/assist-host-app
+          mkdir -p "$out"
+          cargo build --locked -p tuna-assist-app
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 GTK_A11Y=atspi GSETTINGS_BACKEND=memory /usr/bin/python3 -I scripts/tuna-assist-host-app-proof "$CARGO_TARGET_DIR/debug/tuna-assist-app" "$out"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -6521,6 +6538,7 @@ jobs:
             --assertions ledger-in/gtk-shell/card-expand/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
+            --assertions ledger-in/gtk-shell/assist-host-app/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

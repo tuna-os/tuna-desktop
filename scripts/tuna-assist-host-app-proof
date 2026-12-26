@@ -1,0 +1,219 @@
+#!/usr/bin/python3
+"""G-ASSIST-HOST-APP (ADR 0028 step 5b, #1825): the built tuna-assist-app's
+consent prompt, driven through AT-SPI by its accessible names.
+
+The service is a stand-in org.tunaos.Assist1 served here, so this says nothing
+about the app against the real tuna-assisted.
+
+Usage, on a private session bus and an X display:
+  tuna-assist-host-app-proof APP OUT
+"""
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, Gio, GLib  # noqa: E402
+
+NAME = "org.tunaos.Assist1"
+PATH = "/org/tunaos/Assist1"
+INTERFACE = """<node><interface name="org.tunaos.Assist1">
+  <method name="StartInvitation">
+    <arg type="s" direction="out"/><arg type="s" direction="out"/>
+  </method>
+  <method name="CancelInvitation"/><method name="Allow"/>
+  <method name="Refuse"/><method name="End"/>
+  <signal name="StateChanged">
+    <arg type="s"/><arg type="s"/><arg type="s"/>
+  </signal>
+</interface></node>"""
+CODE, LABEL = "ABCDE-FGHJK", "amber-otter"
+KEY = "00112233445566778899aabbccddeeff" * 2
+GROUPED = " ".join(KEY[i:i + 4] for i in range(0, len(KEY), 4))
+MATRIX_ID = "@sam:example.org"
+
+
+def check(truth, what):
+    if not truth:
+        raise RuntimeError(what)
+    print("ok: " + what, flush=True)
+
+
+def pump(seconds=0.05):
+    """Lets the stand-in answer and AT-SPI events arrive."""
+    deadline = time.monotonic() + seconds
+    while True:
+        while GLib.MainContext.default().iteration(False):
+            pass
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.01)
+
+
+def until(done, what, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while True:
+        value = done()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise RuntimeError("timed out waiting for " + what)
+        pump()
+
+
+class Service:
+    """The stand-in: it records each method and its caller."""
+
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        node = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
+        self.bus.register_object(PATH, node.interfaces[0], self.called, None, None)
+        reply = self.bus.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "RequestName", GLib.Variant("(su)", (NAME, 4)), None,
+            Gio.DBusCallFlags.NONE, 5000, None)
+        check(reply.unpack()[0] == 1, "the stand-in owns " + NAME)
+        self.calls, self.caller = [], None
+
+    def called(self, _bus, sender, _path, _interface, method, _args, invocation):
+        self.calls.append(method)
+        self.caller = sender
+        reply = GLib.Variant("(ss)", (CODE, LABEL)) if method == "StartInvitation" else None
+        invocation.return_value(reply)
+
+    def paired(self, key, user_id):
+        self.bus.emit_signal(self.caller, PATH, NAME, "StateChanged",
+                             GLib.Variant("(sss)", ("paired", key, user_id)))
+
+
+class App:
+    """The built app, and what it shows to assistive technology."""
+
+    def __init__(self, binary, log):
+        self.process = subprocess.Popen([binary], stdout=log, stderr=log)
+
+    def showing(self):
+        """The showing accessibles of the app, by name."""
+        found = {}
+
+        def walk(node, depth):
+            if node is None or depth > 30:
+                return
+            try:
+                if node.get_state_set().contains(Atspi.StateType.SHOWING):
+                    found.setdefault(node.get_name(), []).append(node)
+                for index in range(node.get_child_count()):
+                    walk(node.get_child_at_index(index), depth + 1)
+            except GLib.Error:
+                # The screen was rebuilt under the walk.
+                pass
+
+        check_running = self.process.poll()
+        if check_running is not None:
+            raise RuntimeError(f"tuna-assist-app exited with status {check_running}")
+        desktop = Atspi.get_desktop(0)
+        desktop.clear_cache()
+        for index in range(desktop.get_child_count()):
+            try:
+                child = desktop.get_child_at_index(index)
+                if child.get_process_id() == self.process.pid:
+                    walk(child, 0)
+            except GLib.Error:
+                pass
+        return found
+
+    def one(self, name, button=False):
+        def find():
+            nodes = self.showing().get(name, [])
+            if button:
+                nodes = [n for n in nodes if "button" in n.get_role_name()]
+            return nodes[0] if len(nodes) == 1 else None
+
+        return until(find, f"one showing {name!r}")
+
+    def says(self, name, text):
+        until(lambda: self.one(name).get_description() == text, f"{name!r} to say {text!r}")
+        check(True, f"{name!r} says {text!r}")
+
+    def press(self, name):
+        def sensitive():
+            node = self.one(name, button=True)
+            return node if node.get_state_set().contains(Atspi.StateType.SENSITIVE) else None
+
+        node = until(sensitive, f"{name!r} to be sensitive")
+        check(node.get_action_iface().do_action(0), f"pressed {name!r}")
+
+    def stop(self):
+        self.process.kill()
+        self.process.wait()
+
+
+def prompt(service, app, key, user_id):
+    service.calls.clear()
+    app.press("Invite a helper")
+    app.says("Invitation code", CODE)
+    app.says("Invitation label", LABEL)
+    service.paired(key, user_id)
+    app.one("View only", button=True)
+    app.one("Refuse", button=True)
+
+
+def no_allow_yet(service):
+    # Past the delay on View only, and long enough for a call to arrive.
+    pump(2.0)
+    check(service.calls == ["StartInvitation"], f"no Allow before View only: {service.calls}")
+
+
+def called(service, calls):
+    until(lambda: service.calls == calls, f"the calls {calls}, not {service.calls}")
+    check(True, f"the service was called {calls}")
+
+
+def verified(service, app):
+    prompt(service, app, KEY, MATRIX_ID)
+    app.says("Helper identity", MATRIX_ID)
+    app.says("Verified mark", "✓ Verified")
+    no_allow_yet(service)
+    app.press("View only")
+    called(service, ["StartInvitation", "Allow"])
+    app.press("End")
+    called(service, ["StartInvitation", "Allow", "End"])
+    app.one("Invite a helper", button=True)
+
+
+def unverified(service, app):
+    prompt(service, app, KEY, "")
+    app.says("Helper identity", GROUPED)
+    check("Verified mark" not in app.showing(), "an unverified helper has no mark")
+    no_allow_yet(service)
+    app.press("Refuse")
+    called(service, ["StartInvitation", "Refuse"])
+    app.one("Invite a helper", button=True)
+
+
+def main():
+    binary, out = sys.argv[1], Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    Atspi.init()
+    service = Service()
+    for case in (verified, unverified):
+        with (out / f"{case.__name__}.log").open("w") as log:
+            app = App(binary, log)
+            try:
+                case(service, app)
+            finally:
+                app.stop()
+    (out / "assertions.txt").write_text(
+        "G-ASSIST-HOST-APP pass The built tuna-assist-app, driven through AT-SPI by its "
+        "accessible names against a stand-in org.tunaos.Assist1 (not the real "
+        "tuna-assisted), shows a verified helper's full Matrix ID with the verified mark "
+        "and an unverified helper's whole key in groups of four with none, sends no Allow "
+        "before View only is pressed, sends Refuse on Refuse, and sends Allow then End on "
+        "View only then End\n")
+
+
+if __name__ == "__main__":
+    main()

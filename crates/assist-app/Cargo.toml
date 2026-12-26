@@ -3,7 +3,7 @@ name = "tuna-assist-app"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "The host's app for attended remote help: invite, the consent prompt and end, over org.tunaos.Assist1 (ADR 0028 step 5a, #1825). No package installs it yet"
+description = "The host's app for attended remote help: invite, the consent prompt and end, over org.tunaos.Assist1 (ADR 0028 step 5, #1825)"
 
 [dependencies]
 async-channel = "2"
