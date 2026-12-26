@@ -45,6 +45,7 @@ for path in \
     usr/bin/tuna-assist-app \
     usr/share/applications/org.tunaos.AssistApp.desktop \
     usr/lib/systemd/user/tuna-clouddrive.service \
+    usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf \
     usr/share/applications/org.tuna.CloudDrive.desktop \
     usr/share/applications/org.tuna.CloudDrive.Open.desktop \
     usr/share/mime/packages/org.tuna.CloudDrive.xml \
@@ -145,6 +146,13 @@ STARTED="$(grep -rIlE '^[[:space:]]*(Wants|Requires|BindsTo|Upholds|OnFailure|On
 [ -z "$STARTED" ] || fail "the package must not start tuna-clouddrive.service from a unit or drop-in"
 ! grep -Eq '^[[:space:]]*\[Install\]' "$CLOUDDRIVE_UNIT" \
     || fail "tuna-clouddrive.service must have no [Install] section"
+# The opt-in drop-in that turns on placeholders is documentation: no unit
+# directory has it, so nothing lowers the unit's hardening by itself.
+EXAMPLE="$DIR/usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf"
+grep -Fxq 'ExecStart=/usr/bin/tuna-clouddrive --placeholders' "$EXAMPLE" \
+    || fail "the cloud drive example drop-in does not turn placeholders on"
+DROP_IN="$(find "$DIR" -name 'tuna-clouddrive.service.d' -o -name 'placeholders.conf' -path '*/systemd/*')"
+[ -z "$DROP_IN" ] || fail "the package must not install a drop-in of tuna-clouddrive.service"
 ACTIVATION="$(grep -rlE '^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$' \
     "$DIR/usr/share/dbus-1" || true)"
 [ -z "$ACTIVATION" ] || fail "the package must not activate org.tuna.CloudDrive over D-Bus"
@@ -189,6 +197,9 @@ done
 # it), so it is recommended rather than required.
 RECOMMENDS="$(dpkg-deb -f "$PKG" Recommends)"
 printf '%s\n' "$RECOMMENDS" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -Fxq 'geoclue-2.0' || fail "missing recommendation geoclue-2.0"
+# FUSE is optional too: only the cloud drive's opt-in placeholders need it.
+printf '%s\n' "$RECOMMENDS" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -Fxq 'fuse3' || fail "missing recommendation fuse3"
+! printf '%s\n' "$DEPENDS" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -q '^fuse3' || fail "fuse3 must not be required"
 # Every PAM conffile and exact bridge contents/modes were checked in the
 # original archives before extraction; no lifecycle hooks are permitted.
 

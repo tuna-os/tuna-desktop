@@ -255,8 +255,10 @@ captured the screen, and the service sent no frame and no `viewing`.
   640x420, and the compositor cascades a second window 50 px down and right of the first, so
   `Portal Proof` covered all of `Assist View` but a strip (`picture-indicator.ppm` shows it). The
   stage script now starts `Assist View` alone, which fills about 260/1000 of the monitor against
-  the 50/1000 the gate needs. This is not yet confirmed by a full run: `G-ASSIST-VIEW` has not
-  passed until `package-proofs` does on `main` (#3394).
+  the 50/1000 the gate needs. `G-ASSIST-VIEW` then **passed**
+  in [run 51982194428](https://github.com/tuna-os/tuna-desktop/actions/runs/51982194428) on `main`, commit `4ff5e4895`, which includes that one-window fix: the `package-proofs`
+  step "Test packaged compositor with actual GNOME 51 portal consent" ran the `assist-consent`
+  stage and succeeded (#3394).
 
 ## Threats
 
@@ -447,7 +449,7 @@ active and focused throughout.
 `G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
-app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394); its last failure was a window covering the picture, fixed in the stage script and not yet re-run.
+app against the real `tuna-assisted`. `G-ASSIST-VIEW` passed in [run 51982194428](https://github.com/tuna-os/tuna-desktop/actions/runs/51982194428) on `main` (commit `4ff5e4895`), after its last failure, a window covering the picture, was fixed in the stage script (#3394).
 
 ## As built (step 6a)
 

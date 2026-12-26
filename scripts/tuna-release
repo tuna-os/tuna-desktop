@@ -214,6 +214,10 @@ install -Dm0644 share/applications/org.tunaos.AssistApp.desktop \
 install -m0755 target/release/tuna-clouddrive "$STAGE/usr/bin/tuna-clouddrive"
 install -Dm0644 share/systemd/user/tuna-clouddrive.service \
     "$STAGE/usr/lib/systemd/user/tuna-clouddrive.service"
+# The opt-in that mounts drive folders with placeholders (ADR 0020, 3f): an
+# example for the documentation, never installed into place.
+install -Dm0644 share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf \
+    "$STAGE/usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf"
 # Retained regular session bridge: hidden from menus, still resolvable by ID.
 # tuna-rename: keep-begin
 install -m0644 share/compat/wayland-sessions/roost.desktop \
@@ -263,6 +267,9 @@ DEB_VERSION="$(printf '%s' "$VERSION" | sed 's/-/~/')"
 # python3 runs the shipped GeoClue agent-policy helper. GeoClue itself is only
 # recommended: without the service the shell's location agent hides its
 # indicator and the session runs; an image that runs the helper installs it.
+# fuse3 is recommended for the cloud drive's placeholders (tuna-clouddrive
+# --placeholders), which are opt-in: FUSE is optional, and without it the
+# service runs and its folders stay normal ones.
 cat >"$STAGE/DEBIAN/control" <<EOF
 Package: tuna-desktop
 Version: $DEB_VERSION
@@ -273,7 +280,7 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Depends: $SHLIBS, colord, gnome-color-manager, gnome-session-canberra, libcanberra-gtk3-module, libcanberra-pulse, sound-theme-freedesktop, librsvg2-common, libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, libsecret-tools, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxi6, libxfixes3, libegl1, libgl1, libgbm1, libseat1, libinput10, libudev1, libdrm2, libpipewire-0.3-0t64 | libpipewire-0.3-0, libglib2.0-0t64 | libglib2.0-0, libglib2.0-bin, python3, xdg-dbus-proxy, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pipewire
-Recommends: geoclue-2.0, ibus, gstreamer1.0-tools
+Recommends: geoclue-2.0, ibus, gstreamer1.0-tools, fuse3
 Suggests: gdm3 (>= 49), python3-nautilus
 Maintainer: Tuna Desktop Developers <tuna@example.invalid>
 Description: Tuna Desktop Wayland desktop session
