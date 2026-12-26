@@ -63,6 +63,22 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::xwayland::{xwm::WmWindowType, X11Surface};
 
+/// Whether an unmanaged window of this type is a menu, which is cut to
+/// its owner's strip output. A drag icon follows the pointer and a
+/// notification or tooltip is put where it is wanted, so none of those is.
+/// Neither is a window without a type, which EWMH reads as a normal one.
+fn is_menu(kind: Option<WmWindowType>) -> bool {
+    matches!(
+        kind,
+        Some(
+            WmWindowType::DropdownMenu
+                | WmWindowType::PopupMenu
+                | WmWindowType::Menu
+                | WmWindowType::Combo
+        )
+    )
+}
+
 /// An unmanaged window to draw: its surface, rectangle and clip.
 pub(crate) type UnmanagedDrawn = (
     WlSurface,
@@ -225,9 +241,10 @@ impl WindowManager {
         }
     }
 
-    /// The managed window an unmanaged window belongs to, if any.
-    fn x11_unmanaged_owner(&self, surface: &X11Surface) -> Option<u64> {
-        let by_transient = transient_owner(
+    /// The managed window on an unmanaged window's `WM_TRANSIENT_FOR`
+    /// chain.
+    fn x11_transient_owner(&self, surface: &X11Surface) -> Option<u64> {
+        transient_owner(
             surface.is_transient_for(),
             |xid| self.x11_managed_id(xid),
             |xid| {
@@ -236,8 +253,24 @@ impl WindowManager {
                     .find(|other| other.window_id() == xid)
                     .and_then(X11Surface::is_transient_for)
             },
-        );
-        by_transient.or_else(|| {
+        )
+    }
+
+    /// The rectangle an unmanaged window is cut to: the strip's output,
+    /// for a menu ([`is_menu`]) on the `WM_TRANSIENT_FOR` chain of a strip
+    /// window. An owner guessed from the process decides only whether the
+    /// window shows: it may be on another output than the menu.
+    fn x11_unmanaged_clip(&self, surface: &X11Surface) -> Option<Rectangle<i32, Logical>> {
+        if !is_menu(surface.window_type()) {
+            return None;
+        }
+        self.x11_transient_owner(surface)
+            .and_then(|id| self.strip_clip(id))
+    }
+
+    /// The managed window an unmanaged window belongs to, if any.
+    fn x11_unmanaged_owner(&self, surface: &X11Surface) -> Option<u64> {
+        self.x11_transient_owner(surface).or_else(|| {
             let pid = surface.pid()?;
             let candidates: Vec<u64> = self
                 .stacking
@@ -293,8 +326,8 @@ impl WindowManager {
     }
 
     /// [`Self::x11_unmanaged_entries`] less those of the windows in
-    /// `excluded`, each with the rectangle it is drawn in if its owner is
-    /// cut to one ([`Self::window_clip`]).
+    /// `excluded`, each with the rectangle it is cut to, if any
+    /// (`x11_unmanaged_clip`).
     pub(crate) fn x11_unmanaged_entries_without(
         &self,
         excluded: &HashSet<u64>,
@@ -317,8 +350,11 @@ impl WindowManager {
                 {
                     return None;
                 }
-                let clip = owner.and_then(|id| self.window_clip(id));
-                Some((surface.wl_surface()?, surface.geometry(), clip))
+                Some((
+                    surface.wl_surface()?,
+                    surface.geometry(),
+                    self.x11_unmanaged_clip(surface),
+                ))
             })
             .collect()
     }

@@ -350,10 +350,13 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      output also take such a window as the primary's. So do the edges a
      moved floating window resists, window placement, panel proximity,
      frame pacing, the work area a column maximizes into and the close
-     dialog's monitor. The size-change snapshot, a closing window's ghost
-     and an X11 window's override-redirect menus are clipped too (#3389),
-     and such a menu takes no input where it is cut off. A menu that no
-     window owns is not clipped.
+     dialog's monitor. The size-change snapshot and a closing window's
+     ghost are clipped too (#3389). So are an X11 window's
+     override-redirect menus: the dropdown menu, popup menu, menu and
+     combo types, whose `WM_TRANSIENT_FOR` chain leads to the window. They
+     take no input where they are cut off. No other override-redirect
+     window is clipped (drag icons, notifications, tooltips, untyped ones),
+     nor a menu tied to the window only by its process.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening
@@ -448,7 +451,9 @@ Slice 2 is implemented:
 - `a_closing_strip_windows_ghost_stays_off_the_neighbouring_output` and
   `a_strip_size_change_snapshot_is_cut_to_the_strips_output` in
   `crates/compositor/src/runtime_surface_order_tests.rs`, and
-  `an_x11_strip_windows_menu_stays_off_the_neighbouring_output` in
+  `an_x11_strip_windows_menu_stays_off_the_neighbouring_output`,
+  `an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped`
+  and `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip` in
   `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Of slice 3, implemented are the view per strip, stored column ownership and

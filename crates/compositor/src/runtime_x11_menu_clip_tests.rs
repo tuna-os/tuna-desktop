@@ -57,8 +57,29 @@ fn until(
     }
 }
 
-#[test]
-fn an_x11_strip_windows_menu_stays_off_the_neighbouring_output() {
+/// How an override-redirect window of the strip window's client is tied to
+/// it.
+#[derive(Clone, Copy, PartialEq)]
+enum Tie {
+    /// `WM_TRANSIENT_FOR` the window.
+    Transient,
+    /// `WM_TRANSIENT_FOR` another menu that is transient for the window.
+    Submenu,
+    /// Only `_NET_WM_PID`.
+    Pid,
+}
+
+fn set(x: &RustConnection, window: u32, property: &str, kind: AtomEnum, value: u32) {
+    let property = x.intern_atom(false, property.as_bytes()).unwrap();
+    let property = property.reply().unwrap().atom;
+    x.change_property32(PropMode::REPLACE, window, property, kind, &[value])
+        .unwrap();
+}
+
+/// An override-redirect window of `kind` reaching 150 px past the edge of
+/// the primary, where its client's strip column is, must be drawn and take
+/// the pointer on the secondary only if `cut` is false.
+fn check_override_redirect(kind: Option<&str>, tie: Tie, cut: bool) {
     use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
     let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
         .and_then(|display| EGLContext::new(&display))
@@ -77,30 +98,53 @@ fn an_x11_strip_windows_menu_stays_off_the_neighbouring_output() {
     let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
 
     let editor = create(&x, false, (0, 0));
+    set(&x, editor, "_NET_WM_PID", AtomEnum::CARDINAL, 4242);
     map(&x, editor);
     until(&mut session, &mut manager, "the column", |_, manager| {
         manager.model().focused().is_some()
     });
-    // A menu of the editor's reaching 150 px past the primary's edge.
-    let menu = create(&x, true, (750, 100));
-    x.change_property32(
-        PropMode::REPLACE,
-        menu,
-        AtomEnum::WM_TRANSIENT_FOR,
-        AtomEnum::WINDOW,
-        &[editor],
-    )
-    .unwrap();
-    map(&x, menu);
-    until(&mut session, &mut manager, "the menu", |_, manager| {
+    let column = manager.model().focused();
+
+    let window = create(&x, true, (750, 100));
+    set(&x, window, "_NET_WM_PID", AtomEnum::CARDINAL, 4242);
+    if let Some(kind) = kind {
+        let kind = x.intern_atom(false, kind.as_bytes()).unwrap();
+        let kind = kind.reply().unwrap().atom;
+        set(&x, window, "_NET_WM_WINDOW_TYPE", AtomEnum::ATOM, kind);
+    }
+    let parent = match tie {
+        Tie::Transient => Some(editor),
+        Tie::Submenu => {
+            // Off to the left, out of the way.
+            let menu = create(&x, true, (10, 300));
+            set(&x, menu, "WM_TRANSIENT_FOR", AtomEnum::WINDOW, editor);
+            map(&x, menu);
+            Some(menu)
+        }
+        Tie::Pid => None,
+    };
+    if let Some(parent) = parent {
+        set(&x, window, "WM_TRANSIENT_FOR", AtomEnum::WINDOW, parent);
+    }
+    map(&x, window);
+    let top = |manager: &WindowManager| {
         manager
             .x11_unmanaged_entries()
-            .first()
-            .is_some_and(|(surface, _)| {
-                crate::windows::buffer_size(surface) == Some((200, 100).into())
-            })
+            .into_iter()
+            .find(|(_, rect)| rect.loc.x == 750)
+            .filter(|(surface, _)| crate::windows::buffer_size(surface) == Some((200, 100).into()))
+    };
+    until(&mut session, &mut manager, "the window", |_, manager| {
+        top(manager).is_some()
     });
-    let surface = manager.x11_unmanaged_entries()[0].0.clone();
+    let surface = top(&manager).unwrap().0;
+    assert!(
+        manager
+            .x11_unmanaged_state()
+            .iter()
+            .all(|entry| entry.2 == column),
+        "the column owns it"
+    );
 
     let scene = scene_elements(
         &mut renderer,
@@ -125,13 +169,48 @@ fn an_x11_strip_windows_menu_stays_off_the_neighbouring_output() {
         .zip(&scene.owners)
         .filter(|(_, owner)| owner.is_none())
         .map(|(element, _)| element.geometry(1.0.into()))
+        .filter(|rect| rect.loc.x == 750)
         .collect();
-    assert_eq!(drawn, [Rectangle::new((750, 100).into(), (50, 100).into())]);
+    let width = if cut { 50 } else { 200 };
+    assert_eq!(
+        drawn,
+        [Rectangle::new((750, 100).into(), (width, 100).into())]
+    );
 
     let pointer = session.state.seat.get_pointer().unwrap();
     manager.pointer_motion(&mut session.state, (770.0, 150.0).into(), 1);
     assert_eq!(pointer.current_focus().as_ref(), Some(&surface));
     let later = Duration::from_millis(2).as_millis() as u32;
     manager.pointer_motion(&mut session.state, (850.0, 150.0).into(), later);
-    assert_ne!(pointer.current_focus().as_ref(), Some(&surface));
+    assert_eq!(pointer.current_focus().as_ref() == Some(&surface), !cut);
+}
+
+#[test]
+fn an_x11_strip_windows_menu_stays_off_the_neighbouring_output() {
+    for kind in [
+        "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+        "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+        "_NET_WM_WINDOW_TYPE_MENU",
+        "_NET_WM_WINDOW_TYPE_COMBO",
+    ] {
+        check_override_redirect(Some(kind), Tie::Transient, true);
+    }
+    check_override_redirect(Some("_NET_WM_WINDOW_TYPE_POPUP_MENU"), Tie::Submenu, true);
+}
+
+#[test]
+fn an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped() {
+    for kind in [
+        Some("_NET_WM_WINDOW_TYPE_DND"),
+        Some("_NET_WM_WINDOW_TYPE_NOTIFICATION"),
+        Some("_NET_WM_WINDOW_TYPE_TOOLTIP"),
+        None,
+    ] {
+        check_override_redirect(kind, Tie::Transient, false);
+    }
+}
+
+#[test]
+fn an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip() {
+    check_override_redirect(Some("_NET_WM_WINDOW_TYPE_POPUP_MENU"), Tie::Pid, false);
 }
