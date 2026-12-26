@@ -27,6 +27,7 @@ use crate::{
     PairingHost, RunError, SignError, Subnet,
 };
 
+mod frames;
 mod screen;
 
 use screen::{Desk, Portal, Video};
