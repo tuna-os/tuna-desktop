@@ -1,9 +1,10 @@
 # ADR 0028: Consent and view-only for remote assistance
 
 - Status: Accepted. Delivery steps 1 to 3 are built. There is no app, so nothing calls `Allow` for
-  a person yet, and no frame is read or sent. Step 3 needs a security review before it is merged. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
-  independent audit by a person. Step 2's path check does **not** see a helper that migrates its
-  path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
+  a person yet, and no frame is read or sent. The acceptance is an agent's ruling on the
+  maintainer's behalf on #1825, not an independent audit by a person. So is the
+  [security review of step 3](#security-review-of-step-3). Step 2's path check does **not** see a
+  helper that migrates its path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
   for step 4
 - Date: 2026-12-25
 - Owner: project
@@ -69,8 +70,9 @@ The ScreenCast portal has no option for a reason or other dialog text
 The GNOME dialog's heading names the requesting app by its app ID, or says "An app" without one
 (`screencastwidget.c` in xdg-desktop-portal-gnome, `main` branch, not the pinned release). So it
 cannot show the helper. Which app ID `tuna-assisted` gets as a systemd user service is *(to
-verify)*: `G-ASSIST-CONSENT` starts it directly, not as a unit, and records the app ID the backend
-was given in its `app-ids.json`, which says nothing about the unit.
+verify)*: `G-ASSIST-CONSENT` starts it directly, not as a unit. The backend was then given an empty
+app ID in each of the six cases
+([what step 3 measured](#delivery-steps-one-pull-request-each)), which says nothing about the unit.
 
 | | Our prompt, then the portal (chosen) | Change the portal backend |
 |---|---|---|
@@ -255,11 +257,34 @@ cuts the helper's link: both built sides ended the session 1.50 s later in one l
 screen saver: they show what is asked, with which options, and what is closed, not what the real
 portal does. `G-ASSIST-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py)) runs the
 packaged service against the installed GNOME portal and checks Cancel, Stop Screen Sharing, `End`,
-caller loss, a killed service and a lock; its log has each removal time. **It has not run yet**, so
-nothing here is measured against the real portal. The proof lanes are skipped on pull requests
-([CI runners](../ci-runners.md)): unless the `portal-security` lane is run on the branch before the
-merge, its first run is on `main`. It does not exercise `Refuse`, the answer timeout or a lock
-before `Allow`; the cargo tests do.
+caller loss, a killed service and a lock.
+
+It passed in [run 51874372973](https://github.com/tuna-os/tuna-desktop/actions/runs/51874372973),
+dispatched on commit `1db611594`, with xdg-desktop-portal 1.22.2, xdg-desktop-portal-gnome 51.0,
+PipeWire 1.6.12 and WirePlumber 0.5.19. No portal call was made and no node existed before `Allow`,
+Cancel gave no node, and the PipeWire remote was never opened. The node was removed after:
+
+| Ending | Node removed after |
+|---|---|
+| Stop Screen Sharing | 0.26 s |
+| `End` | 0.02 s |
+| Caller loss | 0.02 s |
+| Killed service | 0.02 s |
+| Lock | 0.09 s |
+
+In the lock case the session ended with the reason `portal`, not `locked`. The backend was given an
+empty app ID (`""`) in all six cases, so the dialog names no app. The app ID for the systemd unit is
+still unverified, because the gate starts the service directly. It does not exercise `Refuse`, the
+answer timeout or a lock before `Allow`; the cargo tests do. The proof lanes are skipped on pull
+requests ([CI runners](../ci-runners.md)).
+
+#### Security review of step 3
+
+Reviewed on 2026-12-26 by Claude, as the decider acting under the maintainer's delegation; not an
+independent audit by a person. Scope read: [`portal.rs`](../../crates/assisted/src/portal.rs), the
+[`service.rs`](../../crates/assisted/src/service.rs) changes, and the workflow, container and
+proof-script changes. There is no finding that needs a code change before merge. The step 2
+path-migration limit is unchanged and still blocks step 4. This review does not cover step 4.
 
 Steps 1 to 3 send no frame. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
