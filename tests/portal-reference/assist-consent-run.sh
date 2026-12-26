@@ -66,8 +66,9 @@ export TUNA_COMPOSITOR_STATE=/out/compositor-state.json
 env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --socket assist-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk >/out/compositor.log 2>&1 & compositor_pid=$!
 end=$((SECONDS + 30))
 until [ -S "$XDG_RUNTIME_DIR/assist-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the compositor socket and state file' >&2; exit 1; }; sleep .1; done
-python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#3584e4' >/out/window.log 2>&1 &
-# The picture G-ASSIST-VIEW looks for in the decoded frames.
+# The picture G-ASSIST-VIEW looks for in the decoded frames. It is the only window:
+# a second 640x420 one would be placed 50 px down and right of it (CASCADE_STEP) and
+# cover all but a strip of it (run 51964054803, 18/1000 magenta, #3394).
 TUNA_TEST_SOLID_BACKGROUND=1 python3 /repo/scripts/lib/tuna-test-window.py 'Assist View' '#ff00ff' >/out/view-window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
 /usr/libexec/xdg-desktop-portal-gnome --replace >/out/backend.log 2>&1 & portal_backend_pid=$!
