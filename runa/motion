@@ -539,32 +539,43 @@ class Check:
         self.key("super+a")
         time.sleep(0.5 * SLOWER)
         self.rests("the grid")
-        self.grows("an app that starts", lambda: self.press("button:Motion 2"))
+        self.grows("an app that starts", self.orange_of("Motion 2"), lambda: self.press("button:Motion 2"))
         # The window that one was to open never came, so it can still be started.
         self.wait("the overview is closed", lambda: not self.state()["overview_open"])
         self.key("super+a")
         self.rests("the grid again")
+        icon = self.orange_of("Motion 1")
         self.press("button:Motion 1", "--button", "right")
         self.pressed()
         self.rests("the menu of an app")
-        self.grows("a new window from that menu", lambda: self.press("New Window"))
+        self.grows("a new window from that menu", icon, lambda: self.press("New Window"))
 
-    def grows(self, what, act):
+    def orange(self, at):
+        """How many pixels have the orange of the apps' icon, however faint."""
+        red, _, blue = self.picture(at).split()
+        return sum(ImageChops.subtract(red, blue).histogram()[40:])
+
+    def orange_of(self, app):
+        """The same of the icon of an app at rest in the grid."""
+        said = subprocess.run(self.agent("hover", f"button:{app}"), capture_output=True, text=True,
+                              timeout=30, check=True).stdout
+        x, y = map(int, said.split()[-1].split(","))
+        return self.orange((x - 50, y - 60, 100, 120))
+
+    def grows(self, what, icon, act):
+        """`act` has an icon that is so orange grow. The first picture may be late."""
         act()
         zoom = lambda: [layer["rect"] for layer in self.state()["layers"]  # noqa: E731
                         if layer["namespace"] == "tuna-shell-launch-zoom"]
         x, y, width, height = self.wait("it grows on a surface of its own", zoom)[0]
         self.picture().save(self.out / "launch.png")
-        # How many pixels have the orange of its icon, however faint.
         orange = []
         while zoom():
-            red, _, blue = self.picture((x, y, width, height)).split()
-            more = ImageChops.subtract(red, blue).histogram()
-            orange.append(sum(more[40:]))
+            orange.append(self.orange((x, y, width, height)))
         self.pressed()
-        assert max(orange) > 2 * orange[0], f"{what} doesn't grow: {orange}"
-        assert any(orange[0] < n < max(orange) for n in orange), f"{what} jumps: {orange}"
-        print(f"ok: {what} grows and fades: {orange}", flush=True)
+        assert max(orange) > 1.5 * icon, f"{what} doesn't grow from {icon}: {orange}"
+        assert len({n for n in orange if n > icon}) > 1, f"{what} jumps from {icon}: {orange}"
+        print(f"ok: {what} grows from {icon} and fades: {orange}", flush=True)
         self.rests("the launch")
 
     def menus(self):
