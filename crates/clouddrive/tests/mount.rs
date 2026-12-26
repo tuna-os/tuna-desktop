@@ -833,6 +833,12 @@ fn mount_of_a_new_account_folder_survives_a_restart() {
     }
 }
 
+/// Whether `path` is a mount, which is on another file system than its parent.
+fn is_mount(path: &Path) -> bool {
+    let parent = path.parent().unwrap();
+    fs::metadata(path).unwrap().dev() != fs::metadata(parent).unwrap().dev()
+}
+
 #[test]
 fn mount_goes_and_comes_with_the_account() {
     let bus = Bus::start();
@@ -860,19 +866,22 @@ fn mount_goes_and_comes_with_the_account() {
         let path = root.join(name);
         bounded(move || fs::read_to_string(path).ok()).as_deref() == Some(content)
     };
-    // While mounted, the root has the mode of the content folder, 0700.
+    let mounted = |name: &str, content: &str| is_mount(&root) && readable(name, content);
+    // Switched off, the folder is a real one again, with what was downloaded.
     let closed = || {
-        let mode = fs::symlink_metadata(&root).unwrap().permissions().mode();
-        folders() == 0 && mode & 0o7777 == 0o500
+        let moved = folders() == 0 && !is_mount(&root);
+        moved && fs::read_to_string(root.join("a.txt")).ok().as_deref() == Some("one")
     };
-    wait_until("mounted", || readable("a.txt", "one"));
+    wait_until("mounted", || mounted("a.txt", "one"));
 
     goa.switch_files("a", false);
-    wait_until("unmounted", closed);
-    assert!(tree(&root).is_empty());
+    wait_until("moved back", closed);
+    assert_eq!(names(root.clone()), ["a.txt"]);
+    assert_eq!(folders(), 0);
 
+    // It is entered again, with the files that it has.
     goa.switch_files("a", true);
-    wait_until("mounted again", || readable("b.txt", "two"));
+    wait_until("mounted again", || mounted("b.txt", "two"));
     assert!(readable("a.txt", "one"));
     assert_eq!(folders(), 1);
 
@@ -880,16 +889,258 @@ fn mount_goes_and_comes_with_the_account() {
     let path = root.join("a.txt");
     let file = bounded(move || fs::File::open(path)).unwrap();
     goa.switch_files("a", false);
-    wait_until("unmounted with a file open", closed);
+    wait_until("moved back with a file open", closed);
     goa.switch_files("a", true);
     give_it_time();
     assert!(closed(), "reopened while a file was open");
     drop(file);
-    wait_until("mounted after the close", || readable("a.txt", "one"));
+    wait_until("mounted after the close", || mounted("a.txt", "one"));
     wait_until("listed after the close", || folders() == 1);
 
     goa.switch_files("a", false);
-    wait_until("unmounted at the end", closed);
+    wait_until("moved back at the end", closed);
+}
+
+/// A service that follows account `a` with placeholders, with a Trash of its
+/// own, on a bus of its own. Dropping it ends it, and with it the mount.
+struct Followed {
+    // First, so that it is dropped before the connection and the folders.
+    _following: accounts::Following,
+    _syncing: service::Syncing,
+    _connection: zbus::Connection,
+    goa: Goa,
+    client: zbus::Connection,
+    server: DavServer,
+    root: PathBuf,
+    trash: PathBuf,
+    _bus: Bus,
+    _dir: tempfile::TempDir,
+}
+
+impl Followed {
+    fn new() -> Self {
+        let bus = Bus::start();
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (home, state, data) = (base.join("home"), base.join("state"), base.join("data"));
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&state).unwrap();
+        let server = DavServer::with(&[("a.txt", "one"), ("b.txt", "two")]);
+        let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+        let goa = Goa::start(&bus.address, &[Account::nextcloud("a", &server)]);
+        let builder = service::serve(connect(&bus.address), Vec::new());
+        let connection = zbus::block_on(builder.build()).unwrap();
+        let syncing = zbus::block_on(service::start_syncing(&connection, FAST)).unwrap();
+        let trash = base.join("trash");
+        let into = trash.clone();
+        let take = move |folder: &Path| {
+            fs::create_dir_all(&into)?;
+            fs::rename(folder, into.join(folder.file_name().unwrap()))
+        };
+        let following = accounts::follow_with_placeholders_and_trash(
+            &connection,
+            &home,
+            &state,
+            Duration::from_millis(20),
+            &data,
+            Arc::new(take),
+        );
+        let following = zbus::block_on(following).unwrap();
+        let followed = Self {
+            _following: following,
+            _syncing: syncing,
+            _connection: connection,
+            goa,
+            client,
+            server,
+            root: home.join("Nextcloud"),
+            trash,
+            _bus: bus,
+            _dir: dir,
+        };
+        wait_until("mounted", || followed.mounted("a.txt", "one"));
+        followed
+    }
+
+    fn mounted(&self, name: &str, content: &str) -> bool {
+        let path = self.root.join(name);
+        is_mount(&self.root)
+            && bounded(move || fs::read_to_string(path).ok()).as_deref() == Some(content)
+    }
+
+    fn folders(&self) -> usize {
+        let folders: Vec<(String, String)> = call(&self.client, "ListFolders", &()).unwrap();
+        folders.len()
+    }
+
+    /// Pauses syncing, so that what is written stays unsynced.
+    fn pause(&self) {
+        call::<_, ()>(&self.client, "SetPaused", &(true,)).unwrap();
+    }
+
+    /// The account is switched off: the folder is closed and moved back.
+    fn switch_off(&self) {
+        self.goa.switch_files("a", false);
+        wait_until("moved back", || {
+            self.folders() == 0 && !is_mount(&self.root)
+        });
+    }
+
+    fn root_text(&self) -> String {
+        self.root.to_str().unwrap().to_owned()
+    }
+
+    fn unsynced(&self) -> Result<Vec<String>, String> {
+        call(&self.client, "ListUnsynced", &(self.root_text(),))
+    }
+
+    fn remove(&self, listed: &[String]) -> Result<(), String> {
+        call(&self.client, "RemoveFolder", &(self.root_text(), listed))
+    }
+}
+
+#[test]
+fn entering_and_leaving_keep_every_file() {
+    let bus = Bus::start();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (home, state, data) = (base.join("home"), base.join("state"), base.join("data"));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&state).unwrap();
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("a", &server)]);
+    let (root, content) = (home.join("Nextcloud"), data.join("a/files"));
+    let names = || fs::read_to_string(state.join("folders.json")).unwrap();
+
+    // A real folder, with files that are not synced and some that never are.
+    drop(zbus::block_on(accounts::open(&client, &home, &state)).unwrap());
+    let files = [
+        ("local.txt", "mine"),
+        ("folder/unsynced.txt", "unsynced"),
+        (".goutputstream-ABC123", "temporary"),
+        (".xdp-local.txt-ABC123", "portal"),
+    ];
+    fs::create_dir(root.join("folder")).unwrap();
+    for (name, text) in files {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let inode = fs::metadata(&root).unwrap().ino();
+    let before = server.requests().len();
+
+    // Entering moves the folder itself, and the mount shows its files.
+    let opened = accounts::open_with_placeholders(&client, &home, &state, &data);
+    let opened = zbus::block_on(opened).unwrap();
+    assert!(opened.skipped.is_empty(), "{:?}", opened.skipped);
+    let drive = opened.folders[0].drive();
+    assert_eq!(drive.content_folder(), content);
+    assert_eq!(fs::metadata(&content).unwrap().ino(), inode, "moved");
+    assert!(is_mount(&root));
+    assert!(names().contains(r#""layout":"mounted""#), "{}", names());
+    for (name, text) in files {
+        assert_eq!(fs::read_to_string(content.join(name)).unwrap(), text);
+    }
+    assert_eq!(read(root.join("local.txt")).unwrap(), "mine");
+    assert_eq!(read(root.join("folder/unsynced.txt")).unwrap(), "unsynced");
+
+    // The mount ends with the drive. A start without the option moves the
+    // folder back by one rename.
+    drop(opened);
+    assert!(tree(&root).is_empty());
+    accounts::leave_placeholders(&home, &state, &data);
+    assert_eq!(fs::metadata(&root).unwrap().ino(), inode, "moved back");
+    assert!(!is_mount(&root) && !content.exists());
+    for (name, text) in files {
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), text);
+    }
+    assert_eq!(names(), r#"{"version":1,"folders":{"a":"Nextcloud"}}"#);
+    // Nothing was sent: not an upload, not a delete.
+    assert_eq!(server.requests().len(), before);
+    assert_eq!(server.paths(), ["a.txt"]);
+}
+
+#[test]
+fn removal_of_a_mounted_folder_lists_unsynced_files() {
+    let followed = Followed::new();
+    followed.pause();
+    let local = followed.root.join("mine.txt");
+    bounded(move || fs::write(local, "mine")).unwrap();
+
+    followed.switch_off();
+    let listed = followed.unsynced().unwrap();
+    let mine = followed.root.join("mine.txt");
+    assert_eq!(listed, [mine.to_str().unwrap()]);
+    // Nothing holds the old mount, which has ended or ends at once.
+    wait_until("removed", || followed.remove(&listed).is_ok());
+    assert!(!followed.root.exists());
+    let trashed = followed.trash.join("Nextcloud/mine.txt");
+    assert_eq!(fs::read_to_string(trashed).unwrap(), "mine");
+    assert_eq!(followed.server.read("mine.txt"), None);
+}
+
+#[test]
+fn a_busy_mount_is_detached_and_loses_nothing() {
+    let followed = Followed::new();
+    followed.pause();
+    // Held open for writing, so the mount is busy when it is unmounted.
+    let path = followed.root.join("local.txt");
+    let mut held = bounded(move || {
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(b"first").unwrap();
+        file
+    });
+    followed.switch_off();
+    let (root, content) = (followed.root.clone(), "local.txt");
+    assert_eq!(fs::read_to_string(root.join(content)).unwrap(), "first");
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+
+    // What the open file writes lands in the moved folder.
+    held = bounded(move || {
+        held.write_all(b"+second").unwrap();
+        held
+    });
+    assert_eq!(
+        fs::read_to_string(root.join(content)).unwrap(),
+        "first+second"
+    );
+    drop(held);
+    assert_eq!(followed.server.read("local.txt"), None);
+    assert_eq!(
+        fs::read_to_string(root.join(content)).unwrap(),
+        "first+second"
+    );
+}
+
+#[test]
+fn removal_waits_for_the_old_mount() {
+    let followed = Followed::new();
+    followed.pause();
+    let path = followed.root.join("a.txt");
+    let held = bounded(move || fs::File::open(path)).unwrap();
+    followed.switch_off();
+
+    // The files are listed, but not moved while a program has the mount open:
+    // it could go on writing into the Trash.
+    let listed = followed.unsynced().unwrap();
+    let refused = followed.remove(&listed).unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.Failed:"),
+        "{refused}"
+    );
+    give_it_time();
+    let refused = followed.remove(&listed).unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.Failed:"),
+        "{refused}"
+    );
+    assert!(followed.root.join("a.txt").exists());
+    assert!(!followed.trash.exists());
+
+    drop(held);
+    wait_until("removed", || followed.remove(&listed).is_ok());
+    assert!(!followed.root.exists());
+    let trashed = followed.trash.join("Nextcloud/a.txt");
+    assert_eq!(fs::read_to_string(trashed).unwrap(), "one");
 }
 
 #[test]

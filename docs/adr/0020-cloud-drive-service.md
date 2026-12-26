@@ -1563,10 +1563,10 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1 and 3e-2a are
-   done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
-   The service mounts new drive folders only with `--placeholders`. 3e-2b, the
-   rest of entering and leaving, is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a and
+   3e-2b are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts drive folders only with `--placeholders`. 3f, the
+   packaging, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1574,7 +1574,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1 and 3e-2a are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a and 3e-2b are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1692,11 +1692,12 @@ As built in 3d-2b-2b, which lifts the refusal of `link` and `symlink`:
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
-- `folders.json` records a layout only for `mounted` and `leaving` accounts, and
-  is then version 2; an account without one has a real folder. `entering`
-  refuses the whole file, as an unknown version does.
-- Only a start leaves the `mounted` state: without the option (3e-1, below),
-  every `mounted` folder is moved back. With it, none is.
+- `folders.json` records a layout only for `entering`, `mounted` and `leaving`
+  accounts (`entering` since 3e-2b), and is then version 2; an account without
+  one has a real folder.
+- A start leaves the `mounted` state only without the option (3e-1, below):
+  every `mounted` folder is moved back. With it, a running service moves one
+  back when its drive is closed or the account has none (3e-2b, below).
 - Unmounting at the end and detaching a dead mount came with 3e-2a, below.
 - A failure is told on stderr only. There is no notification.
 - A new folder whose content folder is not empty, left from before, stays a
@@ -1707,7 +1708,8 @@ As built in 3e-1, *Leaving* at start:
 - A start without the option moves every `mounted` or `leaving` folder back,
   also of accounts that are disabled or removed, before any drive is opened and
   without asking Online Accounts. A start with the option only finishes
-  `leaving` ones, and does not enter them again.
+  `leaving` ones, and, since 3e-2b, `entering` ones, which the service may then
+  enter again.
 - A mount point that is on another file system than the home folder, as a live
   mount is, or a dead one that could not be detached (3e-2a), is left alone, and
   so is the record.
@@ -1729,6 +1731,44 @@ As built in 3e-2a, *stopping and crashing*:
   `fusermount3 -u -z` only if the topmost mount there has the type
   `fuse.tuna-clouddrive` and listing it fails with "Transport endpoint is not
   connected". If detaching fails, the record stays and the account has no drive.
+
+As built in 3e-2b, *entering existing folders and leaving while running*:
+
+- With the option, an account whose folder is a real one (not new) is entered:
+  `data/<id>/files` must not exist, the folder must be a directory, not a
+  symlink, on the file system of `data/<id>`. `entering` and the folder's inode
+  are recorded and synced, the folder is renamed to the content folder without
+  replacing, an empty mount point is made, both parent folders are synced, the
+  drive is opened and mounted, and `mounted` is recorded. If it cannot be
+  entered, nothing moves and the folder stays a real one. If anything fails
+  after the rename, the mount is dropped and the folder is moved back, and
+  stderr says so in a fixed text; if that fails too, the account has no drive
+  and the record stays `entering`.
+- A start finds `entering` at any step: with the content folder there (the
+  rename was made, and the mount point is missing, empty or a dead mount that
+  was detached) it is moved back like `leaving`, and stops if the mount point
+  has files; with the folder still at the root and nothing at the content
+  folder, the record is cleared.
+- A running service moves a folder back, under the same lock as other changes
+  of the names, when its drive is closed, before the unsynced files are counted
+  or `RemoveFolder` is offered. After each listing of the accounts that Online
+  Accounts gave, it also moves back every recorded folder of an account that
+  has no drive, is not being asked for a password and has no try due.
+- The mount reads the attributes and space of its root through the descriptor
+  the drive holds, so an old, lazily unmounted session goes on serving open
+  files and working directories after the folder was renamed.
+- *How the service detects that an old mount ended:* `Mounted` has a flag that
+  the session's thread and the thread for downloads clear when the last of them
+  is dropped, which is after the kernel has released the last open file or
+  working directory. The served folder keeps the flag after the mount is
+  dropped. `RemoveFolder` is `Failed`, and moves nothing, while the root is
+  still in the set of mount points (not yet moved back) or the flag is set,
+  checked again once the drive's operation is done. A move is also
+  checked against the root: `ListUnsynced` and `RemoveFolder` accept the folder
+  at the content folder's old place or at the root.
+- This is tested against the mock remote in the `clouddrive-mount` CI job, which
+  has `/dev/fuse` (`G-CLOUDDRIVE-MOUNT-MOVE`). How a real Files window behaves
+  while its folder is entered or left is still *unverified*.
 
 ### Mechanism
 
@@ -2119,18 +2159,16 @@ work and a missing `/dev/fuse` fails the job.
 | 3d-2b-2b (done) | Links, as above | `mount_makes_symlinks_that_are_not_synced`, `mount_hard_links_local_files`, `mount_refuses_links_over_remote_files` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e-1 (done) | Leaving at start without the option, and recovery of a move that stopped | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_crash_at_each_step_of_a_move_loses_nothing` (leaving only), `files_in_the_mount_point_stop_the_move` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3e-2a (done) | Unmounting on `SIGTERM`, and detaching the service's own dead mount at start | `a_dead_mount_is_replaced`, `a_live_mount_is_not_detached`, `only_a_dead_mount_of_this_file_system_is_detached`, `sigterm_unmounts_the_folder`, `the_service_process_ends_successfully_on_sigterm` | `G-CLOUDDRIVE-MOUNT-STOP` |
-| 3e-2b | Entering existing folders, recovery of entering, leaving while the service runs, lazy unmounts at run time, disabled or removed accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-2b (done) | Entering existing folders, recovery of entering, leaving while the service runs, lazy unmounts at run time, disabled or removed accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back`, `an_existing_folder_is_not_mounted_under_the_option`, `an_existing_folder_that_cannot_be_mounted_stays_a_real_one` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
-Until 3e-2b, no existing folder is entered, and only a start without the option
-moves a `mounted` one back. If that move or the mount fails, the service opens no
-drive for it and says so. `RemoveFolder` of it is `Failed`. With the option, the
-files of a disabled account's drive stay in the content folder, out of view,
-until the account is back. A
-dead mount that cannot be detached is left for the person, and its account is
-skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
-and is a real one. Making placeholders the default is not part of these, and
+With the option, an existing real folder is entered, and a mounted one is moved
+back when its account is disabled, removed or has no drive (3e-2b). If a move or
+the mount fails, the service opens no drive for it and says so, and
+`RemoveFolder` of it is `Failed`. A dead mount that cannot be detached is left
+for the person, and its account is skipped meanwhile. A folder whose first mount
+fails is recorded as `folder` and is a real one. Making placeholders the default is not part of these, and
 needs 3g first.
 
 ## Alternatives

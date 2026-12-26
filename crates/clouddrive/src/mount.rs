@@ -135,7 +135,17 @@ fn unescape(field: &[u8]) -> Vec<u8> {
 /// download under way is left to finish.
 pub struct Mounted {
     stopped: Arc<AtomicBool>,
+    /// `false` once the session has ended, which for a lazy unmount is after
+    /// the last open file or working directory in it is closed.
+    alive: Arc<AtomicBool>,
     _session: BackgroundSession,
+}
+
+impl Mounted {
+    /// Whether the session is still running, also after this is dropped.
+    pub(crate) fn alive(&self) -> Arc<AtomicBool> {
+        self.alive.clone()
+    }
 }
 
 impl Drop for Mounted {
@@ -171,11 +181,14 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
     let (downloads, queue) = mpsc::channel::<(RelPath, Waiting)>();
     let view = Arc::new(View::new(drive.clone()));
     let handles = Arc::new(Handles::default());
+    let alive = Arc::new(AtomicBool::new(true));
+    let ending = Arc::new(Ending(alive.clone()));
     let filesystem = DriveFs {
         view: view.clone(),
         handles: handles.clone(),
         downloads,
         guard: guard.clone(),
+        _ending: ending.clone(),
     };
     let mut config = Config::default();
     config.mount_options = vec![
@@ -192,6 +205,8 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
     std::thread::Builder::new()
         .name("clouddrive-open".into())
         .spawn(move || {
+            // Also ends the mount, for as long as a download is under way.
+            let _ending = ending;
             for (path, waiting) in queue {
                 if stop.load(Ordering::Relaxed) {
                     waiting.error(Errno::ENOTCONN);
@@ -235,6 +250,7 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
         })?;
     Ok(Mounted {
         stopped,
+        alive,
         _session: session,
     })
 }
@@ -552,8 +568,10 @@ impl View {
                 Ok(attributes)
             }
             None => {
-                let content = rustix::fs::lstat(self.drive.content_folder());
-                let content = content.map_err(|error| io_errno(&error.into()))?;
+                // By the descriptor: the folder may have moved, and an old
+                // mount goes on serving it.
+                let content = self.drive.tree().root_stat();
+                let content = content.map_err(|error| io_errno(&error))?;
                 Ok(local_attr(ROOT, FileType::Directory, &content))
             }
         }
@@ -568,8 +586,8 @@ impl View {
 
     /// The space of the file system that writes go to.
     fn space(&self) -> Result<StatVfs, Errno> {
-        let space = rustix::fs::statvfs(self.drive.content_folder());
-        space.map_err(|error| io_errno(&error.into()))
+        let space = self.drive.tree().root_space();
+        space.map_err(|error| io_errno(&error))
     }
 
     /// The entries of a folder, sorted by name, with `.` and `..`.
@@ -1009,12 +1027,25 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
+/// Clears the flag of [`Mounted::alive`] when the last holder is dropped: the
+/// session's thread and the thread for downloads, which end after the last
+/// file or working directory in a lazily unmounted drive is closed.
+struct Ending(Arc<AtomicBool>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Making special files is refused.
 struct DriveFs {
     view: Arc<View>,
     handles: Arc<Handles>,
     downloads: mpsc::Sender<(RelPath, Waiting)>,
     guard: Arc<Guard>,
+    /// Last, so that all else is dropped when it says that the mount ended.
+    _ending: Arc<Ending>,
 }
 
 impl Filesystem for DriveFs {

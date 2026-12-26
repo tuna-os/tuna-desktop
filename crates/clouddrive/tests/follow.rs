@@ -104,6 +104,29 @@ impl Machine {
         })
     }
 
+    /// As [`run`](Self::run), with placeholders below `data`.
+    fn run_with_placeholders(&self, schedule: Schedule, settle: Duration, data: &Path) -> Running {
+        let builder = service::serve(connect(&self.bus.address), Vec::new());
+        zbus::block_on(async {
+            let service = builder.build().await.unwrap();
+            let syncing = service::start_syncing(&service, schedule).await.unwrap();
+            let trash = self.trash();
+            let following = accounts::follow_with_placeholders_and_trash(
+                &service,
+                &self.home,
+                &self.state,
+                settle,
+                data,
+                Arc::new(move |folder: &Path| trash.take(folder)),
+            );
+            Running {
+                following: following.await.unwrap(),
+                syncing,
+                service,
+            }
+        })
+    }
+
     /// The names of the listed folders.
     fn folders(&self) -> Vec<String> {
         let folders: Vec<(String, String)> = call(&self.client, "ListFolders", &()).unwrap();
@@ -753,6 +776,38 @@ fn a_mounted_folder_that_was_moved_back_can_be_removed() {
 }
 
 #[test]
+fn an_account_without_a_drive_is_moved_back() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let data = machine.home.with_file_name("data");
+    record_mounted(&machine.home, &machine.state, &data);
+    let (root, content) = (machine.home.join("Nextcloud"), data.join("a/files"));
+    let account = Account::nextcloud("a", &server);
+    // Online Accounts is still waiting for the keyring: no password yet.
+    let goa = machine.goa(&[account]);
+    goa.set_stuck("a", true);
+    let _running = machine.run_with_placeholders(FAST, SHORT, &data);
+    wait_until("the question", || asked(&goa) == ["a"]);
+    give_it_time();
+    assert!(
+        content.join("kept.txt").exists(),
+        "moved while it was asked"
+    );
+    assert!(!root.join("kept.txt").exists());
+
+    // The account cannot be used any more: it has no drive and none is due.
+    goa.change("a", |account| account.attention_needed = true);
+    let real = r#"{"version":1,"folders":{"a":"Nextcloud"}}"#;
+    wait_until("moved back", || machine.stored().0 == real);
+    assert!(!content.exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("kept.txt")).unwrap(),
+        "kept"
+    );
+    assert_eq!(machine.folders(), [""; 0]);
+}
+
+#[test]
 fn removal_is_refused_if_the_unsynced_files_cannot_be_told() {
     use std::os::unix::ffi::OsStrExt;
     let (machine, _server, goa, _running) = with_folder(&[]);
@@ -976,4 +1031,61 @@ fn a_mounted_folder_that_cannot_be_mounted_stays_a_real_one() {
     let output = child.wait_with_output().unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(errors.contains("cannot mount a new folder"), "{errors}");
+}
+
+#[test]
+fn an_existing_folder_that_cannot_be_mounted_stays_a_real_one() {
+    use std::os::unix::fs::MetadataExt;
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let _goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let base = machine.home.parent().unwrap().to_owned();
+    let (state, data) = (base.join("xdg-state"), base.join("xdg-data"));
+    // A real folder from an earlier start, with a file in it.
+    let root = machine.home.join("Nextcloud");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("kept.txt"), "kept").unwrap();
+    let inode = root.metadata().unwrap().ino();
+    std::fs::create_dir_all(state.join("tuna-clouddrive")).unwrap();
+    let names = r#"{"version":1,"folders":{"a":"Nextcloud"}}"#;
+    std::fs::write(state.join("tuna-clouddrive/folders.json"), names).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .arg("--placeholders")
+        .env("HOME", &machine.home)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_DATA_HOME", &data)
+        .env("DBUS_SESSION_BUS_ADDRESS", &machine.bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        // The mount itself fails, after the folder was moved.
+        .env("FUSERMOUNT_PATH", "/nonexistent/fusermount3")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut process = Process(Some(child));
+    wait_until("the folder", || {
+        let folders = call::<_, Vec<(String, String)>>(&machine.client, "ListFolders", &());
+        folders.is_ok_and(|folders| folders.len() == 1)
+    });
+
+    let stored = std::fs::read_to_string(state.join("tuna-clouddrive/folders.json")).unwrap();
+    assert_eq!(stored, names);
+    assert_eq!(
+        root.metadata().unwrap().ino(),
+        inode,
+        "moved back, not copied"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("kept.txt")).unwrap(),
+        "kept"
+    );
+    assert!(!data.join("tuna-clouddrive/a/files").exists());
+
+    let mut child = process.0.take().unwrap();
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        errors.contains("cannot mount an existing folder"),
+        "{errors}"
+    );
 }
