@@ -589,24 +589,33 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     placed.retain(|(surface, _, _, fullscreen)| {
         !((*fullscreen || bars_hidden) && is_top_bar_surface(state, surface))
     });
-    // Stable: equal ranks keep creation order.
-    let prompt_open = state.share_prompt_open();
-    placed.sort_by_cached_key(|(surface, _, layer, _)| {
-        let namespace = state
+    let namespace_of = |surface: &WlSurface| {
+        state
             .panel_surfaces
             .iter()
             .find(|record| &record.surface == surface)
-            .map_or("", |record| record.namespace.as_str());
-        let rank = stack_rank(*layer, namespace, has_menu(state, surface));
-        // Over a share prompt goes only what takes the keyboard from it,
-        // which it notices, and not a banner, which any app can fill, or an
-        // OSD. Equal ranks keep creation order, so the newer dialog wins.
-        let takes_keyboard =
-            || wants_exclusive_keyboard(surface) && !state.is_banner_surface(surface);
-        if prompt_open
-            && *layer == Layer::Overlay
-            && (namespace == SHARE_PROMPT_NAMESPACE || takes_keyboard())
-        {
+            .map_or("", |record| record.namespace.as_str())
+    };
+    // What can take the keyboard from a share prompt, the prompt itself
+    // included: not a banner, which any app can fill, or an OSD.
+    let contends = |surface: &WlSurface, layer: Layer| {
+        layer == Layer::Overlay
+            && (namespace_of(surface) == SHARE_PROMPT_NAMESPACE
+                || wants_exclusive_keyboard(surface) && !state.is_banner_surface(surface))
+    };
+    // The prompt is kept on top only while it is the newest of those. Under
+    // a newer dialog it has lost the keyboard, which it notices, and what
+    // types into that dialog (the on-screen keyboard, an input method's
+    // candidates) must be able to go over it.
+    let prompt_on_top = placed
+        .iter()
+        .rev()
+        .find(|(surface, _, layer, _)| contends(surface, *layer))
+        .is_some_and(|(surface, ..)| namespace_of(surface) == SHARE_PROMPT_NAMESPACE);
+    // Stable: equal ranks keep creation order.
+    placed.sort_by_cached_key(|(surface, _, layer, _)| {
+        let rank = stack_rank(*layer, namespace_of(surface), has_menu(state, surface));
+        if prompt_on_top && contends(surface, *layer) {
             (rank.0, 4)
         } else {
             rank

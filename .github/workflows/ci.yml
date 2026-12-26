@@ -2222,7 +2222,7 @@ jobs:
             && grep -q '^test result: ok. 1 passed' "$log" \
             && cargo test --locked -p tuna-compositor --lib surface_order_tests::a_share_prompt > "$log" 2>&1 \
             && grep -q '^test result: ok. 3 passed' "$log"; then
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-COVER pass While a share prompt is up, the compositor keeps notification banners and other shell overlays that take no keyboard below it, and draws no client drag icon, client pointer or tablet cursor surface or switcher window image over it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-COVER pass While a share prompt is up, the compositor keeps notification banners and other shell overlays that take no keyboard below it unless a newer dialog has the keyboard, and draws no client drag icon, client pointer or tablet cursor surface or switcher window image over it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$log"
             exit 1

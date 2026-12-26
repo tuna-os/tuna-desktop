@@ -796,7 +796,9 @@ fn attach_overlay(
 fn only_what_takes_the_keyboard_covers_the_share_prompt() {
     use tuna_compositor::layer::exclusive_keyboard_layer;
     use tuna_compositor::layer::pointer_focus_namespace;
-    use tuna_shell_control::{GTK_BANNERS_NAMESPACE, SHARE_PROMPT_NAMESPACE};
+    use tuna_shell_control::{
+        GTK_BANNERS_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, OSK_NAMESPACE, SHARE_PROMPT_NAMESPACE,
+    };
 
     let mut comp = TestCompositor::new();
     comp.state.set_output_size(1280, 800);
@@ -804,6 +806,7 @@ fn only_what_takes_the_keyboard_covers_the_share_prompt() {
     let (_conn, mut queue, mut client) = connect(&mut comp);
     let mut attach = |comp: &mut TestCompositor, namespace: &str, keyboard| {
         attach_overlay(comp, &mut queue, &mut client, namespace, keyboard);
+        (client.layer_surface.clone(), client.surface.clone())
     };
     let mut time = 0;
     let mut on_top = |comp: &mut TestCompositor| {
@@ -822,6 +825,22 @@ fn only_what_takes_the_keyboard_covers_the_share_prompt() {
     assert_eq!(on_top(&mut comp).as_deref(), Some(SHARE_PROMPT_NAMESPACE));
     assert_eq!(exclusive_keyboard_layer(&comp.state), prompt);
 
-    attach(&mut comp, "tuna-polkit", ClientKeyboard::Exclusive);
+    let (polkit_layer, polkit) = attach(&mut comp, "tuna-polkit", ClientKeyboard::Exclusive);
     assert_eq!(on_top(&mut comp).as_deref(), Some("tuna-polkit"));
+
+    // The prompt has lost the keyboard, so what types into the dialog
+    // above it goes over that dialog.
+    for typing in [OSK_NAMESPACE, IBUS_CANDIDATES_NAMESPACE] {
+        attach(&mut comp, typing, ClientKeyboard::None);
+        assert_eq!(on_top(&mut comp).as_deref(), Some(typing));
+    }
+
+    // And back under the prompt once it has the keyboard again.
+    polkit_layer.unwrap().destroy();
+    polkit.unwrap().destroy();
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    assert_eq!(on_top(&mut comp).as_deref(), Some(SHARE_PROMPT_NAMESPACE));
+    assert_eq!(exclusive_keyboard_layer(&comp.state), prompt);
 }

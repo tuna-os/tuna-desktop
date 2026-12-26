@@ -1019,7 +1019,11 @@ change access, remove access), with:
   offer or a warning is up, shell surfaces that take no keyboard (notification
   banners, the OSD) stay below it, and no client's drag icon, cursor surface or
   switcher thumbnail is drawn over it. A shell dialog that takes the keyboard
-  still goes above, and the delay starts again when it has gone.
+  still goes above, and the delay starts again when it has gone. While such a
+  dialog is above, the prompt does not have the keyboard, so shell surfaces
+  stack as without a prompt: the on-screen keyboard and the input method's
+  candidates can go over that dialog. They go below the prompt again when it
+  gets the keyboard back.
 
 The confirming button has no accelerator and is not an action exported on D-Bus
 (`org.gtk.Actions`), and no bus member, control command, variable or option
@@ -2341,7 +2345,7 @@ a log; and no action, bus member, control command, variable or option confirms.
 | # | Finding | Disposition |
 | --- | --- | --- |
 | 1 | The documented limit (a surface that takes no focus does not restart the delay) was open to ordinary and sandboxed clients: a drag icon, and a cursor surface while a button is held, are of any size and drawn over every layer surface | Fixed in the compositor: neither is drawn over a share prompt (`layer.rs`, `drawn_dnd_icon`, `drawn_cursor_image`), for the pointer and a tablet tool's cursor |
-| 2 | A notification banner, whose text any app chooses, or the OSD, mapped after the dialog, was drawn over it | Fixed: only a surface that takes the keyboard goes above (`layer_layout`) |
+| 2 | A notification banner, whose text any app chooses, or the OSD, mapped after the dialog, was drawn over it | Fixed: while the prompt has the keyboard, only a surface that takes it goes above (`layer_layout`); under a newer dialog, surfaces stack as without a prompt, so the on-screen keyboard can type into it |
 | 3 | The switcher's window images, if it was open, are drawn over every layer | Fixed: not drawn while a share prompt is up (`a_share_prompt_leaves_out_the_switchers_window_images`) |
 | 4 | Whether the card fits was checked only when it was built, so a press could confirm after the screen shrank and pushed lines out of view | Fixed: checked again at the press |
 | 5 | Owed tests were missing for long names that fit, for focus lost by the real widgets, and for an `exe` link that reads as the installed path | Added |
