@@ -238,8 +238,10 @@ and remote that is not a secret.
 (`WebDav` in `crates/clouddrive/src/webdav.rs`). It goes before rclone because
 WebDAV itself has what the sync core needs: an ETag names each version, and
 `If-Match` and `If-None-Match` make the server refuse a stale upload. It needs no
-external program. It has been tested only against the small server in
-`crates/clouddrive/tests/support/webdav.rs`, **not against a real Nextcloud**.
+external program. It has been run against a real Nextcloud only for share
+changes ([measured](#measured-with-the-service)), not for syncing or its other
+features, which are tested against the small server in
+`crates/clouddrive/tests/support/webdav.rs`.
 
 - *Account.* It takes the address of a collection, a user name and an app
   password, sent with Basic authentication. The address must be `https`, without
@@ -784,7 +786,10 @@ the GTK shell's prompter have not been tested together: each is tested with
 stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. This is because
-[conditions](#conditions) 4 and 5 are not met. Turned on, the service sends the
+[conditions](#conditions) 1 to 3 are not met for the sending code, the service
+has not been tested with the shell's prompter, and the security review of the
+sending code (condition 5) is missing; condition 4 is
+[measured with the service](#measured-with-the-service). Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
@@ -799,8 +804,7 @@ XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
 no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; its
 accessibility half is also tested on the GTK widgets under Xvfb
-(`G-CLOUDDRIVE-SHARE-A11Y`). Condition 4 for the service and the security review
-of the sending code are missing. A dialog that does not fit on the smallest
+(`G-CLOUDDRIVE-SHARE-A11Y`). A dialog that does not fit on the smallest
 screen is refused rather than scrolled, and a press does not confirm once it no
 longer fits; and blanking the screen without locking it does not restart the
 delay. The shell prompter has had its
@@ -2068,9 +2072,9 @@ None of these has been verified. For the rclone slice:
 
 For the WebDAV engine:
 
-- Does it work with a real Nextcloud? Not tried: its ETags, folder answers,
-  brute-force protection, and names that it changes, for example to another
-  Unicode form.
+- Does it work with a real Nextcloud? Tried only for share changes. Not tried
+  for syncing: its ETags, folder answers, brute-force protection, and names that
+  it changes, for example to another Unicode form.
 
 For placeholders on disk:
 
@@ -2156,8 +2160,8 @@ For the service itself:
   signals from another sender, against the same stand-in.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
-- Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a
-  running Files and the Flatpak portal journey.
+- Open: a real GOA, a real Nextcloud for more than share changes, OneDrive and
+  Google Drive, the menu in a running Files and the Flatpak portal journey.
 
 ## Security review
 
@@ -2289,9 +2293,8 @@ be met, the code must refuse the change.
 Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
 the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
 pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
-only: the service's share code, which is off, is tested against a test server
-shaped by these answers and not against Nextcloud, so condition 4 is
-**not yet met**.
+only; what the service does there is
+[below](#measured-with-the-service).
 
 | Case | Answer |
 | --- | --- |
@@ -2318,6 +2321,39 @@ For the code that changes shares:
 - It must not compare `share_with` of a public link.
 - It must take a 429 without a body as a refusal.
 
+### Measured with the service
+
+`crates/clouddrive/tests/nextcloud.rs` runs the service's share code, with
+sending turned on by the test, against Nextcloud **35.0.4** (SQLite, default
+apps) through the WebDAV engine. CI runs it on a fresh container of the image
+above (`G-CLOUDDRIVE-SHARE-NEXTCLOUD`). The compositor and the prompter are
+stand-ins, and the engine gives new public links as `https` although the test
+server speaks `http`. Each case is checked by what the server then holds.
+
+| Case | With the service |
+| --- | --- |
+| Person and group share at view and edit: new, changed to the other, removed | As confirmed |
+| New public link at view and edit, then removed | As confirmed; the offered link has the server's token |
+| Public link changed to edit | `UnsupportedShare`, no dialog, nothing sent |
+| Public link changed to view | As confirmed; expiry and password stay as they were |
+| A share id that was removed before the request | `NotFound`, no dialog, nothing sent |
+| A share removed while its dialog is open | `Changed`, nothing sent |
+| Signed in with the e-mail address: person share new, changed, removed | As confirmed |
+| A third person's group share, with the account in the group: change, removal | `UnsupportedShare`, no dialog, nothing sent; the account keeps the file |
+| Removal of a person or group share whose recipient made a public link and a further share | The share and the link are gone; the further share stays, now the owner's |
+| Default or enforced expiry: new link | Success; the server added an expiry |
+| Enforced link password: new link | `Failed`; no share, no link offered |
+| Each of the three policies: change to view and removal of an older and a newer link | As confirmed |
+| Each of the three policies: person share new, changed, removed | As confirmed |
+
+Under the password policy the service cannot make a link, so the newer link
+that it changes and removes there is made on the server with a password.
+
+No difference from the design needed a change of the service. With these rows
+the test asserts the cases of [condition](#conditions) 4, so it is met for
+Nextcloud 35.0.4; other versions are not measured. The limit on new shares
+(429) is not run against the service here.
+
 ### Second review
 
 Claude did this review on 2026-12-25 at the request of the repository owner. It
@@ -2342,8 +2378,8 @@ fixes below were made with it.
 **Verdict: passed with the fixes below, for the shell prompter only.** The
 service's sending code did not exist at the reviewed commit. It was merged
 since, turned off, and this review does not cover it. It still needs its own
-review and conditions 1 to 4. **Condition 4 (the real Nextcloud measurements
-against the service) is not met.**
+review and conditions 1 to 3. Condition 4 has since been
+[measured with the service](#measured-with-the-service) on Nextcloud 35.0.4.
 
 #### Covered
 

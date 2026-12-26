@@ -2306,7 +2306,8 @@ jobs:
             exit 1
           fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
-      # against a real Nextcloud of the recorded version. No share code runs.
+      # against a real Nextcloud of the recorded version. No share code runs
+      # here; the step below runs the service's.
       - name: Measure Nextcloud's share behaviour
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2333,6 +2334,44 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-NEXTCLOUD-SHARES pass A real Nextcloud 35.0.4 answers the share requests of ADR 0020 as recorded there: each kind at view and edit, a removed share id, the user id of another sign-in name, a third person group share, removal of a reshared share, link expiry and password policies, the share rate limit, and the shape of the sharee search for people and groups' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/nextcloud.log" || true
+            docker logs "$container" | tail -50
+            exit 1
+          fi
+      # The service's share changes against a fresh server of the same image
+      # (ADR 0020 condition 4), so that the probe's policies do not leak into
+      # it. Only the test turns sending on; the shipped service has no switch.
+      - name: Verify share changes against Nextcloud
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          NEXTCLOUD_IMAGE: docker.io/library/nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          # The workspace lint leaves out this test target, which needs a feature.
+          cargo clippy --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud -- -D warnings
+          cargo test --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud --no-run
+          TUNA_NC_ADMIN_PASSWORD="Pr0be!$(openssl rand -hex 16)"
+          export TUNA_NC_ADMIN_PASSWORD
+          container=$(NEXTCLOUD_ADMIN_PASSWORD="$TUNA_NC_ADMIN_PASSWORD" docker run -d -p 127.0.0.1:8099:80 \
+            -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD \
+            -e NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1 "$NEXTCLOUD_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          installed=
+          for _ in $(seq 120); do
+            if curl -fsS http://127.0.0.1:8099/status.php 2>/dev/null | grep -q '"versionstring":"35.0.4"'; then
+              installed=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ -n "$installed" ]] \
+            && TUNA_NC_URL=http://127.0.0.1:8099 timeout 900 cargo test --locked -p tuna-clouddrive \
+              --features nextcloud-tests --test nextcloud > "$RUNNER_TEMP/clouddrive/share-nextcloud.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/share-nextcloud.log"; then
+            cat "$RUNNER_TEMP/clouddrive/share-nextcloud.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-NEXTCLOUD pass With sending turned on by the test and a stand-in compositor and prompter, the service creates, changes and removes shares on a real Nextcloud 35.0.4 as confirmed: each kind where allowed, a removed share id, another sign-in name, a third person group share left alone, removal of a reshared share, and default expiry, enforced expiry and enforced link password policies' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/share-nextcloud.log" || true
             docker logs "$container" | tail -50
             exit 1
           fi

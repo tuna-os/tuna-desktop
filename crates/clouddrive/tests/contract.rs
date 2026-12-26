@@ -16,7 +16,7 @@ mod support;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
+use support::https::Https;
 use support::shell::{Answer, Offer, Shell, Values};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
 use support::webdav::{
@@ -36,10 +37,7 @@ use support::webdav::{
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
-use tuna_clouddrive::engine::{
-    Access, Engine, EngineError, ListedShare, Made, Recipient, RemoteItem, Revision, Sent, Share,
-    ShareById, ShareChange, ShareDetails, ShareKind, Version,
-};
+use tuna_clouddrive::engine::{Access, Engine, ShareKind};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Confirmation, Folder, Following, Role, Syncing};
 use zbus::Connection;
@@ -2307,82 +2305,6 @@ fn the_adr_contract_names_every_member_and_error_of_the_interface() {
 
 type Recipients = Vec<(String, String, String)>;
 
-/// The WebDAV engine, whose test server speaks `http` only, with the `https`
-/// public links that a real account has.
-struct Https(tuna_clouddrive::webdav::WebDav);
-
-impl Engine for Https {
-    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
-        self.0.list(folder)
-    }
-    fn revision(&self, path: &str) -> Result<Revision, EngineError> {
-        self.0.revision(path)
-    }
-    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError> {
-        self.0.fetch(path, into)
-    }
-    fn upload(
-        &self,
-        path: &str,
-        content: &mut dyn Read,
-        size: u64,
-        replaces: Option<&Revision>,
-    ) -> Result<Revision, EngineError> {
-        self.0.upload(path, content, size, replaces)
-    }
-    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
-        self.0.web_url(path)
-    }
-    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
-        self.0.versions(path)
-    }
-    fn server_host(&self) -> Option<String> {
-        self.0.server_host()
-    }
-    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
-        self.0.shares(path)
-    }
-    fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
-        self.0.listed_shares(path)
-    }
-    fn find_recipients(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
-        self.0.find_recipients(query)
-    }
-    fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
-        self.0.share_details(path)
-    }
-    fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
-        self.0.account_share_ids()
-    }
-    fn share_by_id(&self, id: &str) -> Result<ShareById, EngineError> {
-        self.0.share_by_id(id)
-    }
-    fn public_link(&self, token: &str) -> Option<String> {
-        let address = self.0.public_link(token)?;
-        Some(address.replacen("http://", "https://", 1))
-    }
-    fn change_share(&self, change: ShareChange) -> Sent<Made> {
-        self.0.change_share(change)
-    }
-    fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
-        self.0.file_id(path)
-    }
-    fn user_id(&self) -> Result<Option<String>, EngineError> {
-        self.0.user_id()
-    }
-    fn restore(
-        &self,
-        path: &str,
-        id: &str,
-        expected: &Revision,
-    ) -> Result<Option<()>, EngineError> {
-        self.0.restore(path, id, expected)
-    }
-    fn delete(&self, path: &str, expected: &Revision) -> Result<(), EngineError> {
-        self.0.delete(path, expected)
-    }
-}
-
 /// A drive on a WebDAV test server with the file `docs/a.txt`, of id 4711.
 fn sharing_session() -> (DavServer, Sharing) {
     let server = DavServer::with(&[("docs/a.txt", "current")]);
@@ -2390,7 +2312,7 @@ fn sharing_session() -> (DavServer, Sharing) {
     server.set_folder("hollow");
     server.set_shares("docs/a.txt", &[]);
     server.set_sharees(&[(0, "bob", "Bob", true), (1, "staff", "Staff", true)]);
-    let session = Session::over(Arc::new(Https(server.account_engine())));
+    let session = Session::over(Arc::new(Https::new(server.account_engine())));
     (server, session)
 }
 
