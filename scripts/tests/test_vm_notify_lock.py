@@ -34,6 +34,8 @@ class Session:
         self.locked, self.mode, self.dark_polls = False, 0, 0
         self.inputs, self.actions, self.sent, self.details, self.key = [], [], {}, False, None
         self.next_id, self.stopped, self.frames = 40, 0, 0
+        # The redacted box's critical fill, taken as it is built.
+        self.critical, self.fill, self.rebuilds = False, None, 0
 
     # QMP
     def keys(self, *keys):
@@ -65,7 +67,11 @@ class Session:
                 return {"gates_error": "RuntimeError: no schema"}
             return {"names": {role: f"Lock {role} {self.key[:8]}" for role in gate.ROLES}}
         if operation == "send":
-            role, title, body, _urgency, replaces = (*rest, "0")[:5]
+            role, title, body, urgency, replaces = (*rest, "0")[:5]
+            if role == "private":
+                self.critical = self.critical or urgency == "critical"
+                if self.fill is None:
+                    self.fill = self.critical
             ident = int(replaces) or self.next_id
             self.next_id += 1
             self.sent[ident] = (role, title, body)
@@ -77,6 +83,9 @@ class Session:
             return {"id": ident}
         if operation == "details":
             self.details = rest[0] == "true"
+            if not self.details and self.fault != "keeps-fill":
+                self.fill = self.critical
+                self.rebuilds += 1
             return {}
         assert operation == "stop", operation
         self.stopped += 1
@@ -147,7 +156,10 @@ class Session:
                 text += "".join(t for r, t, _ in self.sent.values() if r == "private")
             at = ((first + 10 * index) * W + 60) * 3
             shade = sum(text.encode()) * 7 % 200 if self.fault != "details-draw-nothing" else 9
-            pixels[at:at + 30] = bytes((shade, len(text) % 256, 255)) * 10
+            filled = "private" in text and not self.details and self.fill
+            if filled and self.fault == "fill-drifts":
+                filled = self.rebuilds
+            pixels[at:at + 30] = bytes((shade, len(text) % 256, 255 - int(filled))) * 10
         if self.fault == "details-draw-nothing":
             pixels = bytearray(bytes((40, 60, 80)) * (W * H))
             pixels[(H - 20) * W * 3:(H - 20) * W * 3 + 3] = b"\xff\xff\xff"
@@ -321,7 +333,9 @@ class Problems(unittest.TestCase):
         for key in ("redacted", "replaced", "redacted-again"):
             self.assertTrue(self.judged(lambda r: r["trees"].pop(key)), key)
             self.assertTrue(self.judged(lambda r: r["frames"].pop(key)), key)
+        self.assertTrue(self.judged(lambda r: r["frames"].pop("redacted-third")))
         self.assertTrue(self.judged(lambda r: r["trees"].pop("detailed")))
+        self.assertTrue(self.judged(lambda r: r["trees"].pop("detailed-again")))
         self.assertTrue(self.judged(lambda r: r.update(stop=None)))
 
     def test_unlit_or_unsettled_frames_are_not_compared(self):
@@ -333,9 +347,16 @@ class Problems(unittest.TestCase):
         self.assertTrue(any("clock" in text for text in found), found)
 
     def test_taken_back_details_must_restore_the_frame(self):
-        found = self.judged(lambda r: r["frames"]["redacted-again"].update(digest="other"))
+        found = self.judged(lambda r: r["frames"]["redacted-third"].update(digest="other"))
         self.assertEqual(len(found), 1)
         self.assertIn("restore", found[0])
+
+    def test_a_rebuilt_box_must_take_the_critical_fill(self):
+        self.assertEqual(self.report["frames"]["replaced"]["digest"], self.report["frames"]["redacted"]["digest"])
+        records, _, _ = drive(Session("keeps-fill"))
+        self.assertIn("did not take the critical fill", records[0][2])
+        records, _, _ = drive(Session("fill-drifts"))
+        self.assertIn("restore", records[0][2])
 
 
 def load_guest():

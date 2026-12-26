@@ -779,13 +779,18 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
 their dialog, `ShowLink` with the link offer and `Warn` with the warning
 (`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
-warning are on screen one at a time, in that order of precedence. Nothing in the
-service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
-have not been tested together: each is tested with stand-ins. **Sending is not
-implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
-service sends only reading requests. The list of the account's shares is read but
-not yet used. Also missing in the service are the checks after sending and public
-link handling. Limits of the dialog as it is: confirming is tested only with
+warning are on screen one at a time, in that order of precedence. The service and
+the GTK shell's prompter have not been tested together: each is tested with
+stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
+process; the shipped service has no switch, so there an unchanged request with a
+yes is also `NoConfirmation` and only reading requests are sent. This is because
+[conditions](#conditions) 4 and 5 are not met. Turned on, the service sends the
+one confirmed request, makes the checks after sending, removes what the table
+under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
+public link to edit (`UnsupportedShare`), as
+[measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
+without the password or expiry that it enforces. `Warn` goes only to the
+prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
 stand-ins, not in a nested shell; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
@@ -1511,8 +1516,8 @@ Nextcloud accounts, which follow GOA while the service runs, and the service bin
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser, Copy Link, Version History and a
-read-only Sharing view. Shares can be listed, but not created, changed or
-removed.
+read-only Sharing view. Shares can be listed, but the shipped service does not
+create, change or remove them.
 The packages ship the service binary and its user unit, but nothing enables or
 starts it. The packages install the plugin too, so its items appear only while
 someone runs the service, and it has not been tested inside a running Nautilus.
@@ -2249,8 +2254,9 @@ be met, the code must refuse the change.
 Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
 the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
 pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
-only: there is no share code yet, so what the service does with these answers is
-still untested, and condition 4 is **not yet met**.
+only: the service's share code, which is off, is tested against a test server
+shaped by these answers and not against Nextcloud, so condition 4 is
+**not yet met**.
 
 | Case | Answer |
 | --- | --- |

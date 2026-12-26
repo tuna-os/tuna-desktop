@@ -1461,8 +1461,8 @@ impl NotificationCenter {
         }
     }
 
-    /// What the lock screen shows, by the current policy: one entry per
-    /// source with unseen notifications that may show while locked
+    /// The lock screen's sources by the current policy: one entry per
+    /// enabled source, `visible` when its box shows
     /// (see [`notification_policy::lock_screen`]).
     pub fn lock_screen(&self) -> Vec<LockSource> {
         notification_policy::lock_screen(self.history.iter(), |n| {
@@ -1948,10 +1948,10 @@ mod tests {
             Some(&[("Invoice".to_owned(), "Invoice body".to_owned())][..])
         );
         store.global.lock().unwrap().show_in_lock_screen = false;
-        assert!(c.lock_screen().is_empty());
+        assert!(c.lock_screen().iter().all(|s| !s.visible));
         store.global.lock().unwrap().show_in_lock_screen = true;
         c.acknowledge(&[mail]);
-        assert!(c.lock_screen().is_empty());
+        assert!(c.lock_screen().iter().all(|s| !s.visible));
     }
 
     #[test]

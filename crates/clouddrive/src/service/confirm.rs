@@ -1,6 +1,6 @@
 //! Asking the person to confirm a share change (ADR 0020, "The path to the
 //! person" and "No answer, no share"). The shell's prompter shows the dialog.
-//! Every doubt refuses, and **nothing here changes a share**.
+//! Every doubt refuses, and nothing here sends anything to a server.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -74,6 +74,10 @@ pub struct Confirmation {
     pub now: Arc<dyn Fn() -> Instant + Send + Sync>,
     /// How long `Confirm` may take.
     pub answer_time: Duration,
+    /// Whether a confirmed change is sent to the server. Off, and only tests
+    /// turn it on until the conditions of ADR 0020 are met.
+    #[doc(hidden)]
+    pub send_share_changes: bool,
 }
 
 impl Default for Confirmation {
@@ -82,6 +86,7 @@ impl Default for Confirmation {
             genuine: Arc::new(installed),
             now: Arc::new(Instant::now),
             answer_time: ANSWER_TIME,
+            send_share_changes: false,
         }
     }
 }
@@ -199,7 +204,7 @@ fn no_confirmation() -> Error {
     Error::NoConfirmation("nobody can be asked to confirm the share change".to_owned())
 }
 
-fn declined() -> Error {
+pub(super) fn declined() -> Error {
     Error::Declined("the share change was not confirmed".to_owned())
 }
 
@@ -320,15 +325,78 @@ impl Confirmations {
         Some(prompter)
     }
 
+    /// Whether confirmed changes are sent.
+    pub(super) fn sends(&self) -> bool {
+        self.confirmation.send_share_changes
+    }
+
+    /// Whether the caller has left or its drive has closed, before anything is
+    /// sent. What cannot be told counts as left.
+    pub(super) async fn abandoned(
+        &self,
+        connection: &Connection,
+        caller: &UniqueName<'_>,
+        closed: &Gone,
+    ) -> bool {
+        let Ok(bus) = DBusProxy::new(connection).await else {
+            return true;
+        };
+        let name = BusName::from(caller.clone());
+        closed.is_set() || !bus.name_has_owner(name).await.unwrap_or(false)
+    }
+
+    /// Calls a member of the prompter that returns nothing, and tells whether
+    /// it did in time.
+    async fn tell<B>(
+        &self,
+        connection: &Connection,
+        prompter: &UniqueName<'_>,
+        member: &str,
+        body: &B,
+    ) -> bool
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        let member = (PROMPTER_PATH, PROMPTER_INTERFACE, member);
+        let sent = AtomicBool::new(false);
+        let call = call(connection, prompter, member, body, &sent);
+        let reply = within(CALL_TIME, call).await;
+        reply.is_some_and(|reply| reply.message_type() == Type::MethodReturn)
+    }
+
+    /// `ShowLink` of the prompter that confirmed the link. Whether the offer
+    /// was shown.
+    pub(super) async fn show_link(
+        &self,
+        connection: &Connection,
+        prompter: &UniqueName<'_>,
+        address: &str,
+    ) -> bool {
+        self.tell(connection, prompter, "ShowLink", &(address,))
+            .await
+    }
+
+    /// `Warn` of the prompter that confirmed. Without it, only the caller is
+    /// told.
+    pub(super) async fn warn(
+        &self,
+        connection: &Connection,
+        prompter: &UniqueName<'_>,
+        values: Values,
+    ) {
+        self.tell(connection, prompter, "Warn", &(values,)).await;
+    }
+
     /// Asks the person about `values` for the connection `caller`, unless it
-    /// leaves or the drive closes. `Ok` only for a yes.
+    /// leaves or the drive closes. Only for a yes, gives the prompter that said
+    /// it.
     pub(super) async fn ask(
         &self,
         connection: &Connection,
         caller: UniqueName<'_>,
         closed: &Gone,
         values: Values,
-    ) -> Result<(), Error> {
+    ) -> Result<UniqueName<'static>, Error> {
         let Ok(bus) = DBusProxy::new(connection).await else {
             return Err(no_confirmation());
         };
@@ -415,7 +483,7 @@ impl Confirmations {
             let now = (self.confirmation.now)();
             lock(&self.turns).closed(now, confirmed);
         }
-        result
+        result.map(|()| prompter)
     }
 }
 
