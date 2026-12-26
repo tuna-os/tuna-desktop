@@ -106,6 +106,26 @@ first=$(focused)
 agent click button:Calculator >/dev/null
 other() { [ "$(focused)" != "$first" ]; }
 check "a click in the dock goes to the other one" other
+# The window used last goes to the next workspace, and the other one stays here.
+gone=$(focused)
+agent key super+shift+Next >/dev/null
+on() { is "s['active_workspace'] == $1"; }
+check "a window is taken to the next workspace" on 1
+agent key super+Prior >/dev/null
+check "the first one is back" on 0
+agent run env TUNA_TEST_SIZE=300x200 "$python" "$root/scripts/lib/tuna-test-window.py" Between >/dev/null 2>&1 &
+between=$!
+check "another app is used here" is 's["focused_app_id"] == "tuna-test-between"'
+agent key super+Next >/dev/null
+there() { on 1 && [ "$(focused)" = "$gone" ]; }
+check "and then the window over there" there
+agent key super+Prior >/dev/null
+check "the first workspace is back" on 0
+agent click button:Calculator >/dev/null
+here() { is 's["focused_app_id"] == "org.gnome.Calculator"' && [ "$(focused)" != "$gone" ]; }
+check "a click in the dock shows the window that is here" here
+on 0 || fail "that leaves the workspace"
+kill $between
 
 request() {
     local n=$(($(cat "$dir/copies.ack" 2>/dev/null || echo 0) + 1)) i
