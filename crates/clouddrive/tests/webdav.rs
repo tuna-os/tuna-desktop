@@ -10,6 +10,7 @@ use std::io;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use support::webdav::{
     dav_root, entry, file_entry, multistatus, ocs, respond, status, DavServer, ACCOUNT_COLLECTION,
@@ -136,6 +137,78 @@ fn a_webdav_drive_lists_downloads_and_uploads() {
         assert_eq!(request.header("accept-encoding"), Some("identity"));
         assert_eq!(request.header("transfer-encoding"), None);
     });
+}
+
+#[test]
+fn a_held_download_stalls_no_other_request() {
+    let server = DavServer::with(&[("slow.txt", "the slow one"), ("quick.txt", "the quick one")]);
+    let held_for = Duration::from_secs(20);
+    server.hold_gets("slow.txt", held_for);
+    let engine = Arc::new(server.engine());
+    let slow = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            let mut got = Vec::new();
+            engine.fetch("slow.txt", &mut got).unwrap();
+            got
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while server.waiting_gets("slow.txt") == 0 {
+        assert!(Instant::now() < until, "the download never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Another file and a listing answer while the download waits.
+    let started = Instant::now();
+    let mut quick = Vec::new();
+    engine.fetch("quick.txt", &mut quick).unwrap();
+    assert_eq!(quick, b"the quick one");
+    assert!(engine.list("").is_ok());
+    assert!(
+        started.elapsed() < held_for / 4,
+        "another request waited {:?}",
+        started.elapsed()
+    );
+    assert!(!slow.is_finished());
+    assert_eq!(server.waiting_gets("slow.txt"), 1);
+
+    // The held one is then answered with its content, and a later one at once.
+    server.release_gets("slow.txt");
+    assert_eq!(slow.join().unwrap(), b"the slow one");
+    assert_eq!(server.waiting_gets("slow.txt"), 0);
+    let mut again = Vec::new();
+    engine.fetch("slow.txt", &mut again).unwrap();
+    assert_eq!(again, b"the slow one");
+}
+
+#[test]
+fn a_server_that_hangs_up_answers_that_request_and_takes_no_later_one() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let hang_up = server.hang_up();
+    server.answer(move |request| {
+        if request.method == "GET" {
+            hang_up();
+        }
+        None
+    });
+    let engine = server.engine();
+    let mut got = Vec::new();
+    engine.fetch("a.txt", &mut got).unwrap();
+    assert_eq!(got, b"one");
+    let result = engine.fetch("a.txt", &mut Vec::new());
+    assert!(matches!(result, Err(EngineError::Offline)), "{result:?}");
+}
+
+#[test]
+fn a_held_download_is_answered_when_the_limit_ends() {
+    let server = DavServer::with(&[("slow.txt", "the slow one")]);
+    server.hold_gets("slow.txt", Duration::from_millis(300));
+    let started = Instant::now();
+    let mut got = Vec::new();
+    server.engine().fetch("slow.txt", &mut got).unwrap();
+    assert_eq!(got, b"the slow one");
+    assert!(started.elapsed() >= Duration::from_millis(300));
 }
 
 #[test]

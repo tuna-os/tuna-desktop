@@ -79,3 +79,35 @@ def offline_pick(picked):
     if response == 0:
         return "read" if picked.get("paths") else "unproven"
     return "failed" if isinstance(response, int) and response >= 2 else "unproven"
+
+
+def read_outcome(answer, expected):
+    """What a read of a file answered, against the content it must have:
+    "read" (that content), "wrong" (other content), "failed" (an error, which
+    is a clean failure), "stalled" (no answer, or the app's own timeout: a
+    hang, which is not a failure) or "unproven" (anything else)."""
+    if answer is None or answer.get("timeout"):
+        return "stalled"
+    if "content" in answer:
+        return "read" if answer["content"] == expected else "wrong"
+    return "failed" if "error" in answer else "unproven"
+
+
+def waiting(answer):
+    """The number of downloads that the server holds, from its answer to
+    `waiting PATH`."""
+    count = answer.get("waiting")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise ValueError(f"no count of waiting downloads: {answer}")
+    return count
+
+
+def assertions_text(verdicts):
+    """The lines of assertions.txt, "<ID> pass|fail <description>", for
+    `verdicts`: ID -> (verdict, description)."""
+    lines = []
+    for gate, (verdict, words) in verdicts.items():
+        if verdict not in ("pass", "fail"):
+            raise ValueError(f"{gate}: {verdict!r} is neither pass nor fail")
+        lines.append(f"{gate} {verdict} {words}")
+    return "\n".join(lines) + "\n"

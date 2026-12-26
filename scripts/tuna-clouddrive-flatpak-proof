@@ -8,7 +8,8 @@ in a nested Tuna session (scripts/lib/tuna_agent) with what a person would meet:
 
   - a test app (crates/clouddrive/examples/flatpak-proof-app.rs) that has no
     filesystem permission, built here on a minimal runtime, installed from a
-    local repository and run by `flatpak run`;
+    local repository and run by `flatpak run`, and a second app made from the
+    same binary with `filesystems=home;`;
   - the real xdg-desktop-portal, xdg-document-portal and xdg-permission-store;
   - xdg-desktop-portal-gtk's file chooser, answered with the keyboard;
   - the drive folder ~/Nextcloud, a FUSE mount of the service, on the loopback
@@ -18,13 +19,26 @@ in a nested Tuna session (scripts/lib/tuna_agent) with what a person would meet:
 The app picks an online-only file through the chooser, reads it, saves a change
 and saves a new file. The service is restarted, and the app reads both files
 again by their document-portal paths. With the server unreachable, picking
-another online-only file must fail without creating a file. Needs
+another online-only file must fail without creating a file.
+
+Then the live half. The app with the home folder is started, reads a file of
+~/Nextcloud by its real path, and stays running while the service is killed
+(SIGKILL) and started again. Whether that same process then reads an online-only
+file, or fails cleanly without hanging (a sandbox that does not see the mount
+that was made after it started), is recorded in steps.json, and a fresh launch
+of the app must then read the file. Last, the chooser is asked for slow.txt,
+whose download the server holds: steps.json records whether the chooser closes
+or waits, and whether the document portal still serves a document that was
+granted before, to a running app and to a new launch. After the release the
+chooser gives slow.txt with its content, and no .xdp-* file was left or sent.
+Needs
 tuna-compositor, tuna-shell-gtk and tuna-clouddrive in --bin-dir, the two
 examples in its examples/, and flatpak, fuse3, xdg-desktop-portal,
 xdg-desktop-portal-gtk and what scripts/tuna-agent needs. Writes assertions.txt
 ("<ID> pass|fail <description>"), steps.json, screenshots and logs:
 
   G-CLOUDDRIVE-MOUNT-FLATPAK
+  G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE
 
 Exits 1 when it fails, a failed setup included.
 """
@@ -48,6 +62,7 @@ from tuna_agent import Desktop, Session  # noqa: E402
 from tuna_agent.session import wait_for  # noqa: E402
 
 APP = "org.tuna.CloudDriveFlatpak"
+APP_HOME = "org.tuna.CloudDriveFlatpakHome"
 RUNTIME = "org.tuna.CloudDriveFlatpak.Platform"
 DIALOG = "xdg-desktop-portal-gtk"
 FOLDER = "Nextcloud"
@@ -58,7 +73,16 @@ GATE_WORDS = ("A Flatpak app without filesystem permissions picks an online-only
               "file; after a restart of the service it reads both by their document-portal paths; "
               "the contents reach the mock server and no .xdp-* file does; with the server "
               "unreachable, picking an online-only file fails and creates no file")
+LIVE_GATE = "G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE"
+LIVE_WORDS = ("An already running Flatpak app with --filesystem=home reads a file of the mounted drive "
+              "folder by its real path; after the service is killed and started again, the same "
+              "process reads an online-only file or fails cleanly without hanging, and a fresh "
+              "launch reads it; while the download of an online-only file is held on the server, "
+              "the chooser, the document that was granted before and the new launch are recorded, "
+              "and after the release the chooser gives the file with its content, with no .xdp-* "
+              "file left or sent")
 CHANGED = "the report, changed by the app"
+OFFLINE_CONTENT, SLOW_CONTENT = "kept on the server", "the slow file, as the server has it"
 NEW_NAME, NEW_CONTENT = "saved.txt", "a new file saved by the app"
 
 
@@ -77,6 +101,7 @@ class Proof:
         self.desktop = self.env = self.server = self.service = self.drive = None
         self.children, self.logs, self.steps = [], [], []
         self.shots = 0
+        self.report_doc = None
 
     # -- setup ----------------------------------------------------------------
 
@@ -109,7 +134,7 @@ class Proof:
         flatpak = shutil.which("flatpak") or "flatpak"
         arch = self.tool([flatpak, "--default-arch"]).strip()
         binary = self.args.bin_dir / "examples/flatpak-proof-app"
-        runtime, repo, tree = self.work / "runtime", self.work / "repo", self.work / APP
+        runtime, repo = self.work / "runtime", self.work / "repo"
         for name in ("lib", "bin", "etc"):
             (runtime / "files" / name).mkdir(parents=True)
         # The loader's path is /lib64/ld-linux-x86-64.so.2.
@@ -127,21 +152,27 @@ class Proof:
             f"[Runtime]\nname={RUNTIME}\nruntime={platform}\nsdk={platform}\n")
         self.tool([flatpak, "build-export", "--disable-fsync", "--runtime", "--files=files",
                   f"--arch={arch}", repo, runtime, "1"])
-        (tree / "files/bin").mkdir(parents=True)
-        (tree / "export").mkdir()
-        shutil.copy(binary, tree / "files/bin/flatpak-proof-app")
-        # No [Context]: no filesystem, no talk to any name but the portals.
-        (tree / "metadata").write_text(
-            f"[Application]\nname={APP}\nruntime={platform}\ncommand=flatpak-proof-app\n")
-        self.tool([flatpak, "build-export", "--disable-fsync", f"--arch={arch}", repo, tree, "1"])
+        # No [Context] for the first: no filesystem, no talk to any name but the
+        # portals. The second is the same binary with the home folder.
+        for app, context in ((APP, ""), (APP_HOME, "\n[Context]\nfilesystems=home;\n")):
+            tree = self.work / app
+            (tree / "files/bin").mkdir(parents=True)
+            (tree / "export").mkdir()
+            shutil.copy(binary, tree / "files/bin/flatpak-proof-app")
+            (tree / "metadata").write_text(
+                f"[Application]\nname={app}\nruntime={platform}\ncommand=flatpak-proof-app\n{context}")
+            self.tool([flatpak, "build-export", "--disable-fsync", f"--arch={arch}", repo, tree, "1"])
         self.tool([flatpak, "build-update-repo", repo])
         self.tool([flatpak, "remote-add", "--user", "--no-gpg-verify", "proof", f"file://{repo}"],
                   self.env)
-        self.tool([flatpak, "install", "--user", "-y", "--noninteractive", "proof", APP],
-                  self.env, 120)
+        for app in (APP, APP_HOME):
+            self.tool([flatpak, "install", "--user", "-y", "--noninteractive", "proof", app],
+                      self.env, 120)
         granted = self.tool([flatpak, "info", "--user", "--show-permissions", APP], self.env)
         require("filesystems" not in granted and "persistent" not in granted,
                 f"{APP} is installed with filesystem access: {granted}")
+        granted = self.tool([flatpak, "info", "--user", "--show-permissions", APP_HOME], self.env)
+        require("home" in granted, f"{APP_HOME} is installed without the home folder: {granted}")
 
     @staticmethod
     def tool(argv, env=None, timeout=60):
@@ -191,7 +222,7 @@ class Proof:
         if not helpers.is_mounted(self.mountinfo(), self.drive):
             return False
         try:
-            return {"report.txt", "offline.txt"} <= set(os.listdir(self.drive))
+            return {"report.txt", "offline.txt", "slow.txt"} <= set(os.listdir(self.drive))
         except OSError:
             return False
 
@@ -230,10 +261,10 @@ class Proof:
 
     # -- the app and the chooser ----------------------------------------------
 
-    def run_app(self, *arguments, chooser=None):
-        """What the installed app prints for `arguments`. For a chooser, the
+    def run_app(self, *arguments, chooser=None, app=APP):
+        """What the installed `app` prints for `arguments`. For a chooser, the
         dialog must appear, and `chooser` answers it."""
-        argv = ["flatpak", "run", "--user", APP, *map(str, arguments)]
+        argv = ["flatpak", "run", "--user", app, *map(str, arguments)]
         process = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -260,6 +291,11 @@ class Proof:
 
     def answer_dialog(self, name, path, saving):
         """The chooser's dialog: the full path typed at the keyboard, then Return."""
+        self.type_into_dialog(name, path, saving)
+        require(wait_for(lambda: self.dialog() is None, 30, 0.2), "the file chooser stayed open")
+
+    def type_into_dialog(self, name, path, saving):
+        """As `answer_dialog`, and does not wait for the dialog to close."""
         require(wait_for(self.dialog, 40, 0.2), "no file chooser appeared")
         self.desktop.settle()  # it fades in
         self.shot(f"{name}-dialog")
@@ -269,7 +305,6 @@ class Proof:
         self.desktop.settle()
         self.shot(f"{name}-typed")
         self.desktop.key("Return")
-        require(wait_for(lambda: self.dialog() is None, 30, 0.2), "the file chooser stayed open")
 
     def shot(self, name):
         self.shots += 1
@@ -304,7 +339,7 @@ class Proof:
         opened = self.choose_open("open-report", self.drive / "report.txt")
         require(opened.get("response") == 0 and len(opened.get("paths", [])) == 1,
                 f"the chooser did not give the file: {opened}")
-        report = opened["paths"][0]
+        report = self.report_doc = opened["paths"][0]
         require(helpers.is_document_path(report, self.drive), f"not a document-portal path: {report}")
         read = self.run_app("read", report)
         require(read.get("content") == "the report, as the server has it",
@@ -347,6 +382,176 @@ class Proof:
         finally:
             self.ask("online")
 
+    # -- the live half --------------------------------------------------------
+
+    def start_app(self, *arguments, app=APP):
+        """An installed app that runs on its own; `finish_app` collects it."""
+        argv = ["flatpak", "run", "--user", app, *map(str, arguments)]
+        process = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.children.append(process)
+        return process
+
+    def finish_app(self, process, arguments, seconds):
+        """What the app printed, or None when it has not ended after `seconds`
+        (it is left running)."""
+        try:
+            out, err = process.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return None
+        with open(self.artifacts / "app.log", "a") as log:
+            log.write(f"$ {' '.join(map(str, arguments))}\n{out}{err}\n")
+        require(process.returncode == 0, f"{arguments[0]} failed: {out}{err}")
+        return helpers.last_json_line(out)
+
+    def live_app(self, app):
+        """An app of `serve` mode: running, and asked one line at a time."""
+        log = open(self.artifacts / "live-app.log", "ab")
+        self.logs.append(log)
+        process = subprocess.Popen(["flatpak", "run", "--user", app, "serve"], env=self.env,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.children.append(process)
+        live = LiveApp(process)
+        ready = live.line(60)
+        require(ready and ready.get("ready"), f"{app} did not start in serve mode: {ready}")
+        return live
+
+    def note(self, **record):
+        self.steps.append({"live": record})
+
+    def live_scenario(self):
+        """An app that was already running, across a kill of the service, and
+        the chooser during a download that the server holds."""
+        offline_file = self.drive / "offline.txt"
+        require(self.report_doc, "the first half left no document to read")
+        require(not helpers.files_named(self.data, "offline.txt"),
+                "offline.txt was on this device before the live half")
+
+        # An app with the home folder reads by the real path while it runs.
+        home = self.live_app(APP_HOME)
+        first = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 40)
+        require(helpers.read_outcome(first, CHANGED) == "read",
+                f"the app with the home folder did not read report.txt by its real path: {first}")
+
+        # The service is killed: the app is told, and does not hang.
+        self.service.kill()
+        self.service.wait()
+        dead = home.ask({"command": "read", "path": str(offline_file)}, 40)
+        dead_outcome = helpers.read_outcome(dead, OFFLINE_CONTENT)
+        self.note(step="read while the service is dead", outcome=dead_outcome, answer=dead)
+        require(dead_outcome in ("failed", "read"),
+                f"a read at a dead mount neither failed nor read: {dead}")
+        self.start_service()
+
+        # The same process, after the mount was made again.
+        after = home.ask({"command": "read", "path": str(offline_file)}, 40)
+        outcome = helpers.read_outcome(after, OFFLINE_CONTENT)
+        self.note(step="the same process after the restart", outcome=outcome,
+                  sees_the_remade_mount=outcome == "read", answer=after)
+        require(outcome in ("read", "failed"),
+                f"the running app neither read offline.txt nor failed cleanly: {after}")
+        alive = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 40)
+        require(helpers.read_outcome(alive, CHANGED) in ("read", "failed"),
+                f"the running app hangs after the restart: {alive}")
+        self.note(step="the same process reads report.txt again",
+                  outcome=helpers.read_outcome(alive, CHANGED), answer=alive)
+        fresh = self.run_app("read", offline_file, app=APP_HOME)
+        require(helpers.read_outcome(fresh, OFFLINE_CONTENT) == "read",
+                f"a new launch of the app with the home folder did not read offline.txt: {fresh}")
+        home.close()
+        self.no_temporaries()
+
+        # The chooser, while the download of slow.txt is held on the server.
+        viewer = self.live_app(APP)
+        before = viewer.ask({"command": "read", "path": self.report_doc}, 40)
+        require(helpers.read_outcome(before, CHANGED) == "read",
+                f"the app did not read its document before the download: {before}")
+        require("held" in self.ask("hold slow.txt"), "the server did not hold slow.txt")
+        picker = self.start_app("choose-open")
+        pending = []
+        try:
+            self.type_into_dialog("open-slow", self.drive / "slow.txt", False)
+            require(wait_for(lambda: helpers.waiting(self.ask("waiting slow.txt")) >= 1, 60, 0.5),
+                    "the download of slow.txt did not reach the server")
+            closed = wait_for(lambda: self.dialog() is None, 10, 0.2)
+            self.shot("slow-held")
+            # The app waits past the release, so a late answer is a read.
+            in_app = viewer.ask({"command": "read", "path": self.report_doc}, 20, limit=150)
+            launch = self.start_app("read", self.report_doc)
+            launched = self.finish_app(launch, ["read", self.report_doc], 20)
+            in_app_outcome = helpers.read_outcome(in_app, CHANGED)
+            launched_outcome = helpers.read_outcome(launched, CHANGED)
+            self.note(step="during the held download",
+                      chooser_closed=closed,
+                      granted_document_in_the_running_app=in_app_outcome,
+                      granted_document_in_a_new_launch=launched_outcome,
+                      stalls_other_documents="stalled" in (in_app_outcome, launched_outcome))
+            require(in_app_outcome in ("read", "stalled") and launched_outcome in ("read", "stalled"),
+                    f"another document was neither read nor stalled: {in_app} {launched}")
+            pending = [("the running app", in_app_outcome, lambda: viewer.line(100)),
+                       ("a new launch", launched_outcome,
+                        lambda: self.finish_app(launch, ["read", self.report_doc], 90))]
+        finally:
+            self.ask("release slow.txt")
+
+        # The release lets the download end, and the others with it.
+        for name, outcome, collect in pending:
+            if outcome == "stalled":
+                late = collect()
+                require(helpers.read_outcome(late, CHANGED) == "read",
+                        f"{name} did not read its document after the release: {late}")
+        picked = self.finish_app(picker, ["choose-open"], 90)
+        require(picked is not None, "the chooser did not end after the release")
+        require(picked.get("response") == 0 and len(picked.get("paths", [])) == 1,
+                f"the chooser did not give slow.txt: {picked}")
+        slow = picked["paths"][0]
+        require(helpers.is_document_path(slow, self.drive), f"not a document-portal path: {slow}")
+        require(wait_for(lambda: self.dialog() is None, 30, 0.2), "the file chooser stayed open")
+        read = self.run_app("read", slow)
+        require(read.get("content") == SLOW_CONTENT, f"the app read {read} through {slow}")
+        require(helpers.files_named(self.data, "slow.txt"), "the download left no slow.txt")
+        require(self.ask("read slow.txt").get("content") == SLOW_CONTENT,
+                "slow.txt changed on the server")
+        viewer.close()
+        wait_for(lambda: not helpers.temporaries(os.listdir(self.drive)), 10)
+        require(not helpers.temporaries(os.listdir(self.drive)), f"{os.listdir(self.drive)}")
+        self.no_temporaries()
+
+
+class LiveApp:
+    """A process that answers one JSON line with one."""
+
+    def __init__(self, process):
+        self.process = process
+
+    def line(self, seconds):
+        """The next line it printed, as an object, or None after `seconds`."""
+        stdout = self.process.stdout
+        if not select.select([stdout], [], [], seconds)[0]:
+            return None
+        text = stdout.readline()
+        require(text, "the app ended without an answer")
+        return helpers.last_json_line(text)
+
+    def ask(self, command, seconds, limit=None):
+        """The answer to `command`, or None when it does not come: a hang.
+        `limit` is how long the app itself waits for the file (its default is
+        30 s), for a read that is held longer than that."""
+        if limit:
+            command = {**command, "timeout": limit}
+        self.process.stdin.write(json.dumps(command) + "\n")
+        self.process.stdin.flush()
+        return self.line(seconds)
+
+    def close(self):
+        try:
+            self.process.stdin.write('{"command": "quit"}\n')
+            self.process.stdin.flush()
+            self.process.wait(15)
+        except (OSError, subprocess.TimeoutExpired):
+            self.process.kill()
+            self.process.wait()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
@@ -360,7 +565,9 @@ def main():
     report.unlink(missing_ok=True)
     # A stopped run still ends the processes it started.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    verdict = "fail"
+    # The live half is its own gate: it needs the first half's documents, but
+    # a failure of it does not fail the first.
+    verdicts = {GATE: ["fail", GATE_WORDS], LIVE_GATE: ["fail", LIVE_WORDS]}
     with tempfile.TemporaryDirectory(prefix="tuna-clouddrive-", ignore_cleanup_errors=True) as work:
         os.environ["TUNA_AGENT_HOME"] = str(Path(work) / "agent")
         proof = Proof(args, Path(work))
@@ -368,15 +575,18 @@ def main():
             try:
                 proof.start()
                 proof.scenario()
-                verdict = "pass"
+                verdicts[GATE][0] = "pass"
+                proof.live_scenario()
+                verdicts[LIVE_GATE][0] = "pass"
             except BaseException:  # noqa: BLE001 - any failure, a setup one included, fails the gate
                 traceback.print_exc()
         finally:
-            line = f"{GATE} {verdict} {GATE_WORDS}"
-            report.write_text(line + "\n")
-            print(line, flush=True)
+            text = helpers.assertions_text({gate: tuple(verdict) for gate, verdict in verdicts.items()})
+            report.write_text(text)
+            print(text, end="", flush=True)
             (args.artifacts / "steps.json").write_text(json.dumps(proof.steps, indent=2))
             proof.stop()
+    verdict = "pass" if all(verdict == "pass" for verdict, _ in verdicts.values()) else "fail"
     return int(verdict != "pass")
 
 

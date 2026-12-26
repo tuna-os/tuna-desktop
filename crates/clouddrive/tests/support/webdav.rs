@@ -1,10 +1,17 @@
 //! A small WebDAV server on the loopback address, shaped like Nextcloud's. It
 //! checks the credentials and the conditional headers itself.
+//!
+//! Each connection has a thread. The requests are handled one at a time, in the
+//! order they were read, so that a [rule](DavServer::answer) sees them in a
+//! single line, but a download held by [`DavServer::hold_gets`] waits before
+//! that and so stops no other request.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
@@ -119,9 +126,59 @@ impl State {
     }
 }
 
+/// What a held download shares with the thread that releases it.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<GateState>,
+    changed: Condvar,
+    /// The longest that a request waits.
+    limit: Duration,
+}
+
+#[derive(Default)]
+struct GateState {
+    released: bool,
+    /// The requests that wait now.
+    waiting: usize,
+}
+
+impl Gate {
+    /// Waits until the gate is released, or for `limit` at most: a test that
+    /// forgets to release does not hang for good.
+    fn pass(&self) {
+        let mut state = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        state.waiting += 1;
+        self.changed.notify_all();
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, self.limit, |state| !state.released)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.waiting -= 1;
+    }
+}
+
+/// What the connections' threads share besides the state.
+#[derive(Default)]
+struct Control {
+    /// The downloads held, by path.
+    holds: Mutex<BTreeMap<String, Arc<Gate>>>,
+    /// One request at a time between the head and the log.
+    serial: Mutex<()>,
+    /// Until the listener is dropped.
+    listening: AtomicBool,
+}
+
+impl Control {
+    fn gate(&self, path: &str) -> Option<Arc<Gate>> {
+        let holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.get(path).cloned()
+    }
+}
+
 pub struct DavServer {
     address: SocketAddr,
     state: Arc<Mutex<State>>,
+    control: Arc<Control>,
 }
 
 /// An HTTP response without a body.
@@ -180,27 +237,48 @@ impl DavServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
-        let shared = Arc::clone(&state);
+        let control = Arc::new(Control::default());
+        control.listening.store(true, Ordering::SeqCst);
+        let (shared, shared_control) = (Arc::clone(&state), Arc::clone(&control));
         // Ends with the test process.
         std::thread::spawn(move || {
             loop {
                 let (stream, _) = listener.accept().unwrap();
+                // A request that [`hang_up`](DavServer::hang_up) was called for
+                // is being answered, and its thread connects to end the
+                // listening.
+                if shared.lock().unwrap().hang_up {
+                    drop(listener);
+                    shared_control.listening.store(false, Ordering::SeqCst);
+                    break;
+                }
                 if shared.lock().unwrap().offline {
                     continue;
                 }
-                // The client may hang up at any time.
-                let Ok(answer) = serve(&stream, &shared) else {
-                    continue;
-                };
-                if shared.lock().unwrap().hang_up {
-                    drop(listener);
+                let (shared, control) = (Arc::clone(&shared), Arc::clone(&shared_control));
+                std::thread::spawn(move || {
+                    // The client may hang up at any time.
+                    let Ok(answer) = serve(&stream, &shared, &control) else {
+                        return;
+                    };
+                    if shared.lock().unwrap().hang_up {
+                        // No later connection is taken, and this one is not
+                        // answered before the listener is gone.
+                        let _ = TcpStream::connect(address);
+                        let until = Instant::now() + Duration::from_secs(10);
+                        while control.listening.load(Ordering::SeqCst) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
                     let _ = (&stream).write_all(&answer);
-                    break;
-                }
-                let _ = (&stream).write_all(&answer);
+                });
             }
         });
-        let server = Self { address, state };
+        let server = Self {
+            address,
+            state,
+            control,
+        };
         for (path, content) in files {
             server.write(path, content);
         }
@@ -431,13 +509,49 @@ impl DavServer {
         move || state.upgrade().unwrap().lock().unwrap().hang_up = true
     }
 
+    /// Holds the answer of each `GET` of the file `path` until
+    /// [`release_gets`](Self::release_gets), or for `limit`, after which it
+    /// answers as it would have. Other requests, also of the same file, go on
+    /// meanwhile. A request for which no credentials were sent is not held.
+    pub fn hold_gets(&self, path: &str, limit: Duration) {
+        let gate = Arc::new(Gate {
+            limit,
+            ..Gate::default()
+        });
+        let mut holds = self.control.holds.lock().unwrap();
+        holds.insert(path.trim_matches('/').to_owned(), gate);
+    }
+
+    /// Lets the `GET`s of `path` that wait, and each later one, be answered.
+    pub fn release_gets(&self, path: &str) {
+        if let Some(gate) = self.control.gate(path.trim_matches('/')) {
+            gate.open.lock().unwrap().released = true;
+            gate.changed.notify_all();
+        }
+    }
+
+    /// How many `GET`s of `path` wait now.
+    pub fn waiting_gets(&self, path: &str) -> usize {
+        let gate = self.control.gate(path.trim_matches('/'));
+        gate.map_or(0, |gate| gate.open.lock().unwrap().waiting)
+    }
+
     /// Checks each request so far.
     pub fn each_request(&self, check: impl FnMut(&Received)) {
         self.lock().log.iter().for_each(check);
     }
 }
 
-fn serve(stream: &TcpStream, state: &Mutex<State>) -> std::io::Result<Vec<u8>> {
+/// The file that a request is for, if it is for one in a collection.
+fn file_of(target: &str) -> Option<String> {
+    let decoded = percent_decode_str(target).decode_utf8().ok()?;
+    [COLLECTION, ACCOUNT_COLLECTION]
+        .into_iter()
+        .find_map(|collection| decoded.strip_prefix(collection))
+        .map(|path| path.trim_matches('/').to_owned())
+}
+
+fn serve(stream: &TcpStream, state: &Mutex<State>, control: &Control) -> std::io::Result<Vec<u8>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut lines = Vec::new();
     loop {
@@ -461,7 +575,19 @@ fn serve(stream: &TcpStream, state: &Mutex<State>) -> std::io::Result<Vec<u8>> {
         headers: headers.collect(),
     };
     let expected = BASE64_STANDARD.encode(format!("{USER}:{PASSWORD}"));
-    let answer = if request.header("authorization") != Some(&format!("Basic {expected}")) {
+    let known = request.header("authorization") == Some(&format!("Basic {expected}"));
+    if known && request.method == "GET" {
+        // Before anything is locked: the others go on.
+        let gate = file_of(&request.target).and_then(|path| control.gate(&path));
+        if let Some(gate) = gate {
+            gate.pass();
+        }
+    }
+    let _one_at_a_time = control
+        .serial
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let answer = if !known {
         Some(status("401 Unauthorized"))
     } else {
         let rule = state.lock().unwrap().rule.take();

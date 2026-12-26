@@ -264,7 +264,7 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- a held swipe between the window picker and app grid (card corner radius and shadow);
+- a held swipe between the window picker and app grid (card corner radius and shadow): the `app-grid-swipe-return` capture is implemented and awaits a `gnome-reference-capture` run with mode `overview-transitions`, then a comparison. `overview-transitions.js` sends synthetic three-finger `TOUCHPAD_SWIPE` events to the overview's own swipe tracker and holds the swipe at about state 1.2 and 1.4 (card, app display, thumbnails and search results, with a frame each), then releases it back to the window picker; `scripts/tuna-overview-transitions-reference` requires and publishes it as `app_grid_swipe`. `swipe-motion.js` and its four-case `swipe-motion-reference.json` are unchanged;
 - the revert of an accepted drop that changes nothing (750 ms): the `drag-revert` capture is implemented and awaits a `gnome-reference-capture` run with mode `overview-drag`, then a comparison.
 
 The dash's item add and remove and its hover label are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-dash`, run 51888072513, image `1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988`), at 64 px icons:

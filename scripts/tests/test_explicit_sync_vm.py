@@ -214,7 +214,7 @@ class HostTransportBoundaries(unittest.TestCase):
 
 
 class SecondCompositorDisambiguation(unittest.TestCase):
-    def run_mocked(self, mutate_state=None, mutate_file=None):
+    def run_mocked(self, mutate_state=None, mutate_file=None, hw_cursor=None, destination=None):
         image = make_image()
         owner = {'pid': 123, 'uid': 1000, 'start_ticks': 456, 'executable': 'tuna-compositor'}
         inventory = {'session_uid': 1000, 'processes': [owner]}
@@ -286,6 +286,8 @@ class SecondCompositorDisambiguation(unittest.TestCase):
                     if len(state['cases']) == len(host.CASES):
                         state['complete'] = True
                     return copy.deepcopy(state)
+                if operation == 'hw-cursor':
+                    return hw_cursor or {'display': {'flag': None}, 'proof': {'flag': None}}
                 if operation == 'cleanup':
                     state['active'] = None
                     state['proof_instance_cleanup'] = {
@@ -311,7 +313,12 @@ class SecondCompositorDisambiguation(unittest.TestCase):
                 return None
 
         with tempfile.TemporaryDirectory() as directory:
-            host.run(None, lambda *, deadline: Agent(), directory, image, inventory, Vm())
+            try:
+                host.run(None, lambda *, deadline: Agent(), directory, image, inventory, Vm())
+            finally:
+                if destination is not None:
+                    destination.update(
+                        {path.name: path.read_text() for path in (Path(directory) / 'explicit-sync').glob('hw-cursor.json')})
             return json.loads((Path(directory) / 'explicit-sync/receipt.json').read_text())
 
     def test_dual_instance_receipt_disambiguates_display_and_proof_compositors(self):
@@ -327,6 +334,53 @@ class SecondCompositorDisambiguation(unittest.TestCase):
         self.assertEqual(set(receipt['cases']), set(host.CASES))
         self.assertTrue(all(row['wayland_peer']['pid'] == receipt['proof_instance']['compositor']['pid']
                             for row in receipt['cases'].values()))
+
+    @staticmethod
+    def hw_sample(threads=('tuna-compositor', 'tuna-input'), log=''):
+        return {'flag': '1', 'pid': 7, 'threads': list(threads), 'log': log}
+
+    def test_without_the_flag_no_hw_cursor_artifact_is_written(self):
+        written = {}
+        self.assertTrue(self.run_mocked(destination=written)['complete'])
+        self.assertEqual(written, {})
+
+    def test_with_the_flag_both_compositors_are_checked_and_recorded(self):
+        written = {}
+        sample = {'display': self.hw_sample(), 'proof': self.hw_sample()}
+        self.assertTrue(self.run_mocked(hw_cursor=sample, destination=written)['complete'])
+        record = json.loads(written['hw-cursor.json'])
+        self.assertEqual(record['display']['lifecycle'], 'native-explicit-sync-display')
+        self.assertEqual(record['proof']['lifecycle'], 'native-explicit-sync-proof')
+        self.assertEqual((record['display']['problems'], record['proof']['problems']), ([], []))
+
+    def test_a_compositor_without_the_thread_or_the_flag_fails_the_leg(self):
+        refused = 'tuna-compositor: drm: Virtual-1: cursor plane show: No such device; drawing the cursor'
+        for sample, display_is_healthy in (
+                ({'display': self.hw_sample(), 'proof': self.hw_sample(threads=('tuna-compositor',))}, True),
+                ({'display': self.hw_sample(), 'proof': self.hw_sample(log=refused)}, True),
+                ({'display': self.hw_sample(threads=('tuna-compositor',)), 'proof': self.hw_sample()}, False),
+                ({'display': self.hw_sample(), 'proof': {'flag': None}}, True)):
+            written = {}
+            with self.subTest(sample=sample), self.assertRaisesRegex(RuntimeError, 'TUNA_HW_CURSOR=1 did not reach'):
+                self.run_mocked(hw_cursor=sample, destination=written)
+            self.assertIn('hw-cursor.json', written)
+            record = json.loads(written['hw-cursor.json'])
+            # The proof compositor's failures stay out of the display's own record.
+            self.assertEqual(record['display']['problems'] == [], display_is_healthy)
+            self.assertFalse(any('proof compositor' in problem for problem in record['display']['problems']))
+
+    def test_the_display_compositor_on_std_vga_may_log_a_refused_plane_call(self):
+        # bochs-drm has no cursor plane: the refusal is the composited cursor
+        # taking over, so it is recorded, not failed. The virtio-gpu proof
+        # compositor has a plane and still must log none.
+        refused = 'tuna-compositor: drm: Virtual-1: cursor plane show: No such device; drawing the cursor'
+        written = {}
+        sample = {'display': self.hw_sample(log=refused), 'proof': self.hw_sample()}
+        self.assertTrue(self.run_mocked(hw_cursor=sample, destination=written)['complete'])
+        record = json.loads(written['hw-cursor.json'])
+        self.assertEqual(record['display']['refused'], [refused])
+        self.assertEqual((record['display']['problems'], record['proof']['problems']), ([], []))
+        self.assertNotIn('refused', record['proof'])
 
     def test_rejects_proof_sharing_display_pid_card_or_socket(self):
         for mutator in (

@@ -6,7 +6,8 @@
 // The frozen-transition sampler of overview-transitions.js and the fixture of
 // overview-thumbnails.js, with a virtual pointer. In the window picker,
 // drag-begin presses a window preview and moves past the drag threshold,
-// keeping the button held; drag-cancel releases it over the wallpaper, where no
+// keeping the button held (right after moving to the preview, and checking
+// that the press landed there); drag-cancel releases it over the wallpaper, where no
 // target accepts it, so it snaps back. drag-revert then drags it again and
 // releases it over another preview of the same workspace, whose drop target
 // accepts the window without moving it. There is no fallback without the
@@ -299,6 +300,7 @@ function diagnose(preview, seen) {
         preview: {position: preview.get_transformed_position(), size: preview.get_transformed_size()},
         eases: armed.eases.map(({target, type, properties}) =>
             ({type, on_preview: target === preview, properties})),
+        press: seen.press,
         drag_threshold: St.Settings.get().drag_threshold,
         steps: seen.steps,
         events: seen.events,
@@ -405,9 +407,31 @@ export async function run() {
             seen.press = start;
             const unwatch = watchInput(preview, seen);
             const sent = what => seen.steps.push({sent: what, pointer: [...global.get_pointer()]});
+            const aimed = () => {
+                const [px, py] = global.get_pointer();
+                return Math.hypot(px - start[0], py - start[1]) <= 2;
+            };
             try {
-                await button(true);
-                sent('press');
+                // GNOME stamps a press with the pointer position it holds then, and
+                // run 52020152198 pressed at y 0 after the pointer had rested on the
+                // preview for 1.5 s, so a drag could never start. Move to the preview
+                // right before the press, nudged so that a motion is sent even if the
+                // pointer is already there, and release and retry a press that landed
+                // anywhere else.
+                for (let attempt = 1; ; attempt++) {
+                    await move(start[0] + 1, start[1] + 1);
+                    await move(...start);
+                    sent('aim');
+                    if (aimed()) {
+                        await button(true);
+                        sent('press');
+                        if (aimed())
+                            break;
+                        await button(false);
+                    }
+                    if (attempt === 3)
+                        throw new Error(`the press missed the preview (pointer ${global.get_pointer().slice(0, 2)}, wanted ${start.map(Math.round)})`);
+                }
                 for (let step = 1; step <= 6; step++) {
                     await move(start[0] + 10 * step, start[1] + 10 * step);
                     sent('motion');
