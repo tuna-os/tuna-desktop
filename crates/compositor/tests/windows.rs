@@ -30523,3 +30523,107 @@ fn a_strip_window_dropped_on_another_output_floats_there() {
         }
     }
 }
+
+/// ADR 0019 slice 7: Super+Shift+Ctrl+arrows move the focused column whole
+/// to the neighbouring output's strip, and focus follows.
+#[test]
+fn column_moves_to_the_neighbouring_monitor_whole() {
+    let chord = |f: &mut ThreeFixture, arrow: u32| {
+        chord3(
+            f,
+            &[
+                SUPER_LEFT_KEYCODE,
+                CTRL_LEFT_KEYCODE,
+                SHIFT_LEFT_KEYCODE,
+                arrow,
+            ],
+        );
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    let columns = |f: &ThreeFixture| (output_columns(f, "tuna-0"), output_columns(f, "secondary"));
+    for only_on_primary in [true, false] {
+        let mut f = two_output_strips();
+        set_only_on_primary(&mut f, only_on_primary);
+        f.manager.reconcile(&mut f.comp.state);
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.focused_column_tabbed());
+        let start = columns(&f);
+        assert_eq!(start, (vec![vec![a, b], vec![c]], vec![]));
+        let width = f.manager.geometry(a).unwrap().size.w;
+
+        // No output that way: nothing moves, the order included.
+        for arrow in [ARROW_LEFT_KEYCODE, ARROW_UP_KEYCODE, ARROW_DOWN_KEYCODE] {
+            chord(&mut f, arrow);
+            assert_eq!(columns(&f), start);
+            assert_eq!(f.manager.model().focused(), Some(a));
+        }
+
+        // To the empty secondary.
+        chord(&mut f, ARROW_RIGHT_KEYCODE);
+        assert_eq!(columns(&f), (vec![vec![c]], vec![vec![a, b]]));
+        assert_eq!(f.manager.model().focused(), Some(a));
+        assert!(f.manager.focused_column_tabbed());
+        assert!(f.manager.geometry(a).unwrap().loc.x >= 1280);
+        for id in [a, b] {
+            let window = f.manager.model().window(id).unwrap();
+            assert_eq!(window.on_all_workspaces, only_on_primary);
+        }
+        chord(&mut f, ARROW_RIGHT_KEYCODE);
+        assert_eq!(columns(&f), (vec![vec![c]], vec![vec![a, b]]));
+
+        // That output is their home: they come back to it after a replug.
+        assert!(f.comp.state.remove_output("secondary"));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(output_columns(&f, "tuna-0").contains(&vec![a, b]));
+        f.comp.state.add_output("secondary", None, 1024, 768);
+        f.comp.state.set_output_location("secondary", (1280, 0));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(columns(&f), (vec![vec![c]], vec![vec![a, b]]));
+
+        // And back, with its width and tabs.
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        chord(&mut f, ARROW_LEFT_KEYCODE);
+        assert_eq!(columns(&f), (vec![vec![c], vec![a, b]], vec![]));
+        assert_eq!(f.manager.model().focused(), Some(a));
+        assert!(f.manager.focused_column_tabbed());
+        assert_eq!(f.manager.geometry(a).unwrap().size.w, width);
+        assert!(!f.manager.model().window(a).unwrap().on_all_workspaces);
+    }
+
+    // Right of the column last focused there, not at the end.
+    let mut f = two_output_strips();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for id in [c, b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord(&mut f, ARROW_RIGHT_KEYCODE);
+    }
+    assert_eq!(columns(&f), (vec![vec![a]], vec![vec![c], vec![b]]));
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    chord(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(columns(&f), (vec![], vec![vec![c], vec![a], vec![b]]));
+
+    // An empty focused output has no column to move.
+    click_at(&mut f, (100.0, 700.0), 100);
+    let before = columns(&f);
+    chord(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(columns(&f), before);
+
+    // A floating window moves alone, and that output is its home.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    chord3(&mut f, &FLOAT_CHORD);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_floated(c), Some(true));
+    chord(&mut f, ARROW_LEFT_KEYCODE);
+    let floated = f.manager.geometry(c).unwrap();
+    assert!(floated.loc.x + floated.size.w <= 1280, "{floated:?}");
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(columns(&f), (vec![], vec![vec![a], vec![b]]));
+}

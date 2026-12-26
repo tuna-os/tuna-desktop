@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 to 6 are implemented,
-  but for edge previews on a secondary output; slices 7 and 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 7 are implemented,
+  but for edge previews on a secondary output; slice 8 remains
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,7 +12,7 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first six are implemented,
+that ADR's slice 5 in slices of its own. The first seven are implemented,
 but for edge previews on a secondary output: views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
@@ -398,13 +398,15 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
    - Implemented. A client's xdg-toplevel drag still drops only into its own
      strip.
 7. **Super+Shift+Ctrl+arrows move the column (#2005).**
-   - `move_to_monitor` and `set_fullscreen_on` use the same move in scroll
-     mode.
+   - `move_to_monitor` uses the same move in scroll mode.
+     `set_fullscreen_on` keeps `move_to_strip`, which takes one window out of
+     a shared column and appends it at the end.
    - Acceptance test: `column_moves_to_the_neighbouring_monitor_whole`. Two
      tabbed windows keep their order, width and tabs, focus follows, and
      with no neighbour nothing changes.
    - Lane: `H-SCROLL-MOVE-MONITOR`. The chord moves a column from A to B and
      back.
+   - Implemented.
 8. **Super+Shift+arrows focus a monitor (#2005).**
    - Acceptance test:
      `super_shift_arrows_focus_a_monitor_only_on_an_axis_with_one`. It
@@ -470,8 +472,14 @@ Slice 6 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-DRAG` in `scripts/tuna-hotplug-stress`.
 
-Edge previews on a secondary and slices 7 and 8 are not implemented, so no
-test or proof covers them yet. What the decision started from:
+Slice 7 is implemented:
+
+- `column_moves_to_the_neighbouring_monitor_whole` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-MOVE-MONITOR` in `scripts/tuna-hotplug-stress`.
+
+Edge previews on a secondary and slice 8 are not implemented, so no test or
+proof covers them yet. What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
   with a throwaway test on commit `9635fcc78`: a 1280x800 output at x = 0,
@@ -492,4 +500,4 @@ test or proof covers them yet. What the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews and slices 7 and 8, with the tests and proofs they name.
+- Open: secondary edge previews and slice 8, with the tests and proofs they name.
