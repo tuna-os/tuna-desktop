@@ -4138,6 +4138,21 @@ sleep 1
 # The whole Mosaic tour (#2015) by keyboard alone, from the shortcuts overlay
 # to its last step. Each key is a default of the row the card names (MOSAIC in
 # layout_tour.rs). A step is pressed only once the card shows it.
+# The card and the layout as they are now.
+tour_state() {
+    printf 'layout-mode %s ' "$(gsettings get org.tuna.shell.wm layout-mode || echo unknown)"
+    jq -c '{session_mode, mosaic: .mosaic.active, card: any(.layers[]; .namespace == "tuna-layout-tour"),
+        windows: (.windows | length), active_workspace, focused}' "$CSTATE" || echo unknown
+}
+# For a last step that did not end its tour: which of the two failed, and the
+# state $1 from before the step beside the one now (#3337).
+tour_end_report() {
+    tour_failed="$(jq -r 'any(.layers[]; .namespace == "tuna-layout-tour") as $card
+        | (.session_mode != "gnome" or .mosaic.active) as $layout
+        | if $card and $layout then "card and layout" elif $card then "card"
+          elif $layout then "layout" else "neither by now" end' "$CSTATE" || echo unknown)"
+    printf '(failed: %s; before: %s; after: %s)' "$tour_failed" "$1" "$(tour_state)"
+}
 mosaic_step() {
     a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-$1.json" \
         "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
@@ -4203,9 +4218,10 @@ done
 cstate "$MOSAIC_TILED != $tour_order" "windows swapped" ||
     fail G-MOSAIC-TOUR-END "Super+Ctrl+Shift+arrows swapped no windows: $tour_order"
 mosaic_step 5 "Turn Mosaic off"
+tour_before="$(tour_state)"
 xdotool key super+shift+t
 cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "whole Mosaic tour closed" ||
-    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout"
+    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout $(tour_end_report "$tour_before")"
 layout_key windowed || fail G-MOSAIC-TOUR-END "the last step did not set the layout back to Windowed"
 cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the whole Mosaic tour" ||
     fail G-MOSAIC-TOUR-END "the last step did not close the practice windows and go back to window $tour_window"
@@ -4454,11 +4470,12 @@ cstate "$MOSAIC_TILED != $tour_order" "tiles rearranged" ||
     mtp_fail "dragging a title bar onto another tile moved no window: $tour_order"
 
 mtp_step 5 "Turn Mosaic off"
+tour_before="$(tour_state)"
 mtp_layer_click tuna-panel System
 mtp_menu_click "Window Layout Menu"
 mtp_menu_click "Windowed"
 cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Mosaic tour closed" ||
-    mtp_fail "the last step did not close the card and restore the layout"
+    mtp_fail "the last step did not close the card and restore the layout $(tour_end_report "$tour_before")"
 layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
 # Only the apps the gate opened are left beside the user's windows.
 cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Mosaic tour" ||
@@ -4748,11 +4765,12 @@ sp_overview true
 sp_step 12 "Turn Scrolling off"
 scrot -o "$ARTIFACTS/24o-scroll-tour-pointer.png" >/dev/null
 sp_overview false
+tour_before="$(tour_state)"
 mtp_layer_click tuna-panel System
 mtp_menu_click "Window Layout Menu"
 mtp_menu_click "Windowed"
 cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Scrolling tour closed" ||
-    mtp_fail "the last step did not close the card and leave scroll mode"
+    mtp_fail "the last step did not close the card and leave scroll mode $(tour_end_report "$tour_before")"
 layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
 # Only the app the gate opened is left beside the user's windows.
 cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Scrolling tour" ||
