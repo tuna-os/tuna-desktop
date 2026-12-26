@@ -16,8 +16,9 @@
 //! line of standard input, a JSON object, with one line. `{"command": "read",
 //! "path": PATH}` and `{"command": "write", "path": PATH, "content": TEXT}`
 //! answer as the commands above do; `{"command": "quit"}` ends it. A file that
-//! is not answered within `SERVE_LIMIT` is answered with `{"timeout": true}`
-//! and the next line is taken, so that a read that hangs is told from one that
+//! is not answered within `SERVE_LIMIT`, or within the `"timeout"` seconds
+//! that the line asks for (at most `SERVE_CEILING`), is answered with
+//! `{"timeout": true}` and the next line is taken, so that a read that hangs is told from one that
 //! fails. An app that is already running is how the proof shows what a sandbox
 //! sees of a mount that was made after it started.
 
@@ -39,6 +40,8 @@ const REQUEST: &str = "org.freedesktop.portal.Request";
 const TOKEN: &str = "flatpak_proof";
 /// The longest that `serve` waits for a file operation.
 const SERVE_LIMIT: Duration = Duration::from_secs(30);
+/// The most that a line may ask `serve` to wait with its `"timeout"`.
+const SERVE_CEILING: Duration = Duration::from_secs(170);
 
 /// Where this sandbox has a document that the portal named by its path on the
 /// host: the portal's folder is at the same place in each, but the host's
@@ -129,13 +132,26 @@ fn command(line: &str) -> Option<Json> {
     })
 }
 
+/// How long a line lets `serve` wait: its `"timeout"` in seconds, up to
+/// `SERVE_CEILING`, else `SERVE_LIMIT`.
+fn limit_of(line: &str) -> Duration {
+    serde_json::from_str::<Json>(line)
+        .ok()
+        .and_then(|request| request.get("timeout")?.as_f64())
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map_or(SERVE_LIMIT, |seconds| {
+            Duration::from_secs_f64(seconds).min(SERVE_CEILING)
+        })
+}
+
 /// [`command`] on a thread of its own, so that a hang is an answer.
 fn command_within_limit(line: String) -> Option<Json> {
+    let limit = limit_of(&line);
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = sender.send(command(&line));
     });
-    match receiver.recv_timeout(SERVE_LIMIT) {
+    match receiver.recv_timeout(limit) {
         Ok(answer) => answer,
         Err(_) => Some(json!({ "timeout": true, "error": "no answer within the limit" })),
     }
@@ -183,6 +199,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_may_ask_for_a_longer_wait_up_to_the_ceiling() {
+        assert_eq!(limit_of(r#"{"command": "read"}"#), SERVE_LIMIT);
+        assert_eq!(limit_of(r#"{"timeout": 100}"#), Duration::from_secs(100));
+        assert_eq!(limit_of(r#"{"timeout": 100000}"#), SERVE_CEILING);
+        for bad in [r#"{"timeout": -1}"#, r#"{"timeout": "x"}"#, "nonsense"] {
+            assert_eq!(limit_of(bad), SERVE_LIMIT);
+        }
+    }
 
     #[test]
     fn serve_reads_and_writes_many_times_and_quits() {

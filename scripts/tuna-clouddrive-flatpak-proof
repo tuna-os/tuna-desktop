@@ -429,7 +429,7 @@ class Proof:
 
         # An app with the home folder reads by the real path while it runs.
         home = self.live_app(APP_HOME)
-        first = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 30)
+        first = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 40)
         require(helpers.read_outcome(first, CHANGED) == "read",
                 f"the app with the home folder did not read report.txt by its real path: {first}")
 
@@ -450,7 +450,7 @@ class Proof:
                   sees_the_remade_mount=outcome == "read", answer=after)
         require(outcome in ("read", "failed"),
                 f"the running app neither read offline.txt nor failed cleanly: {after}")
-        alive = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 30)
+        alive = home.ask({"command": "read", "path": str(self.drive / "report.txt")}, 40)
         require(helpers.read_outcome(alive, CHANGED) in ("read", "failed"),
                 f"the running app hangs after the restart: {alive}")
         self.note(step="the same process reads report.txt again",
@@ -463,7 +463,7 @@ class Proof:
 
         # The chooser, while the download of slow.txt is held on the server.
         viewer = self.live_app(APP)
-        before = viewer.ask({"command": "read", "path": self.report_doc}, 30)
+        before = viewer.ask({"command": "read", "path": self.report_doc}, 40)
         require(helpers.read_outcome(before, CHANGED) == "read",
                 f"the app did not read its document before the download: {before}")
         require("held" in self.ask("hold slow.txt"), "the server did not hold slow.txt")
@@ -475,7 +475,8 @@ class Proof:
                     "the download of slow.txt did not reach the server")
             closed = wait_for(lambda: self.dialog() is None, 10, 0.2)
             self.shot("slow-held")
-            in_app = viewer.ask({"command": "read", "path": self.report_doc}, 20)
+            # The app waits past the release, so a late answer is a read.
+            in_app = viewer.ask({"command": "read", "path": self.report_doc}, 20, limit=150)
             launch = self.start_app("read", self.report_doc)
             launched = self.finish_app(launch, ["read", self.report_doc], 20)
             in_app_outcome = helpers.read_outcome(in_app, CHANGED)
@@ -487,7 +488,7 @@ class Proof:
                       stalls_other_documents="stalled" in (in_app_outcome, launched_outcome))
             require(in_app_outcome in ("read", "stalled") and launched_outcome in ("read", "stalled"),
                     f"another document was neither read nor stalled: {in_app} {launched}")
-            pending = [("the running app", in_app_outcome, lambda: viewer.line(90)),
+            pending = [("the running app", in_app_outcome, lambda: viewer.line(100)),
                        ("a new launch", launched_outcome,
                         lambda: self.finish_app(launch, ["read", self.report_doc], 90))]
         finally:
@@ -532,8 +533,12 @@ class LiveApp:
         require(text, "the app ended without an answer")
         return helpers.last_json_line(text)
 
-    def ask(self, command, seconds):
-        """The answer to `command`, or None when it does not come: a hang."""
+    def ask(self, command, seconds, limit=None):
+        """The answer to `command`, or None when it does not come: a hang.
+        `limit` is how long the app itself waits for the file (its default is
+        30 s), for a read that is held longer than that."""
+        if limit:
+            command = {**command, "timeout": limit}
         self.process.stdin.write(json.dumps(command) + "\n")
         self.process.stdin.flush()
         return self.line(seconds)
