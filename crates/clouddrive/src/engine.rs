@@ -144,6 +144,32 @@ pub struct ShareDetails {
     pub can_share_on: bool,
 }
 
+/// What a share is now, as far as the checks after sending compare it (ADR
+/// 0020, *After sending*). It has no link or token. All of it is untrusted,
+/// and `None` where the server does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareState {
+    /// The id of the file it is of.
+    pub file: Option<String>,
+    /// The share type of Nextcloud.
+    pub share_type: u32,
+    /// The id of the person or group it is with. `None` for any other share.
+    pub recipient: Option<String>,
+    /// Nextcloud's permission bits.
+    pub permissions: u32,
+    /// The user id of who made the share.
+    pub owner: Option<String>,
+}
+
+/// The answer to asking for one share by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareById {
+    Present(ShareState),
+    /// The service says itself that there is no such share. Anything less
+    /// certain is an error.
+    Gone,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -261,6 +287,19 @@ pub trait Engine: Send + Sync {
     /// them. Read-only.
     fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
         Ok(None)
+    }
+
+    /// The share with this id, which must be all digits. Read-only.
+    fn share_by_id(&self, _id: &str) -> Result<ShareById, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// The address of the public link with this token, made of the account's
+    /// own address and never of one that the server gives, or `None` if the
+    /// token cannot be used or the service has no such links. Sends nothing.
+    /// The address gives access: it must not be logged or stored.
+    fn public_link(&self, _token: &str) -> Option<String> {
+        None
     }
 
     /// The service's own id of a file, or `None` if it has none.
