@@ -565,11 +565,8 @@ impl DashDnd {
         }
         let space = gtk::Box::new(gtk::Orientation::Vertical, 0);
         space.add_css_class("dash-placeholder");
-        if self.vertical.get() {
-            space.set_size_request(32, 64);
-        } else {
-            space.set_size_request(64, 32);
-        }
+        let (width, height) = crate::dash_motion::placeholder_size(self.vertical.get());
+        space.set_size_request(width, height);
         let item = crate::dash_motion::DashItem::new("placeholder", &space, "");
         let before = self
             .shown_items()
