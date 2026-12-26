@@ -166,7 +166,14 @@ impl polkit::Surface for PolkitView {
             Prompt {
                 title: tr("Authentication Required"),
                 body: view.message.clone(),
-                user: Some((view.user.clone(), view.root)),
+                user: Some((
+                    if view.root {
+                        tr("Administrator")
+                    } else {
+                        view.user.clone()
+                    },
+                    view.root,
+                )),
                 fields: vec![PromptField {
                     label: tr("Password"),
                     needs: Needs::Something,
@@ -215,8 +222,9 @@ impl polkit::Surface for PolkitView {
     }
 
     fn set_hint(&self, hint: &str) {
-        let label = if hint == "Password" {
-            tr("Password")
+        let usual = later("Password");
+        let label = if hint == usual {
+            tr(usual)
         } else {
             hint.into()
         };
