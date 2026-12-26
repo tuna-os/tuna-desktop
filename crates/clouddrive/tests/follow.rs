@@ -718,6 +718,40 @@ fn a_mounted_folder_cannot_be_removed() {
     assert_eq!(machine.stored(), (names.to_owned(), false));
 }
 
+/// Records account `a` with a mounted folder that has a file, in `state` with
+/// its content folder below `data`.
+fn record_mounted(home: &Path, state: &Path, data: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let content = data.join("a/files");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::write(content.join("kept.txt"), "kept").unwrap();
+    let inode = content.metadata().unwrap().ino();
+    std::fs::create_dir(home.join("Nextcloud")).unwrap();
+    std::fs::create_dir_all(state).unwrap();
+    let names = format!(
+        r#"{{"version":2,"folders":{{"a":"Nextcloud"}},"layouts":{{"a":{{"layout":"mounted","inode":{inode}}}}}}}"#
+    );
+    std::fs::write(state.join("folders.json"), names).unwrap();
+}
+
+#[test]
+fn a_mounted_folder_that_was_moved_back_can_be_removed() {
+    let machine = Machine::new();
+    let data = machine.home.with_file_name("data");
+    record_mounted(&machine.home, &machine.state, &data);
+    accounts::leave_placeholders(&machine.home, &machine.state, &data);
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+    let root = machine.root("Nextcloud");
+    let unsynced = machine.unsynced(&root).unwrap();
+    assert_eq!(machine.remove_folder(&root, &unsynced), Ok(()));
+    assert!(!Path::new(&root).exists());
+}
+
 #[test]
 fn removal_is_refused_if_the_unsynced_files_cannot_be_told() {
     use std::os::unix::ffi::OsStrExt;
@@ -862,6 +896,37 @@ impl Drop for Process {
             let _ = child.wait();
         }
     }
+}
+
+#[test]
+fn a_mounted_folder_is_moved_back_by_a_service_without_the_option() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let _goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let base = machine.home.parent().unwrap().to_owned();
+    let (state, data) = (base.join("xdg-state"), base.join("xdg-data"));
+    record_mounted(
+        &machine.home,
+        &state.join("tuna-clouddrive"),
+        &data.join("tuna-clouddrive"),
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .env("HOME", &machine.home)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_DATA_HOME", &data)
+        .env("DBUS_SESSION_BUS_ADDRESS", &machine.bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .spawn()
+        .unwrap();
+    let _process = Process(Some(child));
+    wait_until("the folder", || {
+        let folders = call::<_, Vec<(String, String)>>(&machine.client, "ListFolders", &());
+        folders.is_ok_and(|folders| folders.len() == 1)
+    });
+    let kept = machine.home.join("Nextcloud/kept.txt");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept");
+    let names = std::fs::read_to_string(state.join("tuna-clouddrive/folders.json")).unwrap();
+    assert_eq!(names, r#"{"version":1,"folders":{"a":"Nextcloud"}}"#);
 }
 
 #[test]
