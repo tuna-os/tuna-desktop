@@ -724,6 +724,9 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
         self.assertIn('gsettings-desktop-schemas', depends)
         self.assertIn('gnome-settings-daemon-common', depends)
         self.assertNotIn('libpam0', depends)
+        # tuna-assisted's encoder: videoconvert, vp8enc and vp8dec are required.
+        self.assertIn('gstreamer1.0-plugins-base', depends)
+        self.assertIn('gstreamer1.0-plugins-good', depends)
         # One versioned floor per GTK-stack library; GTK matches gtk4-sys v4_14,
         # and libadwaita matches libadwaita v1_4.
         for name, floor in [('libgtk-4-1', '(>= 4.14)'), ('libadwaita-1-0', '(>= 1.4)'), ('libgtk4-layer-shell0', '(>= 1.1)')]:

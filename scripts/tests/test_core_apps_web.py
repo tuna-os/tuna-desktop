@@ -1324,5 +1324,72 @@ class MapTilesFailureRecord(unittest.TestCase):
         self.assertFalse(valid_core_apps_error(receipt))
 
 
+class HelpSearchResults(unittest.TestCase):
+    """Run 51888758936: "Set keyboard shortcuts" is the 17th result for
+    "keyboard". WebKit reports the links below the window as not showing."""
+
+    NAMES = ('Find the accessibility menu', 'Read screen aloud', 'Turn on slow keys', 'Turn on sticky keys',
+             'Accessibility', 'Turn Bluetooth on or off', 'Copy or move files and folders',
+             'Delete files and folders', 'Make the keyboard cursor blink', 'What is the Menu key?',
+             'What is the Super key?', 'Use alternative keyboard layouts', 'Keyboard navigation',
+             'Use an on-screen keyboard', 'Manage repeated key presses', 'Set keyboard shortcuts')
+
+    def test_a_result_below_the_window_is_scrolled_into_view(self):
+        import core_apps
+        from core_apps_web import _help_reveal, nodes
+        names = self.NAMES
+
+        class Desktop(core_apps.Desktop):
+            # The real await_state and wheel; only the VM behind them is faked.
+            def __init__(self):
+                self._deadline = self._uncertain = None
+                self.qmp = mock.Mock()
+                self.rested = []
+
+            def observe(self, label, actor):
+                rows = [{'name': 'Help', 'role': 'frame', 'path': [0], 'showing': True,
+                         'bounds': [0, 0, 960, 630]}]
+                turns = [c for c in self.qmp.cmd.call_args_list
+                         if c.kwargs['events'][0]['data'] == {'down': True, 'button': 'wheel-down'}]
+                for index, name in enumerate(names):
+                    y = 87 + 60 * index - 50 * len(turns)
+                    seen = 0 <= y < 630
+                    rows.append({'name': name, 'role': 'link', 'path': [0, index], 'showing': seen,
+                                 'bounds': [0, y, 960, 60] if seen else None})
+                return {'nodes': rows}
+
+            def rest_pointer(self, actor, tree, node):
+                self.rested.append(node)
+
+            def retain(self, label, value):
+                pass
+
+        desktop = Desktop()
+        with mock.patch.object(core_apps.time, 'sleep'):
+            row = _help_reveal(desktop, {}, 'help-real-installed-search', 'Set keyboard shortcuts')
+        self.assertIn('Set keyboard shortcuts', [n['name'] for n in nodes(row)])
+        self.assertTrue(desktop.rested)
+        self.assertTrue(all(n['role'] == 'link' and n['showing'] for n in desktop.rested))
+
+
+class HelpInstalledContent(unittest.TestCase):
+    """Yelp draws neither Mallard comments nor page info, so their
+    paragraphs can never be on screen."""
+
+    def test_editorial_comment_paragraphs_are_not_expected_on_screen(self):
+        import web
+        page = (b'<page xmlns="http://projectmallard.org/1.0/" id="keyboard-shortcuts-set">'
+                b'<info><license><p>Licence text.</p></license></info><title>Set keyboard shortcuts</title>'
+                b'<comment><p>Define shortcuts, using Shortcuts tab.</p></comment>'
+                b'<p>To change the key or keys to be pressed for a keyboard shortcut:</p>'
+                b'<steps><item><p>Click on <gui>Settings</gui>.</p></item></steps></page>')
+        with mock.patch.object(web.Path, 'is_file', return_value=True), \
+                mock.patch.object(web.Path, 'read_bytes', return_value=page):
+            found = web._help_content(mock.Mock())
+        self.assertEqual(found['pages'][2]['paragraphs'],
+                         ['To change the key or keys to be pressed for a keyboard shortcut:',
+                          'Click on Settings.'])
+
+
 if __name__ == '__main__':
     unittest.main()
