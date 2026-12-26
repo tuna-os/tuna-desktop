@@ -21,7 +21,11 @@ name: gnome-reference-capture
 # as the gnome51-overview-thumbnails artifact. overview-drag takes a window
 # preview's drag and snap-back in GNOME 51's overview for P-AN-07 (#499),
 # publishes the distilled reference the same way, and uploads it with its frames
-# as the gnome51-overview-drag artifact. overview-hover-panel takes GNOME 51's
+# as the gnome51-overview-drag artifact. overview-dash takes a dash item being
+# added and removed and a dash label's fades in GNOME 51's overview for P-AN-07
+# (#499), publishes the distilled reference the same way, and uploads it with its
+# frames as the gnome51-overview-dash artifact.
+# overview-hover-panel takes GNOME 51's
 # window preview hover for P-AN-07 (#499), publishes the distilled reference the
 # same way, and uploads it with its frames as the gnome51-overview-hover-panel
 # artifact. notifications takes GNOME 51's notification banners and lock-screen
@@ -49,6 +53,7 @@ on:
           - overview-transitions
           - overview-thumbnails
           - overview-drag
+          - overview-dash
           - overview-hover-panel
           - keyring-prompt
           - notifications
@@ -226,6 +231,26 @@ jobs:
         with:
           name: gnome51-overview-drag
           path: ${{ runner.temp }}/overview-drag/
+          retention-days: 90
+      - name: Capture the GNOME 51 overview dash
+        if: inputs.mode == 'overview-dash'
+        env:
+          OUT: ${{ runner.temp }}/overview-dash
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-dash --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the dash capture and publish its reference
+        if: inputs.mode == 'overview-dash'
+        env:
+          OUT: ${{ runner.temp }}/overview-dash
+        run: scripts/tuna-overview-dash-reference --publish --capture "$OUT" --out "$OUT/overview-dash-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'overview-dash'
+        with:
+          name: gnome51-overview-dash
+          path: ${{ runner.temp }}/overview-dash/
           retention-days: 90
       - name: Capture the GNOME 51 window preview hover
         if: inputs.mode == 'overview-hover-panel'

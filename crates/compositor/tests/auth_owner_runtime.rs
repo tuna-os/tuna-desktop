@@ -1572,7 +1572,9 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     }
     let owned_bin = root.path().join("compositor-copy");
     if role == "3" {
-        std::fs::copy(bin, &owned_bin).unwrap();
+        // `cp` writes it, so it runs without ETXTBSY (#3276).
+        let copied = Command::new("cp").arg(bin).arg(&owned_bin).status();
+        assert!(copied.unwrap().success());
     }
     let executable = if role == "3" {
         owned_bin.as_path()

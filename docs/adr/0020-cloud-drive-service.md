@@ -772,13 +772,15 @@ account's shares before what would be a `POST`, with `Changed`, `Offline` and
 `org.tuna.Shell.Identity`, the shell's logic
 (`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
-their dialog (`crates/shell-gtk/src/share_prompter.rs`). `ShowLink` and `Warn`
-pass the caller check and then fail as not supported: there is no link offer and
-no warning on screen. The service and the GTK shell's prompter have not been
-tested together: each is tested with stand-ins. **Sending is not implemented**: an
-unchanged request with a yes is also `NoConfirmation`, and the service sends only
-reading requests. The list of the account's shares is read but not yet used. Also
-missing in the service are the checks after sending and public links. Limits of the dialog as it is: the accept path is tested only with
+their dialog, `ShowLink` with the link offer and `Warn` with the warning
+(`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
+warning are on screen one at a time, in that order of precedence. Nothing in the
+service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
+have not been tested together: each is tested with stand-ins. **Sending is not
+implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
+service sends only reading requests. The list of the account's shares is read but
+not yet used. Also missing in the service are the checks after sending and public
+links. Limits of the dialog as it is: the accept path is tested only with
 stand-ins, not in a nested shell; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
@@ -860,8 +862,7 @@ confirmation, and no other member or signal does.
 
 *The path to the person.* The shell, not the service, shows the dialog. It can
 draw above every client and knows whether the session is locked; a window of the
-service could be covered or imitated. The shell serves (`Confirm` and
-`Cancel` so far)
+service could be covered or imitated. The shell serves
 `org.tuna.Shell.SharePrompter1` at `/org/tuna/Shell/SharePrompter` under the
 name `org.tuna.Shell.SharePrompter`. Its `Busy` error is
 `org.tuna.Shell.SharePrompter1.Error.Busy`.
