@@ -809,6 +809,42 @@
         In a column of one window, an arrow keeps its GNOME meaning.
       </description>
     </key>
+    <key name="focus-monitor-left" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Left']</default>
+      <summary>Focus the monitor to the left</summary>
+      <description>
+        Without another monitor on that axis, or once a move action sharing
+        the chord is set to other than its default, the chord moves as that
+        action does.
+      </description>
+    </key>
+    <key name="focus-monitor-right" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Right']</default>
+      <summary>Focus the monitor to the right</summary>
+      <description>
+        Without another monitor on that axis, or once a move action sharing
+        the chord is set to other than its default, the chord moves as that
+        action does.
+      </description>
+    </key>
+    <key name="focus-monitor-up" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Up']</default>
+      <summary>Focus the monitor above</summary>
+      <description>
+        Without another monitor on that axis, or once a move action sharing
+        the chord is set to other than its default, the chord moves as that
+        action does.
+      </description>
+    </key>
+    <key name="focus-monitor-down" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;Down']</default>
+      <summary>Focus the monitor below</summary>
+      <description>
+        Without another monitor on that axis, or once a move action sharing
+        the chord is set to other than its default, the chord moves as that
+        action does.
+      </description>
+    </key>
     <key name="move-column-left" type="as">
       <default>[
         '&lt;Super&gt;&lt;Shift&gt;Left',
