@@ -2161,7 +2161,7 @@ mod tests {
         let transitions = [
             css_transition(".tuna-qs .qs-dimmable", "filter"),
             css_transition("popover.tuna-qs > contents", "background-color"),
-            css_transition("popover.tuna-qs > contents", "border-color"),
+            css_transition("popover.tuna-qs > contents", "outline-color"),
         ];
         for (name, opening) in [("quick-submenu-open", true), ("quick-submenu-close", false)] {
             let gnome = Gnome::popup(name);
