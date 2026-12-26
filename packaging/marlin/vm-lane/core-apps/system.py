@@ -175,6 +175,10 @@ def _tree(context, prepare=False):
                                    (scanned / "nested" / "beta.bin", 2 * 1024 * 1024, b"B"),
                                    (unscanned / "untouched.bin", 3 * 1024 * 1024, b"N")):
             _write(context, path, byte * count)
+            # Delayed writeback can change st_blocks after the baseline is
+            # read (run 51909605761: one more 4 KiB block on every file).
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
     def inventory(directory):
         records = []
         for path in sorted(directory.rglob("*")):

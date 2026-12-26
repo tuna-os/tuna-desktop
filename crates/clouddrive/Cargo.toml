@@ -8,10 +8,16 @@ description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with
 [features]
 # Builds tests/mount.rs, which makes real FUSE mounts.
 mount-tests = []
+# Builds tests/nextcloud.rs, which needs a disposable Nextcloud.
+nextcloud-tests = []
 
 [[test]]
 name = "mount"
 required-features = ["mount-tests"]
+
+[[test]]
+name = "nextcloud"
+required-features = ["nextcloud-tests"]
 
 [dependencies]
 # The 130 seconds that a confirmation may take.
@@ -19,7 +25,7 @@ async-io = "2"
 base64 = "0.23"
 blocking = "1"
 futures-lite = "2"
-# The read-only mount. No default features: it speaks the protocol in Rust,
+# The mount of a drive. No default features: it speaks the protocol in Rust,
 # links no libfuse and mounts through fusermount3 (ADR 0020).
 fuser = { version = "0.23.0", default-features = false }
 percent-encoding = "2"

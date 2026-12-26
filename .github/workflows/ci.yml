@@ -2306,7 +2306,8 @@ jobs:
             exit 1
           fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
-      # against a real Nextcloud of the recorded version. No share code runs.
+      # against a real Nextcloud of the recorded version. No share code runs
+      # here; the step below runs the service's.
       - name: Measure Nextcloud's share behaviour
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2333,6 +2334,44 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-NEXTCLOUD-SHARES pass A real Nextcloud 35.0.4 answers the share requests of ADR 0020 as recorded there: each kind at view and edit, a removed share id, the user id of another sign-in name, a third person group share, removal of a reshared share, link expiry and password policies, the share rate limit, and the shape of the sharee search for people and groups' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/nextcloud.log" || true
+            docker logs "$container" | tail -50
+            exit 1
+          fi
+      # The service's share changes against a fresh server of the same image
+      # (ADR 0020 condition 4), so that the probe's policies do not leak into
+      # it. Only the test turns sending on; the shipped service has no switch.
+      - name: Verify share changes against Nextcloud
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          NEXTCLOUD_IMAGE: docker.io/library/nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          # The workspace lint leaves out this test target, which needs a feature.
+          cargo clippy --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud -- -D warnings
+          cargo test --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud --no-run
+          TUNA_NC_ADMIN_PASSWORD="Pr0be!$(openssl rand -hex 16)"
+          export TUNA_NC_ADMIN_PASSWORD
+          container=$(NEXTCLOUD_ADMIN_PASSWORD="$TUNA_NC_ADMIN_PASSWORD" docker run -d -p 127.0.0.1:8099:80 \
+            -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD \
+            -e NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1 "$NEXTCLOUD_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          installed=
+          for _ in $(seq 120); do
+            if curl -fsS http://127.0.0.1:8099/status.php 2>/dev/null | grep -q '"versionstring":"35.0.4"'; then
+              installed=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ -n "$installed" ]] \
+            && TUNA_NC_URL=http://127.0.0.1:8099 timeout 900 cargo test --locked -p tuna-clouddrive \
+              --features nextcloud-tests --test nextcloud > "$RUNNER_TEMP/clouddrive/share-nextcloud.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/share-nextcloud.log"; then
+            cat "$RUNNER_TEMP/clouddrive/share-nextcloud.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-NEXTCLOUD pass With sending turned on by the test and a stand-in compositor and prompter, the service creates, changes and removes shares on a real Nextcloud 35.0.4 as confirmed: each kind where allowed, a removed share id, another sign-in name, a third person group share left alone, removal of a reshared share, and default expiry, enforced expiry and enforced link password policies' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/share-nextcloud.log" || true
             docker logs "$container" | tail -50
             exit 1
           fi
@@ -2693,7 +2732,7 @@ jobs:
           path: ${{ runner.temp }}/scroll-proof-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  # The read-only mount of a drive (#1977, ADR 0020, sub-slice 3a-2a) makes
+  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a and 3d-2a) makes
   # real FUSE mounts, so it runs on a hosted runner, not in the container
   # fleet. Part of the desktop-proofs lane.
   clouddrive-mount:
@@ -2717,12 +2756,16 @@ jobs:
           command -v fusermount3
       # The workspace lint leaves out this test target, which needs a feature.
       - run: cargo clippy --locked -p tuna-clouddrive --features mount-tests --test mount -- -D warnings
-      - name: Verify the read-only cloud drive mount
+      - name: Verify the cloud drive mount
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 15 passed' "$log" \
+            && grep -q '^test result: ok. 18 passed' "$log" \
+            && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
+            && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
+            && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
+            && grep -q '^test mount_delete_and_rename_are_refused \.\.\. ok$' "$log" \
             && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
             && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
             && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
@@ -2740,10 +2783,11 @@ jobs:
             && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
             && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; and removing, renaming, linking and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -4054,6 +4098,19 @@ jobs:
                   raise RuntimeError('grid tick/paint observer did not emit actual clock and populated scheduler observations')
               (artifacts / 'assertions.txt').write_text(text[text.index(marker):].splitlines()[0] + '\n')
           PY
+      # Its own process: the test starts GTK and the production login
+      # screen window.
+      - name: Prove the login screen's controls are reported where they are drawn (#3312)
+        run: |
+          cargo test --locked -p tuna-greeter --bin tuna-greeter --no-run
+          out=gtk-shell-artifacts/greeter-bounds
+          mkdir -p "$out"
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory TUNA_REQUIRE_GREETER_BOUNDS=1 timeout 90 cargo test --locked -p tuna-greeter --bin tuna-greeter -- --exact bounds_tests::actual_gtk_login_screen_controls_are_reported_where_they_are_drawn --test-threads=1 --nocapture > "$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          [ "$status" = 0 ]
+          grep -q '1 passed; 0 failed; 0 ignored' "$out/output.txt"
+          grep -o 'GREETER-BOUNDS pass .*' "$out/output.txt" > "$out/assertions.txt"
       - name: Prove real MediaKeys callback completion and forced clamp interleave
         run: |
           /usr/bin/python3 scripts/tuna-media-completion-proof --admission gtk-shell-artifacts/a11y/bin/build-admission.json --cargo-json "$RUNNER_TEMP/tuna-gtk-a11y-build.json" --artifacts gtk-shell-artifacts/media-completion
@@ -6399,7 +6456,9 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/gtk-shell/card-expand/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \

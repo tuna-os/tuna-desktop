@@ -566,7 +566,9 @@ What the greeter itself reads, on the system bus unless noted:
   of the accessible bounds of its children (`gtk_widget_accessible_get_bounds`
   is the widget's bounds in its parent, and AT-SPI adds these up), so screen
   readers and pointer tools would look 32px up and left of the buttons
-  (G-GREETER-A11Y-MENU checks the reported right edge).
+  (G-GREETER-A11Y-MENU checks the reported right edge). The panel, user
+  list, menus, end-session dialog and prompt entry are spaced the same way
+  (GREETER-BOUNDS, [accessible bounds](testing/accessible-bounds.md)).
 - **Strings** are gnome-shell's msgids through gettext in gnome-shell's
   own domain (`i18n.rs`), so GNOME's catalogs translate them; the catalog
   dir is the first `XDG_DATA_DIRS` entry with a `gnome-shell.mo`.

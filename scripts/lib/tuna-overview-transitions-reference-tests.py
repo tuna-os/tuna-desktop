@@ -18,6 +18,10 @@ REFERENCE, RAW = "OVERVIEW-TRANSITIONS-REFERENCE ", "OVERVIEW-TRANSITIONS-RAW "
 TITLE = "GNOME 51 overview transitions"
 GRID = [0, 50, 100, 150, 200, 250, 300, 400, 500]
 SEARCH = [0, 50, 100, 150, 200, 250]
+NAMES = ["app-grid-show", "app-grid-hide", "search-show", "search-clear",
+         "app-grid-show-windows", "app-grid-hide-windows"]
+# A landscape and a portrait window: id and frame.
+WINDOWS = [{"id": 11, "frame": [10, 40, 640, 360]}, {"id": 12, "frame": [700, 40, 360, 560]}]
 
 
 def synthetic_capture():
@@ -46,12 +50,22 @@ def synthetic_capture():
             "settled": {"png": f"{name}-settled.png", **settled},
         }
 
+    def windowed(name, state):
+        result = direction(name, GRID, state, (0, 0))
+        for record, progress in ((*((s, s["t_ms"] / GRID[-1]) for s in result["samples"]), (result["settled"], 1))):
+            record["previews"] = [
+                {"id": w["id"], "visible": True, "opacity": 255, "paint_opacity": 255,
+                 "rect": [w["frame"][0] + 100 * progress, 200, 300, 200]} for w in WINDOWS]
+        return result | {"windows": json.loads(json.dumps(WINDOWS))}
+
     return {
         "gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800", "search_query": "made up",
         "directions": [direction("app-grid-show", GRID, (1, 2), (0, 0)),
                        direction("app-grid-hide", GRID, (2, 1), (0, 0)),
                        direction("search-show", SEARCH, (1, 1), (0, 255)),
-                       direction("search-clear", SEARCH, (1, 1), (255, 0))],
+                       direction("search-clear", SEARCH, (1, 1), (255, 0)),
+                       windowed("app-grid-show-windows", (1, 2)),
+                       windowed("app-grid-hide-windows", (2, 1))],
     }
 
 
@@ -109,7 +123,16 @@ class OverviewTransitionsReference(unittest.TestCase):
         self.assertEqual(gnome["image"][:2], ["image", "sha256:synthetic"])
         self.assertRegex(gnome["overview_transitions_js_sha256"], "^[0-9a-f]{64}$")
         directions = {d["name"]: d for d in reference["directions"]}
-        self.assertEqual(list(directions), ["app-grid-show", "app-grid-hide", "search-show", "search-clear"])
+        self.assertEqual(list(directions), NAMES)
+        windowed = directions["app-grid-show-windows"]
+        self.assertEqual(windowed["windows"], WINDOWS)
+        self.assertEqual([p["id"] for p in windowed["previews"]], [11, 12])
+        self.assertEqual([r[0] for r in windowed["previews"][0]["rect"][:2]], [10, 20])
+        self.assertEqual(windowed["previews"][1]["paint_opacity"], [255] * 9)
+        self.assertEqual([p["id"] for p in windowed["settled"]["previews"]], [11, 12])
+        # The committed reference's directions gain no fields.
+        self.assertNotIn("previews", directions["app-grid-show"])
+        self.assertNotIn("previews", directions["app-grid-show"]["settled"])
         show = directions["app-grid-show"]
         self.assertEqual(show["transitions"], synthetic_capture()["directions"][0]["transitions"])
         self.assertEqual((show["t_ms"], show["state"][:3]), (GRID, [1, 1.1, 1.2]))
@@ -139,7 +162,7 @@ class OverviewTransitionsReference(unittest.TestCase):
         capture["directions"][0]["transitions"][0]["target"] = "100%" * 300
         done, reference = self.distil(capture, "--publish", actions=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        parts = [(t, text) for t, text in self.notices(done) if "app-grid-show" in t]
+        parts = [(t, text) for t, text in self.notices(done) if "app-grid-show (" in t]
         self.assertGreater(len(parts), 1)
         self.assertEqual(parts[0][0], f"{TITLE}: app-grid-show (1 of {len(parts)})")
         self.assertEqual(json.loads("".join(text for _, text in parts)), reference["directions"][0])
@@ -186,6 +209,35 @@ class OverviewTransitionsReference(unittest.TestCase):
                 ("search-show: settled at state 1 with search hidden",
                  lambda d: d[2]["settled"]["search_results"].update(visible=False)),
                 ("capture is malformed", lambda d: d[3].pop("samples"))):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture["directions"])
+                self.assert_rejected(capture, message)
+
+    def test_missing_changing_or_still_previews_are_rejected(self):
+        show, hide = "app-grid-show-windows", "app-grid-hide-windows"
+
+        def still(d):
+            for sample in d[4]["samples"]:
+                sample["previews"][1]["rect"] = [700, 200, 300, 200]
+
+        for message, change in (
+                (f"{show}: missing windows", lambda d: d[4].pop("windows")),
+                (f"{show}: fewer than two windows", lambda d: d[4]["windows"].pop()),
+                (f"{show}: repeated window", lambda d: d[4]["windows"][1].update(id=11)),
+                (f"{show}: window 11: missing frame", lambda d: d[4]["windows"][0].pop("frame")),
+                (f"{show} at 0 ms: missing previews", lambda d: d[4]["samples"][0].pop("previews")),
+                (f"{hide} at 50 ms: previews of [11], expected [11, 12]",
+                 lambda d: d[5]["samples"][1]["previews"].pop()),
+                (f"{hide} at 50 ms: previews of [11, 13], expected [11, 12]",
+                 lambda d: d[5]["samples"][1]["previews"][1].update(id=13)),
+                (f"{show} settled: previews of [], expected [11, 12]",
+                 lambda d: d[4]["settled"]["previews"].clear()),
+                (f"{show} at 0 ms: preview 11: missing opacity",
+                 lambda d: d[4]["samples"][0]["previews"][0].pop("opacity")),
+                (f"{show} at 0 ms: preview 11: missing rect",
+                 lambda d: d[4]["samples"][0]["previews"][0].update(visible=False, rect=[None] * 4)),
+                (f"{show}: preview 12 never moves", still)):
             with self.subTest(message=message):
                 capture = synthetic_capture()
                 change(capture["directions"])

@@ -1533,6 +1533,9 @@ pub struct WindowManager {
     /// within, while one runs over the active scroll-mode workspace
     /// (niri's `dnd-edge-view-scroll`); set each tick by the runtime.
     client_dnd_edge: Option<(Point<f64, Logical>, Rectangle<i32, Logical>)>,
+    /// The output under a strip move's pointer and its work area, for edge
+    /// scrolling there.
+    strip_move_work: Option<(String, Rectangle<i32, Logical>)>,
     /// Width choice per strip column ([`ManagedWindow::strip_column`]):
     /// recorded when the column enters the strip, so a later
     /// `default-column-width` leaves it alone. Columns with no member left
@@ -2272,6 +2275,7 @@ impl WindowManager {
             workspace_keys: Default::default(),
             strip_drift: None,
             client_dnd_edge: None,
+            strip_move_work: None,
             strip_widths: HashMap::new(),
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
@@ -7096,11 +7100,12 @@ impl WindowManager {
     fn strip_insert_target(
         &self,
         root: u64,
+        key: &StripKey,
         at: Point<f64, Logical>,
         left: bool,
     ) -> (Vec<(u64, Vec<u64>)>, StripInsert) {
         let gap = f64::from(self.strip_layout_gap());
-        let strip = self.strip_columns_on(&self.strip_key_of(root));
+        let strip = self.strip_columns_on(key);
         let remaining = Self::strip_columns_without(strip, root);
         let drawn = |id: u64| self.strip_drop_rect(id, left);
         let x = at.x + gap / 2.0;
@@ -7150,6 +7155,15 @@ impl WindowManager {
         (remaining, into.unwrap_or(StripInsert::Column(slot)))
     }
 
+    /// The strip a move of `owner` drops into with the pointer at `at`
+    /// (ADR 0019): that of the output there, else the window's own.
+    fn strip_move_key(&self, owner: StripPointer, at: Point<f64, Logical>) -> StripKey {
+        match self.strip_output_at(at) {
+            Some(output) => self.key_for(output, owner.workspace),
+            None => self.strip_key_of(owner.id),
+        }
+    }
+
     /// Where a drop finds strip window `id`: where it is drawn, or, in a
     /// strip that closes up behind the dragged window, where it will be
     /// once its spring settles.
@@ -7167,15 +7181,17 @@ impl WindowManager {
     /// take, or beside the first or last column, at least half of it on
     /// screen; or the column's width at the boundary between two of its
     /// windows, 150px to each side.
-    fn strip_insert_hint(&self, owner: StripPointer) -> Option<Rectangle<i32, Logical>> {
+    fn strip_insert_hint(
+        &self,
+        state: &State,
+        owner: StripPointer,
+    ) -> Option<Rectangle<i32, Logical>> {
         const SIZE: i32 = 300;
         let gap = self.strip_layout_gap();
-        if self.strip_drag_left_output(owner.id, self.grab_point()) {
-            return None;
-        }
-        let area = self.strip_area(owner.work);
+        let key = self.strip_move_key(owner, self.grab_point());
+        let area = self.strip_area(Self::output_work_area(state, &key.output));
         let left = self.strip_left_window().is_some();
-        let (columns, insert) = self.strip_insert_target(owner.id, self.grab_point(), left);
+        let (columns, insert) = self.strip_insert_target(owner.id, &key, self.grab_point(), left);
         let drawn = |id: &u64| self.strip_drop_rect(*id, left);
         match insert {
             StripInsert::Tile { column, tile } => {
@@ -7213,7 +7229,11 @@ impl WindowManager {
                     let last = edge(columns.len() - 1)?;
                     last.loc.x.saturating_add(last.size.w).saturating_add(gap)
                 };
-                let view = self.strip_owner_rect(owner.id).unwrap_or_default();
+                let view = self
+                    .strip_output_rects
+                    .iter()
+                    .find_map(|(name, rect)| (*name == key.output).then_some(*rect))
+                    .unwrap_or_default();
                 Some(Rectangle::new(
                     (
                         x.min(view.loc.x + view.size.w - SIZE / 2)
@@ -7233,7 +7253,8 @@ impl WindowManager {
     /// existing column, which keeps that column's width. Its floating
     /// dialogs follow it. A window that `left` the layout and comes back
     /// to its own place gets its height and the view back too. A floating
-    /// window joins the strip there.
+    /// window joins the strip there. On another output it takes that
+    /// output's strip, and its home (ADR 0019).
     fn commit_strip_move(
         &mut self,
         state: &mut State,
@@ -7241,16 +7262,19 @@ impl WindowManager {
         at: Point<f64, Logical>,
         left: bool,
     ) {
-        let (mut columns, insert) = self.strip_insert_target(owner.id, at, left);
+        let to = self.strip_move_key(owner, at);
+        let (mut columns, insert) = self.strip_insert_target(owner.id, &to, at, left);
         let floated = self.strip_floated(owner.id) == Some(true);
         self.set_strip_floating(owner.id, false);
-        let before = self.strip_columns_on(&self.strip_key_of(owner.id));
+        let from = self.strip_key_of(owner.id);
+        let moved = from.output != to.output;
+        let before = self.strip_columns_on(&from);
         let new_column = matches!(insert, StripInsert::Column(_));
         match insert {
             StripInsert::Tile { column, tile } => {
                 let members = &mut columns[column].1;
                 members.insert(tile.min(members.len()), owner.id);
-                if !left || columns != before {
+                if !left || moved || columns != before {
                     self.set_strip_height(owner.id, TileHeight::AUTO);
                 }
             }
@@ -7269,17 +7293,30 @@ impl WindowManager {
                 }
             }
         }
-        let key = self.strip_key_of(owner.id);
-        if left && !floated && columns == before {
-            self.strip_view_mut(key.clone()).offset = owner.offset;
+        if left && !floated && !moved && columns == before {
+            self.strip_view_mut(to.clone()).offset = owner.offset;
         }
         // A column dragged to a new place, or in from the floating layer,
         // takes this output as its home. (A window that joins a column
         // takes that column's, in `write_strip_columns`.)
-        let rehomed = new_column && (floated || columns != before);
-        let written = self.write_strip_columns(&key, columns);
+        let rehomed = new_column && (floated || moved || columns != before);
+        if moved {
+            // The floating rectangle goes along, and the home with it; a
+            // column it joins overrides that. Into the destination strip
+            // before the rewrite, for it to find the window there.
+            self.move_to_output(state, owner.id, &to.output);
+            self.append_to_strip(&[owner.id], &to);
+        }
+        let written = self.write_strip_columns(&to, columns);
         if let Some(window) = self.windows.get_mut(&owner.id).filter(|_| rehomed) {
-            window.preferred_output = Some(key.output.clone());
+            window.preferred_output = Some(to.output.clone());
+        }
+        if moved {
+            self.follow_sticky_strips();
+            self.refresh_workspace_affinity(state);
+            self.focus_output_of(owner.id);
+            self.sync_focused_output(state);
+            self.refit_strip_view(state, &from);
         }
         if floated {
             self.apply_layout(state, owner.id, WindowLayout::Strip);
@@ -7287,6 +7324,18 @@ impl WindowManager {
         } else if written {
             self.follow_focus(state);
             self.relayout_strip(state);
+        }
+        if moved {
+            // No spring from the old output's place, where it is clipped.
+            let family: Vec<u64> = self
+                .column_animations
+                .keys()
+                .copied()
+                .filter(|id| self.strip_anchor(*id) == owner.id)
+                .collect();
+            for id in family {
+                self.column_animations.remove(&id);
+            }
         }
     }
 
@@ -8041,6 +8090,10 @@ impl WindowManager {
                 if travel >= STRIP_TOUCH_THRESHOLD {
                     self.leave_strip_slot(state);
                 }
+                // Edge scrolling has no `State` to ask for this.
+                self.strip_move_work = self
+                    .strip_output_at(pos)
+                    .map(|name| (name.to_owned(), Self::output_work_area(state, name)));
                 self.observe_strip_edge();
             }
             PointerGrab::StripResize {
@@ -8194,13 +8247,13 @@ impl WindowManager {
         if let Some(owner) = Self::strip_grab_owner(grab) {
             self.reset_strip_edge();
             if !self.strip_pointer_valid(state, owner)
-                || matches!(grab, PointerGrab::StripMove { to_floating, .. }
-                    if (!to_floating || self.strip_floated(owner.id) != Some(true))
+                || matches!(grab, PointerGrab::StripMove { to_floating: true, .. }
+                    if self.strip_floated(owner.id) != Some(true)
                         && self.strip_drag_left_output(owner.id, point))
             {
                 // Reinstall only to use the common rollback, never commit
                 // an actor after ownership, workspace or output changed,
-                // or over another output.
+                // or a column into another output's floating layer.
                 self.grab = Some(grab);
                 self.cancel_strip_pointer(state);
                 return;
@@ -8336,7 +8389,9 @@ impl WindowManager {
             if !self.insert_hint {
                 return None;
             }
-            return self.strip_insert_hint(owner).map(|hint| (owner.id, hint));
+            return self
+                .strip_insert_hint(state, owner)
+                .map(|hint| (owner.id, hint));
         }
         // update_move: no tile preview while snapping.
         if self.move_snapping {
@@ -13010,9 +13065,9 @@ impl WindowManager {
         self.relayout_strip(state);
     }
 
-    /// Whether a drag of strip window `id` released at `at` is over another
-    /// output than its strip's, which cancels it (drags between outputs are
-    /// ADR 0019 slice 6).
+    /// Whether `at` is over another output than the one of strip window
+    /// `id`'s strip. A client's toplevel drag drops into no strip there, and
+    /// a column aimed at the floating layer goes back.
     fn strip_drag_left_output(&self, id: u64, at: Point<f64, Logical>) -> bool {
         let owner = self.strip_owner(id);
         self.strip_output_rects
@@ -13957,14 +14012,22 @@ impl WindowManager {
                     .model
                     .window(owner.id)
                     .is_some_and(|entry| entry.workspace == owner.workspace)
-                || self.strip_drag_left_output(owner.id, self.grab_point())
             {
                 return None;
             }
+            // The strip under the pointer, else the window's own.
+            let home = self.strip_owner(owner.id);
+            let output = self.strip_output_at(self.grab_point()).unwrap_or(home);
+            let work = if output == home {
+                owner.work
+            } else {
+                let over = self.strip_move_work.as_ref();
+                over.filter(|(name, _)| name == output)?.1
+            };
             return Some(StripEdgeSource {
-                output: self.strip_owner(owner.id).to_owned(),
+                output: output.to_owned(),
                 pos: self.grab_point(),
-                work: owner.work,
+                work,
                 workspace: owner.workspace,
                 trigger: 10.0,
                 speed: 50.0,

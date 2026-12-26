@@ -1,4 +1,4 @@
-//! The read-only mount of a drive (G-CLOUDDRIVE-MOUNT), over the mock remote.
+//! The mount of a drive (G-CLOUDDRIVE-MOUNT), over the mock remote.
 //! These tests make real FUSE mounts, which need /dev/fuse and fusermount3, so
 //! a plain `cargo test` leaves them out. Run them with
 //! `cargo test -p tuna-clouddrive --features mount-tests --test mount`.
@@ -8,8 +8,8 @@
 mod support;
 
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Seek, Write};
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -26,7 +26,7 @@ use tuna_clouddrive::mount::{mount, mount_guarded, Mounted};
 use tuna_clouddrive::service;
 
 const ENETUNREACH: i32 = 101;
-const EROFS: i32 = 30;
+const EPERM: i32 = 1;
 const EIO: i32 = 5;
 const EAGAIN: i32 = 11;
 
@@ -151,6 +151,22 @@ fn stat(path: PathBuf) -> io::Result<fs::Metadata> {
     bounded(move || fs::metadata(path))
 }
 
+/// `truncate(2)`, which takes a path and opens nothing.
+fn truncate(path: &Path, size: u64) -> io::Result<()> {
+    let script = "import os, sys\ntry: os.truncate(sys.argv[1], int(sys.argv[2]))\n\
+        except OSError as error: sys.exit(error.errno)";
+    let status = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .arg(path)
+        .arg(size.to_string())
+        .status()?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(error) => Err(io::Error::from_raw_os_error(error)),
+        None => Err(io::Error::other("python3 was killed")),
+    }
+}
+
 /// Every name below `folder`, on disk.
 fn tree(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -227,54 +243,173 @@ fn mount_open_offline_fails_and_creates_nothing() {
 }
 
 #[test]
-fn mount_refuses_writes() {
+fn mount_write_uploads() {
+    let remote = MockRemote::with(&[
+        ("local.txt", "a long first version"),
+        ("online.txt", "online"),
+        ("cut.txt", "to be cut"),
+        ("docs/kept.txt", "two"),
+    ]);
+    let fixture = fixture(remote);
+    fixture.drive.pin("local.txt", &|_| {}).unwrap();
+    let public = fixture.public.clone();
+    bounded(move || {
+        // Truncated on open.
+        fs::write(public.join("local.txt"), "new").unwrap();
+        // Downloaded first, so that the rest of it stays.
+        let mut online = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(public.join("online.txt"))
+            .unwrap();
+        online.write_all_at(b"ON", 0).unwrap();
+        online.seek(io::SeekFrom::End(0)).unwrap();
+        online.write_all(b"!").unwrap();
+        online.sync_all().unwrap();
+        // By its path, with no open.
+        truncate(&public.join("cut.txt"), 5).unwrap();
+        fs::write(public.join("new.txt"), "made here").unwrap();
+        let mut appended = fs::OpenOptions::new()
+            .append(true)
+            .open(public.join("new.txt"))
+            .unwrap();
+        appended.write_all(b" and more").unwrap();
+        // Only the server has `docs`.
+        fs::write(public.join("docs/new.txt"), "in a server folder").unwrap();
+        fs::create_dir(public.join("folder")).unwrap();
+        fs::write(public.join("folder/inner.txt"), "inner").unwrap();
+
+        let path = public.join("new.txt");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o400);
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let file = fs::File::open(&path).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), at);
+    });
+    // The two that were only online.
+    assert_eq!(fixture.remote.fetches(), 3);
+    let report = fixture.drive.sync(&|_| {}).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for (path, content) in [
+        ("local.txt", "new"),
+        ("online.txt", "ONline!"),
+        ("cut.txt", "to be"),
+        ("new.txt", "made here and more"),
+        ("docs/new.txt", "in a server folder"),
+        ("docs/kept.txt", "two"),
+        ("folder/inner.txt", "inner"),
+    ] {
+        assert_eq!(
+            fixture.remote.read(path).as_deref(),
+            Some(content),
+            "{path}"
+        );
+    }
+    assert_eq!(fixture.remote.paths().len(), 7);
+}
+
+#[test]
+fn mount_write_of_an_online_only_file_offline_changes_nothing() {
+    let remote = MockRemote::with(&[("a.txt", "one")]);
+    let fixture = fixture(remote);
+    fixture.remote.set_offline(true);
+    let path = fixture.public.join("a.txt");
+    let errors = bounded(move || {
+        let open = |options: &mut fs::OpenOptions| options.open(&path).map(drop);
+        [
+            open(fs::OpenOptions::new().write(true)),
+            open(fs::OpenOptions::new().append(true)),
+            open(fs::OpenOptions::new().write(true).truncate(true)),
+            truncate(&path, 0),
+        ]
+        .map(|result| result.err().and_then(|error| error.raw_os_error()))
+    });
+    assert_eq!(errors, [Some(ENETUNREACH); 4]);
+    let path = fixture.public.join("a.txt");
+    let refused = bounded(move || fs::set_permissions(path, fs::Permissions::from_mode(0o700)));
+    assert_eq!(refused.unwrap_err().raw_os_error(), Some(EPERM));
+    assert!(tree(&fixture.content).is_empty());
+    assert_eq!(stat(fixture.public.join("a.txt")).unwrap().len(), 3);
+    assert_eq!(fixture.remote.fetches(), 0);
+}
+
+#[test]
+fn mount_write_conflict_keeps_both() {
+    let remote = MockRemote::with(&[("a.txt", "one")]);
+    let fixture = fixture(remote);
+    fixture.drive.pin("a.txt", &|_| {}).unwrap();
+    let path = fixture.public.join("a.txt");
+    let writing = path.clone();
+    let mut file = bounded(move || {
+        let mut file = fs::File::create(writing).unwrap();
+        file.write_all(b"mine").unwrap();
+        file
+    });
+    fixture.remote.write("a.txt", "theirs");
+    // Open, so neither side is replaced.
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("theirs"));
+    bounded(move || {
+        file.write_all(b" still").unwrap();
+    });
+    let copy = "a (conflicted copy).txt";
+    // The kernel releases a file a moment after it is closed.
+    wait_until("both versions", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        fixture.remote.read(copy).is_some()
+    });
+    assert_eq!(fixture.remote.read(copy).as_deref(), Some("mine still"));
+    assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("theirs"));
+    assert_eq!(read(path).unwrap(), "theirs");
+    assert_eq!(read(fixture.public.join(copy)).unwrap(), "mine still");
+}
+
+#[test]
+fn mount_delete_and_rename_are_refused() {
     let remote = MockRemote::with(&[("online.txt", "one"), ("docs/kept.txt", "two")]);
     let fixture = fixture(remote);
     fixture.drive.pin("docs/kept.txt", &|_| {}).unwrap();
     let public = fixture.public.clone();
     let refused = bounded(move || {
-        let mode = fs::Permissions::from_mode(0o777);
-        let append = |path| {
-            fs::OpenOptions::new()
-                .append(true)
-                .open(path)
-                .and_then(|mut file| file.write_all(b"x"))
-        };
+        fs::create_dir(public.join("empty")).unwrap();
+        let kept = public.join("docs/kept.txt");
+        let online = public.join("online.txt");
+        let rename = |from: &Path, to: &str| fs::rename(from, public.join(to));
+        let fifo = rustix::fs::mknodat(
+            rustix::fs::CWD,
+            public.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR,
+            0,
+        );
         [
-            ("write online", append(public.join("online.txt"))),
-            ("write local", append(public.join("docs/kept.txt"))),
-            ("truncate", fs::write(public.join("docs/kept.txt"), "")),
-            ("create", fs::write(public.join("new.txt"), "new")),
-            ("mkdir", fs::create_dir(public.join("folder"))),
-            ("unlink", fs::remove_file(public.join("docs/kept.txt"))),
-            ("rmdir", fs::remove_dir(public.join("docs"))),
-            (
-                "rename",
-                fs::rename(public.join("docs/kept.txt"), public.join("moved")),
-            ),
-            (
-                "link",
-                fs::hard_link(public.join("docs/kept.txt"), public.join("linked")),
-            ),
+            ("unlink", fs::remove_file(&kept)),
+            ("unlink online", fs::remove_file(&online)),
+            ("rmdir", fs::remove_dir(public.join("empty"))),
+            ("rmdir server", fs::remove_dir(public.join("docs"))),
+            ("rename", rename(&kept, "moved")),
+            ("rename online", rename(&online, "moved")),
+            ("rename onto", rename(&kept, "online.txt")),
+            ("rename folder", rename(&public.join("empty"), "moved")),
+            ("link", fs::hard_link(&kept, public.join("linked"))),
             (
                 "symlink",
                 std::os::unix::fs::symlink("online.txt", public.join("symlink")),
             ),
-            (
-                "chmod",
-                fs::set_permissions(public.join("docs/kept.txt"), mode),
-            ),
+            ("mknod", fifo.map_err(io::Error::from)),
         ]
         .map(|(what, result)| (what, result.err().and_then(|e| e.raw_os_error())))
     });
     for (what, error) in refused {
-        assert_eq!(error, Some(EROFS), "{what}");
+        assert_eq!(error, Some(EPERM), "{what}");
     }
     assert_eq!(read(fixture.public.join("docs/kept.txt")).unwrap(), "two");
     let mut content = tree(&fixture.content);
     content.sort();
-    let docs = fixture.content.join("docs");
-    assert_eq!(content, [docs.clone(), docs.join("kept.txt")]);
+    let (docs, empty) = (fixture.content.join("docs"), fixture.content.join("empty"));
+    assert_eq!(content, [docs.clone(), docs.join("kept.txt"), empty]);
     assert_eq!(fixture.remote.paths(), ["docs/kept.txt", "online.txt"]);
     assert_eq!(fixture.remote.fetches(), 1);
 }

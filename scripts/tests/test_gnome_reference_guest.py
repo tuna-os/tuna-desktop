@@ -322,9 +322,12 @@ class RealProcess(unittest.TestCase):
                 GUEST.same_process(dict(actual, **{key: value}), actual)
 
     def test_session_selector_matches_actual_unfiltered_logind_properties(self):
-        listed = subprocess.run(['/usr/bin/loginctl', 'list-sessions', '--no-legend', '--no-pager'],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=3)
+        try:
+            listed = subprocess.run(['/usr/bin/loginctl', 'list-sessions', '--no-legend', '--no-pager'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            self.skipTest('host logind did not answer; installed native admission remains mandatory')
         if listed.returncode or not listed.stdout.strip():
             self.skipTest('no actual host logind session; installed native admission remains mandatory')
         expected = {}

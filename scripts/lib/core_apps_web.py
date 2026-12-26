@@ -1540,6 +1540,29 @@ def _help_reveal(desktop, actor, label, title):
     return desktop.await_state(label, lambda: desktop.observe(label, actor), revealed, timeout=30)
 
 
+def _help_add_bookmark(desktop, actor):
+    """Open Help's Bookmarks popover and click the Add Bookmark button in it.
+
+    While the popover is open GTK names the menu button and its toggle after
+    the popover's content, so three controls answer to "Add Bookmark" (run
+    51909605761). The wanted one lies below the menu button's own toggle.
+    """
+    toggle = control(desktop, actor, "Bookmarks")
+    desktop.press(actor, toggle["name"], role=toggle["role"])
+    menu = toggle["path"][:-1]
+
+    def in_popover(row):
+        return [n for n in nodes(row) if n.get("name") == "Add Bookmark" and n.get("sensitive")
+                and n.get("role") in ("push button", "button")
+                and len(n["path"]) > len(toggle["path"]) and n["path"][:len(menu)] == menu]
+
+    tree = desktop.await_state("help-bookmarks-popover", lambda: desktop.tree(actor),
+                               lambda row: bool(in_popover(row)))
+    matches = in_popover(tree)
+    require(len(matches) == 1, f"expected unique actual Add Bookmark in the popover, observed {len(matches)}")
+    desktop.click_path(actor, matches[0]["path"])
+
+
 def _help(desktop, endpoint):
     installed = desktop.guest("web", "help-content")
     actor = desktop.start("org.gnome.Yelp", "Help")
@@ -1575,8 +1598,7 @@ def _help(desktop, endpoint):
     evidence["back"] = _help_reveal(desktop, actor, "help-real-search-back", expected["title"])
     desktop.keys("alt", "right")
     content(desktop, actor, "help-real-content-forward", paragraph)
-    press(desktop, actor, "Bookmarks")
-    press(desktop, actor, "Add Bookmark")
+    _help_add_bookmark(desktop, actor)
     desktop.keys("esc")
     before_zoom = desktop.guest("web", "state", app=actor["id"])
     desktop.keys("ctrl", "shift", "equal")

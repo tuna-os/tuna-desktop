@@ -1,5 +1,5 @@
-//! A read-only FUSE file system at a drive's public root (ADR 0020, sub-slice
-//! 3a-2a). The service mounts new drive folders with it under
+//! A FUSE file system at a drive's public root (ADR 0020, sub-slices 3a-2a and
+//! 3d-2a). The service mounts new drive folders with it under
 //! `--placeholders` (3a-2b).
 //!
 //! A folder shows the entries of the content folder and, where that has none
@@ -8,23 +8,30 @@
 //! within what the [`Guard`] allows. The root has an empty `.nomedia` file
 //! that is nowhere else, unless the drive has a file of that name.
 //!
+//! Files can be written and new files and folders made, all in the content
+//! folder, from where a sync uploads them. Opening or truncating an online-only
+//! file downloads it first. Nothing can be removed, renamed or linked. Free
+//! space is that of the content folder.
+//!
 //! Nothing here logs: names and errors may be private.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
-    Generation, INodeNo, LockOwner, MountOption, OpenAccMode, OpenFlags, ReplyAttr, ReplyData,
-    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request,
+    Generation, INodeNo, LockOwner, Mode, MountOption, OpenAccMode, OpenFlags, Owner, RenameFlags,
+    ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen,
+    ReplyStatfs, ReplyWrite, Request, SecurityContext, SetAttr, TimeOrNow, WriteFlags,
 };
-use rustix::fs::Stat;
+use rustix::fs::{OFlags, Stat, StatVfs, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT};
 
 use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
@@ -59,7 +66,7 @@ impl Drop for Mounted {
     }
 }
 
-/// Mounts `drive` read-only at its [root](Drive::root), which must be empty
+/// Mounts `drive` at its [root](Drive::root), which must be empty
 /// and apart from its [content folder](Drive::content_folder), so
 /// [`Drive::with_content_folder`] made it. Needs `/dev/fuse` and
 /// `fusermount3`. All mounts share one [`Guard`].
@@ -82,18 +89,17 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
     }
 
     let stopped = Arc::new(AtomicBool::new(false));
-    let (downloads, queue) = mpsc::channel::<(RelPath, ReplyOpen)>();
-    let view = View::new(drive.clone());
+    let (downloads, queue) = mpsc::channel::<(RelPath, Waiting)>();
+    let view = Arc::new(View::new(drive.clone()));
     let handles = Arc::new(Handles::default());
     let filesystem = DriveFs {
-        view,
+        view: view.clone(),
         handles: handles.clone(),
         downloads,
         guard: guard.clone(),
     };
     let mut config = Config::default();
     config.mount_options = vec![
-        MountOption::RO,
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::DefaultPermissions,
@@ -107,18 +113,43 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
     std::thread::Builder::new()
         .name("clouddrive-open".into())
         .spawn(move || {
-            for (path, reply) in queue {
+            for (path, waiting) in queue {
                 if stop.load(Ordering::Relaxed) {
-                    reply.error(Errno::ENOTCONN);
+                    waiting.error(Errno::ENOTCONN);
                     continue;
                 }
                 let listed = drive.listed(&path).and_then(|entry| entry.size);
                 let admit = || guard.admit(listed.unwrap_or(0));
-                match drive.open_held(&path, &|_| {}, &admit) {
-                    Ok((file, held)) => {
-                        reply.opened(handles.file(file, Some(held)), FopenFlags::empty())
+                // Held until the reply, so that the file stays the one
+                // downloaded here.
+                let (file, held) = match drive.open_held(&path, &|_| {}, &admit) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        waiting.error(errno(&error));
+                        continue;
                     }
-                    Err(error) => reply.error(errno(&error)),
+                };
+                match waiting {
+                    Waiting::Open(access, reply) => {
+                        let file = match access {
+                            OFlags::RDONLY => Ok(file),
+                            access => drive.tree().open_file(&path, access),
+                        };
+                        match file {
+                            Ok(file) => {
+                                reply.opened(handles.file(file, Some(held)), FopenFlags::empty())
+                            }
+                            Err(error) => reply.error(io_errno(&error)),
+                        }
+                    }
+                    Waiting::Change(inode, changes, reply) => {
+                        match view.change(inode, &changes, None) {
+                            Ok(Changed::Done(attributes)) => reply.attr(&TTL, &attributes),
+                            // Gone again since the download.
+                            Ok(Changed::Download(_)) => reply.error(Errno::EIO),
+                            Err(error) => reply.error(error),
+                        }
+                    }
                 }
             }
         })?;
@@ -140,6 +171,71 @@ fn errno(error: &DriveError) -> Errno {
 
 fn io_errno(error: &io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
+}
+
+/// A request that waits for a download.
+enum Waiting {
+    Open(OFlags, ReplyOpen),
+    /// A change of size, with what else was asked with it.
+    Change(u64, Box<SetAttr>, ReplyAttr),
+}
+
+impl Waiting {
+    fn error(self, error: Errno) {
+        match self {
+            Self::Open(_, reply) => reply.error(error),
+            Self::Change(_, _, reply) => reply.error(error),
+        }
+    }
+}
+
+/// What [`View::change`] did.
+enum Changed {
+    Done(FileAttr),
+    /// The file at the path is to be downloaded first.
+    Download(RelPath),
+}
+
+fn access(flags: OpenFlags) -> OFlags {
+    match flags.acc_mode() {
+        OpenAccMode::O_RDONLY => OFlags::RDONLY,
+        OpenAccMode::O_WRONLY => OFlags::WRONLY,
+        OpenAccMode::O_RDWR => OFlags::RDWR,
+    }
+}
+
+fn timespec(time: Option<TimeOrNow>) -> Timespec {
+    let (seconds, nanoseconds) = match time {
+        None => (0, UTIME_OMIT),
+        Some(TimeOrNow::Now) => (0, UTIME_NOW),
+        Some(TimeOrNow::SpecificTime(at)) => match at.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (after.as_secs() as i64, after.subsec_nanos().into()),
+            Err(error) => {
+                let before = error.duration();
+                let (seconds, nanoseconds) = (before.as_secs() as i64, before.subsec_nanos());
+                match nanoseconds {
+                    0 => (-seconds, 0),
+                    part => (-seconds - 1, (1_000_000_000 - part).into()),
+                }
+            }
+        },
+    };
+    Timespec {
+        tv_sec: seconds,
+        tv_nsec: nanoseconds as _,
+    }
+}
+
+/// Whether nothing may be made under this name at the root: files trashed
+/// there would be uploaded.
+fn is_trash(name: &str) -> bool {
+    name.strip_prefix(".Trash").is_some_and(|rest| {
+        let user = rest.strip_prefix('-');
+        rest.is_empty()
+            || user.is_some_and(|user| {
+                !user.is_empty() && user.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    })
 }
 
 fn number_kind(kind: FileType) -> NumberKind {
@@ -234,6 +330,24 @@ fn attr(inode: u64, kind: FileType, size: u64, modified: SystemTime, perm: u16) 
     }
 }
 
+/// Of an item in the content folder. Owner and times are the content file's,
+/// so that a change of them shows.
+fn local_attr(inode: u64, kind: FileType, stat: &Stat) -> FileAttr {
+    let size = match kind {
+        FileType::Directory => 0,
+        _ => u64::try_from(stat.st_size).unwrap_or(0),
+    };
+    let modified = time(stat.st_mtime, stat.st_mtime_nsec as u32);
+    let perm = (stat.st_mode & 0o777) as u16;
+    FileAttr {
+        atime: time(stat.st_atime, stat.st_atime_nsec as u32),
+        ctime: time(stat.st_ctime, stat.st_ctime_nsec as u32),
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        ..attr(inode, kind, size, modified, perm)
+    }
+}
+
 impl View {
     fn new(drive: Arc<Drive>) -> Self {
         let mut numbers = Numbers::default();
@@ -318,11 +432,11 @@ impl View {
         let item = self.item(path)?;
         let kind = item.kind().ok_or(Errno::ENOENT)?;
         let (size, modified, perm) = match item {
-            Item::Local(stat) => (
-                u64::try_from(stat.st_size).unwrap_or(0),
-                time(stat.st_mtime, stat.st_mtime_nsec as u32),
-                (stat.st_mode & 0o777) as u16,
-            ),
+            Item::Local(stat) => {
+                let inode = self.number(path, kind);
+                self.drive.save_numbers();
+                return Ok(local_attr(inode, kind, &stat));
+            }
             Item::Listed(entry) => {
                 let (size, perm) = match entry.kind {
                     CatalogueKind::Folder => (0, 0o700),
@@ -352,13 +466,17 @@ impl View {
                 Ok(attributes)
             }
             None => {
-                let content = self.drive.content_folder().symlink_metadata();
-                let content = content.map_err(|error| io_errno(&error))?;
-                let modified = time(content.mtime(), content.mtime_nsec() as u32);
-                let perm = (content.mode() & 0o777) as u16;
-                Ok(attr(ROOT, FileType::Directory, 0, modified, perm))
+                let content = rustix::fs::lstat(self.drive.content_folder());
+                let content = content.map_err(|error| io_errno(&error.into()))?;
+                Ok(local_attr(ROOT, FileType::Directory, &content))
             }
         }
+    }
+
+    /// The space of the file system that writes go to.
+    fn space(&self) -> Result<StatVfs, Errno> {
+        let space = rustix::fs::statvfs(self.drive.content_folder());
+        space.map_err(|error| io_errno(&error.into()))
     }
 
     /// The entries of a folder, sorted by name, with `.` and `..`.
@@ -400,20 +518,134 @@ impl View {
         Ok(entries)
     }
 
-    /// The content file at `inode`, or the path to download it from.
-    fn open(&self, inode: u64) -> Result<Result<Opened, RelPath>, Errno> {
+    /// The path of a new item `name` in `folder`, which is made in the content
+    /// folder if only the catalogue has it. `components` is the most the path
+    /// may have.
+    fn new_path(&self, folder: u64, name: &OsStr, components: usize) -> Result<RelPath, Errno> {
+        let folder = self.path(folder)?;
+        let name = name.to_str().ok_or(Errno::EINVAL)?;
+        if folder.is_none() && is_trash(name) {
+            return Err(Errno::EPERM);
+        }
+        let path = RelPath::child(folder.as_ref(), name).ok_or(Errno::EINVAL)?;
+        if is_temporary(name.as_bytes()) || path.as_str().split('/').count() > components {
+            return Err(Errno::EINVAL);
+        }
+        if let Some(folder) = &folder {
+            if self.item(folder)?.kind() != Some(FileType::Directory) {
+                return Err(Errno::ENOTDIR);
+            }
+        }
+        // Also what is online-only keeps its name.
+        match self.item(&path) {
+            Ok(_) => return Err(Errno::EEXIST),
+            Err(error) if error.code() == Errno::ENOENT.code() => {}
+            Err(error) => return Err(error),
+        }
+        let made = self.drive.tree().make_parents(&path);
+        made.map_err(|error| io_errno(&error))?;
+        Ok(path)
+    }
+
+    /// A new file, open with `access`.
+    fn create(
+        &self,
+        folder: u64,
+        name: &OsStr,
+        mode: u32,
+        access: OFlags,
+    ) -> Result<(FileAttr, Opened), Errno> {
+        // Temporary files of GLib and the document portal are for renaming
+        // over a file. That is refused, and so would removing them be.
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".goutputstream-") || bytes.starts_with(b".xdp-") {
+            return Err(Errno::EPERM);
+        }
+        let path = self.new_path(folder, name, MAX_DEPTH)?;
+        // Before it is there, so that no download is renamed over it.
+        let held = self.drive.tree().hold_open(&path);
+        let file = self.drive.tree().create_file(&path, access, mode);
+        let file = file.map_err(|error| io_errno(&error))?;
+        Ok((self.attributes(&path)?, (file, Some(held))))
+    }
+
+    fn make_folder(&self, folder: u64, name: &OsStr, mode: u32) -> Result<FileAttr, Errno> {
+        // A scan does not enter a folder any deeper.
+        let path = self.new_path(folder, name, MAX_DEPTH - 1)?;
+        let made = self.drive.tree().create_folder(&path, mode);
+        made.map_err(|error| io_errno(&error))?;
+        self.attributes(&path)
+    }
+
+    /// Changes size, permissions, owner or times of a local item. `open` is
+    /// the file of the handle that asks, if one does.
+    fn change(&self, inode: u64, changes: &SetAttr, open: Option<&File>) -> Result<Changed, Errno> {
+        let failed = |error: io::Error| io_errno(&error);
+        let tree = self.drive.tree();
+        let times = Timestamps {
+            last_access: timespec(changes.atime),
+            last_modification: timespec(changes.mtime),
+        };
+        let timed = changes.atime.is_some() || changes.mtime.is_some();
+        let owned = changes.uid.is_some() || changes.gid.is_some();
+        let Some(path) = self.path(inode)? else {
+            // Of the drive's own folder, only the times.
+            if changes.size.is_some() || changes.mode.is_some() || owned {
+                return Err(Errno::EPERM);
+            }
+            if timed {
+                tree.set_times(None, &times).map_err(failed)?;
+            }
+            return self.inode_attributes(inode).map(Changed::Done);
+        };
+        // Before looking, as for an open.
+        let _held = changes.size.map(|_| tree.hold_open(&path));
+        match self.item(&path)? {
+            Item::Local(_) => {}
+            Item::Listed(entry) if entry.kind == CatalogueKind::File && changes.size.is_some() => {
+                return Ok(Changed::Download(path));
+            }
+            // Nothing is there to change, and no download is for this.
+            _ => return Err(Errno::EPERM),
+        }
+        if let Some(size) = changes.size {
+            match open {
+                Some(file) => file.set_len(size),
+                None => tree
+                    .open_file(&path, OFlags::WRONLY)
+                    .and_then(|file| file.set_len(size)),
+            }
+            .map_err(failed)?;
+        }
+        if let Some(mode) = changes.mode {
+            tree.set_mode(&path, mode.bits().into()).map_err(failed)?;
+        }
+        if owned {
+            let set = tree.set_owner(&path, changes.uid, changes.gid);
+            set.map_err(failed)?;
+        }
+        if timed {
+            tree.set_times(Some(&path), &times).map_err(failed)?;
+        }
+        self.inode_attributes(inode).map(Changed::Done)
+    }
+
+    /// The content file at `inode`, open with `access`, or the path to
+    /// download it from.
+    fn open(&self, inode: u64, access: OFlags) -> Result<Result<Opened, RelPath>, Errno> {
         let path = self.path(inode)?.ok_or(Errno::EISDIR)?;
         // Before looking, so that the file is not replaced or removed between
         // that and the reads. Dropped again if nothing local is opened.
         let held = self.drive.tree().hold_open(&path);
         match self.item(&path)? {
-            Item::Local(_) => match self.drive.tree().read(&path) {
-                Ok(Some(file)) => Ok(Ok((file, Some(held)))),
-                Ok(None) => Err(Errno::ENOENT),
+            Item::Local(_) => match self.drive.tree().open_file(&path, access) {
+                Ok(file) => Ok(Ok((file, Some(held)))),
                 Err(error) => Err(io_errno(&error)),
             },
             Item::Listed(entry) if entry.kind == CatalogueKind::File => Ok(Err(path)),
             Item::Listed(_) => Err(Errno::EISDIR),
+            // Only the mount has it, so nothing written there is kept.
+            Item::NoMedia if access != OFlags::RDONLY => Err(Errno::EPERM),
             Item::NoMedia => match File::open("/dev/null") {
                 Ok(empty) => Ok(Ok((empty, None))),
                 Err(error) => Err(io_errno(&error)),
@@ -437,6 +669,10 @@ struct Handles {
 impl Handles {
     fn next(&self) -> u64 {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn get(&self, handle: FileHandle) -> Option<Arc<Opened>> {
+        lock(&self.files).get(&handle.0).cloned()
     }
 
     /// Kept until the file is released, or the mount is gone.
@@ -463,12 +699,11 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-/// Mounted read-only, so the kernel refuses every change with `EROFS` before
-/// it gets here.
+/// Removing, renaming, linking and making special files are refused.
 struct DriveFs {
-    view: View,
+    view: Arc<View>,
     handles: Arc<Handles>,
-    downloads: mpsc::Sender<(RelPath, ReplyOpen)>,
+    downloads: mpsc::Sender<(RelPath, Waiting)>,
     guard: Arc<Guard>,
 }
 
@@ -484,6 +719,22 @@ impl Filesystem for DriveFs {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.view.inode_attributes(ino.0) {
             Ok(attributes) => reply.attr(&TTL, &attributes),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
+        match self.view.space() {
+            Ok(space) => reply.statfs(
+                space.f_blocks,
+                space.f_bfree,
+                space.f_bavail,
+                space.f_files,
+                space.f_ffree,
+                space.f_bsize as u32,
+                space.f_namemax as u32,
+                space.f_frsize as u32,
+            ),
             Err(error) => reply.error(error),
         }
     }
@@ -508,10 +759,8 @@ impl Filesystem for DriveFs {
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
-        if flags.acc_mode() != OpenAccMode::O_RDONLY {
-            return reply.error(Errno::EROFS);
-        }
-        match self.view.open(ino.0) {
+        let access = access(flags);
+        match self.view.open(ino.0, access) {
             Ok(Ok((file, held))) => {
                 reply.opened(self.handles.file(file, held), FopenFlags::empty())
             }
@@ -519,9 +768,210 @@ impl Filesystem for DriveFs {
             Ok(Err(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
             // The worker ends only after this is dropped, and a reply that is
             // dropped unsent answers with an error.
-            Ok(Err(path)) => drop(self.downloads.send((path, reply))),
+            Ok(Err(path)) => drop(self.downloads.send((path, Waiting::Open(access, reply)))),
             Err(error) => reply.error(error),
         }
+    }
+
+    fn create(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: Mode,
+        umask: Mode,
+        flags: OpenFlags,
+        _kill_suid_gid: bool,
+        _owner: Owner,
+        _security_contexts: &[SecurityContext<'_>],
+        reply: ReplyCreate,
+    ) {
+        let mode = u32::from(mode.bits() & !umask.bits());
+        match self.view.create(parent.0, name, mode, access(flags)) {
+            Ok((attributes, (file, held))) => reply.created(
+                &TTL,
+                &attributes,
+                Generation(0),
+                self.handles.file(file, held),
+                FopenFlags::empty(),
+            ),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: Mode,
+        umask: Mode,
+        _owner: Owner,
+        _security_contexts: &[SecurityContext<'_>],
+        reply: ReplyEntry,
+    ) {
+        let mode = u32::from(mode.bits() & !umask.bits());
+        match self.view.make_folder(parent.0, name, mode) {
+            Ok(attributes) => reply.entry(&TTL, &attributes, Generation(0)),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn setattr(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        changes: SetAttr,
+        fh: Option<FileHandle>,
+        _kill_suid_gid: bool,
+        reply: ReplyAttr,
+    ) {
+        let open = fh.and_then(|fh| self.handles.get(fh));
+        let open = open.as_ref().map(|opened| &opened.0);
+        match self.view.change(ino.0, &changes, open) {
+            Ok(Changed::Done(attributes)) => reply.attr(&TTL, &attributes),
+            // As for an open.
+            Ok(Changed::Download(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
+            Ok(Changed::Download(path)) => {
+                let waiting = Waiting::Change(ino.0, Box::new(changes), reply);
+                drop(self.downloads.send((path, waiting)));
+            }
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn write(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: WriteFlags,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: ReplyWrite,
+    ) {
+        match self
+            .handles
+            .get(fh)
+            .map(|opened| opened.0.write_all_at(data, offset))
+        {
+            Some(Ok(())) => reply.written(data.len() as u32),
+            Some(Err(error)) => reply.error(io_errno(&error)),
+            None => reply.error(Errno::EBADF),
+        }
+    }
+
+    /// Nothing is kept back: each write is in the content file already.
+    fn flush(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _lock_owner: LockOwner,
+        reply: ReplyEmpty,
+    ) {
+        reply.ok();
+    }
+
+    fn fsync(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        let synced = self.handles.get(fh).map(|opened| match datasync {
+            true => opened.0.sync_data(),
+            false => opened.0.sync_all(),
+        });
+        match synced {
+            Some(Ok(())) => reply.ok(),
+            Some(Err(error)) => reply.error(io_errno(&error)),
+            None => reply.error(Errno::EBADF),
+        }
+    }
+
+    fn fsyncdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        let synced = self.view.path(ino.0).and_then(|path| {
+            let synced = self.view.drive.tree().sync_dir(path.as_ref());
+            synced.map_err(|error| io_errno(&error))
+        });
+        match synced {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn mknod(
+        &self,
+        _req: &Request,
+        _parent: INodeNo,
+        _name: &OsStr,
+        _kind: FileType,
+        _mode: Mode,
+        _umask: Mode,
+        _rdev: u32,
+        _owner: Owner,
+        _security_contexts: &[SecurityContext<'_>],
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn unlink(&self, _req: &Request, _parent: INodeNo, _name: &OsStr, reply: ReplyEmpty) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn rmdir(&self, _req: &Request, _parent: INodeNo, _name: &OsStr, reply: ReplyEmpty) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn rename(
+        &self,
+        _req: &Request,
+        _parent: INodeNo,
+        _name: &OsStr,
+        _newparent: INodeNo,
+        _newname: &OsStr,
+        _flags: RenameFlags,
+        _owner: Option<Owner>,
+        reply: ReplyEmpty,
+    ) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn link(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _newparent: INodeNo,
+        _newname: &OsStr,
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::EPERM);
+    }
+
+    fn symlink(
+        &self,
+        _req: &Request,
+        _parent: INodeNo,
+        _link_name: &OsStr,
+        _target: &Path,
+        _owner: Owner,
+        _security_contexts: &[SecurityContext<'_>],
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::EPERM);
     }
 
     fn read(
@@ -608,6 +1058,7 @@ impl Filesystem for DriveFs {
 mod tests {
     use std::fs;
     use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
 
     use rustix::io::Errno as Os;
@@ -741,7 +1192,7 @@ mod tests {
         let shown = fixture.stat(".nomedia").unwrap();
         assert_eq!((shown.size, shown.perm), (0, 0o400));
         let mut content = Vec::new();
-        let opened = fixture.view.open(shown.ino.0).ok().unwrap();
+        let opened = fixture.view.open(shown.ino.0, OFlags::RDONLY).ok().unwrap();
         opened.unwrap().0.read_to_end(&mut content).unwrap();
         assert!(content.is_empty());
         // Only at the root.
@@ -809,7 +1260,10 @@ mod tests {
     fn only_an_online_only_file_is_downloaded_to_open_it() {
         let fixture = fixture(&[("a.txt", "one")]);
         let inode = fixture.stat("a.txt").unwrap().ino.0;
-        let path = fixture.view.open(inode).map(Result::unwrap_err);
+        let path = fixture
+            .view
+            .open(inode, OFlags::RDONLY)
+            .map(Result::unwrap_err);
         assert_eq!(path.map(|p| p.as_str().to_owned()).ok().unwrap(), "a.txt");
 
         fixture.remote.set_offline(true);
@@ -819,9 +1273,171 @@ mod tests {
 
         fs::write(fixture.content.join("a.txt"), "here").unwrap();
         let mut content = String::new();
-        let mut file = fixture.view.open(inode).ok().unwrap().unwrap().0;
+        let mut file = fixture
+            .view
+            .open(inode, OFlags::RDONLY)
+            .ok()
+            .unwrap()
+            .unwrap()
+            .0;
         file.read_to_string(&mut content).unwrap();
         assert_eq!(content, "here");
+    }
+
+    fn code<T>(result: Result<T, Errno>) -> Option<i32> {
+        result.err().map(|error| error.code())
+    }
+
+    fn sized(size: u64) -> SetAttr {
+        let mut changes = SetAttr::default();
+        changes.size = Some(size);
+        changes
+    }
+
+    #[test]
+    fn making_takes_no_name_that_is_taken_or_forbidden() {
+        let fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+        let view = &fixture.view;
+        let create =
+            |folder, name: &str| code(view.create(folder, OsStr::new(name), 0o600, OFlags::WRONLY));
+        let folder = |folder, name: &str| code(view.make_folder(folder, OsStr::new(name), 0o700));
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        let exists = Some(Os::EXIST.raw_os_error());
+        // Online-only, so nothing is there yet.
+        assert_eq!(create(ROOT, "a.txt"), exists);
+        assert_eq!(create(docs, "b.txt"), exists);
+        assert_eq!(folder(ROOT, "docs"), exists);
+        assert_eq!(folder(ROOT, ".nomedia"), exists);
+        for name in [".Trash", ".Trash-1000"] {
+            assert_eq!(create(ROOT, name), Some(Os::PERM.raw_os_error()));
+            assert_eq!(folder(ROOT, name), Some(Os::PERM.raw_os_error()));
+        }
+        // Made to be renamed over a file, which is refused.
+        for name in [".goutputstream-ABC123", ".xdp-a.txt-ABC123"] {
+            assert_eq!(create(ROOT, name), Some(Os::PERM.raw_os_error()), "{name}");
+        }
+        let temporary = create(ROOT, ".tuna-clouddrive-1-2.tmp");
+        assert_eq!(temporary, Some(Os::INVAL.raw_os_error()));
+        assert_eq!(fs::read_dir(&fixture.content).unwrap().count(), 0);
+
+        // Only the server has `docs`: it is made here first.
+        assert_eq!(create(docs, "new"), None);
+        assert!(fixture.content.join("docs/new").is_file());
+        assert_eq!(folder(docs, ".Trash"), None);
+        assert_eq!(fixture.remote.fetches(), 0);
+    }
+
+    #[test]
+    fn a_new_file_is_held_from_before_it_is_there() {
+        let fixture = fixture(&[]);
+        let name = OsStr::new("new");
+        let (attributes, opened) = fixture
+            .view
+            .create(ROOT, name, 0o640, OFlags::WRONLY)
+            .ok()
+            .unwrap();
+        assert_eq!(attributes.perm, 0o640);
+        let tree = fixture.view.drive.tree();
+        let path = RelPath::new("new").unwrap();
+        assert!(tree.is_open(&path));
+        drop(opened);
+        assert!(!tree.is_open(&path));
+    }
+
+    #[test]
+    fn changing_an_online_only_file_needs_a_download_only_for_its_size() {
+        let fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+        let view = &fixture.view;
+        let inode = fixture.stat("a.txt").unwrap().ino.0;
+        let path = match view.change(inode, &sized(0), None) {
+            Ok(Changed::Download(path)) => path,
+            _ => panic!("no download asked for"),
+        };
+        assert_eq!(path.as_str(), "a.txt");
+        let mut mode = SetAttr::default();
+        mode.mode = Some(Mode::from_bits_truncate(0o700));
+        let mut times = SetAttr::default();
+        times.mtime = Some(TimeOrNow::Now);
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        for (inode, changes) in [(inode, &mode), (inode, &times), (docs, &mode)] {
+            let refused = code(view.change(inode, changes, None));
+            assert_eq!(refused, Some(Os::PERM.raw_os_error()));
+        }
+        assert_eq!(fixture.remote.fetches(), 0);
+        assert_eq!(fs::read_dir(&fixture.content).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn size_mode_and_times_of_a_local_file_change_in_the_content_folder() {
+        let fixture = fixture(&[]);
+        let file = fixture.content.join("a.txt");
+        fs::write(&file, "content").unwrap();
+        let inode = fixture.stat("a.txt").unwrap().ino.0;
+        let mut changes = sized(3);
+        changes.mode = Some(Mode::from_bits_truncate(0o4400));
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        changes.mtime = Some(TimeOrNow::SpecificTime(at));
+        assert!(fixture.view.change(inode, &changes, None).is_ok());
+        let metadata = fs::metadata(&file).unwrap();
+        assert_eq!(metadata.mode() & 0o7777, 0o400);
+        assert_eq!(metadata.modified().unwrap(), at);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "con");
+    }
+
+    #[test]
+    fn a_change_of_a_local_item_shows_in_its_attributes() {
+        let fixture = fixture(&[]);
+        let file = fixture.content.join("a.txt");
+        fs::write(&file, "content").unwrap();
+        let inode = fixture.stat("a.txt").unwrap().ino.0;
+        let mut changes = SetAttr::default();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        changes.atime = Some(TimeOrNow::SpecificTime(at));
+        // To the owner it has: all that one may do without privileges.
+        let metadata = fs::metadata(&file).unwrap();
+        changes.uid = Some(metadata.uid());
+        changes.gid = Some(metadata.gid());
+        let shown = match fixture.view.change(inode, &changes, None) {
+            Ok(Changed::Done(shown)) => shown,
+            _ => panic!("not changed"),
+        };
+        let metadata = fs::metadata(&file).unwrap();
+        assert_eq!(shown.atime, at);
+        assert_eq!(shown.mtime, metadata.modified().unwrap());
+        let changed = time(metadata.ctime(), metadata.ctime_nsec() as u32);
+        assert_eq!(shown.ctime, changed);
+        assert_eq!((shown.uid, shown.gid), (metadata.uid(), metadata.gid()));
+    }
+
+    #[test]
+    fn the_owner_shown_is_the_content_files() {
+        let fixture = fixture(&[]);
+        fs::write(fixture.content.join("a.txt"), "content").unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        let mut stat = fixture.view.drive.tree().stat(&path).unwrap().unwrap();
+        // Another group needs a user that has two.
+        stat.st_uid += 1;
+        stat.st_gid += 2;
+        let shown = local_attr(2, FileType::RegularFile, &stat);
+        assert_eq!((shown.uid, shown.gid), (stat.st_uid, stat.st_gid));
+    }
+
+    #[test]
+    fn the_space_is_that_of_the_content_folder() {
+        let fixture = fixture(&[]);
+        let shown = fixture.view.space().ok().unwrap();
+        let content = rustix::fs::statvfs(&fixture.content).unwrap();
+        assert!(shown.f_blocks > 0);
+        assert_eq!(shown.f_blocks, content.f_blocks);
+    }
+
+    #[test]
+    fn the_nomedia_file_of_the_mount_cannot_be_written() {
+        let fixture = fixture(&[]);
+        let inode = fixture.stat(".nomedia").unwrap().ino.0;
+        let refused = Some(Os::PERM.raw_os_error());
+        assert_eq!(code(fixture.view.open(inode, OFlags::WRONLY)), refused);
+        assert_eq!(code(fixture.view.change(inode, &sized(0), None)), refused);
     }
 
     #[test]
@@ -834,7 +1450,13 @@ mod tests {
         }
         let open = |name| {
             let inode = fixture.stat(name).unwrap().ino.0;
-            fixture.view.open(inode).ok().unwrap().ok().unwrap()
+            fixture
+                .view
+                .open(inode, OFlags::RDONLY)
+                .ok()
+                .unwrap()
+                .ok()
+                .unwrap()
         };
         // Two handles of one file, and one of each other.
         let first = open("a.txt");
