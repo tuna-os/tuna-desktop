@@ -17,6 +17,7 @@ USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
 """
 import base64
+import hashlib
 import json
 import math
 import os
@@ -189,13 +190,148 @@ REMOTE_BINARIES = {
     "provider": ("/usr/bin/tuna-compositor",)}
 
 
+# V-CLOUDDRIVE-MOUNT: sample files served by the guest GOA/WebDAV stand-in
+# and the online-only file opened explicitly after Nautilus browsing/search.
+CLOUDDRIVE_ROOT_FILES = ("readme.txt", "unread.txt", "picture.png", "diagram.svg", "docs")
+CLOUDDRIVE_SAMPLES = ("readme.txt", "unread.txt", "picture.png", "diagram.svg", "docs/subfile.txt")
+CLOUDDRIVE_TARGET = "unread.txt"
+CLOUDDRIVE_TARGET_CONTENT = b"second online-only file\n"
+CLOUDDRIVE_TARGET_SHA256 = hashlib.sha256(CLOUDDRIVE_TARGET_CONTENT).hexdigest()
+CLOUDDRIVE_OBSERVE_SECONDS = 5
+
+
+def _unit_directives(text):
+    items = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        items.append((key.strip(), value.strip()))
+    return items
+
+
+def clouddrive_defaults_problems(state):
+    """Default stock state before copying the example drop-in."""
+    problems = []
+    if state.get("is_active") != "inactive" or state.get("active_rc") == 0:
+        problems.append(f"tuna-clouddrive.service is not inactive by default: {state.get('is_active')}")
+    if state.get("is_enabled") == "enabled":
+        problems.append("tuna-clouddrive.service is enabled by default")
+    if not state.get("unit_exists"):
+        problems.append("shipped tuna-clouddrive.service unit is missing")
+    else:
+        directives = _unit_directives(state.get("unit_text") or "")
+        mapping = dict(directives)
+        for option in ("NoNewPrivileges", "LockPersonality", "RestrictRealtime"):
+            if mapping.get(option) != "yes":
+                problems.append(f"shipped unit does not set {option}=yes")
+        if any("--placeholders" in value for key, value in directives if key == "ExecStart"):
+            problems.append("shipped unit must not pass --placeholders")
+    if not state.get("example_exists"):
+        problems.append("example drop-in /usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf is missing")
+    else:
+        example_directives = _unit_directives(state.get("example_text") or "")
+        if not any("--placeholders" in value for key, value in example_directives if key == "ExecStart"):
+            problems.append("example placeholders.conf does not pass --placeholders")
+    if state.get("dropin_exists"):
+        problems.append("user placeholders.conf drop-in already exists before the gate")
+    if state.get("drive_exists"):
+        problems.append("~/Nextcloud already exists before the gate")
+    if not state.get("fusermount3"):
+        problems.append("fusermount3 (fuse3) is not installed on the VM image")
+    if not state.get("dev_fuse"):
+        problems.append("/dev/fuse is missing on the VM image")
+    if not state.get("nautilus"):
+        problems.append("nautilus is not installed on the VM image")
+    return problems
+
+
+def clouddrive_mount_problems(started):
+    """Mounted ~/Nextcloud via FUSE without downloading online-only files on mount."""
+    problems = []
+    if started.get("active") != "active":
+        problems.append(f"tuna-clouddrive.service did not become active: {started.get('active')}")
+    if started.get("mount_type") != "fuse.tuna-clouddrive":
+        problems.append(f"~/Nextcloud mount type is {started.get('mount_type')}, not fuse.tuna-clouddrive")
+    root_entries = set(started.get("root_entries") or ())
+    missing = [name for name in (*CLOUDDRIVE_ROOT_FILES, ".nomedia") if name not in root_entries]
+    if missing:
+        problems.append(f"~/Nextcloud missing entries on mount: {missing}")
+    if "subfile.txt" not in (started.get("docs_entries") or ()):
+        problems.append("~/Nextcloud/docs missing subfile.txt on mount")
+    gets = [r for r in started.get("mount_requests") or () if r.get("method") == "GET"]
+    if gets:
+        problems.append(f"mount/initial sync sent GET requests for online-only files: {gets}")
+    if started.get("content_files"):
+        problems.append(f"content folder not empty on mount: {started.get('content_files')}")
+    return problems
+
+
+def clouddrive_browse_problems(observed):
+    """Real Nautilus opened ~/Nextcloud and browsing/searching did not download every file."""
+    problems = []
+    if not observed.get("nautilus_saw_drive"):
+        problems.append("Nautilus did not open and report ~/Nextcloud")
+    get_paths = sorted({
+        r["path"] for r in observed.get("browse_requests") or ()
+        if r.get("method") == "GET" and r.get("status") == 200 and r.get("path")
+    })
+    if set(CLOUDDRIVE_SAMPLES) <= set(get_paths):
+        problems.append(f"listing/browsing downloaded every online-only file: {get_paths}")
+    if CLOUDDRIVE_TARGET in get_paths:
+        problems.append(f"listing/browsing already downloaded {CLOUDDRIVE_TARGET}: {get_paths}")
+    return problems
+
+
+def clouddrive_read_problems(result, before_count):
+    """Explicitly opening one online-only file downloads and reads its exact content."""
+    problems = []
+    if result.get("error"):
+        problems.append(f"reading {CLOUDDRIVE_TARGET} failed: {result['error']}")
+    if result.get("size") != len(CLOUDDRIVE_TARGET_CONTENT):
+        problems.append(f"{CLOUDDRIVE_TARGET} size was {result.get('size')}, not {len(CLOUDDRIVE_TARGET_CONTENT)}")
+    if result.get("sha256") != CLOUDDRIVE_TARGET_SHA256:
+        problems.append(f"{CLOUDDRIVE_TARGET} sha256 was {result.get('sha256')}, not {CLOUDDRIVE_TARGET_SHA256}")
+    new_requests = (result.get("requests") or ())[before_count:]
+    if not any(r.get("method") == "GET" and r.get("path") == CLOUDDRIVE_TARGET and r.get("status") == 200
+               for r in new_requests):
+        problems.append(f"explicit open of {CLOUDDRIVE_TARGET} produced no GET on the WebDAV server: {new_requests}")
+    if CLOUDDRIVE_TARGET not in (result.get("content_files") or ()):
+        problems.append(f"{CLOUDDRIVE_TARGET} missing from content folder after read")
+    return problems
+
+
+def clouddrive_cleanup_problems(cleaned):
+    """Gate cleanup left the service, drop-in, mount, Nautilus and stand-in clean."""
+    problems = list(cleaned.get("errors") or ())
+    if cleaned.get("mounted"):
+        problems.append("~/Nextcloud is still mounted after cleanup")
+    if cleaned.get("service_active") == "active":
+        problems.append("tuna-clouddrive.service is still active after cleanup")
+    if cleaned.get("dropin_exists"):
+        problems.append("placeholders.conf drop-in still exists after cleanup")
+    if cleaned.get("drive_exists"):
+        problems.append("~/Nextcloud still exists after cleanup")
+    if cleaned.get("nautilus_windows"):
+        problems.append(f"Nautilus windows stayed open after cleanup: {cleaned.get('nautilus_windows')}")
+    if cleaned.get("standin_alive"):
+        problems.append("GOA/WebDAV stand-in stayed alive after cleanup")
+    if cleaned.get("unit_restored") is False:
+        problems.append("tuna-clouddrive.service did not revert to shipped hardening after daemon-reload")
+    return problems
+
+
 class AppError(RuntimeError):
     pass
 
 
 def type_path(qmp, text):
     for ch in text:
-        code = QCODES.get(ch, ch)
+        if "A" <= ch <= "Z":
+            qmp.keys("shift", ch.lower())
+            continue
+        code = "spc" if ch == " " else QCODES.get(ch, ch)
         if isinstance(code, tuple):
             qmp.keys(*code)
         else:
@@ -3834,6 +3970,64 @@ class Lane:
         self.save("protocol-clients.json", evidence)
         return failures
 
+    def run_clouddrive_mount(self):
+        """V-CLOUDDRIVE-MOUNT: stock session packaged unit, example drop-in,
+        ~/Nextcloud FUSE mount, real Nautilus browsing/search observation, and
+        explicit online-only open."""
+        failures, evidence = [], {}
+        key = secrets.token_hex(8)
+        started_guest = False
+        try:
+            defaults = evidence["defaults"] = self.app("app-clouddrive-defaults")
+            failures.extend(clouddrive_defaults_problems(defaults))
+            if not failures:
+                started_guest = True
+                started = evidence["start"] = self.app("app-clouddrive-start", key, timeout=90)
+                failures.extend(clouddrive_mount_problems(started))
+            if not failures:
+                browse = evidence["browse"] = self.app("app-clouddrive-browse", key, timeout=90)
+                self.frame("clouddrive-nautilus.png")
+                drive_dir = browse.get("drive_dir") or "/home/tuna-test/Nextcloud"
+                # Navigate to docs/ and back via Ctrl+L, then trigger Files search.
+                time.sleep(1.5)
+                self.qmp.keys("ctrl", "l")
+                time.sleep(0.4)
+                self.qmp.keys("ctrl", "a")
+                type_path(self.qmp, f"{drive_dir}/docs")
+                self.qmp.keys("ret")
+                time.sleep(1.5)
+                evidence["docs_nautilus"] = self.app("app-clouddrive-nautilus", key)
+                self.qmp.keys("ctrl", "l")
+                time.sleep(0.4)
+                self.qmp.keys("ctrl", "a")
+                type_path(self.qmp, drive_dir)
+                self.qmp.keys("ret")
+                time.sleep(1.5)
+                self.qmp.keys("ctrl", "f")
+                time.sleep(0.4)
+                type_path(self.qmp, "readme")
+                mount_count = len(evidence["start"].get("mount_requests") or ())
+                observed = evidence["observed"] = self.app(
+                    "app-clouddrive-observe", key, str(CLOUDDRIVE_OBSERVE_SECONDS), str(mount_count), timeout=60)
+                self.frame("clouddrive-nautilus-search.png")
+                self.qmp.keys("esc")
+                failures.extend(clouddrive_browse_problems(observed))
+            if not failures:
+                before_count = len(evidence["observed"].get("requests") or ())
+                read_res = evidence["read"] = self.app("app-clouddrive-read", key, CLOUDDRIVE_TARGET, timeout=60)
+                failures.extend(clouddrive_read_problems(read_res, before_count))
+        except (AppError, OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            if started_guest:
+                try:
+                    cleaned = evidence["cleanup"] = self.app("app-clouddrive-cleanup", key, timeout=60)
+                    failures.extend(clouddrive_cleanup_problems(cleaned))
+                except (AppError, OSError, RuntimeError, ValueError) as error:
+                    failures.append(f"cleanup: {error}")
+            self.save("clouddrive-mount.json", evidence)
+        return failures
+
     # ---- V-BACKGROUND-OUTPUTS --------------------------------------------
     def set_background(self, **values):
         """org.gnome.desktop.background keys and color-scheme, `_` for `-`, one after another."""
@@ -5072,8 +5266,8 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
-         "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
+         "V-CLOUDDRIVE-MOUNT", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -5391,6 +5585,14 @@ def run(qmp, connect, out, record, display_bus):
         from vm_encrypted_media import PASSED as encrypted_passed, run as run_encrypted_media
         encrypted = run_encrypted_media(lane)
         record("V-ENCRYPTED-MEDIA", not encrypted, "; ".join(encrypted)[:900] if encrypted else encrypted_passed)
+        clouddrive = lane.run_clouddrive_mount()
+        record("V-CLOUDDRIVE-MOUNT", not clouddrive,
+               "; ".join(clouddrive)[:900] if clouddrive else
+               "tuna-clouddrive.service is inactive by default with hardened unit and example placeholders.conf; "
+               "with the copied drop-in and GOA/WebDAV stand-in ~/Nextcloud mounts via fusermount3 with zero GETs on "
+               "mount, real Nautilus browsing/search is recorded without downloading every online-only file, and "
+               "explicitly opening unread.txt downloads and reads its expected content "
+               "(app-integration/clouddrive-mount.json, clouddrive-nautilus*.png)")
         # After the GTK input gates: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()

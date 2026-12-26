@@ -201,30 +201,32 @@ class Run(unittest.TestCase):
                     run_workspaces_settings=lambda lane: ['window not migrated'],
                     run_apps_edges_settings=lambda lane: ['no tile preview'],
                     run_ime=lambda lane: ['compose: no preedit'],
+                    run_clouddrive_mount=lambda lane: ['defaults: active'],
                     run_shortcut_inhibit=lambda lane: ['deny: granted'],
                     run_viewporter=lambda lane: ['wrong pixel'],
                     run_protocol_clients=lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-22], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-21], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-18], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-17], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-16], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-15][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-14], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-13][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-12], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-11], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-10], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-9], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
-        self.assertEqual(recorded[-8], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
-        self.assertEqual(recorded[-7], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
-        self.assertEqual(recorded[-6], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
-        self.assertEqual(recorded[-5], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
+        self.assertEqual(recorded[-23], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-22], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-18], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-17], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-16][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-15], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-14][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-13], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-12], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-11], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-10], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-9], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
+        self.assertEqual(recorded[-8], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-7], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
+        self.assertEqual(recorded[-6], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
+        self.assertEqual(recorded[-5], ('V-CLOUDDRIVE-MOUNT', False, 'defaults: active'))
         self.assertEqual(recorded[-4], ('V-IME', False, 'compose: no preedit'))
         self.assertEqual(recorded[-3], ('V-SHORTCUT-INHIBIT', False, 'deny: granted'))
         self.assertEqual(recorded[-2], ('V-VIEWPORTER', False, 'wrong pixel'))
@@ -5162,6 +5164,371 @@ class RemoteLock(unittest.TestCase):
             {'notify': dict.fromkeys(app.NOTIFY_CALLS)},
             {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
         self.assertIsNotNone(state['closed_at'])
+
+
+class CloudDriveGuest:
+    """Simulated stock Marlin guest for V-CLOUDDRIVE-MOUNT."""
+    UNIT_TEXT = (
+        '[Unit]\nDescription=Tuna cloud drive service\n\n[Service]\n'
+        'ExecStart=/usr/bin/tuna-clouddrive\nNoNewPrivileges=yes\n'
+        'LockPersonality=yes\nRestrictRealtime=yes\n'
+    )
+    EXAMPLE_TEXT = (
+        '[Service]\nExecStart=\nExecStart=/usr/bin/tuna-clouddrive --placeholders\n'
+        'NoNewPrivileges=no\nLockPersonality=no\nRestrictRealtime=no\n'
+    )
+    SAMPLE_PATHS = ('readme.txt', 'unread.txt', 'picture.png', 'diagram.svg', 'docs/subfile.txt')
+    TARGET_PATH = 'unread.txt'
+    TARGET_CONTENT = b'second online-only file\n'
+
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.keys_sent = []
+        self.frames = []
+        self.started = False
+        self.cleaned = False
+        self.mounted = False
+        self.nautilus_open = False
+        self.location = 'file:///home/tuna-test/Nextcloud'
+        self.requests = []
+
+    def keys(self, *codes):
+        for code in codes:
+            self.keys_sent.append((code, True))
+
+    def cmd(self, command, **arguments):
+        assert command == 'input-send-event', command
+        (event,) = arguments['events']
+        name, down = event['data']['key']['data'], event['data']['down']
+        self.keys_sent.append((name, down))
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def close(self):
+        pass
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-clouddrive-defaults':
+            unit = self.UNIT_TEXT
+            if self.fault == 'missing hardening':
+                unit = unit.replace('NoNewPrivileges=yes\n', '')
+            elif self.fault == 'placeholders in shipped unit':
+                unit = unit.replace('/usr/bin/tuna-clouddrive', '/usr/bin/tuna-clouddrive --placeholders')
+            return {
+                'is_active': 'active' if self.fault == 'active by default' else 'inactive',
+                'active_rc': 0 if self.fault == 'active by default' else 3,
+                'is_enabled': 'static',
+                'unit_exists': True,
+                'unit_text': unit,
+                'example_exists': self.fault != 'missing example',
+                'example_text': '' if self.fault == 'missing example' else self.EXAMPLE_TEXT,
+                'dropin_exists': False,
+                'drive_exists': False,
+                'fusermount3': None if self.fault == 'missing fuse3' else '/usr/bin/fusermount3',
+                'dev_fuse': self.fault != 'missing dev fuse',
+                'nautilus': '/usr/bin/nautilus',
+                'goa_owner': None,
+                'thumbnailers': [{'file': 'glycin-image.thumbnailer', 'exec': '/usr/bin/glycin-thumbnailer'}],
+                'localsearch_units': [],
+            }
+        if action == 'app-clouddrive-start':
+            self.started = True
+            self.mounted = True
+            self.requests = [
+                {'method': 'PROPFIND', 'path': '', 'status': 207},
+                {'method': 'PROPFIND', 'path': 'docs', 'status': 207},
+            ]
+            if self.fault == 'get on mount':
+                self.requests.append({'method': 'GET', 'path': 'readme.txt', 'status': 200})
+            return {
+                'drive_dir': '/home/tuna-test/Nextcloud',
+                'active': 'failed' if self.fault == 'service failed' else 'active',
+                'mount_type': 'ext4' if self.fault == 'not fuse mount' else 'fuse.tuna-clouddrive',
+                'root_entries': ['.nomedia', 'diagram.svg', 'docs', 'picture.png', 'readme.txt', 'unread.txt'],
+                'docs_entries': ['subfile.txt'],
+                'mount_requests': list(self.requests),
+                'content_files': ['readme.txt'] if self.fault == 'get on mount' else [],
+                'thumbnails_before': [],
+                'service_show': {'NoNewPrivileges': 'no', 'LockPersonality': 'no', 'RestrictRealtime': 'no'},
+            }
+        if action == 'app-clouddrive-browse':
+            if self.fault != 'nautilus did not open':
+                self.nautilus_open = True
+                return {
+                    'windows': [99],
+                    'locations': [self.location],
+                    'focused': 99,
+                    'scene': {'focused': 99, 'windows': [{'id': 99, 'app_id': 'org.gnome.Nautilus'}]},
+                }
+            return {'windows': [], 'locations': [], 'focused': None, 'scene': {'focused': None, 'windows': []}}
+        if action == 'app-clouddrive-nautilus':
+            return {
+                'windows': [99] if self.nautilus_open else [],
+                'locations': [self.location] if self.nautilus_open else [],
+            }
+        if action == 'app-clouddrive-observe':
+            mount_count = len(self.requests)
+            if self.fault == 'browse downloaded all':
+                for rel in self.SAMPLE_PATHS:
+                    self.requests.append({'method': 'GET', 'path': rel, 'status': 200})
+            elif self.fault == 'target already downloaded':
+                self.requests.append({'method': 'GET', 'path': self.TARGET_PATH, 'status': 200})
+            else:
+                self.requests.append({'method': 'PROPFIND', 'path': '', 'status': 207})
+            downloaded = [r['path'] for r in self.requests if r['method'] == 'GET' and r['status'] == 200]
+            return {
+                'nautilus_saw_drive': self.fault != 'nautilus did not open',
+                'requests': list(self.requests),
+                'browse_requests': list(self.requests[mount_count:]),
+                'content_files': sorted(set(downloaded)),
+                'thumbnails': [],
+                'thumbnailers': [{'file': 'glycin-image.thumbnailer', 'exec': '/usr/bin/glycin-thumbnailer'}],
+                'localsearch': {'units': [], 'processes': [], 'nomedia_present': True},
+                'locations': [self.location] if self.nautilus_open else [],
+                'windows': [99] if self.nautilus_open else [],
+                'seen_processes': [{'comm': 'nautilus', 'exe': '/usr/bin/nautilus'}],
+                'open_fds_on_mount': [],
+                'journal': [],
+            }
+        if action == 'app-clouddrive-read':
+            rel = args[1]
+            if self.fault != 'read no get':
+                self.requests.append({'method': 'GET', 'path': rel, 'status': 200})
+            content = b'wrong\n' if self.fault == 'read wrong content' else self.TARGET_CONTENT
+            downloaded = sorted({r['path'] for r in self.requests if r['method'] == 'GET' and r['status'] == 200})
+            return {
+                'path': rel,
+                'size': len(content),
+                'sha256': hashlib.sha256(content).hexdigest(),
+                'error': None,
+                'requests': list(self.requests),
+                'content_files': downloaded,
+            }
+        if action == 'app-clouddrive-cleanup':
+            self.cleaned = True
+            self.mounted = False
+            self.nautilus_open = False
+            return {
+                'errors': [],
+                'mounted': self.fault == 'cleanup leftover',
+                'service_active': 'inactive',
+                'dropin_exists': False,
+                'drive_exists': False,
+                'nautilus_windows': [],
+                'standin_alive': False,
+                'unit_restored': True,
+            }
+        raise AssertionError(action)
+
+
+class CloudDriveMount(unittest.TestCase):
+    """V-CLOUDDRIVE-MOUNT: stock session placeholders mount, Nautilus, thumbnailers and LocalSearch."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = CloudDriveGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_clouddrive_mount()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/clouddrive-mount.json').read_text())
+        return failures, evidence, guest
+
+    def test_passes_and_records_observations_when_mounted_and_browsed(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertTrue(guest.cleaned)
+        self.assertEqual(evidence['defaults']['is_active'], 'inactive')
+        self.assertEqual(evidence['start']['mount_type'], 'fuse.tuna-clouddrive')
+        self.assertIn('clouddrive-nautilus.png', guest.frames)
+        self.assertIn('clouddrive-nautilus-search.png', guest.frames)
+        self.assertIn('observed', evidence)
+        self.assertEqual(evidence['read']['path'], 'unread.txt')
+        self.assertFalse(evidence['cleanup']['mounted'])
+        # Uppercase 'N' in Nextcloud must be sent with shift, never raw 'N'.
+        self.assertNotIn(('N', True), guest.keys_sent)
+        self.assertIn(('shift', True), guest.keys_sent)
+
+    def test_each_broken_contract_fails_and_still_cleans_up(self):
+        for fault, fragment in (
+                ('active by default', 'inactive'),
+                ('missing hardening', 'NoNewPrivileges=yes'),
+                ('placeholders in shipped unit', '--placeholders'),
+                ('missing example', 'placeholders.conf'),
+                ('missing fuse3', 'fusermount3'),
+                ('missing dev fuse', '/dev/fuse'),
+                ('get on mount', 'GET'),
+                ('not fuse mount', 'fuse.tuna-clouddrive'),
+                ('nautilus did not open', 'Nautilus'),
+                ('browse downloaded all', 'every online-only file'),
+                ('target already downloaded', 'unread.txt'),
+                ('read wrong content', 'sha256'),
+                ('read no get', 'GET'),
+                ('cleanup leftover', 'still mounted')):
+            with self.subTest(fault=fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertTrue(failures, fault)
+                self.assertIn(fragment, '; '.join(failures))
+                if guest.started:
+                    self.assertTrue(guest.cleaned)
+                    self.assertIn('cleanup', evidence)
+
+    def test_guest_webdav_server_serves_propfind_and_get_and_logs_requests(self):
+        import urllib.error
+        import urllib.request
+
+        probe = CaptureLock.probe(self)
+        dav_cls = probe['CloudDriveDavServer']
+        password = 'test-password'
+        with tempfile.TemporaryDirectory() as runtime:
+            log_path = Path(runtime) / 'requests.jsonl'
+            server = dav_cls(password, log_path)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_port}/cloud/remote.php/webdav'
+                # Missing Authorization must be refused 401 and still logged.
+                unauth = urllib.request.Request(base + '/', method='PROPFIND', headers={'Depth': '1'})
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(unauth, timeout=5)
+                self.assertEqual(ctx.exception.code, 401)
+                ctx.exception.close()
+
+                auth = base64.b64encode(f'alice:{password}'.encode()).decode()
+                headers = {'Authorization': f'Basic {auth}', 'Depth': '1'}
+                req = urllib.request.Request(base + '/', method='PROPFIND', headers=headers)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 207)
+                    root_xml = resp.read().decode()
+                for name in ('readme.txt', 'unread.txt', 'picture.png', 'diagram.svg', 'docs/'):
+                    self.assertIn(name, root_xml)
+
+                sub_req = urllib.request.Request(base + '/docs/', method='PROPFIND', headers=headers)
+                with urllib.request.urlopen(sub_req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 207)
+                    self.assertIn('subfile.txt', resp.read().decode())
+
+                get_req = urllib.request.Request(base + '/unread.txt', method='GET',
+                                                 headers={'Authorization': f'Basic {auth}'})
+                with urllib.request.urlopen(get_req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(resp.headers['ETag'].startswith('"'))
+                    self.assertEqual(resp.read(), probe['CLOUDDRIVE_FILES']['unread.txt']['body'])
+
+                png_req = urllib.request.Request(base + '/picture.png', method='GET',
+                                                 headers={'Authorization': f'Basic {auth}'})
+                with urllib.request.urlopen(png_req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertTrue(resp.read().startswith(b'\x89PNG\r\n\x1a\n'))
+
+                rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+                self.assertEqual([(r['method'], r['path'], r['status']) for r in rows], [
+                    ('PROPFIND', '', 401),
+                    ('PROPFIND', '', 207),
+                    ('PROPFIND', 'docs', 207),
+                    ('GET', 'unread.txt', 200),
+                    ('GET', 'picture.png', 200),
+                ])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_guest_unit_and_mountinfo_helpers(self):
+        probe = CaptureLock.probe(self)
+        directives = probe['unit_directives'](
+            '# NoNewPrivileges=no\n[Service]\nExecStart=/usr/bin/tuna-clouddrive\n'
+            'NoNewPrivileges=yes\nLockPersonality=yes\nRestrictRealtime=yes\n'
+        )
+        self.assertEqual(directives, [
+            ('ExecStart', '/usr/bin/tuna-clouddrive'),
+            ('NoNewPrivileges', 'yes'),
+            ('LockPersonality', 'yes'),
+            ('RestrictRealtime', 'yes'),
+        ])
+        mountinfo = (
+            '36 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n'
+            '40 36 0:35 / /home/tuna-test/Nextcloud rw,nosuid shared:2 - fuse.tuna-clouddrive tuna-clouddrive rw\n'
+        )
+        self.assertEqual(probe['fuse_mount_type'](mountinfo, '/home/tuna-test/Nextcloud'), 'fuse.tuna-clouddrive')
+        self.assertIsNone(probe['fuse_mount_type'](mountinfo, '/home/tuna-test/Other'))
+
+    def test_guest_standin_serves_goa_over_dbus_with_webdav_port(self):
+        probe = CaptureLock.probe(self)
+        registered = []
+        bus = mock.Mock()
+        bus.register_object.side_effect = lambda path, iface, call, get_prop, set_prop: (
+            registered.append((path, iface, call, get_prop))
+        )
+
+        class FakeVariant:
+            def __init__(self, sig, val):
+                self.sig, self.val = sig, val
+
+        def fake_own_name(_bus_type, _name, _flags, on_bus, on_acq, _on_lost):
+            on_bus(bus, 'org.gnome.OnlineAccounts')
+            on_acq(bus, 'org.gnome.OnlineAccounts')
+            return 7
+
+        fake_gio = mock.Mock()
+        fake_gio.BusType.SESSION = 2
+        fake_gio.BusNameOwnerFlags.ALLOW_REPLACEMENT = 1
+        fake_gio.BusNameOwnerFlags.REPLACE = 2
+        fake_gio.DBusNodeInfo.new_for_xml.side_effect = lambda xml: mock.Mock(
+            interfaces=[mock.Mock(name=m) for m in re.findall(r'<interface name="([^"]+)"', xml)]
+        )
+        fake_gio.bus_own_name.side_effect = fake_own_name
+        fake_glib = mock.Mock()
+        fake_glib.Variant = FakeVariant
+        fake_glib.MainLoop.return_value.run.side_effect = lambda: None
+        repository = mock.Mock(Gio=fake_gio, GLib=fake_glib)
+
+        key = '0' * 16
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}):
+            probe['RUNTIME'] = Path(runtime)
+            probe['clouddrive_standin_worker'](key)
+            state = json.loads((Path(runtime) / f'tuna-vm-clouddrive-{key}.json').read_text())
+
+            self.assertTrue(state['ready'])
+            self.assertTrue(state['bus_acquired'])
+            self.assertIsInstance(state['port'], int)
+            self.assertEqual([r[0] for r in registered], [
+                '/org/gnome/OnlineAccounts',
+                '/org/gnome/OnlineAccounts/Accounts/vmtest',
+                '/org/gnome/OnlineAccounts/Accounts/vmtest',
+                '/org/gnome/OnlineAccounts/Accounts/vmtest',
+            ])
+            om_call = registered[0][2]
+            inv = mock.Mock()
+            om_call(None, None, '/org/gnome/OnlineAccounts', 'org.freedesktop.DBus.ObjectManager',
+                    'GetManagedObjects', None, inv)
+            managed_variant = inv.return_value.call_args[0][0]
+            self.assertEqual(managed_variant.sig, '(a{oa{sa{sv}}})')
+            acc = managed_variant.val[0]['/org/gnome/OnlineAccounts/Accounts/vmtest']
+            self.assertEqual(acc['org.gnome.OnlineAccounts.Account']['ProviderType'].val, 'owncloud')
+            self.assertEqual(acc['org.gnome.OnlineAccounts.Files']['Uri'].val,
+                             f"dav://alice@127.0.0.1:{state['port']}/cloud/remote.php/webdav")
+            get_prop = registered[1][3]
+            self.assertEqual(get_prop(None, None, '/org/gnome/OnlineAccounts/Accounts/vmtest',
+                                      'org.gnome.OnlineAccounts.Account', 'Id').val, 'vm-nextcloud')
+
+            pw_call = registered[3][2]
+            pw_inv = mock.Mock()
+            pw_call(None, None, '/org/gnome/OnlineAccounts/Accounts/vmtest',
+                    'org.gnome.OnlineAccounts.PasswordBased', 'GetPassword', None, pw_inv)
+            pw_variant = pw_inv.return_value.call_args[0][0]
+            self.assertEqual(pw_variant.sig, '(s)')
+            self.assertTrue(pw_variant.val[0])
+
+    def test_containerfile_installs_fuse3(self):
+        root = Path(__file__).resolve().parents[2]
+        layer = (root / 'packaging/marlin/vm-lane/Containerfile').read_text()
+        install = layer.split('pacman -Syu --needed --noconfirm qemu-guest-agent', 1)[1].split('&&', 1)[0].split()
+        self.assertIn('fuse3', install)
+        self.assertIn('COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-integration', layer)
+
 
 if __name__ == '__main__':
     unittest.main()

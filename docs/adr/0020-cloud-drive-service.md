@@ -1572,20 +1572,19 @@ open call, not a file on disk.
    above).
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
-3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a,
-   3e-2b, 3f, 3g-1 and 3g-2a are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
-   The service mounts drive folders only with `--placeholders`. 3g-2b, the
-   stock-session half of the VM test (Files, thumbnailers, LocalSearch and the
-   packaged unit's drop-in), is next.
-4. Emblems and conflict notifications in Files.
+3. Done: placeholders on disk, and the document portal. Sub-slices 3a-1 to
+   3g-2b under [Placeholders on disk](#placeholders-on-disk) are implemented.
+   The service mounts drive folders only with `--placeholders` (the packaged
+   unit is unchanged; runtime VM observations in `3g-2b` remain *unverified*
+   until CI's `marlin-vm-integration` run records them).
+4. Emblems and conflict notifications in Files (next).
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1 and 3g-2a are implemented.** This is the design
+**Decided; sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b, 3f, 3g-1, 3g-2a and 3g-2b are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -2174,9 +2173,21 @@ the evidence.
   describe. The mock server answers each connection on a thread of its own,
   so that a held download stops no other request, and holds a `GET` for 180
   seconds at most.
-- 3g-2b (next, not done): a record of what Files, its thumbnailers and
-  LocalSearch open in a mounted drive, in a stock session with the packaged
-  service and the example drop-in.
+- 3g-2b (done, `V-CLOUDDRIVE-MOUNT`, `scripts/lib/vm_app_integration.py` and
+  `packaging/marlin/vm-lane/tuna-vm-app-integration`): in the booted stock
+  Marlin session (`marlin-vm-integration`), checks that
+  `tuna-clouddrive.service` is inactive by default with its hardened shipped
+  unit and `/usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf`,
+  copies that example drop-in, runs `systemctl --user daemon-reload`, starts
+  the GOA/WebDAV stand-in and `tuna-clouddrive.service`, verifies
+  `~/Nextcloud` mounts via `fusermount3` without downloading online-only files
+  on mount, opens `~/Nextcloud` in real Nautilus, triggers directory listing and
+  Files search while recording what Files, thumbnailers, LocalSearch and the
+  WebDAV stand-in access in `app-integration/clouddrive-mount.json`, verifies
+  listing/browsing alone does not download every online-only file while opening
+  `unread.txt` downloads and reads its expected content, and cleans up
+  afterwards. Runtime VM observations are *unverified* until CI's
+  `marlin-vm-integration` run records them.
 
 ### Crate, runtime and packages
 
@@ -2236,7 +2247,7 @@ container pods of `desktop-proofs` have no `/dev/fuse`.
 | 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder`, `a_mounted_folder_that_cannot_be_mounted_again_is_told_once` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g-1 (done) | The Flatpak half of the VM test above: a sandboxed app chooses, reads and saves in a mounted drive through the portals, across a restart, and offline | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py` | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 | 3g-2a (done) | A `--filesystem=home` app, already running, across a kill and restart of the service; the chooser and the document portal during a held download | `tuna-clouddrive-flatpak-proof`, with the helper tests in `scripts/tests/test_clouddrive_flatpak_proof.py`, `a_held_download_stalls_no_other_request` and the examples' unit tests | `G-CLOUDDRIVE-MOUNT-FLATPAK-LIVE` |
-| 3g-2b | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in | The VM test | |
+| 3g-2b (done) | What Files, thumbnailers and LocalSearch open in a mounted drive, in a stock session with the packaged service and the example drop-in (runtime VM observations *unverified* until CI runs `marlin-vm-integration`) | `scripts/lib/vm_app_integration.py`, `packaging/marlin/vm-lane/tuna-vm-app-integration`, and unit tests in `scripts/tests/test_vm_app_integration.py` | `V-CLOUDDRIVE-MOUNT` |
 
 With the option, an existing real folder is entered, and a mounted one is moved
 back when its account is disabled, removed or has no drive (3e-2b). If a move or

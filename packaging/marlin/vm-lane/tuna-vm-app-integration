@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -10,6 +10,7 @@ through QEMU.
 """
 import base64
 import hashlib
+import http.server
 import json
 import os
 import pathlib
@@ -19,10 +20,15 @@ import secrets
 import select
 import shutil
 import signal
+import socketserver
+import stat
+import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
+import xml.sax.saxutils
 import zlib
 
 OWNER = pwd.getpwnam("tuna-test")
@@ -2535,7 +2541,807 @@ def consent_permissions(*command):
     return value
 
 
+# ---- V-CLOUDDRIVE-MOUNT ----------------------------------------------------
+
+CLOUDDRIVE_SERVICE = "tuna-clouddrive.service"
+CLOUDDRIVE_ACCOUNT_ID = "vm-nextcloud"
+CLOUDDRIVE_USER = "alice"
+CLOUDDRIVE_DAV_ROOT = "/cloud/remote.php/dav/"
+CLOUDDRIVE_WEBDAV = "/cloud/remote.php/webdav"
+CLOUDDRIVE_SYSTEM_PATHS = {
+    "unit": pathlib.Path("/usr/lib/systemd/user/tuna-clouddrive.service"),
+    "example": pathlib.Path("/usr/share/doc/tuna-desktop/examples/tuna-clouddrive/placeholders.conf"),
+}
+CLOUDDRIVE_FOLDERS = ("", "docs")
+
+
+def _png_chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def _solid_png(width=32, height=32):
+    raw = b"".join(b"\x00" + b"\x35\x84\xe4\xff" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + _png_chunk(b"IDAT", zlib.compress(raw))
+            + _png_chunk(b"IEND", b""))
+
+
+CLOUDDRIVE_FILES = {
+    "readme.txt": {
+        "body": b"tuna cloud drive placeholder test\n",
+        "mime": "text/plain; charset=utf-8",
+        "etag": '"v1"',
+        "fileid": "101",
+        "modified": "Tue, 14 Nov 2023 22:13:01 GMT",
+    },
+    "unread.txt": {
+        "body": b"second online-only file\n",
+        "mime": "text/plain; charset=utf-8",
+        "etag": '"v2"',
+        "fileid": "102",
+        "modified": "Tue, 14 Nov 2023 22:13:02 GMT",
+    },
+    "picture.png": {
+        "body": _solid_png(),
+        "mime": "image/png",
+        "etag": '"v3"',
+        "fileid": "103",
+        "modified": "Tue, 14 Nov 2023 22:13:03 GMT",
+    },
+    "diagram.svg": {
+        "body": b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#3584e4"/></svg>\n',
+        "mime": "image/svg+xml",
+        "etag": '"v4"',
+        "fileid": "104",
+        "modified": "Tue, 14 Nov 2023 22:13:04 GMT",
+    },
+    "docs/subfile.txt": {
+        "body": b"inside subfolder\n",
+        "mime": "text/plain; charset=utf-8",
+        "etag": '"v5"',
+        "fileid": "105",
+        "modified": "Tue, 14 Nov 2023 22:13:05 GMT",
+    },
+}
+
+
+def unit_directives(text):
+    """Non-comment key=value lines of a systemd unit or drop-in."""
+    items = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        items.append((key.strip(), value.strip()))
+    return items
+
+
+def fuse_mount_type(table, point):
+    """The fstype of the top mount at `point` in /proc/*/mountinfo, or None."""
+    found = None
+    for line in table.splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            continue
+        fields = before.split()
+        if len(fields) < 5:
+            continue
+        mount_point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        if mount_point == point:
+            found = after.split()[0]
+    return found
+
+
+def clouddrive_state_path(key):
+    return RUNTIME / f"tuna-vm-clouddrive-{key}.json"
+
+
+def clouddrive_requests_path(key):
+    return RUNTIME / f"tuna-vm-clouddrive-{key}.requests.jsonl"
+
+
+def clouddrive_read_requests(key):
+    path = clouddrive_requests_path(key)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _dav_href(relpath, folder=False):
+    parts = [urllib.parse.quote(part, safe="") for part in relpath.split("/") if part]
+    suffix = ("/" + "/".join(parts)) if parts else ""
+    return f"{CLOUDDRIVE_WEBDAV}{suffix}{'/' if folder else ''}"
+
+
+def _dav_propfind_xml(relpath):
+    entries = []
+
+    def entry_xml(path):
+        if path in CLOUDDRIVE_FOLDERS:
+            return (f"<d:response><d:href>{_dav_href(path, folder=True)}</d:href>"
+                    "<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>"
+                    "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+        meta = CLOUDDRIVE_FILES[path]
+        etag = xml.sax.saxutils.escape(meta["etag"], {'"': "&quot;"})
+        return (f"<d:response><d:href>{_dav_href(path)}</d:href>"
+                f"<d:propstat><d:prop><d:resourcetype/><d:getetag>{etag}</d:getetag>"
+                f"<oc:fileid>{meta['fileid']}</oc:fileid>"
+                f"<d:getlastmodified>{meta['modified']}</d:getlastmodified>"
+                f"<d:getcontentlength>{len(meta['body'])}</d:getcontentlength></d:prop>"
+                "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+
+    entries.append(entry_xml(relpath))
+    if relpath in CLOUDDRIVE_FOLDERS:
+        for folder in CLOUDDRIVE_FOLDERS:
+            if folder and folder.rpartition("/")[0] == relpath:
+                entries.append(entry_xml(folder))
+        for file_path in sorted(CLOUDDRIVE_FILES):
+            if file_path.rpartition("/")[0] == relpath:
+                entries.append(entry_xml(file_path))
+    return ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" '
+            f'xmlns:oc="http://owncloud.org/ns">{"".join(entries)}</d:multistatus>').encode("utf-8")
+
+
+class _CloudDriveDavHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self._handle_other
+        raise AttributeError(name)
+
+    def _drain_body(self):
+        length = int(self.headers.get("Content-Length") or "0")
+        if length > 0:
+            self.rfile.read(length)
+
+    def _reply(self, code, reason, headers, body=b""):
+        self.send_response(code, reason)
+        self.send_header("Connection", "close")
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _record(self, decoded_target, relpath, status):
+        self.server.record({
+            "t": round(time.monotonic() - self.server.started, 3),
+            "method": self.command,
+            "target": self.path,
+            "decoded": decoded_target,
+            "path": relpath,
+            "depth": self.headers.get("Depth"),
+            "status": status,
+        })
+
+    def _check_auth(self):
+        expected = base64.b64encode(f"{CLOUDDRIVE_USER}:{self.server.password}".encode()).decode()
+        return self.headers.get("Authorization") == f"Basic {expected}"
+
+    def _target_parts(self):
+        raw_path = urllib.parse.urlsplit(self.path).path
+        decoded = urllib.parse.unquote(raw_path)
+        relpath = decoded[len(CLOUDDRIVE_WEBDAV):].strip("/") if decoded.startswith(CLOUDDRIVE_WEBDAV) else ""
+        return decoded, relpath
+
+    def _handle_other(self):
+        self._drain_body()
+        decoded, relpath = self._target_parts()
+        if not self._check_auth():
+            self._record(decoded, relpath, 401)
+            self._reply(401, "Unauthorized", [("WWW-Authenticate", 'Basic realm="Nextcloud"')])
+            return
+        self._record(decoded, relpath, 501)
+        self._reply(501, "Not Implemented", [])
+
+    def do_PROPFIND(self):  # noqa: N802
+        self._drain_body()
+        decoded, relpath = self._target_parts()
+        if not self._check_auth():
+            self._record(decoded, relpath, 401)
+            self._reply(401, "Unauthorized", [("WWW-Authenticate", 'Basic realm="Nextcloud"')])
+            return
+        depth = self.headers.get("Depth")
+        if decoded == CLOUDDRIVE_DAV_ROOT and depth == "0":
+            body = ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">'
+                    f'<d:response><d:href>{CLOUDDRIVE_DAV_ROOT}</d:href><d:propstat><d:prop>'
+                    '<d:resourcetype><d:collection/></d:resourcetype>'
+                    f'<d:current-user-principal><d:href>{CLOUDDRIVE_DAV_ROOT}principals/users/alice-id/</d:href>'
+                    '</d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+                    '</d:propstat></d:response></d:multistatus>').encode("utf-8")
+            self._record(decoded, relpath, 207)
+            self._reply(207, "Multi-Status", [("Content-Type", "application/xml; charset=utf-8")], body)
+            return
+        if not decoded.startswith(CLOUDDRIVE_WEBDAV) or (relpath not in CLOUDDRIVE_FOLDERS and relpath not in CLOUDDRIVE_FILES):
+            self._record(decoded, relpath, 404)
+            self._reply(404, "Not Found", [])
+            return
+        if depth not in ("0", "1"):
+            self._record(decoded, relpath, 403)
+            self._reply(403, "Forbidden", [])
+            return
+        body = _dav_propfind_xml(relpath) if depth == "1" else _dav_propfind_xml_self(relpath)
+        self._record(decoded, relpath, 207)
+        self._reply(207, "Multi-Status", [("Content-Type", "application/xml; charset=utf-8")], body)
+
+    def do_GET(self):  # noqa: N802
+        self._serve_file(send_body=True)
+
+    def do_HEAD(self):  # noqa: N802
+        self._serve_file(send_body=False)
+
+    def _serve_file(self, send_body):
+        self._drain_body()
+        decoded, relpath = self._target_parts()
+        if not self._check_auth():
+            self._record(decoded, relpath, 401)
+            self._reply(401, "Unauthorized", [("WWW-Authenticate", 'Basic realm="Nextcloud"')])
+            return
+        if not decoded.startswith(CLOUDDRIVE_WEBDAV):
+            self._record(decoded, relpath, 404)
+            self._reply(404, "Not Found", [])
+            return
+        if relpath in CLOUDDRIVE_FILES:
+            meta = CLOUDDRIVE_FILES[relpath]
+            self._record(decoded, relpath, 200)
+            headers = [
+                ("ETag", meta["etag"]),
+                ("Content-Type", meta["mime"]),
+                ("Last-Modified", meta["modified"]),
+            ]
+            self._reply(200, "OK", headers, meta["body"] if send_body else b"")
+            return
+        if relpath in CLOUDDRIVE_FOLDERS:
+            self._record(decoded, relpath, 200)
+            body = b"This is the WebDAV interface." if send_body else b""
+            self._reply(200, "OK", [("Content-Type", "text/plain; charset=utf-8")], body)
+            return
+        self._record(decoded, relpath, 404)
+        self._reply(404, "Not Found", [])
+
+
+def _dav_propfind_xml_self(relpath):
+    if relpath in CLOUDDRIVE_FOLDERS:
+        entry = (f"<d:response><d:href>{_dav_href(relpath, folder=True)}</d:href>"
+                 "<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>"
+                 "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+    else:
+        meta = CLOUDDRIVE_FILES[relpath]
+        etag = xml.sax.saxutils.escape(meta["etag"], {'"': "&quot;"})
+        entry = (f"<d:response><d:href>{_dav_href(relpath)}</d:href>"
+                 f"<d:propstat><d:prop><d:resourcetype/><d:getetag>{etag}</d:getetag>"
+                 f"<oc:fileid>{meta['fileid']}</oc:fileid>"
+                 f"<d:getlastmodified>{meta['modified']}</d:getlastmodified>"
+                 f"<d:getcontentlength>{len(meta['body'])}</d:getcontentlength></d:prop>"
+                 "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+    return f'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">{entry}</d:multistatus>'.encode("utf-8")
+
+
+class CloudDriveDavServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, password, log_path):
+        self.password = password
+        self.log_path = pathlib.Path(log_path)
+        self.started = time.monotonic()
+        self._lock = threading.Lock()
+        super().__init__(("127.0.0.1", 0), _CloudDriveDavHandler)
+
+    def record(self, item):
+        line = json.dumps(item) + "\n"
+        with self._lock:
+            fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as stream:
+                stream.write(line)
+                stream.flush()
+
+
+def clouddrive_standin_worker(key):
+    """Session user: serve org.gnome.OnlineAccounts and loopback WebDAV."""
+    nonce(key)
+    from gi.repository import Gio, GLib
+
+    password = secrets.token_hex(12)
+    state_path = clouddrive_state_path(key)
+    log_path = clouddrive_requests_path(key)
+    state = {"pid": os.getpid(), "ready": False, "bus_acquired": False, "port": None, "get_password_calls": 0}
+
+    def publish():
+        tmp = state_path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+        tmp.replace(state_path)
+
+    server = CloudDriveDavServer(password, log_path)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state["port"] = server.server_port
+    publish()
+
+    om_xml = """<node><interface name="org.freedesktop.DBus.ObjectManager">
+      <method name="GetManagedObjects"><arg type="a{oa{sa{sv}}}" name="objects" direction="out"/></method>
+    </interface></node>"""
+    acc_xml = """<node>
+      <interface name="org.gnome.OnlineAccounts.Account">
+        <property name="Id" type="s" access="read"/>
+        <property name="ProviderType" type="s" access="read"/>
+        <property name="Identity" type="s" access="read"/>
+        <property name="FilesDisabled" type="b" access="read"/>
+        <property name="AttentionNeeded" type="b" access="read"/>
+      </interface>
+      <interface name="org.gnome.OnlineAccounts.Files">
+        <property name="Uri" type="s" access="read"/>
+        <property name="AcceptSslErrors" type="b" access="read"/>
+      </interface>
+      <interface name="org.gnome.OnlineAccounts.PasswordBased">
+        <method name="GetPassword">
+          <arg type="s" name="id" direction="in"/>
+          <arg type="s" name="password" direction="out"/>
+        </method>
+      </interface>
+    </node>"""
+    om_node = Gio.DBusNodeInfo.new_for_xml(om_xml)
+    acc_node = Gio.DBusNodeInfo.new_for_xml(acc_xml)
+    acc_path = "/org/gnome/OnlineAccounts/Accounts/vmtest"
+    props = {
+        "org.gnome.OnlineAccounts.Account": {
+            "Id": GLib.Variant("s", CLOUDDRIVE_ACCOUNT_ID),
+            "ProviderType": GLib.Variant("s", "owncloud"),
+            "Identity": GLib.Variant("s", CLOUDDRIVE_USER),
+            "FilesDisabled": GLib.Variant("b", False),
+            "AttentionNeeded": GLib.Variant("b", False),
+        },
+        "org.gnome.OnlineAccounts.Files": {
+            "Uri": GLib.Variant("s", f"dav://{CLOUDDRIVE_USER}@127.0.0.1:{server.server_port}{CLOUDDRIVE_WEBDAV}"),
+            "AcceptSslErrors": GLib.Variant("b", False),
+        },
+    }
+
+    def on_call(_conn, _sender, _path, iface, method, _params, invocation):
+        if iface == "org.freedesktop.DBus.ObjectManager" and method == "GetManagedObjects":
+            managed = {acc_path: {**props, "org.gnome.OnlineAccounts.PasswordBased": {}}}
+            invocation.return_value(GLib.Variant("(a{oa{sa{sv}}})", (managed,)))
+        elif iface == "org.gnome.OnlineAccounts.PasswordBased" and method == "GetPassword":
+            state["get_password_calls"] += 1
+            publish()
+            invocation.return_value(GLib.Variant("(s)", (password,)))
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", f"{iface}.{method}")
+
+    def on_get_prop(_conn, _sender, _path, iface, prop_name):
+        return props[iface][prop_name]
+
+    loop = GLib.MainLoop()
+
+    def on_bus_acquired(conn, _name):
+        conn.register_object("/org/gnome/OnlineAccounts", om_node.interfaces[0], on_call, None, None)
+        for iface in acc_node.interfaces:
+            conn.register_object(acc_path, iface, on_call, on_get_prop, None)
+
+    def on_name_acquired(_conn, _name):
+        state["ready"] = True
+        state["bus_acquired"] = True
+        publish()
+
+    def on_name_lost(_conn, _name):
+        state["bus_acquired"] = False
+        publish()
+        loop.quit()
+
+    owner_id = Gio.bus_own_name(
+        Gio.BusType.SESSION,
+        "org.gnome.OnlineAccounts",
+        Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE,
+        on_bus_acquired,
+        on_name_acquired,
+        on_name_lost,
+    )
+
+    def stop(*_args):
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, stop)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, stop)
+    try:
+        loop.run()
+    finally:
+        Gio.bus_unown_name(owner_id)
+        server.shutdown()
+        server.server_close()
+
+
+def _clouddrive_dir():
+    return pathlib.Path(OWNER.pw_dir, "Nextcloud")
+
+
+def _clouddrive_dropin():
+    return pathlib.Path(OWNER.pw_dir, ".config/systemd/user/tuna-clouddrive.service.d/placeholders.conf")
+
+
+def _clouddrive_content_files():
+    base = pathlib.Path(OWNER.pw_dir, ".local/share/tuna-clouddrive")
+    if not base.exists():
+        return []
+    found = []
+    for files_dir in base.glob("*/files"):
+        for root, _, files in os.walk(files_dir):
+            for name in files:
+                rel = pathlib.Path(root, name).relative_to(files_dir).as_posix()
+                found.append(rel)
+    return sorted(found)
+
+
+def _clouddrive_thumbnails():
+    base = pathlib.Path(OWNER.pw_dir, ".cache/thumbnails")
+    if not base.exists():
+        return []
+    found = []
+    for root, _, files in os.walk(base):
+        for name in files:
+            p = pathlib.Path(root, name)
+            found.append({"path": p.relative_to(base).as_posix(), "size": p.stat().st_size})
+    return sorted(found, key=lambda item: item["path"])
+
+
+def _clouddrive_thumbnailers():
+    found = []
+    for directory in (pathlib.Path("/usr/share/thumbnailers"),
+                      pathlib.Path(OWNER.pw_dir, ".local/share/thumbnailers")):
+        if not directory.is_dir():
+            continue
+        for entry in sorted(directory.glob("*.thumbnailer")):
+            exec_line = None
+            for line in entry.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().startswith("Exec="):
+                    exec_line = line.strip().split("=", 1)[1].strip()
+                    break
+            found.append({"file": str(entry), "exec": exec_line})
+    return found
+
+
+def _clouddrive_standin_pids(key):
+    own = [__file__.encode(), b"--clouddrive-standin", key.encode()]
+    return ime_pids(lambda proc: (proc / "cmdline").read_bytes().split(b"\0")[1:-1] == own)
+
+
+def _goa_bus_owner():
+    res = as_user("busctl", "--user", "get-name-owner", "org.gnome.OnlineAccounts", check=False)
+    if res.returncode != 0:
+        return None
+    parts = res.stdout.strip().split()
+    return parts[-1].strip('"') if parts else None
+
+
+def _nautilus_state():
+    current = scene()
+    windows = [w["id"] for w in current.get("windows") or () if w.get("app_id") == FILES_APP]
+    user = user_json("user-media-state", "")
+    return {"windows": windows, "locations": user["locations"], "focused": current.get("focused")}
+
+
+def user_clouddrive_read(relpath):
+    """Session user: open ~/Nextcloud/<relpath> and return size + sha256."""
+    if not relpath or relpath.startswith("/") or ".." in pathlib.PurePosixPath(relpath).parts:
+        raise ValueError("invalid relative path")
+    target = _clouddrive_dir() / relpath
+    data = target.read_bytes()
+    return {"path": relpath, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "error": None}
+
+
+def clouddrive_defaults():
+    unit = CLOUDDRIVE_SYSTEM_PATHS["unit"]
+    example = CLOUDDRIVE_SYSTEM_PATHS["example"]
+    active = as_user("systemctl", "--user", "is-active", CLOUDDRIVE_SERVICE, check=False)
+    enabled = as_user("systemctl", "--user", "is-enabled", CLOUDDRIVE_SERVICE, check=False)
+    cat = as_user("systemctl", "--user", "cat", CLOUDDRIVE_SERVICE, check=False)
+    units = as_user("systemctl", "--user", "list-units", "--all", "--no-legend", "--plain",
+                    "localsearch*", "tracker*", check=False)
+    fuse_path = shutil.which("fusermount3")
+    dev_fuse = os.path.exists("/dev/fuse") and stat.S_ISCHR(os.stat("/dev/fuse").st_mode)
+    return {
+        "is_active": active.stdout.strip(),
+        "active_rc": active.returncode,
+        "is_enabled": enabled.stdout.strip(),
+        "unit_exists": unit.is_file(),
+        "unit_text": cat.stdout if cat.returncode == 0 else (unit.read_text(encoding="utf-8") if unit.is_file() else ""),
+        "example_exists": example.is_file(),
+        "example_text": example.read_text(encoding="utf-8") if example.is_file() else "",
+        "dropin_exists": _clouddrive_dropin().exists(),
+        "drive_exists": _clouddrive_dir().exists(),
+        "fusermount3": fuse_path,
+        "dev_fuse": dev_fuse,
+        "nautilus": shutil.which("nautilus"),
+        "goa_owner": _goa_bus_owner(),
+        "thumbnailers": _clouddrive_thumbnailers(),
+        "localsearch_units": [line.strip() for line in units.stdout.splitlines() if line.strip()],
+    }
+
+
+def clouddrive_start(key):
+    example = CLOUDDRIVE_SYSTEM_PATHS["example"]
+    if not example.is_file():
+        raise RuntimeError(f"missing {example}")
+    dropin = _clouddrive_dropin()
+    as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && cp "$2" "$1" && chmod 0644 "$1"',
+            "sh", str(dropin), str(example))
+    as_user("systemctl", "--user", "daemon-reload")
+    show = as_user("systemctl", "--user", "show", "-p", "ExecStart", "-p", "NoNewPrivileges",
+                   "-p", "LockPersonality", "-p", "RestrictRealtime", CLOUDDRIVE_SERVICE).stdout
+    service_show = dict(line.split("=", 1) for line in show.splitlines() if "=" in line)
+
+    prior_goa_stopped = False
+    owner = _goa_bus_owner()
+    if owner:
+        pid_out = as_user("busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", owner, check=False)
+        if pid_out.returncode == 0:
+            pid = int(pid_out.stdout.strip().split()[-1])
+            exe = os.readlink(f"/proc/{pid}/exe")
+            if "goa-daemon" in pathlib.Path(exe).name:
+                os.kill(pid, signal.SIGTERM)
+                wait_for(lambda: _goa_bus_owner() is None, 10, "existing goa-daemon did not exit")
+                prior_goa_stopped = True
+
+    spawn_user(sys.executable, __file__, "--clouddrive-standin", key)
+    standin = wait_for(
+        lambda: (lambda s: s if s.get("ready") and s.get("bus_acquired") else None)(
+            owned_json(clouddrive_state_path(key))) if clouddrive_state_path(key).exists() else None,
+        20, "GOA/WebDAV stand-in never acquired org.gnome.OnlineAccounts")
+
+    as_user("systemctl", "--user", "start", CLOUDDRIVE_SERVICE, timeout=30)
+    drive = _clouddrive_dir()
+    real_drive = os.path.realpath(drive)
+
+    def mounted_and_listed():
+        active = as_user("systemctl", "--user", "is-active", CLOUDDRIVE_SERVICE, check=False).stdout.strip()
+        if active != "active":
+            return None
+        table = pathlib.Path("/proc/1/mountinfo").read_text(encoding="utf-8")
+        mtype = fuse_mount_type(table, str(drive)) or fuse_mount_type(table, real_drive)
+        if mtype != "fuse.tuna-clouddrive":
+            return None
+        root_res = as_user("ls", "-1A", str(drive), check=False)
+        docs_res = as_user("ls", "-1A", str(drive / "docs"), check=False)
+        if root_res.returncode != 0 or docs_res.returncode != 0:
+            return None
+        root_entries = sorted(root_res.stdout.splitlines())
+        docs_entries = sorted(docs_res.stdout.splitlines())
+        if not (set(CLOUDDRIVE_FILES) <= {n for n in root_entries if "/" not in n} | {f"docs/{n}" for n in docs_entries}):
+            return None
+        return mtype, root_entries, docs_entries
+
+    mount_type, root_entries, docs_entries = wait_for(
+        mounted_and_listed, 30, "tuna-clouddrive did not mount ~/Nextcloud with the sample entries")
+    # Allow any concurrent sync PROPFIND to settle briefly before recording baseline.
+    time.sleep(1.0)
+    return {
+        "drive_dir": str(drive),
+        "active": "active",
+        "mount_type": mount_type,
+        "root_entries": root_entries,
+        "docs_entries": docs_entries,
+        "mount_requests": clouddrive_read_requests(key),
+        "content_files": _clouddrive_content_files(),
+        "thumbnails_before": _clouddrive_thumbnails(),
+        "service_show": service_show,
+        "standin": standin,
+        "prior_goa_stopped": prior_goa_stopped,
+    }
+
+
+def clouddrive_browse(key):
+    nonce(key)
+    drive = _clouddrive_dir()
+    real_drive = os.path.realpath(drive)
+    spawn_user("nautilus", str(drive), extra=("GDK_BACKEND=wayland",))
+
+    def ready():
+        state = _nautilus_state()
+        saw_loc = any(loc.rstrip("/").endswith("/Nextcloud") for loc in state["locations"])
+        if state["windows"] and state["focused"] in state["windows"] and (saw_loc or len(state["windows"]) == 1):
+            return state
+        return None
+
+    state = wait_for(ready, 45, "Nautilus did not open and focus ~/Nextcloud")
+    return {**state, "drive_dir": str(drive), "real_drive": real_drive}
+
+
+def clouddrive_observe(key, seconds_arg, mount_count_arg):
+    seconds = min(max(float(seconds_arg), 0.5), 15.0)
+    mount_count = max(int(mount_count_arg), 0)
+    drive = _clouddrive_dir()
+    prefixes = (str(drive), os.path.realpath(drive))
+    keywords = ("nautilus", "localsearch", "tracker", "thumbnail", "glycin", "bwrap", "gdk-pixbuf", "tuna-clouddrive")
+    seen_procs = {}
+    open_fds = set()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        for proc in pathlib.Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                if proc.stat().st_uid != OWNER.pw_uid:
+                    continue
+                comm = (proc / "comm").read_text(encoding="utf-8", errors="replace").strip()
+                exe = os.readlink(proc / "exe")
+                if any(k in comm.lower() or k in exe.lower() for k in keywords):
+                    raw_cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                    seen_procs[(comm, exe)] = raw_cmd[:200]
+                for fd_entry in (proc / "fd").iterdir():
+                    target = os.readlink(fd_entry)
+                    if any(target.startswith(p) for p in prefixes):
+                        open_fds.add((comm, exe, target))
+            except OSError:
+                continue
+        time.sleep(0.2)
+
+    requests = clouddrive_read_requests(key)
+    browse_requests = requests[mount_count:]
+    nautilus = _nautilus_state()
+    units = as_user("systemctl", "--user", "list-units", "--all", "--no-legend", "--plain",
+                    "localsearch*", "tracker*", check=False)
+    journal_res = as_user("journalctl", "--user", "--no-pager", "-n", "120", "-o", "short-monotonic", check=False)
+    journal_lines = [
+        ln[:300] for ln in journal_res.stdout.splitlines()
+        if any(k in ln.lower() for k in ("clouddrive", "nautilus", "localsearch", "tracker", "glycin", "thumbnail", "fusermount", "nextcloud"))
+    ][-60:]
+    saw_drive = bool(nautilus["windows"]) and any("Nextcloud" in loc for loc in nautilus["locations"])
+    return {
+        "nautilus_saw_drive": saw_drive,
+        "windows": nautilus["windows"],
+        "locations": nautilus["locations"],
+        "requests": requests,
+        "browse_requests": browse_requests,
+        "content_files": _clouddrive_content_files(),
+        "thumbnails": _clouddrive_thumbnails(),
+        "thumbnailers": _clouddrive_thumbnailers(),
+        "localsearch": {
+            "units": [line.strip() for line in units.stdout.splitlines() if line.strip()],
+            "processes": [{"comm": c, "exe": e, "cmd": cmd}
+                          for (c, e), cmd in sorted(seen_procs.items())
+                          if "localsearch" in c.lower() or "tracker" in c.lower()],
+            "nomedia_present": (drive / ".nomedia").exists(),
+        },
+        "seen_processes": [{"comm": c, "exe": e, "cmd": cmd} for (c, e), cmd in sorted(seen_procs.items())],
+        "open_fds_on_mount": [{"comm": c, "exe": e, "target": t} for c, e, t in sorted(open_fds)],
+        "journal": journal_lines,
+    }
+
+
+def clouddrive_read(key, relpath):
+    res = as_user(sys.executable, __file__, "user-clouddrive-read", relpath, check=False, timeout=30)
+    if res.returncode != 0:
+        parsed = {"path": relpath, "size": 0, "sha256": None, "error": res.stderr.strip()[-300:] or f"exit {res.returncode}"}
+    else:
+        parsed = json.loads(res.stdout)
+    return {
+        **parsed,
+        "requests": clouddrive_read_requests(key),
+        "content_files": _clouddrive_content_files(),
+    }
+
+
+def clouddrive_cleanup(key):
+    errors = []
+    drive = _clouddrive_dir()
+    real_drive = os.path.realpath(drive)
+
+    try:
+        media_files_close()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        errors.append(f"nautilus: {error}")
+        for pid in ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "nautilus"):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    stop_res = as_user("systemctl", "--user", "stop", CLOUDDRIVE_SERVICE, check=False, timeout=30)
+    if stop_res.returncode != 0:
+        errors.append(f"stop service: {stop_res.stderr.strip()}")
+    try:
+        wait_for(
+            lambda: (as_user("systemctl", "--user", "is-active", CLOUDDRIVE_SERVICE, check=False).stdout.strip() != "active"
+                     and fuse_mount_type(pathlib.Path("/proc/1/mountinfo").read_text(encoding="utf-8"), str(drive)) is None
+                     and fuse_mount_type(pathlib.Path("/proc/1/mountinfo").read_text(encoding="utf-8"), real_drive) is None),
+            20, "tuna-clouddrive did not stop and unmount ~/Nextcloud")
+    except RuntimeError as error:
+        errors.append(str(error))
+        as_user("fusermount3", "-u", "-z", str(drive), check=False)
+
+    for pid in _clouddrive_standin_pids(key):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        wait_for(lambda: not _clouddrive_standin_pids(key), 10, "clouddrive standin did not exit")
+    except RuntimeError as error:
+        errors.append(str(error))
+        for pid in _clouddrive_standin_pids(key):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    dropin = _clouddrive_dropin()
+    dropin.unlink(missing_ok=True)
+    if dropin.parent.exists():
+        try:
+            dropin.parent.rmdir()
+        except OSError:
+            pass
+    as_user("systemctl", "--user", "daemon-reload", check=False)
+
+    table = pathlib.Path("/proc/1/mountinfo").read_text(encoding="utf-8")
+    still_mounted = (fuse_mount_type(table, str(drive)) is not None
+                     or fuse_mount_type(table, real_drive) is not None)
+    if not still_mounted:
+        for path in (drive,
+                     pathlib.Path(OWNER.pw_dir, ".local/share/tuna-clouddrive"),
+                     pathlib.Path(OWNER.pw_dir, ".local/state/tuna-clouddrive")):
+            shutil.rmtree(path, ignore_errors=True)
+    for path in (clouddrive_state_path(key), clouddrive_requests_path(key),
+                 clouddrive_state_path(key).with_suffix(".tmp")):
+        path.unlink(missing_ok=True)
+
+    cat = as_user("systemctl", "--user", "cat", CLOUDDRIVE_SERVICE, check=False)
+    directives = dict(unit_directives(cat.stdout)) if cat.returncode == 0 else {}
+    unit_restored = (
+        cat.returncode == 0
+        and directives.get("NoNewPrivileges") == "yes"
+        and directives.get("LockPersonality") == "yes"
+        and directives.get("RestrictRealtime") == "yes"
+        and "--placeholders" not in directives.get("ExecStart", "")
+    )
+    active_after = as_user("systemctl", "--user", "is-active", CLOUDDRIVE_SERVICE, check=False).stdout.strip()
+    return {
+        "errors": errors,
+        "mounted": still_mounted,
+        "service_active": active_after,
+        "dropin_exists": dropin.exists(),
+        "drive_exists": drive.exists(),
+        "nautilus_windows": [w["id"] for w in scene().get("windows") or () if w.get("app_id") == FILES_APP],
+        "standin_alive": bool(_clouddrive_standin_pids(key)),
+        "unit_restored": unit_restored,
+    }
+
+
+def clouddrive(action, *args):
+    if action == "defaults" and not args:
+        return clouddrive_defaults()
+    if action == "start" and len(args) == 1:
+        return clouddrive_start(nonce(args[0]))
+    if action == "browse" and len(args) == 1:
+        return clouddrive_browse(nonce(args[0]))
+    if action == "nautilus" and len(args) == 1:
+        nonce(args[0])
+        return _nautilus_state()
+    if action == "observe" and len(args) == 3:
+        return clouddrive_observe(nonce(args[0]), args[1], args[2])
+    if action == "read" and len(args) == 2:
+        return clouddrive_read(nonce(args[0]), args[1])
+    if action == "cleanup" and len(args) == 1:
+        return clouddrive_cleanup(nonce(args[0]))
+    raise ValueError("unknown clouddrive action")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--clouddrive-standin":
+        clouddrive_standin_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "user-clouddrive-read":
+        print(json.dumps(user_clouddrive_read(sys.argv[2])))
+        return
     if len(sys.argv) in (2, 3) and sys.argv[1] == "user-ime-engine":
         print(json.dumps(user_ime_engine(*sys.argv[2:])))
         return
@@ -2667,6 +3473,8 @@ def main():
         result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action.startswith("app-media-"):
         result = media(action.removeprefix("app-media-"), *sys.argv[2:])
+    elif action.startswith("app-clouddrive-"):
+        result = clouddrive(action.removeprefix("app-clouddrive-"), *sys.argv[2:])
     elif action == "app-protocol-client":
         result = protocol_client(sys.argv[2])
     elif action == "app-service-boundary":
