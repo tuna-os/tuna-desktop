@@ -1188,7 +1188,7 @@ const BACKGROUND_MARGIN: f64 = 12.0;
 /// both (a reversed morph, the scroll-mode column), keep the straight
 /// blend with the margin added back about its center.
 fn shape_app_grid(scene: &mut OverviewLayout, from: &OverviewLayout, to: &OverviewLayout, p: f64) {
-    if p <= 0.0 || p >= 1.0 {
+    if p >= 1.0 {
         return;
     }
     let (picker, grid, q) = if from.look.grid <= 0.0 {
@@ -1252,6 +1252,102 @@ fn shape_app_grid(scene: &mut OverviewLayout, from: &OverviewLayout, to: &Overvi
             preview.scale *= k;
             preview.clip = Some(rect);
         }
+    }
+    if let Some((row, active)) = rests {
+        spread_in_box(scene, picker, grid, to, &row, active, q);
+    }
+}
+
+/// The active card's window previews `q` of the way from the window
+/// picker to the app grid, as gnome-shell 51.0 allocates them
+/// (`workspace.js` `WorkspaceLayout.vfunc_allocate`): every frame the
+/// windows are spread anew in the workspace box as it stands
+/// (`_getWindowSlots`), and each preview lies `(1 - q)^2` of the way from
+/// its window's place on the workspace to its slot
+/// (`workspacesView.js` `_updateWorkspacesState`: the fit mode's `1 - q`
+/// times the workspace mode's).
+fn spread_in_box(
+    scene: &mut OverviewLayout,
+    picker: &OverviewLayout,
+    grid: &OverviewLayout,
+    to: &OverviewLayout,
+    row: &CardRow,
+    active: Rectangle<f64, Logical>,
+    q: f64,
+) {
+    let Some((output, work_area)) = picker.area else {
+        return;
+    };
+    let (Some(at_picker), Some(at_grid)) = (
+        picker.cards.iter().find(|c| c.active),
+        grid.cards.iter().find(|c| c.active),
+    ) else {
+        return;
+    };
+    // Each window on the workspace, as its grid miniature shows it: id,
+    // and its place in the work area.
+    let mut windows: Vec<(u64, Rectangle<f64, Logical>)> = picker
+        .previews
+        .iter()
+        .filter(|v| v.active)
+        .filter_map(|v| {
+            let mini = grid
+                .previews
+                .iter()
+                .find(|m| m.id == v.id && m.clip == Some(at_grid.rect))?;
+            let at = mini.exact.loc - at_grid.rect.loc.to_f64();
+            Some((
+                v.id,
+                Rectangle::new(
+                    (at.x / mini.scale, at.y / mini.scale).into(),
+                    mini.exact.size.downscale(mini.scale),
+                ),
+            ))
+        })
+        .collect();
+    windows.sort_by_key(|(id, _)| *id);
+    let bounds = row.grid_box(at_picker.rect, active, active, q);
+    let area = Rectangle::new((0, 0).into(), bounds.size.to_i32_round());
+    let sizes: Vec<_> = windows
+        .iter()
+        .map(|(id, w)| (*id, w.to_i32_round()))
+        .collect();
+    let shrink = bounds.size.w / f64::from(work_area.size.w);
+    let mode = (1.0 - q) * (1.0 - q);
+    let lerp = |a: f64, b: f64| a + (b - a) * mode;
+    // GNOME lets the icon and title below a window reach out of the box
+    // until the grid (`set_clip`).
+    let mut clip = bounds;
+    clip.size.h += (PREVIEW_SPACING - 6.0) * (1.0 - q);
+    for (id, slot, scale) in window_slots(work_area, output.size.h, area, &sizes) {
+        let Some((_, window)) = windows.iter().find(|(w, _)| *w == id) else {
+            continue;
+        };
+        // The arriving scene's preview paints above any leaving one.
+        let in_picker = to.look.grid <= 0.0;
+        let Some(preview) = scene
+            .previews
+            .iter_mut()
+            .rfind(|v| v.id == id && v.active == in_picker)
+        else {
+            continue;
+        };
+        let size = window.size.upscale(scale);
+        preview.exact = Rectangle::new(
+            (
+                bounds.loc.x + lerp(window.loc.x * shrink, f64::from(slot.loc.x)),
+                bounds.loc.y + lerp(window.loc.y * shrink, f64::from(slot.loc.y)),
+            )
+                .into(),
+            (
+                lerp(window.size.w * shrink, size.w),
+                lerp(window.size.h * shrink, size.h),
+            )
+                .into(),
+        );
+        preview.rect = preview.exact.to_i32_round();
+        preview.scale = preview.exact.size.w / window.size.w;
+        preview.clip = Some(clip.to_i32_round());
     }
 }
 
@@ -2506,17 +2602,16 @@ impl CardRow {
         })
     }
 
-    /// The card resting at `rest` in the window picker and at `grid` in
-    /// the app grid, `q` of the way to the grid ([`shape_app_grid`]), at
-    /// workspace scale `k`, unrounded but for the top. `self` is the
-    /// picker's row (`p` 1); `active` is the grid's active card.
-    fn toward_grid(
+    /// The workspace box of the card resting at `rest` in the window
+    /// picker and at `grid` in the app grid, `q` of the way to the grid,
+    /// at whole pixels but for the top. `self` is the picker's row (`p`
+    /// 1); `active` is the grid's active card.
+    fn grid_box(
         &self,
         rest: Rectangle<i32, Logical>,
         grid: Rectangle<f64, Logical>,
         active: Rectangle<f64, Logical>,
         q: f64,
-        k: f64,
     ) -> Rectangle<f64, Logical> {
         let lerp = |a: f64, b: f64| a + (b - a) * q;
         let aspect = self.aspect.0 / self.aspect.1;
@@ -2532,16 +2627,34 @@ impl CardRow {
         let grid_w = active.size.h * aspect;
         let grid_x = middle - grid_w / 2.0 + slot * (grid_w + f64::from(WORKSPACE_SPACING));
         let box_h = lerp(self.height, active.size.h);
-        let height = box_h.ceil();
-        let width = (box_h * aspect).ceil();
+        Rectangle::new(
+            (
+                lerp(picker_x, grid_x).floor() + origin,
+                lerp(self.top, active.loc.y),
+            )
+                .into(),
+            ((box_h * aspect).ceil(), box_h.ceil()).into(),
+        )
+    }
+
+    /// The card in [`CardRow::grid_box`] ([`shape_app_grid`]), at
+    /// workspace scale `k`, unrounded but for the top.
+    fn toward_grid(
+        &self,
+        rest: Rectangle<i32, Logical>,
+        grid: Rectangle<f64, Logical>,
+        active: Rectangle<f64, Logical>,
+        q: f64,
+        k: f64,
+    ) -> Rectangle<f64, Logical> {
+        let bounds = self.grid_box(rest, grid, active, q);
         let margin = BACKGROUND_MARGIN * (1.0 - q) * (1.0 - q);
-        let card_h = height - 2.0 * margin;
-        let card_w = width * card_h / height;
-        let x = lerp(picker_x, grid_x).floor() + origin;
+        let card_h = bounds.size.h - 2.0 * margin;
+        let card_w = bounds.size.w * card_h / bounds.size.h;
         let card = Rectangle::new(
             (
-                x + (width - card_w) / 2.0,
-                lerp(self.top, active.loc.y) + margin,
+                bounds.loc.x + (bounds.size.w - card_w) / 2.0,
+                bounds.loc.y + margin,
             )
                 .into(),
             (card_w, card_h).into(),
@@ -4533,6 +4646,138 @@ mod tests {
         }
     }
 
+    /// The window previews on the active card during the picker/app-grid
+    /// swap, on GNOME 51.2: directions `app-grid-show-windows` and
+    /// `app-grid-hide-windows` of `gnome-reference-capture.yml` run
+    /// 51927462332 (1280x800, a 640x360 window at 40,80 and a 360x560 one
+    /// at 540,80; opacity 255 throughout). Rectangles and opacity are
+    /// compared at every sampled time; pixels are not.
+    ///
+    /// GNOME's rests fit 32 px between previews (6 px of CSS spacing and
+    /// half a 42 px close button grown by 5 px), Tuna's are
+    /// [`PREVIEW_SPACING`], 30.2 px (docs/parity/P-AN-07.md). So each slot
+    /// spread in a smaller box is wider in Tuna by the window's share of
+    /// the 1.8 px, and a preview by `(1 - q)^2` of that: the expected size
+    /// allows for exactly this. Positions are within GNOME's whole-pixel
+    /// floor of the box, size within a whole pixel.
+    #[test]
+    fn the_app_grid_swap_previews_match_the_gnome_51_capture() {
+        const T_MS: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0];
+        type Samples = [[f64; 4]; 9];
+        const GRID: [[f64; 4]; 2] = [[442.0, 109.1992, 96.0, 54.0], [517.0, 109.1992, 54.0, 84.0]];
+        const PICKER: [[f64; 4]; 2] = [[163.0, 213.0, 608.0, 342.0], [807.0, 141.0, 313.0, 487.0]];
+        const SHOW: [Samples; 2] = [
+            [
+                PICKER[0],
+                [255.8242, 153.0586, 408.0, 230.0],
+                [335.2305, 126.1055, 266.0, 149.0],
+                [393.207, 113.707, 171.0, 96.0],
+                [429.1719, 110.3867, 115.0, 65.0],
+                GRID[0],
+                GRID[0],
+                GRID[0],
+                GRID[0],
+            ],
+            [
+                PICKER[1],
+                [638.0352, 128.2305, 218.0, 339.0],
+                [559.8984, 119.9883, 146.0, 228.0],
+                [529.3711, 112.8672, 96.0, 149.0],
+                [519.1875, 110.3516, 65.0, 101.0],
+                GRID[1],
+                GRID[1],
+                GRID[1],
+                GRID[1],
+            ],
+        ];
+        const HIDE: [Samples; 2] = [
+            [
+                GRID[0],
+                [362.1562, 119.8867, 220.0, 124.0],
+                [286.1914, 140.5977, 352.0, 198.0],
+                [220.8008, 171.8477, 481.0, 270.0],
+                [174.7578, 199.0039, 579.0, 326.0],
+                PICKER[0],
+                PICKER[0],
+                PICKER[0],
+                PICKER[0],
+            ],
+            [
+                GRID[1],
+                [542.3477, 117.0234, 122.0, 190.0],
+                [602.4219, 124.707, 190.0, 296.0],
+                [691.4258, 133.2305, 252.0, 392.0],
+                [772.7344, 137.4961, 296.0, 461.0],
+                PICKER[1],
+                PICKER[1],
+                PICKER[1],
+                PICKER[1],
+            ],
+        ];
+        let windows = [win(1, 0, 40, 80, 640, 360), win(2, 0, 540, 80, 360, 560)];
+        let picker = layout(output(), 32, &[0], 0, &windows);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &windows);
+        // Each window's width in a slot per pixel of the row: its frame's,
+        // times GNOME's small-window boost, over the row's.
+        let boosted = windows
+            .map(|w| f64::from(w.geometry.size.w) * window_scale_for(w.geometry.size.h, 800));
+        let spacing = 32.0 - PREVIEW_SPACING;
+        let mut wrong = Vec::new();
+        for (name, showing, gnome) in [("show", true, SHOW), ("hide", false, HIDE)] {
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &picker, cues(false, false), None, AWAY);
+            let (to, swap) = if showing {
+                (&grid, cues(true, false))
+            } else {
+                motion.step_scene(0.0, &grid, cues(true, false), None, AWAY);
+                motion.step_scene(250.0, &grid, cues(true, false), None, AWAY);
+                (&picker, cues(false, false))
+            };
+            motion.step_scene(0.0, to, swap, None, AWAY);
+            let mut at = 0.0;
+            for (i, t) in T_MS.into_iter().enumerate() {
+                motion.step_scene(t - at, to, swap, None, AWAY);
+                at = t;
+                let scene = motion.scene(to, None, AWAY, output(), 32, &[]);
+                for (window, samples) in gnome.iter().enumerate() {
+                    let id = window as u64 + 1;
+                    let preview = scene.previews.iter().rfind(|p| p.id == id).unwrap();
+                    assert_eq!(f64::from(preview.alpha) * 255.0, 255.0);
+                    let eased = ease_out_sine((t / SIDE_CONTROLS_MS).min(1.0));
+                    let q = if showing { eased } else { 1.0 - eased };
+                    let mut expected = samples[i];
+                    // Neither rest differs in size: the picker's previews
+                    // are capped, or compared as they are, and the grid's
+                    // are miniatures.
+                    if q > 0.0 && q < 1.0 {
+                        let wider = spacing * boosted[window] / (boosted[0] + boosted[1]);
+                        let size = windows[window].geometry.size;
+                        let m = (1.0 - q) * (1.0 - q);
+                        expected[2] += m * wider;
+                        expected[3] += m * wider * f64::from(size.h) / f64::from(size.w);
+                    }
+                    let r = preview.exact;
+                    let drawn = [r.loc.x, r.loc.y, r.size.w, r.size.h];
+                    let off = drawn
+                        .into_iter()
+                        .zip(expected)
+                        .zip([1.01, 1.01, 1.0, 1.0])
+                        .any(|((a, b), tolerance)| (a - b).abs() > tolerance);
+                    // Nothing of the window is cut away.
+                    let cut = preview.clip.is_some_and(|c| !c.to_f64().contains_rect(r));
+                    if off || cut {
+                        wrong.push(format!(
+                            "{name} {t} ms window {id}: {drawn:?}, GNOME {:?}, clip {:?}",
+                            samples[i], preview.clip
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Part way between the picker and the grid, a neighbouring card's
     /// window keeps its place on the card, either direction, right to left
     /// too.
@@ -5886,10 +6131,10 @@ mod tests {
         let mut expect = blend(&picker, &grid, p);
         shape_app_grid(&mut expect, &picker, &grid, p);
         assert_eq!(mid.cards[0].rect, expect.cards[0].rect);
-        let from = picker.previews.iter().find(|p| p.active).unwrap();
-        let to = grid.previews.iter().find(|p| p.id == 1).unwrap();
-        let shown = mid.previews.iter().find(|p| p.id == 1).unwrap();
-        assert_eq!(shown.rect, lerp_rect(from.rect, to.rect, p));
+        // The previews are not a straight blend of the rests: GNOME's
+        // values are held by
+        // `the_app_grid_swap_previews_match_the_gnome_51_capture`.
+        assert_eq!(mid.previews, expect.previews);
         motion.step_scene(125.0, &grid, cues(true, false), None, AWAY);
         assert_eq!(
             motion.scene(&grid, None, AWAY, output(), 32, &windows),
