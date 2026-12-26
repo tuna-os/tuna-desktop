@@ -417,21 +417,12 @@ impl ShadowBuffer {
 
     /// Blurs the template; `factor` at draw time only stretches it.
     fn new(scale: f64) -> Self {
-        let style = crate::overview::card_style(Default::default(), 1.0, scale);
         let ShadowSlices {
             pixels,
             size,
             margin,
             inner,
-        } = tuna_wallpaper::card_shadow(
-            style.corner_radius as f32,
-            tuna_wallpaper::Shadow {
-                dy: style.shadow_y as f32,
-                blur: style.shadow_blur as f32,
-                spread: style.shadow_spread as f32,
-                alpha: style.shadow_alpha as f32,
-            },
-        );
+        } = crate::overview::card_shadow_template(scale);
         Self {
             scale_bits: scale.to_bits(),
             buffer: MemoryRenderBuffer::from_slice(
