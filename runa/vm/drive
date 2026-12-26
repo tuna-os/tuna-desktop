@@ -164,13 +164,6 @@ def unlock(password=None):
     until("the password unlocks", lambda: not guest.locked(), 25)
 
 
-def until_or_not(true, timeout):
-    try:
-        return bool(until("", true, timeout))
-    except Failed:
-        return False
-
-
 def log_picture(name):
     small = io.BytesIO()
     image = Image.open(out / f"{name}.png")
@@ -332,23 +325,27 @@ def suspend_by_menu():
 
 
 def menu_over_full_screen():
+    """The bar is under the app then: a menu of it would open unseen and take the keys."""
+    typed = f"/run/user/{guest.uid}/typed"
+    guest.sh(f"rm -f {typed}")
     app()
-    qmp.keys("meta_l", "s")
-    until("Super+S opens quick settings over a full-screen app", lambda: guest.shows("Power Off Menu"), 10)
-    picture("menu-over-full-screen")
-    qmp.keys("esc")
-    closed = until_or_not(lambda: not guest.shows("Quick Settings"), 6)
-    picture("menu-after-escape")
+    for keys in ("s", "v"):
+        qmp.keys("meta_l", keys)
+        time.sleep(2)
+        said = guest.words()
+        if "Power Off Menu" in said or "Previous month" in said:
+            raise Failed(f"Super+{keys} opens a menu under a full-screen app")
+        qmp.type_text("x")
+    until("the app gets what is typed", lambda: guest.sh(f"cat {typed}", check=False).count("x") == 2, 5)
     app("max")
     first = guest.user("/usr/libexec/runa-vm press System 'Power Off Menu'", check=False)
     picture("menu-after-press")
-    if not closed or "'Power Off Menu'" not in first:
-        for name in ("menu-over-full-screen", "menu-after-escape", "menu-after-press"):
-            log_picture(name)
-        raise Failed(f"Escape closed it: {closed}; then a press on System: {first}")
+    if "'Power Off Menu'" not in first:
+        log_picture("menu-after-press")
+        raise Failed(f"without it, a press on System: {first}")
     qmp.keys("esc")
     until("Escape closes the menu", lambda: not guest.shows("Quick Settings"), 6)
-    return "opened over it, closed by Escape, and opened by a press on System"
+    return "none opens under it and the app gets the keys; afterwards the first press opens it"
 
 
 def suspend_by_lid():

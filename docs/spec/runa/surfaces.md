@@ -213,6 +213,9 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
   ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
   where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
+- Under a full-screen window the bar opens no menu, and one that is open closes, as in GNOME: unseen,
+  it would take what is typed. The compositor refuses it, for both shells (`popup_unseen` in
+  `crates/compositor/src/layer.rs`). `runa/vm/drive` tries Super+S and Super+V there.
 - The top bar is 32 points high times `text-scaling-factor` (`panel::panel_height`), and higher
   where its text needs that. The size of the interface font alone doesn't change it, as in the GTK
   shell.
