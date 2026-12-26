@@ -4354,7 +4354,6 @@ impl WindowManager {
         // it is in.
         for id in self.committed_openings() {
             self.settle_rule_placement(state, id);
-            self.settle_rule_floating(state, id);
         }
         self.follow_capture_marks();
         for (surface, id) in &self.surface_index {
@@ -5030,12 +5029,7 @@ impl WindowManager {
     /// Move a mapped window whose app id has only now arrived to its named
     /// workspace.
     fn move_to_named_workspace(&mut self, state: &mut State, id: u64) {
-        if self.settle_rule_placement(state, id) {
-            return;
-        }
-        if let Some(workspace) = self.take_named_workspace(id) {
-            self.send_to_named_workspace(state, id, workspace);
-        }
+        self.settle_rule_placement(state, id);
     }
 
     /// Move a mapped window to its named workspace. Focus it took by opening
@@ -6479,7 +6473,13 @@ impl WindowManager {
                 },
             );
         }
-        if named {
+        // A window that has made its first commit settles after the session
+        // restores, which win ([`Self::reconcile`]).
+        let settles_later = self
+            .opening
+            .get(&id)
+            .is_some_and(|opening| opening.committed);
+        if named && !settles_later {
             self.move_to_named_workspace(state, id);
         }
     }
@@ -12074,11 +12074,17 @@ impl WindowManager {
     /// shares. A window rule did it, not the user.
     fn relocate_opening(&mut self, state: &mut State, id: u64, target: &str) -> bool {
         if self.strip_floated(id) == Some(true) {
+            let layout = self.windows.get(&id).map(|window| window.layout);
             self.move_to_output(state, id, target);
             if let Some(window) = self.windows.get_mut(&id) {
                 target.clone_into(&mut window.strip_output);
             }
-            self.configure(id, self.model.focused() == Some(id));
+            match layout {
+                Some(layout) if layout != WindowLayout::Floating => {
+                    self.apply_layout(state, id, layout);
+                }
+                _ => self.configure(id, self.model.focused() == Some(id)),
+            }
         } else if self.takes_column(id) {
             let opened_in = self.windows.get(&id).map(|window| window.strip_column);
             self.detach_strip_column(id);
@@ -12110,7 +12116,7 @@ impl WindowManager {
         opening.asked_output = true;
         let (before, opened) = (opening.output_before.clone(), opening.output_opened.clone());
         let current = self.strip_owner(id).to_owned();
-        if before == opened || Some(&current) != opened.as_ref() {
+        if Some(&current) == before.as_ref() || Some(&current) != opened.as_ref() {
             return;
         }
         if let Some(name) = before.filter(|name| self.strip_output_connected(name)) {
@@ -12118,14 +12124,21 @@ impl WindowManager {
         }
     }
 
-    /// Settle what the window rule of `id` says of its output and its
-    /// workspace, in that order. A window sent out of sight by the
-    /// workspace takes neither focus nor the focused output. Returns whether
-    /// a rule names a workspace.
+    /// Settle what the window rule of `id` says of its output, its layer and
+    /// its workspace, in that order, as when it maps; else what
+    /// `open-on-workspace` says of its workspace. A window sent out of sight
+    /// takes neither focus nor the focused output. Returns whether a rule
+    /// names a workspace.
     fn settle_rule_placement(&mut self, state: &mut State, id: u64) -> bool {
         let focus = (self.focused_output.clone(), self.focused_output_window);
         let moved = self.settle_rule_output(state, id);
+        self.settle_rule_floating(state, id);
         let named = self.settle_rule_workspace(state, id);
+        if !named {
+            if let Some(workspace) = self.take_named_workspace(id) {
+                self.send_to_named_workspace(state, id, workspace);
+            }
+        }
         if moved && !self.on_active_workspace(id) {
             // Its own output is no longer the window it opened on.
             (self.focused_output, self.focused_output_window) =

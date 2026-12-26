@@ -20070,6 +20070,127 @@ mod client_resize {
         }
     }
 
+    fn only_on_primary_with_secondary(only_on_primary: bool) -> Fixture {
+        let mut f = named_workspaces();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        with_secondary(&mut f);
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                only_on_primary,
+                ..Default::default()
+            },
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        f
+    }
+
+    /// A late rule settles the output, the layer and the workspace in the
+    /// order of a window that maps with it: the window ends where one named
+    /// early does.
+    #[test]
+    fn strip_window_rule_output_floats_before_the_workspace_of_a_late_rule() {
+        for only_on_primary in [true, false] {
+            let mut f = only_on_primary_with_secondary(only_on_primary);
+            set_rules(
+                &mut f,
+                "[{'title': <'/^late$/'>, 'open-on-output': <'secondary'>,
+                   'open-floating': <true>, 'open-on-workspace': <'Mail'>}]",
+            );
+            let active = f.manager.model().active_workspace();
+            let mut late = map_uncommitted(&mut f, |_| {});
+            let id = id_of(&f, "untitled");
+            first_commit(&mut f, &mut late, |toplevel| {
+                toplevel.set_title("late".to_owned());
+            });
+            let (_conn, _queue, _client, early) = open_app(&mut f, "late", "app.any");
+            for window in [id, early] {
+                assert!(floats(&f, window), "{only_on_primary}");
+                assert_eq!(f.manager.preferred_output(window), Some("secondary"));
+                // On every workspace, a floating window on the secondary output.
+                assert_eq!(
+                    workspace_of(&f, window) == active,
+                    only_on_primary,
+                    "{only_on_primary}"
+                );
+            }
+        }
+    }
+
+    /// And a window a late rule makes a column on the secondary output stays
+    /// on the workspace shown there.
+    #[test]
+    fn strip_window_rule_output_column_stays_on_the_workspace_of_a_late_rule() {
+        let mut f = only_on_primary_with_secondary(true);
+        set_rules(
+            &mut f,
+            "[{'title': <'/^early$/'>, 'open-floating': <true>},
+              {'title': <'/^late$/'>, 'open-on-output': <'secondary'>,
+               'open-on-workspace': <'Mail'>}]",
+        );
+        let active = f.manager.model().active_workspace();
+        let mut early = map_uncommitted(&mut f, |toplevel| toplevel.set_title("early".to_owned()));
+        let id = id_of(&f, "early");
+        assert!(floats(&f, id));
+        first_commit(&mut f, &mut early, |toplevel| {
+            toplevel.set_title("late".to_owned());
+        });
+        assert!(!floats(&f, id));
+        assert!(on_output(&f, id, "secondary"));
+        assert_eq!(workspace_of(&f, id), active);
+    }
+
+    /// The `open-on-workspace` setting of a late app id sends a window the
+    /// rule moved to another output out of sight, with the focus left.
+    #[test]
+    fn strip_window_rule_output_keeps_the_focus_for_a_named_workspace_setting() {
+        let mut f = only_on_primary_with_secondary(false);
+        set_rules(
+            &mut f,
+            "[{'app-id': <'app.code'>, 'open-on-output': <'secondary'>}]",
+        );
+        let active = f.manager.model().active_workspace();
+        let focused = f.manager.model().focused();
+        let mut late = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        first_commit(&mut f, &mut late, |toplevel| {
+            toplevel.set_app_id("app.code".to_owned());
+        });
+        assert_ne!(workspace_of(&f, id), active);
+        assert_eq!(f.manager.model().focused(), focused);
+        let next = open_kept(&mut f, &mut Vec::new(), "next", "org.tuna.Plain");
+        assert!(on_output(&f, next, "tuna-0"));
+    }
+
+    /// A floating window already maximized by its client takes its layout
+    /// to the named output.
+    #[test]
+    fn strip_window_rule_output_keeps_a_maximized_floating_window_on_the_output() {
+        let mut f = two_outputs();
+        set_rules(
+            &mut f,
+            "[{'title': <'/^(early|late)$/'>, 'open-floating': <true>},
+              {'title': <'/^late$/'>, 'open-on-output': <'secondary'>}]",
+        );
+        let mut late = map_uncommitted(&mut f, |toplevel| {
+            toplevel.set_title("early".to_owned());
+            toplevel.set_maximized();
+        });
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "early");
+        assert!(floats(&f, id));
+        first_commit(&mut f, &mut late, |toplevel| {
+            toplevel.set_title("late".to_owned());
+        });
+        assert!(floats(&f, id));
+        assert!(f.manager.is_maximized(id));
+        let at = f.manager.geometry(id).unwrap();
+        assert!(at.loc.x >= 1280 && at.loc.x < 2304, "{at:?}");
+        assert!(
+            on_output(&f, id, "secondary") || f.manager.preferred_output(id) == Some("secondary")
+        );
+    }
+
     /// A rule's move to another output is no step of the user's tour.
     #[test]
     fn strip_window_rule_output_move_is_no_layout_event() {

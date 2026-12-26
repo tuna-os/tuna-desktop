@@ -722,7 +722,7 @@ fn restored_workspace_wins(rule: bool) {
 /// a window rule names (#2007), asked for before the window maps or after.
 #[test]
 fn a_restored_session_wins_over_a_window_rules_output() {
-    for mapped_first in [false, true] {
+    for (mapped_first, late_app_id) in [(false, false), (true, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
         let id = first_run(&store);
@@ -734,8 +734,13 @@ fn a_restored_session_wins_over_a_window_rules_output() {
         run.manager
             .relocate_for_monitors_changed(&run.comp.state, &before);
         run.manager.reapply_derived_layouts(&mut run.comp.state);
-        let text = "[{'title': <'main'>, 'open-on-output': <'secondary'>}]";
-        let rules = gio::glib::Variant::parse(None, text).unwrap();
+        let by = if late_app_id {
+            "app-id': <'app.main"
+        } else {
+            "title': <'main"
+        };
+        let text = format!("[{{'{by}'>, 'open-on-output': <'secondary'>}}]");
+        let rules = gio::glib::Variant::parse(None, &text).unwrap();
         let (rules, skipped) = WindowRules::from_raw(&rules.get::<Vec<_>>().unwrap());
         assert!(skipped.is_empty(), "{skipped:?}");
         run.manager.set_window_rules(rules);
@@ -746,6 +751,9 @@ fn a_restored_session_wins_over_a_window_rules_output() {
             run.pump(&mut [&mut peer]);
         }
         let handle = session.restore_toplevel(&toplevel, "main".into(), &peer.qh(), "main".into());
+        if late_app_id {
+            toplevel.set_app_id("app.main".into());
+        }
         surface.commit();
         run.pump(&mut [&mut peer]);
         let main = run.id("main");
@@ -758,8 +766,14 @@ fn a_restored_session_wins_over_a_window_rules_output() {
                 .filter(|strip| strip["output"] == output)
                 .any(|strip| strip["columns"].to_string().contains(&main.to_string()))
         };
-        assert!(!on("secondary"), "mapped first {mapped_first}");
-        assert!(on("tuna-0"), "mapped first {mapped_first}");
+        assert!(
+            !on("secondary"),
+            "mapped first {mapped_first}, late app id {late_app_id}"
+        );
+        assert!(
+            on("tuna-0"),
+            "mapped first {mapped_first}, late app id {late_app_id}"
+        );
         drop(handle);
         keep_alive(surface, toplevel);
     }
