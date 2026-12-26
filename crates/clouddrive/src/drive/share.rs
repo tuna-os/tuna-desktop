@@ -183,7 +183,7 @@ impl Drive {
             Err(error) => return Err(error),
         };
         let (Some(file), Some(file_now)) = (&asked.file, &now.file) else {
-            return Err(EngineError::Other("the server gives no id of the file".into()).into());
+            return Err(no_file_id());
         };
         if file != file_now || asked.values(drive)? != now.values(drive)? {
             return Err(DriveError::ShareChanged);
@@ -307,7 +307,12 @@ impl Drive {
         let share = shares.iter().find(|share| share.listed.id == id);
         let share = share.ok_or(DriveError::NoShare)?;
         let (Some(file), Some(of)) = (file, share.file.as_deref()) else {
-            return Err(DriveError::UnsupportedShare);
+            // After a yes, what cannot be read is not a change.
+            return Err(if after_yes {
+                no_file_id()
+            } else {
+                DriveError::UnsupportedShare
+            });
         };
         if file != of {
             return Err(DriveError::NoShare);
@@ -384,6 +389,11 @@ fn unread(error: EngineError) -> DriveError {
         EngineError::NotFound => EngineError::Other("the server cannot be read".into()).into(),
         error => error.into(),
     }
+}
+
+/// After a yes, an id of the file that is not given is a read that failed.
+fn no_file_id() -> DriveError {
+    EngineError::Other("the server gives no id of the file".into()).into()
 }
 
 /// After a yes, sharing that is gone is a read that failed.

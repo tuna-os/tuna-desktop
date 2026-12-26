@@ -3322,6 +3322,26 @@ fn after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus() {
         dav_status("503 Service Unavailable"),
         "Offline",
     );
+    // The id of the file, or the one a share names, is not given.
+    let change = (&path, "7", "edit");
+    let no_id = |member: &str, without: &dyn Fn()| {
+        as_before(&server);
+        let asked = match member {
+            "RequestShare" => yes_after(&session, &shell, member, &person, without),
+            "RequestShareChange" => yes_after(&session, &shell, member, &change, without),
+            _ => yes_after(&session, &shell, member, &removal, without),
+        };
+        refused_as(asked, "Failed");
+        clock.advance(QUIET);
+    };
+    for member in ["RequestShare", "RequestShareChange", "RequestShareRemoval"] {
+        no_id(member, &|| server.set_file_id("none"));
+    }
+    for member in ["RequestShareChange", "RequestShareRemoval"] {
+        no_id(member, &|| {
+            server.edit_shares("docs/a.txt", "<file_source>4711</file_source>", "")
+        });
+    }
     only_reads(&server);
 }
 
