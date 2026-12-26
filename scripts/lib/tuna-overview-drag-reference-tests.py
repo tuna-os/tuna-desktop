@@ -17,6 +17,7 @@ IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-DRAG-REFERENCE ", "OVERVIEW-DRAG-RAW "
 TITLE = "GNOME 51 overview drag"
 TIMES = [0, 50, 100, 125, 150, 200, 250, 300]
+REVERT_TIMES = [0, 125, 250, 375, 500, 625, 750, 813, 875, 900]
 
 
 def synthetic_capture():
@@ -26,25 +27,37 @@ def synthetic_capture():
                 "rect": [x, 20.123456, 64.0, 40.0]}
 
     def direction(name, flag):
+        revert = name == "drag-revert"
+        times = REVERT_TIMES if revert else TIMES
+
         def record(progress):
             moved = progress if name == "drag-begin" else 1 - progress
+            if revert:
+                # Put back at once; its opacity fades in over 750 ms, then the dash fades back.
+                return {"drag_actor": actor(100.0, 255 * min(progress, 1)), "source_preview": actor(100.0),
+                        "dash": actor(300.0, 128 + 127 * min(max(progress - 1, 0), 1)), "strip": actor(400.123456)}
             return {"drag_actor": actor(100.123456 + 50 * moved, 100 if name == "drag-begin" else 100 + 155 * progress),
                     "source_preview": actor(100.0), "dash": actor(300.0, 255 - 127 * moved),
                     "strip": actor(400.123456)}
 
+        def progress(t):
+            return min(t / 750, 1) + max(t - 750, 0) / 125 if revert else min(t / 250, 1)
+
         return {
             "name": name, "in_drag": flag == "in_drag", "cancelled": flag == "cancelled",
-            "transitions": [{"part": part, "target": "Synthetic", "property": p, "duration_ms": 123,
+            "reverted": flag == "reverted",
+            "transitions": [{"part": part, "target": "Synthetic", "property": p, "duration_ms": 750 if revert else 123,
                              "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}
                             for part, p in (("drag_actor", "scale-x"), ("drag_actor", "opacity"),
                                             ("dash", "opacity"))],
-            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 250, 1))} for t in TIMES],
-            "settled": {"png": f"{name}-settled.png", **record(1)},
+            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(progress(t))} for t in times],
+            "settled": {"png": f"{name}-settled.png", **record(2 if revert else 1)},
         }
 
     return {
         "gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800",
-        "directions": [direction("drag-begin", "in_drag"), direction("drag-cancel", "cancelled")],
+        "directions": [direction("drag-begin", "in_drag"), direction("drag-cancel", "cancelled"),
+                       direction("drag-revert", "reverted")],
     }
 
 
@@ -101,12 +114,16 @@ class OverviewDragReference(unittest.TestCase):
         self.assertEqual(gnome["image"][:2], ["image", "sha256:synthetic"])
         self.assertRegex(gnome["overview_drag_js_sha256"], "^[0-9a-f]{64}$")
         directions = {d["name"]: d for d in reference["directions"]}
-        self.assertEqual(list(directions), ["drag-begin", "drag-cancel"])
+        self.assertEqual(list(directions), ["drag-begin", "drag-cancel", "drag-revert"])
         begin = directions["drag-begin"]
         self.assertEqual(begin["t_ms"], TIMES)
         self.assertEqual(begin["dash"]["opacity"][3], 191.5)
         self.assertEqual(begin["strip"]["rect"][0], [400.1235, 20.1235, 64.0, 40.0])
         self.assertEqual(begin["settled"]["dash"]["opacity"], 128)
+        revert = directions["drag-revert"]
+        self.assertEqual(revert["t_ms"], REVERT_TIMES)
+        self.assertEqual(revert["drag_actor"]["opacity"][0], 0)
+        self.assertEqual(revert["dash"]["opacity"][-1], 255)
 
         last = done.stdout.splitlines()[-1]
         self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
@@ -158,6 +175,15 @@ class OverviewDragReference(unittest.TestCase):
                  lambda d: d[0]["samples"][0]["dash"].pop("paint_opacity")),
                 ("drag-begin at 0 ms: source_preview: missing rect",
                  lambda d: d[0]["samples"][0]["source_preview"].update(rect=[None] * 4)),
+                ("drag-revert: the drag was not reverted", lambda d: d[2].update(reverted=False)),
+                ("drag-revert: GNOME ran no opacity transition of dash",
+                 lambda d: d[2]["transitions"].pop()),
+                ("drag-revert: samples at", lambda d: d[2].update(samples=d[2]["samples"][:6])),
+                ("drag-revert: the dragged preview never fades",
+                 lambda d: every(d[2], "drag_actor", opacity=255)),
+                ("drag-revert: the dash never fades", lambda d: every(d[2], "dash", opacity=128)),
+                ("drag-revert: the opacity transition ends after the last sample",
+                 lambda d: d[2]["transitions"][1].update(since_ms=200)),
                 ("drag-cancel: missing settled", lambda d: d[1].update(settled=None)),
                 ("drag-cancel: the scale-x transition ends after the last sample",
                  lambda d: d[1]["transitions"][0].update(since_ms=250)),
@@ -178,7 +204,7 @@ class OverviewDragReference(unittest.TestCase):
                 del capture[field]
                 self.assert_rejected(capture, f"capture is missing {field}")
         self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
-        for frame in ("drag-begin-300.png", "drag-cancel-settled.png"):
+        for frame in ("drag-begin-300.png", "drag-cancel-settled.png", "drag-revert-900.png"):
             with self.subTest(frame=frame):
                 self.assert_rejected(synthetic_capture(), f"frame {frame} is missing", missing=frame)
 

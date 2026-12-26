@@ -8,10 +8,12 @@ const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 const out = process.argv[3];
 const TIMES = [0, 50, 100, 125, 150, 200, 250, 300];
+const REVERT_TIMES = [0, 125, 250, 375, 500, 625, 750, 813, 875, 900];
 
 // `drags` false: the preview never reacts to the pressed pointer. `scales`
-// false: a drag starts but eases nothing on the preview.
-function load({drags = true, scales = true} = {}) {
+// false: a drag starts but eases nothing on the preview. `reverts` false: a
+// release over another preview cancels without asking the workspace.
+function load({drags = true, scales = true, reverts = true} = {}) {
     const stdout = [];
     const stderr = [];
     const buttons = [];
@@ -77,9 +79,16 @@ function load({drags = true, scales = true} = {}) {
         contains(actor) { return actor === this || actor === this.window_container; }
     }
     const preview = new Preview();
+    const other = new Preview();
+    other.window_container.x = 600;
+    other.window_container.y = 200;
+    const workspace = {acceptDrop: () => false};
+    preview._workspace = workspace;
+    other._workspace = workspace;
     const stage = new Actor();
-    stage.children = [preview];
+    stage.children = [preview, other];
     preview.parent = stage;
+    other.parent = stage;
     const gesture = {
         constructor: {$gtype: {name: 'FakeGesture'}}, state: 0, listeners: new Map(),
         connect(name, callback) { this.listeners.set(1, [name, callback]); return 1; },
@@ -108,6 +117,7 @@ function load({drags = true, scales = true} = {}) {
 
     let at = [0, 0];
     let pressedAt = null;
+    let begun = 0;
     const device = {
         notify_absolute_motion(_time, x, y) {
             if (pressedAt)
@@ -120,9 +130,15 @@ function load({drags = true, scales = true} = {}) {
             preview.inDrag = true;
             preview.opacity = 100;
             listeners.get('window-drag-begin')?.();
-            if (scales)
-                preview.ease({scale_x: 0.5, scale_y: 0.5, duration: 250, mode: 3});
-            dash.ease({opacity: 128, duration: 125, mode: 3});
+            // Not sampled the second time: what it eased has finished.
+            if (++begun > 1) {
+                preview.scale_x = preview.scale_y = 0.5;
+                dash.opacity = 128;
+            } else {
+                if (scales)
+                    preview.ease({scale_x: 0.5, scale_y: 0.5, duration: 250, mode: 3});
+                dash.ease({opacity: 128, duration: 125, mode: 3});
+            }
         },
         notify_button(_time, _button, state) {
             buttons.push(state);
@@ -137,6 +153,20 @@ function load({drags = true, scales = true} = {}) {
             pressedAt = null;
             if (!preview.inDrag)
                 return;
+            const [ox, oy] = other.window_container.get_transformed_position();
+            const [ow, oh] = other.window_container.get_transformed_size();
+            if (reverts && at[0] >= ox && at[0] <= ox + ow && at[1] >= oy && at[1] <= oy + oh &&
+                workspace.acceptDrop()) {
+                // Set back at once, then its opacity eases in; drag-end and the
+                // dash's return follow that.
+                preview.opacity = 0;
+                preview.ease({opacity: 255, duration: 750, mode: 3, onStopped: () => {
+                    preview.inDrag = false;
+                    listeners.get('window-drag-end')?.();
+                    dash.ease({opacity: 255, duration: 125, mode: 2});
+                }});
+                return;
+            }
             listeners.get('window-drag-cancelled')?.();
             dash.ease({opacity: 255, duration: 125, mode: 2});
             preview.ease({x: 100, scale_x: 1, scale_y: 1, opacity: 255, duration: 250, mode: 3,
@@ -184,7 +214,10 @@ function load({drags = true, scales = true} = {}) {
                         change_workspace_by_index: index => (workspace = index),
                     };
                     windows.push(window);
-                    preview.metaWindow ??= window;
+                    if (preview.metaWindow)
+                        other.metaWindow ??= window;
+                    else
+                        preview.metaWindow = window;
                     return {get_if_exited: () => true};
                 }
             },
@@ -228,8 +261,9 @@ function load({drags = true, scales = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    const watching = () => Boolean(captured) || gesture.listeners.size > 0;
-    return {script, stdout, stderr, buttons, backlog, watching, saved: () => saved};
+    const watching = () => Boolean(captured) || gesture.listeners.size > 0 || listeners.size > 0;
+    return {script, stdout, stderr, buttons, backlog, watching, workspace, original: workspace.acceptDrop,
+        saved: () => saved};
 }
 
 // A drag that never starts fails, says where, and lets the button go.
@@ -266,15 +300,23 @@ assert.deepEqual(unscaled.saved().directions[0].transitions.map(t => `${t.part} 
 assert.equal(unscaled.saved().directions[0].in_drag, true);
 assert(!('diagnostics' in unscaled.saved()));
 
+// A drop nothing takes is not a revert: it fails, says where, and restores all.
+const refused = load({reverts: false});
+await assert.rejects(refused.script.run(), /drag-revert: the drop to be accepted/);
+assert.equal(refused.saved().stage, 'drag-revert');
+assert.equal(refused.workspace.acceptDrop, refused.original);
+assert(!refused.watching());
+assert.deepEqual(refused.buttons, [1, 0, 1, 0]);
+
 const fake = load();
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview drag done');
-assert.deepEqual(fake.buttons, [1, 0]);
+assert.deepEqual(fake.buttons, [1, 0, 1, 0]);
 // GNOME has processed each input step before the next one is sent.
 assert.deepEqual(fake.backlog.slice(0, 6), [0, 0, 0, 0, 0, 0]);
 assert(!fake.watching());
 assert(!still.watching());
-const [begin, cancel] = fake.saved().directions;
+const [begin, cancel, revert] = fake.saved().directions;
 assert.deepEqual([begin.name, begin.in_drag, begin.cancelled], ['drag-begin', true, false]);
 assert.deepEqual([cancel.name, cancel.cancelled], ['drag-cancel', true]);
 const held = d => d.transitions.map(t => `${t.part} ${t.property} ${t.duration_ms} ${t.mode}`).sort();
@@ -290,3 +332,20 @@ assert.deepEqual(begin.samples.map(s => s.drag_actor.rect[2]),
 assert.equal(cancel.samples.at(-1).drag_actor.opacity, 255);
 assert.equal(cancel.settled.dash.opacity, 255);
 assert.deepEqual(Object.keys(begin.settled), ['png', 'drag_actor', 'source_preview', 'dash', 'strip']);
+
+// An accepted drop is put back at once and its opacity eases in over 750 ms,
+// the dash fading back only once that is done: sampled, not left to release.
+assert.deepEqual([revert.name, revert.accepted, revert.reverted, revert.cancelled],
+    ['drag-revert', true, true, false]);
+assert.deepEqual(held(revert), ['dash opacity 125 EASE_IN_QUAD', 'drag_actor opacity 750 EASE_OUT_QUAD']);
+assert.deepEqual(revert.transitions.map(t => `${t.property} ${t.since_ms}`).sort(),
+    ['opacity 0', 'opacity 750']);
+assert.deepEqual(revert.samples.map(s => s.t_ms), REVERT_TIMES);
+assert.deepEqual(revert.samples.map(s => s.drag_actor.opacity),
+    REVERT_TIMES.map(t => 255 * Math.min(t, 750) / 750));
+assert.deepEqual(revert.samples.map(s => s.dash.opacity),
+    REVERT_TIMES.map(t => 128 + 127 * Math.min(Math.max(t - 750, 0), 125) / 125));
+assert.equal(revert.settled.drag_actor.opacity, 255);
+assert.equal(revert.settled.dash.opacity, 255);
+// The workspace is left as it was, whatever happened.
+assert.equal(fake.workspace.acceptDrop, fake.original);
