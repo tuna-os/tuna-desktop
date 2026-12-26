@@ -131,6 +131,15 @@ function send(app, urgency) {
         Gio.SubprocessFlags.NONE));
 }
 
+// The lock screen lists sources and their notifications in the order they
+// arrive, and the senders race: wait for each before sending the next, so every
+// run draws the same list.
+async function deliver(app, urgency, title, count) {
+    send(app, urgency);
+    await waitFor(`the ${app} ${urgency} notification was not listed`, () =>
+        Main.messageTray.getSources().find(s => s.title === title)?.notifications.length === count);
+}
+
 // Their notifications go with them.
 async function quitClients() {
     for (const client of clients.splice(0))
@@ -185,9 +194,9 @@ export async function run() {
         shield._shortLightbox?.lightOff(0);
         shield._longLightbox?.lightOff(0);
         // Sent while locked, so nothing has seen them.
-        send('mail', 'normal');
-        send('mail', 'critical');
-        send('chat', 'normal');
+        await deliver('mail', 'normal', MAIL, 1);
+        await deliver('mail', 'critical', MAIL, 2);
+        await deliver('chat', 'normal', CHAT, 1);
         await waitFor('the lock screen does not name both apps',
             () => shows(MAIL) && shows(CHAT) && labels().includes('2'));
         if (shows('summary') || shows('body:'))
@@ -197,12 +206,14 @@ export async function run() {
         mail.set_boolean('details-in-lock-screen', true);
         chat.set_boolean('details-in-lock-screen', true);
         await waitFor('details on did not show both apps\' notifications',
-            () => shows('mail normal summary') && shows('chat normal summary'));
+            () => shows('mail normal summary') && shows('mail critical summary') &&
+                shows('chat normal summary'));
         await lockShot('27b-notify-lock-details');
 
         chat.set_boolean('show-in-lock-screen', false);
         await waitFor('the excluded app stayed on the lock screen',
-            () => shows(MAIL) && !shows(CHAT) && !shows('chat normal'));
+            () => shows('mail normal summary') && shows('mail critical summary') &&
+                !shows(CHAT) && !shows('chat normal'));
         await lockShot('27c-notify-lock-excluded');
         print('GREF notifications done');
     } catch (error) {
