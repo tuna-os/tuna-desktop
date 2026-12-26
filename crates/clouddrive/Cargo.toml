@@ -33,6 +33,8 @@ roxmltree = "0.21"
 rustix.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+# SIGTERM, which ends the service.
+signal-hook.workspace = true
 sha2 = "0.11"
 # The WebDAV engine's transfers, run on a blocking thread. TLS as in
 # tuna-identityd: rustls with aws-lc-rs and the system trust store.

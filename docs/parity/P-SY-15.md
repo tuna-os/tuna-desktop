@@ -30,7 +30,7 @@ Upstream gap, llvmpipe only ([report](../upstream-reports/mesa-llvmpipe-dmabuf-u
 PipeWire exports V4L2 buffers read-only, llvmpipe's own import maps read-write and fails, and the dri_sw fallback munmaps the texture on the next sampler bind while a queued scene still samples it.
 Snapshot then crashes intermittently in shader code.
 Real GPUs do not take this path.
-The media leg allows one such Snapshot crash per leg, identified by its exact signature (SIGSEGV, rip in anonymous r-x JIT code, fault inside a camera buffer plane in the unmapped hole, `gdk_texture_downloader_download_into` inside libgallium), and starts Snapshot again for that step;
-a second or different crash fails.
+The media leg allows a bounded number of such Snapshot crashes (at most 4 per leg), each identified by its exact signature (SIGSEGV, rip in anonymous r-x JIT code, fault inside a camera buffer plane in the unmapped hole, `gdk_texture_downloader_download_into` inside libgallium), and starts Snapshot again once for the launch or streaming step that crashed;
+a step that crashes twice, a crash past the cap, a core already recorded, or any crash with a different signature fails.
 The Marlin image configures `io.github.kolunmi.Bazaar` as the `.flatpakref` default (a TunaOS image choice): the system leg asserts that the session honours that configured default (GIO, `xdg-mime` and the configuring `mimeapps.list` agree), not that Software is the default, and opens the fixture in Software through Software's own `gnome-software-local-file-flatpak.desktop`.
 The Marlin image also sets and dconf-locks `org.gnome.software allow-updates=false` (a TunaOS image choice; updates come from the image's own updater): Software then hides its Updates page (`gs-shell.c` `gs_shell_setup`), and the system leg records the setting, override and lock and asserts that behaviour with an outdated app installed, rather than an in-app update.

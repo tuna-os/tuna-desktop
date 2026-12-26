@@ -244,8 +244,11 @@ captured the screen, and the service sent no frame and no `viewing`.
 - The encoder drops a raw frame when the link is busy. If the screen then stays still, the helper
   keeps the older picture until it changes. Step 6 is to decide whether that needs a resend.
 - A helper's `keyframe` message still does not reach the encoder.
-- `G-ASSIST-VIEW` is the real-portal gate. It is skipped on pull requests and **has not run** until
-  a full run on main.
+- `G-ASSIST-VIEW` is the real-portal gate. It is skipped on pull requests. It ran and **failed** in
+  [run 51936931350](https://github.com/tuna-os/tuna-desktop/actions/runs/51936931350) on commit
+  `a69c700f3`: the screen was granted and the helper had a frame, but no picture that passed (the
+  monitor's size, with the magenta window) came before the wait ended (#3394). The cause is not
+  known. The gate now reports the frames and what was decoded of them, and keeps the last picture.
 
 ## Threats
 
@@ -351,7 +354,8 @@ screen saver: they show what is asked, with which options, and what is closed, n
 portal does. `G-ASSIST-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py)) runs the
 packaged service against the installed GNOME portal and checks Cancel, Stop Screen Sharing, `End`,
 caller loss, a killed service and a lock. Step 4b-ii changed this gate; what follows is of its
-step 3 version, and the changed gate has not run yet.
+step 3 version. The changed gate has not passed: it failed in
+[run 51936931350](https://github.com/tuna-os/tuna-desktop/actions/runs/51936931350).
 
 It passed in [run 51874372973](https://github.com/tuna-os/tuna-desktop/actions/runs/51874372973),
 dispatched on commit `1db611594`, with xdg-desktop-portal 1.22.2, xdg-desktop-portal-gnome 51.0,
@@ -435,7 +439,7 @@ active and focused throughout.
 `G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
-app against the real `tuna-assisted`. `G-ASSIST-VIEW` still has no recorded run.
+app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394).
 
 ## As built (step 6a)
 

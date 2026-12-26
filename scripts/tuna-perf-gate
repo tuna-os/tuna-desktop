@@ -68,6 +68,9 @@ def main(argv=None):
         intervals = perf_budget.confidence(budgets, series)
         rows = perf_budget.evaluate(budgets, comparison, budgets.get("min_pairs", 3), intervals)
         if args.command == "propose":
+            if perf_budget.hw_cursor(pairs):
+                print("refused: the artifacts were measured with TUNA_HW_CURSOR=1, not the default", file=sys.stderr)
+                return 2
             print(json.dumps(perf_budget.propose(budgets, rows, args.margin, args.evidence), indent=2))
             return 0
         hosts = sorted({host for pair in pairs for desktop in perf_budget.DESKTOPS
@@ -75,7 +78,8 @@ def main(argv=None):
         kernel = perf_budget.diagnostic_kernel_attribution(args.artifacts)
         processes = perf_budget.memory_processes(pairs)
         memory = perf_budget.memory_criterion(rows, budgets.get("target_ratio", 1.0))
-        summary = perf_budget.markdown(rows, pairs, budgets, comparison, refused, hosts, kernel, processes)
+        hw_cursor = perf_budget.hw_cursor(pairs)
+        summary = perf_budget.markdown(rows, pairs, budgets, comparison, refused, hosts, kernel, processes, hw_cursor)
         print(summary)
         if args.markdown:
             with open(args.markdown, "a") as stream:
@@ -83,6 +87,7 @@ def main(argv=None):
         if args.out:
             Path(args.out).write_text(json.dumps({"profile": budgets.get("profile", "stock"), "pairs": [{k: str(v) for k, v in p.items()} for p in pairs],
                                                   "refused_sessions": refused, "host_cpu": hosts,
+                                                  "hw_cursor": hw_cursor,
                                                   "diagnostic_kernel_attribution": kernel,
                                                   "bootstrap": {"replicates": perf_budget.BOOTSTRAP_REPLICATES,
                                                                 "seed": perf_budget.BOOTSTRAP_SEED,

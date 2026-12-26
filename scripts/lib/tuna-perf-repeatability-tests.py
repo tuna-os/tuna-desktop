@@ -93,7 +93,7 @@ def _read_receipts(path):
 
 
 class Repeatability(unittest.TestCase):
-    def execute(self, failure=None, image_failure=False, receipt_failure=False, thread_diagnostics=None):
+    def execute(self, failure=None, image_failure=False, receipt_failure=False, thread_diagnostics=None, hw_cursor=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             commands = root / 'commands'
@@ -124,6 +124,9 @@ class Repeatability(unittest.TestCase):
             env.pop('PERF_THREAD_DIAGNOSTICS', None)
             if thread_diagnostics is not None:
                 env['PERF_THREAD_DIAGNOSTICS'] = thread_diagnostics
+            env.pop('PERF_HW_CURSOR', None)
+            if hw_cursor is not None:
+                env['PERF_HW_CURSOR'] = hw_cursor
             results = [subprocess.run(['bash', '-c', measurement_script(profile)], cwd=root, env=env,
                                       capture_output=True, text=True, timeout=30) for profile in ('diagnostic', 'stock')]
             result = next((r for r in results if r.returncode), results[-1])
@@ -260,6 +263,61 @@ class Repeatability(unittest.TestCase):
                     self.assertFalse(any(row['command'] == 'tuna-vm-perf' for row in rows))
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hardware_cursor_is_off_unless_dispatched(self):
+        for value in (None, 'false', 'true'):
+            with self.subTest(value=value):
+                result, rows, artifacts, statuses = self.execute(hw_cursor=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = value or 'false'
+                builds = [row['args'] for row in rows if row['command'] == 'sudo' and row['args'][:2] == ['podman', 'build']
+                          and 'packaging/marlin/perf/Containerfile' in row['args']]
+                self.assertEqual(len(builds), 12)
+                self.assertTrue(all('PERF_HW_CURSOR=' + expected in args for args in builds))
+                measurements = [row for row in rows if row['command'] == 'tuna-vm-perf']
+                self.assertEqual(len(measurements), 12)
+                self.assertTrue(all('observer_hw_cursor=' + expected in row['meta'] for row in measurements))
+
+    def test_other_hardware_cursor_values_are_refused_before_any_acquisition(self):
+        for value in ('yes', '1', 'TRUE'):
+            with self.subTest(value=value):
+                result, rows, artifacts, statuses = self.execute(hw_cursor=value)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(any(row['command'] in ('sudo', 'tuna-vm-perf') for row in rows))
+
+    def test_workflow_input_and_image_keep_the_hardware_cursor_opt_in(self):
+        source = (ROOT / '.github/workflows/performance-baseline.yml').read_text()
+        declared = source.split('      hw_cursor:\n', 1)[1].split('permissions:', 1)[0]
+        self.assertIn('        type: boolean\n        default: false\n', declared)
+        for profile, following in (('diagnostic', 'Measure three alternating stock pairs'),
+                                   ('stock', 'Check budgets against the paired GNOME 51 run')):
+            step = source.split(f'      - name: Measure three alternating {profile} pairs\n', 1)[1].split(following, 1)[0]
+            self.assertIn("          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}\n", step)
+        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}\n", source)
+        validation = source.split('Validate compact disk export request', 1)[1].split('python3-yaml', 1)[0]
+        self.assertIn('HW_CURSOR: ${{ inputs.hw_cursor }}', validation)
+        for export in ('"$EXPORT_ONLY" == true', '"$EXPORT_DISK" == stock', '"$EXPORT_DISK" == diagnostic'):
+            self.assertIn(export, validation.split('hw_cursor cannot be combined', 1)[0].split('HW_CURSOR" == true', 1)[1])
+        session = (ROOT / 'packaging/marlin/perf/tuna-perf-session').read_text()
+        self.assertNotIn('TUNA_HW_CURSOR', session)
+        container = (ROOT / 'packaging/marlin/perf/Containerfile').read_text()
+        self.assertIn('ARG PERF_HW_CURSOR=false\n', container)
+        # Run the image's own shell fragment on a copy of the session script.
+        block = 'case "$PERF_HW_CURSOR" in' + container.split('case "$PERF_HW_CURSOR" in', 1)[1].split('esac', 1)[0] + 'esac'
+        for desktop, value, exported in (('tuna', 'false', False), ('gnome', 'true', False),
+                                         ('tuna', 'true', True), ('tuna', 'yes', None)):
+            with self.subTest(desktop=desktop, value=value), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'tuna-perf-session'
+                target.write_text(session)
+                script = block.replace('\\\n', '\n').replace('/usr/libexec/tuna-perf-session', str(target))
+                result = subprocess.run(['sh', '-c', script], env=dict(
+                    os.environ, DESKTOP=desktop, PAIRED_SESSION='false', PERF_HW_CURSOR=value), timeout=5)
+                self.assertEqual(result.returncode == 0, exported is not None)
+                changed = target.read_text()
+                if exported:
+                    self.assertIn('export TUNA_HW_CURSOR=1\nexec systemd-cat', changed)
+                else:
+                    self.assertEqual(changed, session)
 
 
 if __name__ == '__main__':
