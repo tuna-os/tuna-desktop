@@ -1056,6 +1056,9 @@ fn refresh(core: &Shared) {
         c.permits.dismiss();
         c.launcher.removal.dismiss();
     }
+    if let Some(extras) = &c.extras {
+        extras.cloud.set_locked(c.session.locked);
+    }
     if let Some(strip) = &c.strip {
         strip.read(c.control.as_ref(), &mut c.session);
     }
@@ -2750,6 +2753,12 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.permits.answer(id, choice, control);
             Ok(())
         }
+        (Cmd::CloudAnswer(id, yes), _) => {
+            if let Some(extras) = &c.extras {
+                extras.cloud.answer(id, yes);
+            }
+            Ok(())
+        }
         (Cmd::CloseShortcuts, _) => {
             c.session.shortcuts = None;
             Ok(())
@@ -3067,6 +3076,14 @@ fn show_dialogs(c: &mut Core) {
         && let Some((dialog, delete)) = c.launcher.removal.dialog()
     {
         (c.session.dialog, c.session.delete_data) = (Some(dialog), delete);
+    }
+    c.session.files = None;
+    if free
+        && c.session.prompt.is_none()
+        && c.session.dialog.is_none()
+        && let Some((dialog, files)) = c.extras.as_ref().and_then(|e| e.cloud.dialog())
+    {
+        (c.session.dialog, c.session.files) = (Some(dialog), Some(files));
     }
     // On the lock screen it is only saved.
     c.aid = c.aid.take().filter(|_| !c.session.locked);

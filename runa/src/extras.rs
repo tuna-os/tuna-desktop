@@ -12,7 +12,8 @@ use tuna_shell_control::gsettings::settings;
 use tuna_shell_host::apps;
 
 use crate::caffeine::{self, DbusInhibitor};
-use crate::cloud_state::{self, CloudState, Service};
+use crate::cloud_drives::CloudDrives;
+use crate::cloud_state::{self, Review, Service};
 use crate::indicators::{Place, Status};
 use crate::kbd_backlight::{self, KeyboardState};
 use crate::layout_guide::Answer;
@@ -45,6 +46,8 @@ pub enum Extra {
     CloudRead,
     /// Opens a drive.
     CloudFolder(PathBuf),
+    /// Asks about the files held in this one.
+    CloudReview(PathBuf),
     Store,
 }
 
@@ -63,8 +66,7 @@ pub struct Extras {
     layout: Option<gio::Settings>,
     strip: Option<gio::Settings>,
     caffeine: Option<Caffeine>,
-    cloud: Rc<CloudState>,
-    drives: Rc<RefCell<Service>>,
+    pub cloud: Rc<CloudDrives>,
     updates: Option<Updates>,
     printers: Printers,
 }
@@ -104,15 +106,7 @@ impl Extras {
         own: Rc<NotifyUi>,
     ) -> Rc<Self> {
         let changed: Rc<dyn Fn()> = Rc::new(changed);
-        let drives = Rc::new(RefCell::new(Service::default()));
-        let cloud = CloudState::new(own, {
-            let (changed, drives) = (changed.clone(), drives.clone());
-            move |service: &Service, _: bool| {
-                if drives.replace(service.clone()) != *service {
-                    changed();
-                }
-            }
-        });
+        let cloud = CloudDrives::new(own, changed.clone());
         let strip = settings("org.tuna.shell.strip");
         let has = |s: &gio::Settings| {
             [
@@ -146,7 +140,6 @@ impl Extras {
             strip: strip.filter(has),
             caffeine,
             cloud,
-            drives,
             updates,
             printers: Printers::default(),
         });
@@ -157,7 +150,7 @@ impl Extras {
         extras.follow_daemons();
         extras.start_caffeine();
         extras.start_updates();
-        extras.cloud.attach();
+        extras.cloud.state.attach();
         extras
     }
 
@@ -452,9 +445,10 @@ impl Extras {
                     false => self.caffeinated(),
                 }
             }
-            Extra::CloudPause => self.cloud.clicked(),
-            Extra::CloudRead => self.cloud.read_folders(),
+            Extra::CloudPause => self.cloud.state.clicked(),
+            Extra::CloudRead => self.cloud.state.read_folders(),
             Extra::CloudFolder(root) => cloud_state::open_folder(&root),
+            Extra::CloudReview(root) => self.cloud.review(&root),
             Extra::Store => {
                 let Some(store) = store::store_app() else {
                     return eprintln!("runa-tuna: there is no app for updates");
@@ -489,7 +483,8 @@ impl Extras {
             })
         });
         let updates = self.updates.as_ref().and_then(|u| updates(u.waiting.get()));
-        let cloud = cloud(&self.drives.borrow());
+        let reviews = self.cloud.reviews();
+        let cloud = cloud(&self.cloud.state.service.borrow(), &reviews);
         [keyboard, airplane, layout, caffeine, cloud, updates]
             .into_iter()
             .flatten()
@@ -679,13 +674,18 @@ fn awake<I: caffeine::Inhibitor>(core: &caffeine::Core<I>, presets: &[i32], time
     }
 }
 
-fn cloud(service: &Service) -> Option<Quick> {
+fn cloud(service: &Service, reviews: &[Review]) -> Option<Quick> {
     let view = service.view();
     let pause = QuickRow {
         label: service.pause_label().into(),
         cmd: Some(extra(Extra::CloudPause)),
         ..QuickRow::default()
     };
+    let held = reviews.iter().map(|review| QuickRow {
+        label: cloud_state::review_label(&review.name, review.paths.len()),
+        cmd: Some(extra(Extra::CloudReview(review.root.clone()))),
+        ..QuickRow::default()
+    });
     let open = service.folders.iter().map(|folder| QuickRow {
         label: cloud_state::open_label(folder),
         cmd: Some(extra(Extra::CloudFolder(folder.root.clone()))),
@@ -701,7 +701,7 @@ fn cloud(service: &Service) -> Option<Quick> {
         menu: Some(QuickMenu {
             icon: cloud_state::ICON.into(),
             title: cloud_state::TITLE.into(),
-            rows: [pause].into_iter().chain(open).collect(),
+            rows: [pause].into_iter().chain(held).chain(open).collect(),
             opening: Some(extra(Extra::CloudRead)),
             ..QuickMenu::default()
         }),
@@ -760,13 +760,13 @@ mod tests {
     #[test]
     fn cloud_drives_show_with_a_folder_and_a_status() {
         let mut service = Service::default();
-        assert!(cloud(&service).is_none());
+        assert!(cloud(&service, &[]).is_none());
         let folder = |name: &str| cloud_state::Folder {
             name: name.into(),
             root: format!("/home/me/{name}").into(),
         };
         service.folders = vec![folder("Work"), folder("Home")];
-        assert!(cloud(&service).is_none());
+        assert!(cloud(&service, &[]).is_none());
         let status = |state: &str| {
             Some(cloud_state::Status {
                 state: state.into(),
@@ -774,7 +774,7 @@ mod tests {
             })
         };
         service.status = status("syncing");
-        let q = cloud(&service).unwrap();
+        let q = cloud(&service, &[]).unwrap();
         assert_eq!((q.on, q.cmd), (true, extra(Extra::CloudPause)));
         assert_eq!(q.subtitle.as_deref(), Some("Syncing 3 files"));
         let menu = q.menu.unwrap();
@@ -788,8 +788,20 @@ mod tests {
         assert_eq!(labels(&menu), ["Pause Syncing", "Open Work", "Open Home"]);
         let home = Extra::CloudFolder("/home/me/Home".into());
         assert_eq!(menu.rows[2].cmd, Some(extra(home)));
+        let held = Review {
+            name: "Work".into(),
+            root: "/home/me/Work".into(),
+            paths: vec!["/home/me/Work/a".into(), "/home/me/Work/b".into()],
+        };
+        let menu = cloud(&service, &[held]).unwrap().menu.unwrap();
+        assert_eq!(
+            labels(&menu)[..2],
+            ["Pause Syncing", "Review 2 Held Files in Work"]
+        );
+        let review = Extra::CloudReview("/home/me/Work".into());
+        assert_eq!(menu.rows[1].cmd, Some(extra(review)));
         (service.status, service.pause_reason) = (status("paused"), "metered".into());
-        let q = cloud(&service).unwrap();
+        let q = cloud(&service, &[]).unwrap();
         assert_eq!((q.on, q.subtitle.as_deref()), (false, Some("Metered")));
         assert_eq!(labels(&q.menu.unwrap())[0], "Resume Syncing");
     }

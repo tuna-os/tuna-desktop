@@ -357,6 +357,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/welcome bin bin/runa-tuna >session-report/welcome.log 2>&1 || s=$?
           cat session-report/welcome.log; exit "$s"
+      - name: What cloud drives ask
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/cloud bin bin/runa-tuna >session-report/cloud.log 2>&1 || s=$?
+          cat session-report/cloud.log; exit "$s"
       - name: A finger on the app grid
         if: '!cancelled()'
         env: *programs

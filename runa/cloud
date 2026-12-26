@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# What cloud drives ask, in a headless session with a stand-in for their service.
+#
+# Usage: runa/cloud GTK_BIN_DIR RUNA_BINARY
+#
+# The files that are held until the user looks at them, and the folder of an account that is gone:
+# what is told, that nothing is uploaded or removed without a yes to the files that were shown, and
+# that the lock screen has none of it. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-cloud-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+cloud=
+stop() {
+    [ -z "$cloud" ] || kill "$cloud" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+
+work=/home/me/Work
+old="/home/me/Old #1"
+stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive --method "org.tuna.Proof.Fixture.$1" "${@:2}" >/dev/null; }
+# How often the service got this call. What is sent has to be all of it.
+calls() { grep -cF -- " call $1" "$dir/cloud.log" || true; }
+times() { [ "$(calls "$2")" = "$1" ]; }
+never() { sleep 0.7; times 0 "$1" || fail "$2"; echo "ok: $2"; }
+focused() { has "$1\" [ref=" agent snapshot && agent snapshot | grep -F "$1" | grep -qF focused; }
+press() { agent click "$1" >/dev/null; }
+key() { agent key "$1" >/dev/null; }
+
+agent start --bin-dir "$dir/bin" >/dev/null
+# The inner shell writes down its own number, which is then the service's.
+agent run sh -c "echo \$\$ >\"\$1\"; shift; exec \"\$@\"" sh "$dir/cloud.pid" \
+    "$python" "$root/scripts/lib/tuna-clouddrive-stub.py" "$dir/cloud.log" >/dev/null 2>&1 &
+check "the service is asked" times 1 "GetStatus ()"
+cloud=$(cat "$dir/cloud.pid")
+stand_in Set up-to-date 0 "[('Work', '$work')]"
+
+stand_in Hold "$work" "['$work/a.txt', '$work/b/<b> c.txt']"
+check "held files are told of" shows '2 Files in Work Are Held'
+key super+n
+check "with a button" shows 'button "Review"'
+press button:Review
+check "which asks" shows 'Upload Held Files to Work?'
+check "about these files" shows 'b/<b> c.txt'
+check "Not Now is chosen" focused 'button "Not Now'
+key Return
+check "Enter closes it" hides 'Upload Held Files'
+never AcceptLocalFiles "and sends nothing"
+press menu:System
+press "button:Cloud Drives Menu"
+check "quick settings ask too" shows 'menu item "Review 2 Held Files in Work"'
+press "menu item:Review 2 Held Files in Work"
+check "about the same" shows 'Upload Held Files to Work?'
+key Escape
+check "Escape closes it" hides 'Upload Held Files'
+never AcceptLocalFiles "and sends nothing either"
+
+review() {
+    press menu:System
+    press "button:Cloud Drives Menu"
+    check "$1" shows "menu item \"Review $2"
+    press "menu item:Review $2"
+    check "and asks" shows 'Upload Held Files to Work?'
+}
+review "it is still there" "2 Held Files in Work"
+stand_in Hold "$work" "['$work/a.txt', '$work/new.txt']"
+sleep 0.7
+hides '"new.txt"' || fail "the question stays what it was"
+press button:Upload
+check "what was shown is sent" times 1 "AcceptLocalFiles ('$work', ['$work/a.txt', '$work/b/<b> c.txt'])"
+check "and refused, for the files are others" shows 'Held Files Were Not Uploaded'
+review "the new ones can be looked at" "2 Held Files in Work"
+check "and are there" shows '"new.txt"'
+press button:Upload
+check "a yes to them is sent" times 1 "AcceptLocalFiles ('$work', ['$work/a.txt', '$work/new.txt'])"
+check "each once" times 2 AcceptLocalFiles
+check "nothing is told any more" hides 'Held'
+
+stand_in Unsynced "$old" "int64 -1"
+check "a folder that can't be checked is told of" shows 'Could Not Check Old #1 for Unsynced Files'
+hides 'Remove Folder' || fail "it can't be removed"
+echo "ok: it can't be removed"
+stand_in SetUnsynced "$old" "['$old/x.txt']"
+stand_in Unsynced "$old" "int64 1"
+check "unsynced files are told of" shows '1 File in Old #1 Is Not Synced'
+offered() {
+    shows 'button "Remove Folder…"' || key super+n
+    check "$1" shows 'button "Remove Folder…"'
+    press "button:Remove Folder…"
+    check "which asks first" shows 'Remove the Folder Old #1?'
+}
+offered "the folder can be removed"
+check "about this file" shows '"x.txt"'
+check "Cancel is chosen" focused 'button "Cancel'
+key Escape
+check "Escape closes the question" hides 'Remove the Folder'
+never RemoveFolder "and removes nothing"
+
+stand_in Unsynced "$old" "int64 1"
+offered "it is offered again"
+stand_in SetUnsynced "$old" "['$old/x.txt', '$old/y.txt']"
+press "button:Move to Trash"
+check "a yes sends what was shown" times 1 "RemoveFolder ('$old', ['$old/x.txt'])"
+check "which is refused, for there is more" shows 'Folder Was Not Removed'
+shows 'button "Review Again"' || key super+n
+check "and can be looked at" shows 'button "Review Again"'
+press "button:Review Again"
+check "anew" shows '"y.txt"'
+press "button:Move to Trash"
+check "a yes to that is sent" times 1 "RemoveFolder ('$old', ['$old/x.txt', '$old/y.txt'])"
+check "each once" times 2 RemoveFolder
+check "and nothing is left to tell" hides 'Old #1'
+
+stand_in Unsynced "$old" "int64 2"
+offered "another time"
+agent run gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 || true
+check "the lock screen comes" shows '"Lock Screen"'
+check "without the question" hides 'Remove the Folder'
+key Tab
+key Return
+sleep 0.7
+times 2 RemoveFolder || fail "and no key answers it there"
+echo "ok: and no key answers it there"
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

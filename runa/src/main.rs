@@ -153,6 +153,7 @@ mod click_type;
 mod clipboard;
 mod clipboard_menu;
 mod clock;
+mod cloud_drives;
 mod commands;
 mod compass;
 mod core;

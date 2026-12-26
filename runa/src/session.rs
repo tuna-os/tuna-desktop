@@ -467,6 +467,8 @@ pub struct Session {
     pub on_banner: bool,
     /// The dialog asks whether to delete an app's data, and this is chosen now.
     pub delete_data: Option<bool>,
+    /// The dialog asks about a folder of the cloud drives, with these files in it.
+    pub files: Option<Files>,
     /// The search finds apps by some of their letters too.
     pub fuzzy: bool,
     /// The clipboard and what was copied before.
@@ -682,6 +684,17 @@ pub struct Dialog {
     pub cancel: Cmd,
 }
 
+/// What a question about a folder of the cloud drives has besides its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Files {
+    /// What a screen reader calls them.
+    pub label: &'static str,
+    /// There may be thousands, or none.
+    pub names: Same<Vec<String>>,
+    /// The other answer than the safe one takes something away.
+    pub destructive: bool,
+}
+
 /// A question of another program with something to type. Never what is typed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompt {
@@ -892,6 +905,8 @@ pub enum Cmd {
     Remove(crate::removal::Answer),
     /// Answers a question of [`crate::permits`], by its number.
     Grant(u64, tuna_shell_agents::clipboard_consent::Choice),
+    /// Answers a question of [`crate::cloud_drives`], by its number.
+    CloudAnswer(u64, bool),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.

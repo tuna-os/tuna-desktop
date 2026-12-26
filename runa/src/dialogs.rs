@@ -11,7 +11,7 @@ use crate::end_session::BOOT_OPTIONS;
 use crate::notices::Icon;
 use crate::popups::Popup;
 use crate::removal::Answer;
-use crate::session::{Cmd, Cmds, Dialog, Ending, Same, Session, Stuck, WindowMenu};
+use crate::session::{Cmd, Cmds, Dialog, Ending, Files, Same, Session, Stuck, WindowMenu};
 use crate::uninstall::text;
 use crate::words::{ptr, ptrs, tr};
 
@@ -19,6 +19,8 @@ use crate::words::{ptr, ptrs, tr};
 const WIDTH: f32 = 352.0;
 /// The same of the question before an app is uninstalled.
 const REMOVE_WIDTH: f32 = 312.0;
+/// The same of a question about files.
+const FILES_WIDTH: f32 = 363.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
 
@@ -128,6 +130,45 @@ fn ending(ending: &Ending) -> (Vec<El>, Vec<El>) {
     (install.into_iter().chain(warning).collect(), people)
 }
 
+/// How high the files of a question are together.
+const FILES: f32 = 160.0;
+
+/// The files a question is about. Only those in sight are built.
+fn files(files: &Files) -> El {
+    let count = files.names.len();
+    let name = |p: &Popup, i: usize| {
+        let files = p.session.files.as_ref();
+        files
+            .and_then(|f| f.names.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let rows = col()
+        .key("files")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            count,
+            23.0,
+            |_: &Popup, i| i.to_string().into(),
+            move |p: &Popup, i| {
+                let words = text(name(p, i)).font(shell::body()).color(shell::tint(1.0));
+                words.w_full().wrap().padding(2.0).role("listitem")
+            },
+        );
+    let list = col()
+        .w_full()
+        .mt(18.0)
+        .h(FILES)
+        .fill(Color::srgb(0x1e1e1e))
+        .child(rows);
+    list.scroll(ScrollSpec::default())
+        .role("list")
+        .label(files.label)
+        .key("files-list")
+        .focusable(true)
+}
+
 /// The card of a dialog, with more under its text and before its buttons.
 fn card<S: Answers>(
     s: &Session,
@@ -136,14 +177,16 @@ fn card<S: Answers>(
     width: f32,
     boot_menu: bool,
 ) -> El {
-    let text = shell::modal_text(&dialog.body, shell::body());
+    let text = |body: &str| shell::modal_text(body, shell::body());
+    let texts: Vec<El> = match (s.delete_data, &s.files) {
+        (Some(_), _) => vec![text(&dialog.body).mt(12.0)],
+        (None, Some(_)) => dialog.body.split("\n\n").map(text).collect(),
+        (None, None) => vec![text(&dialog.body)],
+    };
     let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
-        .child(match s.delete_data {
-            Some(_) => text.mt(12.0),
-            None => text,
-        })
+        .children(texts)
         .children(under);
     if !dialog.busy.is_empty() {
         let rows = dialog.busy.iter().map(|busy| {
@@ -174,6 +217,9 @@ fn card<S: Answers>(
         };
         let button = match cmd {
             Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
+            Cmd::CloudAnswer(_, true) if s.files.as_ref().is_some_and(|f| f.destructive) => {
+                shell::modal_destructive(&key, label)
+            }
             _ => shell::modal_button(&key, label),
         };
         button
@@ -215,6 +261,13 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
     let (more, width) = match (p.session.delete_data, &p.session.ending) {
         _ if !own => (Default::default(), WIDTH),
         (Some(delete), _) => ((Vec::new(), vec![data_choice(delete)]), REMOVE_WIDTH),
+        _ if let Some(about) = &p.session.files => {
+            let some = !about.names.is_empty();
+            (
+                (some.then(|| files(about)).into_iter().collect(), Vec::new()),
+                FILES_WIDTH,
+            )
+        }
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => (Default::default(), WIDTH),
     };

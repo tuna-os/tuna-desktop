@@ -36,6 +36,10 @@ const ERROR: &str = "error";
 
 const SHOW_CONFLICT: &str = "show-conflict";
 
+/// Errors that say the list the user saw is not the one there is now.
+pub const HELD_CHANGED: &str = "org.tuna.CloudDrive.Error.HeldChanged";
+pub const UNSYNCED_CHANGED: &str = "org.tuna.CloudDrive.Error.UnsyncedChanged";
+
 /// One drive from `ListFolders`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -175,6 +179,89 @@ impl Review {
 pub fn review_label(name: &str, files: usize) -> String {
     let noun = if files == 1 { "File" } else { "Files" };
     format!("Review {files} Held {noun} in {name}")
+}
+
+/// What tells that files are held in a drive: a title and a body.
+pub fn held_notice(review: &Review) -> (String, String) {
+    match review.paths.len() {
+        1 => (
+            format!("A File in {} Is Held", review.name),
+            "Review it before it is uploaded.".to_owned(),
+        ),
+        files => (
+            format!("{files} Files in {} Are Held", review.name),
+            "Review them before they are uploaded.".to_owned(),
+        ),
+    }
+}
+
+/// What tells that the service did not take the held files of the drive
+/// `name`; `changed` after [`HELD_CHANGED`].
+pub fn not_uploaded(name: &str, changed: bool) -> (&'static str, String) {
+    let body = if changed {
+        format!("The list of held files in {name} changed.")
+    } else {
+        format!("The held files in {name} could not be accepted.")
+    };
+    ("Held Files Were Not Uploaded", body)
+}
+
+/// A question about a folder, with a safe answer and one that acts. All of
+/// it is plain text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub title: String,
+    pub texts: Vec<String>,
+    /// The files it is about, with the list's accessible name.
+    pub list: Option<(&'static str, Vec<String>)>,
+    pub safe: &'static str,
+    pub act: &'static str,
+    pub destructive: bool,
+}
+
+/// Asks whether to upload a drive's held files.
+pub fn held_question(review: &Review) -> Question {
+    Question {
+        title: format!("Upload Held Files to {}?", review.name),
+        texts: vec![
+            "These files were in the folder before the service could tell whose they were, \
+             so uploading sends them to this account."
+                .to_owned(),
+            "A file that differs from the online one is kept in both versions. Uploading \
+             also releases files saved in this folder since the last sync."
+                .to_owned(),
+        ],
+        list: Some(("Held files", shown_paths(&review.root, &review.paths))),
+        safe: "Not Now",
+        act: "Upload",
+        destructive: false,
+    }
+}
+
+/// Asks whether to move the folder of a gone account to the Trash.
+pub fn removal_question(removal: &Removal) -> Question {
+    let name = root_name(&removal.root);
+    let unsynced = match removal.paths.len() {
+        0 => "No file in it was found to be unsynced.",
+        1 => "This file is not on the server:",
+        _ => "These files are not on the server:",
+    };
+    let shown = shown_paths(Path::new(&removal.root), &removal.paths);
+    Question {
+        title: format!("Remove the Folder {name}?"),
+        texts: vec![
+            format!("The whole folder {name} moves to the Trash."),
+            unsynced.to_owned(),
+        ],
+        list: (!shown.is_empty()).then_some(("Unsynced files", shown)),
+        safe: "Cancel",
+        act: "Move to Trash",
+        destructive: true,
+    }
+}
+
+fn shown_paths(root: &Path, paths: &[String]) -> Vec<String> {
+    paths.iter().map(|path| shown_path(root, path)).collect()
 }
 
 /// `path` relative to `root`, as [`one_line`] shows it.
@@ -1390,5 +1477,37 @@ mod tests {
         assert_eq!(told.answered(&root), Some(9));
         assert_eq!(told.step(&one), []);
         assert_eq!(told.step(&[]), []);
+    }
+
+    #[test]
+    fn the_questions_name_the_folder_and_list_what_is_sent() {
+        let review = Review {
+            name: "Work".into(),
+            root: "/home/me/Work".into(),
+            paths: vec!["/home/me/Work/a/b.txt".into()],
+        };
+        assert_eq!(
+            held_notice(&review).0,
+            "A File in Work Is Held",
+            "one file is not several"
+        );
+        let held = held_question(&review);
+        assert_eq!(held.title, "Upload Held Files to Work?");
+        assert_eq!(held.list, Some(("Held files", vec!["a/b.txt".into()])));
+        assert!(!held.destructive);
+
+        let mut removal = Removal {
+            root: "/home/me/Work".into(),
+            paths: review.paths,
+        };
+        let gone = removal_question(&removal);
+        assert_eq!(gone.title, "Remove the Folder Work?");
+        assert_eq!(gone.texts[1], "This file is not on the server:");
+        assert_eq!(gone.list, Some(("Unsynced files", vec!["a/b.txt".into()])));
+        assert!(gone.destructive);
+        removal.paths.clear();
+        let gone = removal_question(&removal);
+        assert_eq!(gone.list, None);
+        assert_eq!(gone.texts[1], "No file in it was found to be unsynced.");
     }
 }

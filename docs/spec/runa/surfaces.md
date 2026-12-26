@@ -173,6 +173,14 @@ each drive. Runa tells of files that were kept twice and of errors. All of that 
 file for both shells (`crates/shell-gtk/src/cloud_state.rs`). Unlike in the GTK shell, pausing from
 the menu closes it, as every row does.
 
+Files that the service holds back are told of, and Review, there or in the menu, asks whether to upload
+them. When an account is gone, what was left unsynced in its folder is told of, with Remove Folder… if
+that can be done, which asks before the folder moves to the Trash. Each question lists its files and
+has the safe answer as the one of Enter and Escape. A yes sends exactly the files that were shown, and
+the service refuses it if they are others by then. Locking takes a question away, and nobody is asked
+while the screen is locked (`runa/src/cloud_drives.rs`). `runa/cloud` checks this. The share
+confirmation of the GTK shell (`share_prompter.rs`) is missing.
+
 ## Apps from the store
 
 With `org.tuna.shell.app-menu flatpak-store-pages` the menu of a Flatpak app has App Details, which
