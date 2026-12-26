@@ -83,7 +83,8 @@ expected comes from the image: when its payload hashes include
 `V-GREETER-TUNA`, the return to the greeter after logout and reboot must be
 Tuna's, and `V-LOCK-USER-SWITCH` runs; an older image keeps GNOME Shell's
 greeter. This applies only when the harness that qualifies the image (its release
-tag, or the `published-harness` pin for its package) contains it, which
+tag, the `published-harness` pin for its package, or a dispatch's `harness`
+input) contains it, which
 starts at main commit e6b86789e. Today neither does: the `v1.0.0-beta.4`
 tag predates it and the `1.0.0beta.3` pin (458287cd) predates it too, so a
 dispatch with the `marlin:tuna-testing` digest alone runs the old harness, which
