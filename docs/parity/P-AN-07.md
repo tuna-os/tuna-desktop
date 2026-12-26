@@ -171,8 +171,9 @@ The compositor stacks the dash above it, so the grid slides behind the dash; whi
 G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
 A swipe holds the grid on the same travel.
 
-Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
+The committed capture does not sample the window previews inside the card during the picker/app-grid swap;
 Tuna blends them straight between their two rests.
+The capture now records them, in two further directions with a landscape and a portrait window open (`app-grid-show-windows`, `app-grid-hide-windows`), but it has not been run yet and Tuna is not compared.
 Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
 the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, and the title and close button fade in and out, all 200 ms ease-out-quad with no delay.
 `hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways;
