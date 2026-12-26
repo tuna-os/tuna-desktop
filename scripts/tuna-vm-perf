@@ -40,7 +40,8 @@ def guest_probe(agent, action, index=None, out=None, start_owner=None):
                       "gnome-trace-stop", "gnome-trace-read",
                       "gnome-trace-failed-stop", "gnome-trace-failed-stop-read",
                       "kernel-trace-stop", "kernel-trace-read", "kernel-formats-read",
-                      "kernel-discovery-read", "tuna-overview-start", "tuna-overview-stop"):
+                      "kernel-discovery-read", "tuna-overview-start", "tuna-overview-stop",
+                      "tuna-input-thread"):
         raise ValueError("unsupported performance probe")
     arguments = [action]
     if action == "notify":
@@ -110,6 +111,13 @@ def guest_probe(agent, action, index=None, out=None, start_owner=None):
     if supervised and out is not None:
         retain_unobserved_start(out, pid)
     raise RuntimeError(f"guest performance {action} timed out")
+
+
+def require_input_thread(agent, desktop, meta):
+    """A Tuna run labelled observer_hw_cursor=true must have taken the flag."""
+    if desktop == "tuna" and "observer_hw_cursor=true" in meta:
+        if guest_probe(agent, "tuna-input-thread").get("input_thread") is not True:
+            raise RuntimeError("tuna-input thread not confirmed for the hardware cursor run")
 
 
 def retain_unobserved_start(out, pid):
@@ -628,6 +636,7 @@ def main():
             if original_reference['image'] != reference_image:
                 raise ValueError('stock process image differs from shared reference')
             (out / 'stock-reference-before.json').write_text(json.dumps(original_reference, indent=2))
+        require_input_thread(agent, args.desktop, args.meta)
         aggregate_admission=None;guest_aggregate=None
         if args.guest_aggregate_cpu:
             from corral_guest_admission import AggregateAdmission
