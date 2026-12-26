@@ -66,6 +66,9 @@ back. After every step it gates on the compositor state
              (ADR 0019 slice 5)
   H-SCROLL-DRAG  in scroll mode a Super+drag from A to B moves the column,
              and it returns to B after a replug (ADR 0019 slice 6)
+  H-SCROLL-TOPLEVEL-DRAG  in scroll mode a tab protocol-probe tears off with
+             xdg_toplevel_drag_v1 on A shows the insert hint on B and drops
+             into B's strip (ADR 0019 slice 6)
   H-SCROLL-MOVE-MONITOR  in scroll mode Super+Shift+Ctrl+Right moves the
              focused column from A to B, and Left moves it back
              (ADR 0019 slice 7)
@@ -1364,6 +1367,21 @@ def run(args):
                 wait_for("H-SCROLL-FOCUSED-OUTPUT: scroll mode off", lambda: state().get("session_mode") == "gnome")
             return f"after a click on empty {B}, a client opened with the pointer on {A} became a column on {B}"
 
+        def columns(output):
+            return [column for strip in state().get("strips", []) if strip["output"] == output
+                    for column in strip["columns"]]
+
+        def move_to(x, y):
+            def there():
+                pos = state().get("pointer_position")
+                if not pos:
+                    return False
+                if abs(pos[0] - x) < 20 and abs(pos[1] - y) < 20:
+                    return True
+                send(f"move {max(-60, min(60, int((x - pos[0]) / 3)))} {max(-60, min(60, int((y - pos[1]) / 3)))}")
+                return False
+            wait_for(f"the pointer at {x:.0f},{y:.0f}", there, 30)
+
         @ends_with_a_alone
         def scroll_drag():
             """H-SCROLL-DRAG: a Super+drag moves client A's column to B's
@@ -1382,21 +1400,6 @@ def run(args):
             check(f"{label}: {B} right of primary {A}", [A, B], (f"{B} at x={wa}", arranged))
             toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
             moved = window("A")["id"]
-
-            def columns(name):
-                return [column for strip in state().get("strips", []) if strip["output"] == name
-                        for column in strip["columns"]]
-
-            def move_to(x, y):
-                def there():
-                    pos = state().get("pointer_position")
-                    if not pos:
-                        return False
-                    if abs(pos[0] - x) < 20 and abs(pos[1] - y) < 20:
-                        return True
-                    send(f"move {max(-60, min(60, int((x - pos[0]) / 3)))} {max(-60, min(60, int((y - pos[1]) / 3)))}")
-                    return False
-                wait_for(f"H-SCROLL-DRAG: the pointer at {x:.0f},{y:.0f}", there, 30)
 
             def drag(to):
                 """Super+drag client A's window to the empty right of `to`."""
@@ -1443,6 +1446,81 @@ def run(args):
                 if home:
                     clients["A"] = (home, clients["A"][1])
             return f"a Super+drag moved client A's column to {B}, where it returned after a replug"
+
+        @ends_with_a_alone
+        def scroll_toplevel_drag():
+            """H-SCROLL-TOPLEVEL-DRAG: protocol-probe tears a tab off on A
+            with xdg_toplevel_drag_v1; over B it shows the insert hint, and
+            the drop puts it in B's strip. A primary; A alone before and
+            after."""
+            label = "scroll toplevel drag"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B],
+                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            probe_log = out / "scroll-toplevel-drag-probe.log"
+
+            def probed(app_id):
+                return next((w for w in state().get("windows", []) if w.get("app_id") == app_id), None)
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-TOPLEVEL-DRAG: scroll mode", lambda: state().get("session_mode") == "scroll")
+                # The press makes A the focused output, where the probe opens.
+                point_into(A)
+                send("press")
+                send("release")
+                probe = launch([str(ROOT / "target/debug/examples/protocol-probe"), "toplevel-drag",
+                                "--state", str(state_path)], probe_log.stem, env | {"WAYLAND_DISPLAY": SOCKET})
+
+                def probe_says(line):
+                    def said():
+                        text = probe_log.read_text(errors="replace")
+                        if line in text.splitlines():
+                            return True
+                        if probe.poll() is not None:
+                            raise RuntimeError(f"protocol-probe exited with {probe.returncode} before {line!r}: "
+                                               f"{text.strip()[-300:]}")
+                        return False
+                    wait_for(f"H-SCROLL-TOPLEVEL-DRAG: protocol-probe to print {line!r}", said, 30)
+
+                try:
+                    probe_says("ready")
+                    time.sleep(1)
+                    x, y, w, h = probed("tuna-probe-drag-tabs")["rect"]
+                    move_to(x + w / 2, y + h / 2)
+                    send("press")
+                    try:
+                        probe_says("dragging")
+                        tab = probed("tuna-probe-drag-tab")["id"]
+                        x, y, w, h = outputs()[B]["rect"]
+                        move_to(x + w * 0.85, y + h / 2)
+
+                        def hinted():
+                            hint = state().get("tile_preview") or {}
+                            return hint.get("window") == tab and hint["rect"][0] + hint["rect"][2] > x
+
+                        wait_for(f"H-SCROLL-TOPLEVEL-DRAG: the insert hint on {B}", hinted)
+                    finally:
+                        send("release")
+                    probe_says("dropped")
+                    wait_for(f"H-SCROLL-TOPLEVEL-DRAG: the torn-off tab in {B}'s strip",
+                             lambda: [tab] in columns(B))
+                    if probe.wait(timeout=20) != 0:
+                        raise RuntimeError(f"protocol-probe exited with {probe.returncode}: "
+                                           f"{probe_log.read_text(errors='replace').strip()[-300:]}")
+                finally:
+                    if probe.poll() is None:
+                        probe.kill()
+                        probe.wait()
+            except RuntimeError as error:
+                raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-TOPLEVEL-DRAG: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            return f"a tab torn off on {A} showed the insert hint on {B} and dropped into its strip"
 
         @ends_with_a_alone
         def scroll_move_monitor():
@@ -1769,6 +1847,10 @@ def run(args):
             assertions["H-SCROLL-DRAG"] = [True, scroll_drag()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-DRAG"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-TOPLEVEL-DRAG"] = [True, scroll_toplevel_drag()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-TOPLEVEL-DRAG"] = [False, str(error)]
         try:
             assertions["H-SCROLL-MOVE-MONITOR"] = [True, scroll_move_monitor()]
         except (RuntimeError, subprocess.SubprocessError) as error:
