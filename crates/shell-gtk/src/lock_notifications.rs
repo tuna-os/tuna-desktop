@@ -74,9 +74,12 @@ pub enum MediaAction {
 /// Drives a player, by its bus name, from its `MediaMessage`'s controls.
 pub type MediaActions = Rc<dyn Fn(&str, MediaAction)>;
 
-/// The container's width with its 12px margins: GNOME 51's source boxes
-/// are 433px in the paired capture (docs/parity/P-NT-03.md).
-const WIDTH: i32 = 433 + 2 * 12;
+/// The container's width with its margins (style.css): GNOME 51's source
+/// boxes are 433px in the paired capture (docs/parity/P-NT-03.md). The
+/// right margin is 13px so the width is even: centred on an even-width
+/// monitor, the boxes then land on whole pixels, 1px left of where an
+/// odd width rounds them, as GNOME's do.
+const WIDTH: i32 = 12 + 433 + 13;
 
 /// One monitor's `NotificationsBox`.
 pub struct NotificationsBox {
@@ -446,6 +449,29 @@ pub fn wakes_screen(before: &[LockEntry], after: &[LockEntry]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_container_is_even_so_the_boxes_centre_on_gnomes_pixel() {
+        assert_eq!(WIDTH % 2, 0);
+        let left = (1280 - WIDTH) / 2 + 12;
+        assert_eq!(left, 423);
+        let css = include_str!("style.css");
+        assert!(css.contains(
+            "window.tuna-lock .unlock-dialog-notifications-container {\n  margin: 12px 13px 12px 12px;"
+        ));
+    }
+
+    #[test]
+    fn banner_action_buttons_use_gnomes_notification_fill() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner .message-actions button {")
+            .nth(1)
+            .and_then(|r| r.split('}').next())
+            .unwrap();
+        assert!(rule.contains("background-color: rgba(255, 255, 255, 0.15);"));
+        assert!(css.contains(".message.banner .message-actions button:hover {\n  background-color: rgba(255, 255, 255, 0.3);"));
+    }
 
     #[test]
     fn detail_lines_escape_and_flatten_like_gnome() {

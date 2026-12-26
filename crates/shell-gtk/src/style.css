@@ -1018,6 +1018,19 @@ window.tuna-banners {
   border-width: 0;
   padding-top: 0;
   padding-bottom: 0;
+  /* %notification_button (gnome-shell 51.0 _common.scss, _drawing.scss):
+     white at 15% over the card, 30% hovered, 20% pressed. */
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+
+.message.banner .message-actions button:hover {
+  background-color: rgba(255, 255, 255, 0.3);
+}
+
+.message.banner .message-actions button:active {
+  background-color: rgba(255, 255, 255, 0.2);
 }
 
 /* A banner's 6px padding and transparent 1px border are its children's
@@ -2031,7 +2044,7 @@ window.tuna-lock .login-dialog-message.login-dialog-message-hint {
 /* NotificationsBox (_login-lock.scss): a 29em column of source boxes,
    white at 10% (20% with a critical notification), 16px corners. */
 window.tuna-lock .unlock-dialog-notifications-container {
-  margin: 12px;
+  margin: 12px 13px 12px 12px;
   background: none;
 }
 window.tuna-lock .unlock-dialog-notification-source {
