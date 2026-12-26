@@ -2,9 +2,9 @@
 
 **Behavior:** Tuna addition beyond GNOME 51: per-app window rules in scroll mode (niri `window-rule`, PaperWM `winprops`)
 
-**Status:** partial
+**Status:** pass (nested)
 
-**Owner:** Only rules that open a window on a given output (#1669) remain in #2007.
+**Owner:** Complete: the rules of #2007 are all implemented.
 
 **Tests:**
 
@@ -12,6 +12,7 @@
 - proof:G-SCROLL-WINDOW-RULES-OPEN
 - proof:G-SCROLL-WINDOW-RULES-WORKSPACE
 - proof:G-SCROLL-WINDOW-RULES-FLOATING
+- proof:G-SCROLL-WINDOW-RULES-OUTPUT
 - cargo:strip_window_rule_sets_the_width_of_matching_windows_only
 - cargo:strip_window_rule_zero_lets_only_the_matching_window_choose
 - cargo:strip_window_rule_matches_an_app_id_sent_before_the_first_commit
@@ -38,6 +39,13 @@
 - cargo:strip_window_rule_floating_wins_over_open_maximized
 - cargo:strip_window_rule_floating_leaves_dialogs_and_other_modes_alone
 - cargo:strip_window_rule_floating_leaves_a_window_the_user_toggled
+- cargo:strip_window_rule_opens_on_a_named_output
+- cargo:strip_window_rule_output_follows_the_late_name_once
+- cargo:strip_window_rule_output_leaves_a_shared_column_it_joined
+- cargo:strip_window_rule_output_combines_with_the_other_settings
+- cargo:strip_window_rule_output_combines_with_a_named_workspace
+- cargo:strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone
+- cargo:window_rules_name_an_output_independently_of_the_other_settings
 - cargo:a_restored_workspace_wins_over_a_window_rule
 - cargo:window_rules_match_the_exact_app_id_or_a_regex_between_slashes
 - cargo:window_rules_need_every_matcher_and_the_last_match_wins
@@ -50,7 +58,7 @@
 
 **Evidence:**
 
-`org.tuna.shell.strip window-rules` matches a window's app id, title or both, exactly or by regular expression, and sets the width its new column opens with, whether it opens maximized (a full-width column) or fullscreen, whether it opens in the floating layer above the strip at the size its client chooses, and the named workspace it opens on, in the background.
+`org.tuna.shell.strip window-rules` matches a window's app id, title or both, exactly or by regular expression, and sets the width its new column opens with, whether it opens maximized (a full-width column) or fullscreen, whether it opens in the floating layer above the strip at the size its client chooses, the named workspace it opens on, in the background, and the connected output whose strip it opens in.
 Each setting comes from the last matching rule that sets it.
 Read live;
 windows already open stay as they are.
