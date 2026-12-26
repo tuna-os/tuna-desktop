@@ -1325,10 +1325,20 @@ jobs:
       # joins drm-smoke's assertions.txt. D-ANIMATIONS-SOFTWARE: that software-
       # rendered session has animations off, and on with TUNA_FORCE_ANIMATIONS=1.
       - run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt
+      # The same budget with the input thread and cursor planes (#1931, ADR
+      # 0015 slice (d)(ii)); its own assertions.txt, as the ids repeat.
+      - name: Idle wakeups with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups-hw-cursor --assertions drm-smoke-artifacts/idle-wakeups-hw-cursor/assertions.txt
       # G-SCROLL-PARITY: himachal's touchpad and two wheel mice (uinput,
       # real libinput) on the vkms card; what a client window is sent
       # against Mutter 51's capture (tests/gnome-reference/scroll-reference.json).
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
+      - name: Scroll parity with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity-hw-cursor --assertions drm-smoke-artifacts/scroll-parity-hw-cursor/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SWIPE-MULTI, D-SWIPE-RTL, D-SCALE-MIXED,
       # D-SCREENSHOT-KEYS-MULTI, D-SCREENSHOT-WINDOWS-MULTI,
@@ -6427,6 +6437,8 @@ jobs:
           ledger-in/drm-smoke/dual-hw-cursor/assertions.txt
           ledger-in/hotplug/dock-monitors-hw-cursor/assertions.txt
           ledger-in/drm-smoke/hw-cursor/assertions.txt
+          ledger-in/drm-smoke/idle-wakeups-hw-cursor/assertions.txt
+          ledger-in/drm-smoke/scroll-parity-hw-cursor/assertions.txt
       - env:
           CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
         run: |

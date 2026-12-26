@@ -38,6 +38,10 @@ in the distance a finger travel gives, not in what a compositor does with
 it). The first failure, or the pass, is appended to --assertions as
 "G-SCROLL-PARITY pass|fail ...".
 
+With TUNA_HW_CURSOR=1 (#1931, ADR 0015) tuna-compositor must also have a
+tuna-input thread and no refused cursor-plane call in its log; no plane need
+be in use.
+
 Needs root through sudo (uinput, vkms), python3-evdev, libinput's
 debug-events tool, wayland-scanner and wayland-client headers, and for
 --compositor mutter podman.
@@ -61,6 +65,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = "/usr/bin/python3"
 IMAGE = "localhost/tuna-gnome51-reference"
 SOCKET = "tuna-scroll-parity"
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_hw_cursor as hw  # noqa: E402
 # (name, uinput command). Touchpad distances are millimetres on the pad.
 PHASES = [
     ("touchpad-slow-down", "scroll 0 20 400 100"),
@@ -258,6 +264,17 @@ def start_tuna(card, artifacts, probe_bin, stack):
                              stdout=open(artifacts / "probe.jsonl", "w"),
                              stderr=open(artifacts / "probe.err", "w"))
     stack.append(lambda: probe.kill())
+    return comp, binary
+
+
+def check_hw_cursor(comp, binary, artifacts):
+    """With the flag, it reached the compositor (which sudo may have spawned)."""
+    pid = hw.descendant(comp.pid, str(binary))
+    if pid is None:
+        fail(f"TUNA_HW_CURSOR=1: no {binary} process to check")
+    found = hw.live_problems(pid, artifacts / "compositor.log")
+    if found:
+        fail(f"TUNA_HW_CURSOR=1: {'; '.join(found)}")
 
 
 def start_mutter(card, artifacts, probe_bin, stack):
@@ -336,7 +353,7 @@ def run(compositor, artifacts):
         probe_bin = build_probe(artifacts / "probe-build")
         devices = Input(artifacts)
         stack.append(devices.close)
-        (start_mutter if compositor == "mutter" else start_tuna)(card, artifacts, probe_bin, stack)
+        session = (start_mutter if compositor == "mutter" else start_tuna)(card, artifacts, probe_bin, stack)
         probe = Tail(artifacts / "probe.jsonl", json.loads)
         events = Tail(artifacts / "libinput.txt", libinput_line)
         if not probe.wait(lambda line: "ready" in line, 60):
@@ -366,6 +383,8 @@ def run(compositor, artifacts):
             phases[name] = {"command": command, "summary": summarise(frames, reported),
                             "frames": frames, "libinput": reported}
             log(f"{name}: {json.dumps(phases[name]['summary'])}")
+        if compositor == "tuna" and hw.flag_on(os.environ):
+            check_hw_cursor(*session, artifacts)
         versions = artifacts / "versions.txt"
         return {"compositor": compositor, "seat_version": enter.get("seat_version"),
                 "versions": versions.read_text().split() if versions.exists() else None,
