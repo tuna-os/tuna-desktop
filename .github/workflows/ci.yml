@@ -5821,14 +5821,16 @@ jobs:
     # with every per-application requirement unchanged. Measured in run
     # 42395487640: about 12 minutes to a logged-in session, then 86-173 s per
     # application; the largest leg (web: 7 applications and automatic
-    # timezone) needs about 31 of its 60 minutes. A leg states nothing about
-    # the matrix: it uploads a receipt and native-core-apps joins them.
+    # timezone) needs about 31 of its 60 minutes. The data domain's journeys
+    # are longer (run 51881180048), so Calendar has its own leg. A leg states
+    # nothing about the matrix: it uploads a receipt and native-core-apps
+    # joins them.
     name: native-core-apps-${{ matrix.leg }}
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
-        leg: [basic, data, media, system, web]
+        leg: [basic, data, calendar, media, system, web]
     runs-on: ubuntu-26.04
     needs: [select-lanes, core-apps-image]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.core-apps-image.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
