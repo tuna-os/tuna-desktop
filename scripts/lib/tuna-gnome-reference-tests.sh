@@ -706,7 +706,8 @@ const source = readFileSync(process.argv[2], 'utf8')
 const out = process.argv[3];
 
 // `searches` is how many searches find something before they stop doing so.
-function load({searches = Infinity} = {}) {
+// `resizable` is whether a window takes the size it is moved to.
+function load({searches = Infinity, resizable = true} = {}) {
     const stdout = [];
     const focused = [];
     let saved = null;
@@ -762,28 +763,70 @@ function load({searches = Infinity} = {}) {
         ease(value, params) { this.animate('value', value, params); }
     }
     const card = new Actor({style: 'workspace-background'});
+    const workspace = new Actor({children: [card]});
+    const windows = [];
+    const clients = [];
+    const pointer = [];
+    // A window and its preview, which moves with the overview's state.
+    const openWindow = () => {
+        const id = 20 - windows.length; // newer windows list first
+        let frame = {x: 0, y: 0, width: 500, height: 350};
+        const window = {
+            get_title: () => 'Lifecycle normal',
+            get_stable_sequence: () => id,
+            get_frame_rect: () => frame,
+            move_resize_frame(_userOp, x, y, width, height) {
+                if (resizable)
+                    frame = {x, y, width, height};
+            },
+        };
+        windows.push(window);
+        class Preview extends Actor {
+            static $gtype = {name: 'FakeWindowPreview'};
+        }
+        const container = new Actor();
+        container.get_transformed_position = () => [id * controls._stateAdjustment.value, 2];
+        workspace.children.push(new Preview({metaWindow: window, window_container: container}));
+    };
     // As GNOME creates it: hidden, but opaque until a first search is cleared.
     const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
     const grid = new Actor();
     const controls = {
         _stateAdjustment: new Adjustment(),
-        _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), new Actor({children: [card]})]}]},
+        _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), workspace]}]},
         _appDisplay: new Actor(),
         _thumbnailsBox: null,
         _searchController: search,
         grab_key_focus() { focused.push('controls'); },
     };
     const fakes = {
-        Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7}},
+        Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7},
+            InputDeviceType: {POINTER_DEVICE: 0}},
         St: {Adjustment, Widget: Actor},
         Gio: {
             _promisify() {},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                setenv() {}
+                spawnv(argv) {
+                    assert.deepEqual(argv, ['/usr/bin/python3', '/proof-lib/tuna-window-lifecycle-client.py']);
+                    openWindow();
+                    const client = {exited: false, get_if_exited() { return this.exited; },
+                        force_exit() { this.exited = true; }};
+                    clients.push(client);
+                    return client;
+                }
+            },
             FileCreateFlags: {NONE: 0},
             File: {new_for_path: path => ({replace: () => ({path, close() {}})})},
         },
         GLib: {
             getenv: name => name === 'GREF_OUT' ? out : null,
+            get_tmp_dir: () => out,
+            get_monotonic_time: () => 0,
             file_set_contents: (path, text) => {
+                if (path.includes('/gref-transitions-command-'))
+                    return;
                 assert.equal(path, `${out}/overview-transitions.json`);
                 writeFileSync(path, text);
                 saved = JSON.parse(text);
@@ -827,7 +870,11 @@ function load({searches = Infinity} = {}) {
         }, disableHelperAutoExit: async () => {}},
         global: {
             workspace_manager: {get_active_workspace_index: () => 1},
+            get_window_actors: () => windows.map(w => ({meta_window: w})),
             stage: {
+                context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+                    notify_absolute_motion: (_time, x, y) => pointer.push([x, y]),
+                })})})},
                 connect: (_name, callback) => setImmediate(callback),
                 disconnect() {},
                 queue_redraw() {},
@@ -838,7 +885,7 @@ function load({searches = Infinity} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, focused, grid, saved: () => saved};
+    return {script, stdout, focused, grid, clients, pointer, saved: () => saved};
 }
 
 // A query without results fails, and the record says where: in the unsampled
@@ -855,6 +902,14 @@ for (const [searches, stage, directions] of [
     assert(!broken.stdout.includes('GREF overview transitions done'));
 }
 
+// A window that never takes its size fails the fixture of the windowed
+// directions, after the others are sampled, and leaves no client running.
+const stuck = load({resizable: false});
+await assert.rejects(stuck.script.run(), /timed out waiting for window 1 at 640x360/);
+assert.equal(stuck.saved().stage, 'window fixture');
+assert.equal(stuck.saved().directions.length, 4);
+assert.deepEqual(stuck.clients.map(c => c.exited), [true]);
+
 const fake = load();
 // The delayed fade as drawn at each sample.
 const fade = [];
@@ -870,7 +925,18 @@ fake.grid.ease = function (props) {
 };
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview transitions done');
-const [show, , search, clear] = fake.saved().directions;
+const [show, , search, clear, showWindows, hideWindows] = fake.saved().directions;
+assert.deepEqual([showWindows.name, hideWindows.name], ['app-grid-show-windows', 'app-grid-hide-windows']);
+// A landscape and a portrait window, with the pointer off their previews.
+assert.deepEqual(showWindows.windows,
+    [{id: 20, frame: [40, 80, 640, 360]}, {id: 19, frame: [540, 80, 360, 560]}]);
+assert.deepEqual(fake.pointer, [[20, 700]]);
+assert.deepEqual(showWindows.samples[0].previews[0],
+    {id: 19, visible: true, opacity: 255, paint_opacity: 255, rect: [19, 2, 3, 4]});
+assert.deepEqual(showWindows.samples.map(s => s.previews[1].rect[0]), [20, 25, 30, 35, 40, 40, 40, 40, 40]);
+assert.deepEqual(hideWindows.settled.previews.map(p => p.id), [19, 20]);
+assert(!('previews' in show.samples[0]));
+assert.deepEqual(fake.clients.map(c => c.exited), [true, true]);
 assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);
 assert.deepEqual(show.transitions, [
     {target: 'FakeAdjustment', property: 'value', duration_ms: 200, mode: 'EASE_OUT_SINE', delay_ms: 0, since_ms: 0},
