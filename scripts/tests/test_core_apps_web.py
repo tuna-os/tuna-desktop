@@ -10,6 +10,8 @@ import itertools
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1035,53 +1037,188 @@ class ForecastRetry(unittest.TestCase):
                    'latitude': 40.7, 'longitude': -74.0,
                    'provider_messages': ['Failed to get METAR data: timed out']}
 
-    def read(self, answers, metar=UP):
-        from core_apps_web import _forecast_reading
-        calls = []
+    NO_ANSWER = {'ok': False, 'status': None, 'error': 'timed out'}
+    GOOD = {'available': True, 'celsius': 3}
+
+    def desktop(self, answers, probes=()):
+        """`answers` and `probes` are consumed one per guest call; an
+        exception among them is raised. A probe is METAR's result."""
         up = self.UP
 
         class Desktop:
+            calls, restarted = [], []
+
             def guest(self, domain, operation, **arguments):
-                calls.append(operation)
+                self.calls.append(operation)
                 if operation == 'forecast':
-                    return dict(answers.pop(0))
-                return {'metar': metar, 'met.no': up}
+                    value = answers.pop(0)
+                else:
+                    value = probes.pop(0) if probes else up
+                if isinstance(value, Exception):
+                    raise value
+                return dict(value) if operation == 'forecast' else {'metar': value, 'met.no': up}
+
+            def restart(self, actor, search_name):
+                self.restarted.append(search_name)
+                return actor | {'window_id': 2}
+        return Desktop()
+
+    def read(self, answers, probes=()):
+        from core_apps_web import _forecast_reading
+        desktop = self.desktop(list(answers), list(probes))
         with mock.patch('core_apps_web.time.sleep'):
-            return _forecast_reading(Desktop()), calls
+            return _forecast_reading(desktop), desktop.calls
+
+    def failure(self, answers, probes=()):
+        with self.assertRaises(RuntimeError) as caught:
+            self.read(answers, probes)
+        return str(caught.exception)
 
     def test_a_retry_that_succeeds_keeps_the_failed_attempt(self):
-        value, calls = self.read([self.UNAVAILABLE, {'available': True, 'celsius': 3}], self.DOWN)
+        value, calls = self.read([self.UNAVAILABLE, self.GOOD], [self.DOWN])
         self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
         self.assertEqual(value['earlier_attempts'][0]['services']['metar'], self.DOWN)
 
     def test_a_service_that_does_not_answer_is_an_outage(self):
-        with self.assertRaisesRegex(RuntimeError, 'external-weather-outage: metar: HTTP Error 503.*'
-                                    'Failed to get METAR data: timed out'):
-            self.read([self.UNAVAILABLE] * 3, self.DOWN)
+        self.assertRegex(self.failure([self.UNAVAILABLE] * 3, [self.DOWN] * 3),
+                         '^external-weather-outage: .*metar: HTTP Error 503.*Failed to get METAR data: timed out')
 
     def test_services_that_answer_make_it_a_product_failure(self):
-        with self.assertRaisesRegex(RuntimeError, 'weather-product-failure: both services answered'):
-            self.read([self.UNAVAILABLE] * 3)
+        self.assertRegex(self.failure([self.UNAVAILABLE] * 3), '^weather-product-failure: both services answered')
+
+    def test_one_failed_probe_does_not_excuse_a_later_product_failure(self):
+        message = self.failure([self.UNAVAILABLE] * 3, [self.DOWN])
+        self.assertRegex(message, '^weather-product-failure: .*attempt 1: metar: HTTP Error 503')
+
+    def test_no_http_answer_is_not_called_an_external_outage(self):
+        message = self.failure([self.UNAVAILABLE] * 3, [self.NO_ANSWER] * 3)
+        self.assertRegex(message, '^weather-services-not-reachable-from-guest: .*metar: timed out')
+
+    def test_a_probe_that_raises_neither_ends_the_retry_nor_hides_the_diagnosis(self):
+        stalled = TimeoutError('probe stalled')
+        value, calls = self.read([self.UNAVAILABLE, self.GOOD], [stalled])
+        self.assertIn('probe stalled', value['earlier_attempts'][0]['services']['probe_error'])
+        message = self.failure([self.UNAVAILABLE] * 3, [stalled] * 3)
+        self.assertRegex(message, '^weather-cause-unknown: .*probe stalled.*Failed to get METAR data')
+
+    def test_a_read_that_raises_is_retried_and_probed(self):
+        value, calls = self.read([TimeoutError('read stalled'), self.GOOD])
+        self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
+        self.assertIn('read stalled', value['earlier_attempts'][0]['reason'])
+
+    def test_an_unretired_guest_child_or_a_spent_leg_stops_at_once(self):
+        from core_apps_web import _forecast_reading
+        from vm_native_desktop import LegBudgetExhausted
+        for answers, probes, uncertain in (([TimeoutError('child')], [], True),
+                                           ([self.UNAVAILABLE], [TimeoutError('child')], True),
+                                           ([LegBudgetExhausted('spent')], [], False),
+                                           ([self.UNAVAILABLE], [LegBudgetExhausted('spent')], False)):
+            desktop = self.desktop(list(answers), list(probes))
+            if uncertain:
+                desktop._uncertain = {'guest_exec_state': 'known'}
+            with self.assertRaises(TimeoutError):
+                _forecast_reading(desktop)
+            self.assertEqual(len(desktop.calls), 2 if probes else 1)
+
+    def test_weather_is_restarted_only_after_a_retry(self):
+        from core_apps_web import _forecast_after_retry
+        actor = {'id': 'org.gnome.Weather', 'window_id': 1}
+        for answers, window, restarted in (([self.GOOD], 1, []), ([self.UNAVAILABLE, self.GOOD], 2, ['Weather'])):
+            desktop = self.desktop(list(answers))
+            with mock.patch('core_apps_web.time.sleep'):
+                current, value = _forecast_after_retry(desktop, actor)
+            self.assertEqual((current['window_id'], desktop.restarted, value['celsius']), (window, restarted, 3))
+
+
+class WeatherWait(unittest.TestCase):
+    """The Weather app's own waits for live data name the cause too."""
+
+    SHOWN = {'nodes': [DIALOG, node('New York', 'label', [0, 1])]}
+
+    def wait(self, observation, metar, uncertain=None, error=None):
+        from core_apps_web import _weather_wait
+        up = ForecastRetry.UP
+        asked = []
+
+        class Desktop:
+            _uncertain = uncertain
+
+            def await_state(self, label, read, predicate, timeout=10):
+                expired = error or TimeoutError('deadline expired: ' + label)
+                expired.last_observation = observation
+                raise expired
+
+            def guest(self, domain, operation, **arguments):
+                asked.append(arguments['station'])
+                return {'metar': metar, 'met.no': up}
+        with self.assertRaises(TimeoutError) as caught:
+            _weather_wait(Desktop(), 'weather-dated-actual-forecast', {'id': 'org.gnome.Weather'},
+                          'New York', lambda row: False)
+        self.assertIs(caught.exception.last_observation, observation)
+        return str(caught.exception), asked
+
+    def test_an_expired_wait_is_attributed_and_still_fails(self):
+        for metar, prefix in ((ForecastRetry.DOWN, 'external-weather-outage: '),
+                              (ForecastRetry.UP, 'weather-product-failure: ')):
+            message, asked = self.wait(self.SHOWN, metar)
+            self.assertIn('deadline expired: weather-dated-actual-forecast; ' + prefix, message)
+            self.assertEqual(asked, ['KNYC'])
+
+    def test_a_missing_place_or_a_stopped_leg_is_not_blamed_on_the_weather(self):
+        from vm_native_desktop import LegBudgetExhausted
+        for change in (dict(observation=None), dict(observation={'nodes': [DIALOG]}),
+                       dict(uncertain={}), dict(error=LegBudgetExhausted('spent'))):
+            arguments = dict(observation=self.SHOWN, metar=ForecastRetry.DOWN) | change
+            message, asked = self.wait(**arguments)
+            self.assertEqual(asked, [])
+            self.assertNotRegex(message, 'external-|weather-(product|cause|services)')
+
+    def test_every_live_data_wait_in_the_journey_is_attributed(self):
+        source = (ROOT / 'scripts/lib/core_apps_web.py').read_text()
+        journey = source[source.index('def _weather(desktop'):source.index('def _elapsed(')]
+        self.assertEqual(journey.count('_weather_wait('), 3)
+        self.assertNotRegex(journey, r'await_state\("weather-(actual-location|dated|content)')
 
 
 class ForecastServices(unittest.TestCase):
-    def test_each_service_is_named_with_its_status_and_error(self):
+    def web(self):
         sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/core-apps'))
-        import urllib.error
         import web
+        return web
 
-        class Response(io.BytesIO):
-            status = 200
+    class Response(io.BytesIO):
+        status = 200
+
+    def test_each_service_is_named_with_its_status_and_error(self):
+        import urllib.error
+        web = self.web()
 
         def urlopen(request, timeout):
             if 'aviationweather' in request.full_url:
-                return Response(b'<response><data num_results="0" /></response>')
+                return self.Response(b'<response><data num_results="0" /></response>')
             raise urllib.error.HTTPError(request.full_url, 503, 'Service Unavailable', {}, None)
         with mock.patch('web.urllib.request.urlopen', urlopen):
             result = web._forecast_services('KNYC', 40.7789, -73.9692)
         self.assertEqual(result['metar'], {'ok': False, 'status': 200, 'error': 'no observation in the answer'})
         self.assertEqual((result['met.no']['ok'], result['met.no']['status']), (False, 503))
         self.assertIn('503', result['met.no']['error'])
+
+    def test_a_stalled_service_is_reported_within_the_total_deadline(self):
+        web = self.web()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def urlopen(request, timeout):
+            if 'aviationweather' in request.full_url:
+                release.wait(5)
+            return self.Response(b'<raw_text>METAR</raw_text><weatherdata>')
+        started = time.monotonic()
+        with mock.patch('web.urllib.request.urlopen', urlopen), \
+                mock.patch('web.FORECAST_SERVICES_SECONDS', 0.2):
+            result = web._forecast_services('KNYC', 40.7789, -73.9692)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(result['metar'], {'ok': False, 'status': None, 'error': 'timed out'})
+        self.assertTrue(result['met.no']['ok'])
 
 
 class MapTilesFailureRecord(unittest.TestCase):

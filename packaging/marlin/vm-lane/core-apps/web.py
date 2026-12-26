@@ -17,6 +17,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -758,6 +759,9 @@ def _read_forecast(selected_name):
             "available": True, "provider_messages": messages}
 
 
+FORECAST_SERVICES_SECONDS = 15
+
+
 def _forecast_services(station, latitude, longitude):
     """Ask the two services libgweather uses, directly and once each."""
     requests = {
@@ -767,7 +771,8 @@ def _forecast_services(station, latitude, longitude):
                    % (latitude, longitude), b"<weatherdata"),
     }
     results = {}
-    for service, (url, expected) in requests.items():
+
+    def ask(service, url, expected):
         request = urllib.request.Request(url, headers={"User-Agent": "TunaCoreAppQualification/397"})
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
@@ -776,7 +781,19 @@ def _forecast_services(station, latitude, longitude):
             results[service] = {"ok": ok, "status": status, "error": None if ok else "no observation in the answer"}
         except (OSError, http.client.HTTPException) as error:
             results[service] = {"ok": False, "status": getattr(error, "code", None), "error": _bounded(error, 160)}
-    return results
+
+    # urlopen's timeout is per socket operation and skips name lookup, so the
+    # total is bounded here, below the helper's own limits. Daemon threads do
+    # not hold up the exit.
+    threads = [threading.Thread(target=ask, args=(service, *request), daemon=True)
+               for service, request in requests.items()]
+    deadline = time.monotonic() + FORECAST_SERVICES_SECONDS
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    return {service: results.get(service, {"ok": False, "status": None, "error": "timed out"})
+            for service in requests}
 
 
 def _help_content(context):

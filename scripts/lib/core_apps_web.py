@@ -1082,6 +1082,44 @@ def _weather_values(observation):
 
 FORECAST_ATTEMPTS = 3
 FORECAST_RETRY_SECONDS = 20
+# Where the two services are asked about each city the Weather journey shows.
+FORECAST_PLACES = {"New York": {"station": "KNYC", "latitude": 40.7789, "longitude": -73.9692},
+                   "Paris": {"station": "LFPB", "latitude": 48.8566, "longitude": 2.3522}}
+
+
+def _stops_the_leg(desktop, error):
+    """A spent leg or an unretired guest child is never diagnosed past."""
+    return isinstance(error, LegBudgetExhausted) or getattr(desktop, "_uncertain", None) is not None
+
+
+def _forecast_probe(desktop, place):
+    """Both services asked directly; a probe that fails is itself the record."""
+    try:
+        return desktop.guest("web", "forecast-services", **place)
+    except Exception as error:
+        if _stops_the_leg(desktop, error):
+            raise
+        return {"probe_error": f"{type(error).__name__}: {error}"[:200]}
+
+
+def _weather_cause(probes):
+    """Name the cause from one probe per failure. Any probe that found both
+    services answering makes it ours, whatever the other probes found."""
+    errors = []
+    for attempt, probe in enumerate(probes, 1):
+        rows = {"probe": {"ok": False, "error": probe["probe_error"]}} if "probe_error" in probe else probe
+        errors += [f"attempt {attempt}: {name}: {row['error']}" for name, row in rows.items() if not row["ok"]]
+    known = [probe for probe in probes if "probe_error" not in probe]
+    if any(all(row["ok"] for row in probe.values()) for probe in known):
+        cause = "weather-product-failure: both services answered a direct request"
+    elif not known:
+        cause = "weather-cause-unknown: the services could not be asked"
+    elif all(any(not row["ok"] and row["status"] is not None for row in probe.values()) for probe in known):
+        cause = "external-weather-outage: a service did not answer with data"
+    else:
+        cause = ("weather-services-not-reachable-from-guest: no HTTP answer, so an outage and broken "
+                 "guest networking look the same")
+    return "; ".join([cause] + errors)
 
 
 def _forecast_reading(desktop):
@@ -1092,20 +1130,45 @@ def _forecast_reading(desktop):
     for attempt in range(FORECAST_ATTEMPTS):
         if attempt:
             time.sleep(FORECAST_RETRY_SECONDS)
-        value = desktop.guest("web", "forecast", location="New York")
+        try:
+            value = desktop.guest("web", "forecast", location="New York")
+        except Exception as error:
+            if _stops_the_leg(desktop, error):
+                raise
+            value = {"available": False, "reason": f"read failed: {type(error).__name__}: {error}"[:200],
+                     "provider_messages": [], **FORECAST_PLACES["New York"]}
         if value.get("available", True):
             value["earlier_attempts"] = failed
             return value
-        value["services"] = desktop.guest("web", "forecast-services", station=value["station"],
-                                          latitude=value["latitude"], longitude=value["longitude"])
+        value["services"] = _forecast_probe(desktop, {key: value[key] for key in ("station", "latitude", "longitude")})
         failed.append(value)
-    down = {service: result["error"] for row in failed for service, result in row["services"].items()
-            if not result["ok"]}
-    last = failed[-1]
-    cause = ("external-weather-outage: " + "; ".join(f"{service}: {error}" for service, error in down.items())
-             if down else "weather-product-failure: both services answered every direct request")
-    require(False, f"{cause}; libgweather failed {len(failed)} times ({last['reason']}): "
-                   + (" | ".join(last["provider_messages"])[:400] or "no message"))
+    messages = dict.fromkeys(message for row in failed for message in row["provider_messages"])
+    require(False, f"{_weather_cause([row['services'] for row in failed])}; libgweather failed {len(failed)} times "
+                   f"({failed[-1]['reason']}): " + (" | ".join(messages)[:400] or "no message"))
+
+
+def _forecast_after_retry(desktop, actor):
+    """The reading, and a Weather that did not fetch during a failed attempt."""
+    value = _forecast_reading(desktop)
+    if value["earlier_attempts"]:
+        # Weather may have fetched during the same outage; a restart refetches.
+        actor = desktop.restart(actor, "Weather")
+    return actor, value
+
+
+def _weather_wait(desktop, label, actor, place, ready):
+    """Wait for Weather to show live data for `place`. An expiry with the
+    place on screen but not its data also says whether the services answer."""
+    try:
+        return desktop.await_state(label, lambda: desktop.observe(label, actor), ready, timeout=30)
+    except TimeoutError as expired:
+        observation = getattr(expired, "last_observation", None)
+        # Without the place on screen, what failed is not the weather data.
+        if _stops_the_leg(desktop, expired) or observation is None or place not in words(observation):
+            raise
+        cause = _weather_cause([_forecast_probe(desktop, FORECAST_PLACES[place])])
+        expired.args = (f"{expired}; {cause}",)
+        raise
 
 
 def _weather(desktop, settings):
@@ -1144,9 +1207,8 @@ def _weather(desktop, settings):
     evidence["show_location_window"] = desktop.await_state("weather-show-location-activated", desktop.state,
         lambda value: value["focused"] == actor["window_id"]
         and [row["id"] for row in value["windows"] if row["app_id"] == actor["id"]] == [actor["window_id"]])
-    evidence["geographic_handler"] = desktop.await_state("weather-actual-location-action-consumer",
-        lambda: desktop.observe("weather-actual-location-action-consumer", actor),
-        lambda row: "Paris" in words(row) and bool(_weather_values(row)), timeout=30)
+    evidence["geographic_handler"] = _weather_wait(desktop, "weather-actual-location-action-consumer", actor, "Paris",
+        lambda row: "Paris" in words(row) and bool(_weather_values(row)))
     desktop.close(maps)
     desktop.select(actor)
     # Current-location startup may already select New York; the actual city
@@ -1176,18 +1238,15 @@ def _weather(desktop, settings):
     city = unique(result, lambda n: n in _rows_holding(result, "New York", "United States"), "real indexed New York city")
     desktop.click_path(actor, city["path"])
     content(desktop, actor, "weather-real-provider-content", "New York", timeout=30)
-    evidence["provider"] = _forecast_reading(desktop)
+    actor, evidence["provider"] = _forecast_after_retry(desktop, actor)
     provider = evidence["provider"]
-    if provider["earlier_attempts"]:
-        # Weather may have fetched during the same outage; a restart refetches.
-        actor = desktop.restart(actor, "Weather")
     require("New York" in provider["location"], "actual saved weather location differs from chosen city")
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Celsius")
     desktop.keys("esc")
     press(desktop, actor, "Daily")
-    evidence["forecast_ui"] = desktop.await_state("weather-dated-actual-forecast", lambda: desktop.observe("weather-dated-actual-forecast", actor),
-                                                lambda row: bool(_weather_values(row)) and "Forecast not Available" not in words(row), timeout=30)
+    evidence["forecast_ui"] = _weather_wait(desktop, "weather-dated-actual-forecast", actor, "New York",
+        lambda row: bool(_weather_values(row)) and "Forecast not Available" not in words(row))
     forecast_temperatures = [x["celsius"] for x in provider["forecast"]]
     require(any(abs(actual - expected) <= 2 for actual in _weather_values(evidence["forecast_ui"]) for expected in forecast_temperatures), "actual rendered forecast differs from independent real provider values")
     rendered_forecast = " ".join(words(evidence["forecast_ui"]).split())
@@ -1197,8 +1256,8 @@ def _weather(desktop, settings):
 
     def principal(current, stage):
         press(desktop, current, "Daily")
-        row = desktop.await_state("weather-content-" + stage, lambda: desktop.observe("weather-content-" + stage, current),
-                                  lambda value: "New York" in words(value) and bool(_weather_values(value)) and "Forecast not Available" not in words(value), timeout=30)
+        row = _weather_wait(desktop, "weather-content-" + stage, current, "New York",
+            lambda value: "New York" in words(value) and bool(_weather_values(value)) and "Forecast not Available" not in words(value))
         require(any(abs(actual - expected) <= 2 for actual in _weather_values(row) for expected in forecast_temperatures), "Weather lost actual network forecast content")
         require(any(" ".join(item["local_date"].split()) in " ".join(words(row).split()) for item in provider["forecast"] if item["unix"] > provider["observed_unix"]),
                 "Weather principal lost independently dated future forecast content")
