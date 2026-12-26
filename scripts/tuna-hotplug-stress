@@ -68,6 +68,8 @@ back. After every step it gates on the compositor state
   H-SCROLL-FOCUS-MONITOR  in scroll mode Super+Shift+Right moves the focus
              from A to B and Left brings it back; with B unplugged the chord
              moves the focused column instead (ADR 0019 slice 8)
+  H-SCROLL-EDGE-SECONDARY  in scroll mode the pointer at B's edge shows B's
+             off-screen column, and a click focuses it (ADR 0019)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -1536,6 +1538,85 @@ def run(args):
             return (f"Super+Shift+Right moved the focus to {B} and Left brought it back; with {B} unplugged "
                     "the chord moved client A's column")
 
+        @ends_with_a_alone
+        def scroll_edge_secondary():
+            """H-SCROLL-EDGE-SECONDARY: with full-width columns on B, the
+            pointer at B's right edge shows B's off-screen column, and a
+            click focuses it. A primary; A alone before and after."""
+            label = "scroll edge secondary"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+
+            def arranged():
+                return outputs().get(B, {}).get("rect", [None])[0] == wa
+
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B], (f"{B} at x={wa}", arranged))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def on_b():
+                return [i for strip in state().get("strips", []) if strip["output"] == B
+                        for column in strip["columns"] for i in column]
+
+            def toggle_full_widths():
+                for key in ("HOME", "F", "END", "F", "HOME"):
+                    send(f"chord KEY_LEFTMETA KEY_{key}")
+                    time.sleep(0.5)
+
+            widened = False
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-EDGE-SECONDARY: scroll mode", lambda: state().get("session_mode") == "scroll")
+                time.sleep(1)
+                point_into(B)
+                send("press")
+                send("release")
+                time.sleep(1)
+                open_client("E", B)
+                wait_for("H-SCROLL-EDGE-SECONDARY: two columns on " + B,
+                         lambda: len(on_b()) == 2 and (window("E") or {}).get("id") == on_b()[-1])
+                last = on_b()[-1]
+                toggle_full_widths()
+                widened = True
+                bx, by, bw, bh = outputs()[B]["rect"]
+
+                def at_edge():
+                    pos = state().get("pointer_position")
+                    if not pos:
+                        return False
+                    # B is rightmost: the pointer stops at its right edge.
+                    dx, dy = bx + bw - pos[0], by + bh / 2 - pos[1]
+                    if dx <= 2 and abs(dy) < 20:
+                        return True
+                    send(f"move {60 if dx > 2 else 0} {max(-60, min(60, int(dy / 3)))}")
+                    return False
+
+                def previewed():
+                    preview = state().get("edge_preview") or {}
+                    rect = preview.get("rect")
+                    return preview.get("window") == last and rect[0] + rect[2] == bx + bw
+
+                wait_for(f"H-SCROLL-EDGE-SECONDARY: the pointer at {B}'s right edge", at_edge, 30)
+                wait_for(f"H-SCROLL-EDGE-SECONDARY: {B}'s off-screen column previewed", previewed)
+                send("press")
+                send("release")
+                wait_for("H-SCROLL-EDGE-SECONDARY: the click focused it",
+                         lambda: state().get("focused") == last)
+            except RuntimeError as error:
+                raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                # Column widths outlast the mode: put them back.
+                if widened:
+                    toggle_full_widths()
+                send(toggle)
+                wait_for("H-SCROLL-EDGE-SECONDARY: scroll mode off", lambda: state().get("session_mode") == "gnome")
+                if "E" in clients:
+                    process = clients.pop("E")[1]
+                    process.terminate()
+                    process.wait(timeout=15)
+                    wait_for("H-SCROLL-EDGE-SECONDARY: client E gone", lambda: not window("E"))
+            return f"the pointer at {B}'s right edge showed {B}'s off-screen column, and a click focused it"
+
         def tablet_cycle():
             """H-TABLET-CYCLE, with A, B and C connected before and after."""
             def names(order):
@@ -1655,6 +1736,10 @@ def run(args):
             assertions["H-SCROLL-FOCUS-MONITOR"] = [True, scroll_focus_monitor()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-FOCUS-MONITOR"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-EDGE-SECONDARY"] = [True, scroll_edge_secondary()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-EDGE-SECONDARY"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug

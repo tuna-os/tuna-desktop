@@ -11643,12 +11643,6 @@ impl WindowManager {
             .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
     }
 
-    /// [`Self::work_area`] where the primary output is, as the strip uses
-    /// it.
-    fn primary_work_area(state: &State) -> Rectangle<i32, Logical> {
-        Self::placement_work_area(state, Self::primary_rect(state))
-    }
-
     /// The space between two strip windows: the gap and both borders.
     /// Every strip size is a window's own, so together with
     /// [`Self::strip_area`] this leaves the gap outside each border.

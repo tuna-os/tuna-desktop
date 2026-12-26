@@ -4,6 +4,7 @@ pass of the DRM pointer proofs (#1931, ADR 0015 slice (d)(ii)): the check
 that keeps such a pass from passing vacuously, the cursor planes its vkms
 devices need, and the D-CURSOR-PLANE-LANES gate made of all the passes.
 """
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -91,6 +92,61 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(sorted(hw.thread_names(7, proc)), THREADS)
 
 
+def fake_process(proc, pid, ppid, argv, threads=()):
+    """A /proc entry: what `live_problems` and `descendant` read."""
+    base = Path(proc, str(pid))
+    base.mkdir(parents=True)
+    (base / "stat").write_text(f"{pid} (a b) c) S {ppid} 1 1\n")
+    (base / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
+    for tid, name in enumerate(threads):
+        task = base / "task" / str(tid)
+        task.mkdir(parents=True)
+        (task / "comm").write_text(name + "\n")
+
+
+class LiveTest(unittest.TestCase):
+    """The check of the proofs that need no state file and no plane in use."""
+
+    def live(self, threads, log):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_process(proc, 7, 1, ["tuna-compositor"], threads)
+            path = Path(proc, "compositor.log")
+            if log is not None:
+                path.write_text(log)
+            return hw.live_problems(7, path, proc)
+
+    def test_a_thread_and_a_log_without_refusals_pass(self):
+        self.assertEqual(self.live(THREADS, "tuna-compositor: drm: output Virtual-1\n"), [])
+
+    def test_no_input_thread_fails(self):
+        self.assertIn("tuna-input", self.live(["tuna-compositor"], "")[0])
+
+    def test_a_refused_or_missing_log_fails(self):
+        self.assertIn(REFUSAL, self.live(THREADS, f"{REFUSAL}\n")[0])
+        self.assertIn("compositor.log", self.live(THREADS, None)[0])
+
+    def test_the_live_command_fails_without_the_thread(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "compositor.log")
+            log.write_text("")
+            # This interpreter has no tuna-input thread.
+            run = subprocess.run([sys.executable, str(HELPER), "live", str(os.getpid()), str(log)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("no tuna-input thread", run.stderr)
+
+    def test_the_compositor_is_found_below_the_process_that_started_it(self):
+        binary = "/t/debug/tuna-compositor"
+        with tempfile.TemporaryDirectory() as proc:
+            fake_process(proc, 10, 1, ["sudo", "setpriv", binary])
+            fake_process(proc, 11, 10, ["sudo", "setpriv", binary])
+            fake_process(proc, 12, 11, [binary, "--backend", "drm"])
+            fake_process(proc, 13, 1, [binary])  # not this session's
+            self.assertEqual(hw.descendant(10, binary, proc), 12)
+            self.assertEqual(hw.descendant(12, binary, proc), 12)
+            self.assertIsNone(hw.descendant(10, "/t/debug/other", proc))
+
+
 class ConfigfsTest(unittest.TestCase):
     def test_cursor_planes_are_added_per_pipe_only_when_asked(self):
         self.assertNotIn("cursor", dual.configfs_script("/c", 2))
@@ -148,6 +204,30 @@ class CombineTest(unittest.TestCase):
 
 class CiWiringTest(unittest.TestCase):
     """The flag-on passes reach the ledger as one gate and no gate twice."""
+
+    def test_the_idle_and_scroll_passes_run_with_the_flag_and_are_combined(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        for script, name in (("tuna-idle-wakeups-proof", "idle-wakeups-hw-cursor"),
+                             ("tuna-scroll-parity-proof", "scroll-parity-hw-cursor")):
+            out = f"drm-smoke-artifacts/{name}"
+            self.assertRegex(ci, r'TUNA_HW_CURSOR: "1"\n        run: (/usr/bin/python3 )?'
+                             rf"scripts/{script} --artifacts {out} --assertions {out}/assertions.txt\n")
+            self.assertIn(f"ledger-in/drm-smoke/{name}/assertions.txt", ci)
+            self.assertNotIn(f"--assertions ledger-in/drm-smoke/{name}", ci)
+
+    def test_the_gate_needs_the_idle_budget_and_scroll_parity(self):
+        required = dict(hw.PASSES)
+        self.assertEqual(required["tuna-idle-wakeups-proof"], ("D-IDLE-WAKEUPS",))
+        self.assertEqual(required["tuna-scroll-parity-proof"], ("G-SCROLL-PARITY",))
+
+    def test_both_proofs_check_that_the_flag_reached_the_compositor(self):
+        idle = (ROOT / "scripts/tuna-idle-wakeups-proof").read_text()
+        for gate in ("D-IDLE-WAKEUPS", "D-ANIMATIONS-SOFTWARE"):
+            self.assertIn(f"hw_cursor_live {gate}\n", idle)
+        self.assertLess(idle.rindex("hw_cursor_live "), idle.index("\npass D-ANIMATIONS-SOFTWARE "))
+        self.assertNotIn("TUNA_COMPOSITOR_STATE=", idle)
+        scroll = (ROOT / "scripts/tuna-scroll-parity-proof").read_text()
+        self.assertIn("hw.live_problems(", scroll)
 
     def test_the_flag_on_lines_stay_out_of_the_ledgers_files(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()

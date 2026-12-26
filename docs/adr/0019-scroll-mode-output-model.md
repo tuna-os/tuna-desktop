@@ -1,8 +1,7 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. All eight slices are implemented,
-  but for edge previews on a secondary output
+  maintainer's delegation, and revisable. All eight slices are implemented
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,8 +11,8 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. All eight are implemented,
-but for edge previews on a secondary output: views are keyed by output and
+that ADR's slice 5 in slices of its own. All eight are implemented:
+views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
 ## Context
@@ -293,7 +292,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1, 2 and 4 to 8 are implemented, and 3 but for secondary edge previews. Each names
+In order, one pull request each. All eight are implemented. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -365,8 +364,11 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
    - Implemented: the view per strip (offset, drawn position and
      animation), stored `strip_output`, a strip on every output and the
      `None` workspace key for a secondary while
-     `workspaces-only-on-primary` is on. Edge previews on a secondary
-     remain: they show only at the primary's edges, for its own strip.
+     `workspaces-only-on-primary` is on. Edge previews show at every
+     output's left and right edges, for its own strip.
+   - Acceptance test for those:
+     `strip_edge_preview_shows_on_a_secondary_outputs_strip`, and
+     `H-SCROLL-EDGE-SECONDARY` in the lane.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and
@@ -456,17 +458,18 @@ Slice 2 is implemented:
   and `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip` in
   `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
-Of slice 3, implemented are the view per strip, stored column ownership and
-a strip on every output:
+Slice 3 is implemented (the view per strip, stored column ownership, a strip
+on every output and its edge previews):
 `a_secondary_strip_is_on_every_workspace_by_default`,
 `default_setting_strips_survive_primary_setting_and_output_changes`,
 `unplugging_the_primary_keeps_its_columns_on_their_workspaces`,
 `a_window_of_a_secondary_column_goes_to_no_other_workspace`,
 `each_workspace_strip_keeps_its_own_drawn_view`,
 `strip_columns_keep_one_owner_and_follow_the_primary` and
-`each_output_keeps_its_own_strip_and_offset` in
-`crates/compositor/tests/windows.rs`, and `H-SCROLL-OUTPUTS` in
-`scripts/tuna-hotplug-stress`.
+`each_output_keeps_its_own_strip_and_offset` and
+`strip_edge_preview_shows_on_a_secondary_outputs_strip` in
+`crates/compositor/tests/windows.rs`, and `H-SCROLL-OUTPUTS` and
+`H-SCROLL-EDGE-SECONDARY` in `scripts/tuna-hotplug-stress`.
 
 Slice 4 is implemented:
 
@@ -499,8 +502,7 @@ Slice 8 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-FOCUS-MONITOR` in `scripts/tuna-hotplug-stress`.
 
-Edge previews on a secondary are not implemented, so no test or proof covers
-them yet. What the decision started from:
+What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
   with a throwaway test on commit `9635fcc78`: a 1280x800 output at x = 0,
@@ -521,4 +523,3 @@ them yet. What the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews.
