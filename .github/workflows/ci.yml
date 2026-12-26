@@ -546,6 +546,7 @@ jobs:
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
+      - run: python3 scripts/tests/test_tour_end_message.py
       # Also run by gtk-shell; here a stale contract fails on the pull request.
       - run: python3 scripts/tests/test_notify_callback_contract.py
       # What G-TUNA-TOUR says when its Scrolling part fails (#3214).
