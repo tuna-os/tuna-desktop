@@ -101,6 +101,8 @@ export GSETTINGS_SCHEMA_DIR="$OUT/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCH
 gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
 # No pinned apps, whatever is installed: the dash and the dock start with the windows' apps.
 gsettings set org.gnome.shell favorite-apps "[]"
+# Nobody is new here.
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
 
 /usr/libexec/at-spi-bus-launcher --launch-immediately >"$OUT/atspi.log" 2>&1 &
 PIDS="$PIDS $!"

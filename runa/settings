@@ -30,6 +30,8 @@ cat >"$bins/tuna-shell-gtk" <<END
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.
 export GSETTINGS_BACKEND=dconf
 export PATH="$bins/path:\$PATH" XDG_DATA_DIRS="$bins/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Nobody is new here.
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
 exec "$(realpath "$2")" "\$@"
 END
 chmod +x "$bins/tuna-shell-gtk"

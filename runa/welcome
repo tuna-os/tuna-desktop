@@ -14,7 +14,13 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(mktemp -d)
 mkdir -p "$dir/bin" "$dir/path" "$dir/share/applications" "$dir/flatpak/preinstall.d"
 ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
-ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+cat >"$dir/bin/tuna-shell-gtk" <<END
+#!/bin/sh
+# As on a real desktop; the test session's own kind can't tell one program of another's changes.
+export GSETTINGS_BACKEND=dconf
+exec "$(realpath "$2")" "\$@"
+END
+chmod +x "$dir/bin/tuna-shell-gtk"
 name=runa-welcome-$$
 for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
     "$python" -c 'import gi' 2>/dev/null && break
@@ -48,8 +54,8 @@ check() {
 }
 shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
 hides() { ! shows "$1"; }
-set_key() { agent run gsettings set "$@" >/dev/null; }
-is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+set_key() { agent run env GSETTINGS_BACKEND=dconf gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run env GSETTINGS_BACKEND=dconf gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
 # has EXPRESSION: of `s`, what the compositor says of itself.
 has() {

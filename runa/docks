@@ -24,6 +24,8 @@ Icon=utilities-terminal
 EOF
 dock() { gsettings set org.tuna.shell.dock "$@"; }
 gsettings set org.gnome.shell favorite-apps "['test.docks.desktop']"
+# Nobody is new here.
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
 gsettings set org.gnome.desktop.interface enable-animations false
 dock enabled true
 dock multi-monitor true
