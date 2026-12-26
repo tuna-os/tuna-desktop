@@ -73,14 +73,20 @@ is not part of this. Clipboard, file transfer and unattended access are not part
   | Prompts to grant control | One for input | None at the time | A monitor picker again, plus input |
   | Cost | Two compositor grants. The service, not the compositor, keeps the pointer on the shared monitor | Control is on from the start | The picture drops at each change |
 
-- **The shared monitor.** The pointer is confined by the service. It reads the stream's `position`,
-  `size` and `mapping_id` from the ScreenCast `Start` reply *(to verify that the GNOME backend sends
-  them for this compositor)*, and sends an absolute position only inside the EIS pointer region
-  whose `mapping-id` is that monitor's (`tuna-monitor-<connector>`, see
-  [remote desktop](../remote-desktop.md)). A session without a linked stream does not give the
-  compositor a stream to map to, so the compositor does not enforce this. Whether an absolute pointer
-  device with that region exists for a session without a linked stream is *(to verify)*; if it does
-  not, step 2 stops and this decision needs another look.
+- **The shared monitor.** The pointer is confined by the service. A session without a linked stream
+  has no `mapping-id` on its stream: the compositor sets it only for a linked one
+  (`mapping_id` in [`mutter.rs`](../../crates/compositor/src/mutter.rs)), so the service cannot match
+  the monitor by it. It reads the stream's `position` and `size` from the ScreenCast `Start` reply
+  *(to verify that the GNOME backend sends them for this compositor)*, and sends an absolute
+  position only inside the EIS pointer region with that position and size. The compositor creates
+  each region with a `mapping-id` of `tuna-monitor-<connector>` for every output, linked or not
+  (`replace_device` in [`remote_eis.rs`](../../crates/compositor/src/mutter/remote_eis.rs), see
+  [remote desktop](../remote-desktop.md)), but it places the regions relative to the layout's
+  origin, so the service converts the stream's layout position to that origin before it compares
+  *(to verify)*. A session without a linked stream does not give the compositor a stream to map
+  to, so the compositor does not enforce the confinement. Whether the absolute pointer device
+  of such a session carries these regions is *(to verify)*; if it does not, step 2 stops and this
+  decision needs another look.
 - **Grants and revocation.** The compositor then publishes two started grants, and the shell's Stop
   Screen Sharing button revokes both. A lock ends both. Each is bounded as
   [capture security](../capture-security.md) already proves for a linked session. That the same
@@ -107,7 +113,7 @@ is not part of this. Clipboard, file transfer and unattended access are not part
   `ConnectToEIS` has given it the sender (step 3), not on the press alone.
 - Control is per session and never remembered. A new session starts view-only.
 - **Back to view-only, without a new pairing and without ending the view.** Any of these closes
-  the RemoteDesktop portal session and nothing else, and sends `control-ended` with a reason: the
+  the RemoteDesktop portal session and nothing else, and sends `control-ended`: the
   **Stop control** button of the host's app, `StopControl` on `org.tunaos.Assist1`, `control-stop`
   from the helper, a sustained input overrun (decision 3), and the portal closing that session by
   itself. The ScreenCast session is untouched. The helper may then ask again.
@@ -115,8 +121,11 @@ is not part of this. Clipboard, file transfer and unattended access are not part
   `End`, silence, a path off the subnets, process or caller loss), because the loss of the view's
   grant already ends the session.
 - The host's app shows a persistent line, "The helper can control this computer", while control is
-  on, and the desktop's own indicator shows the second grant. An app that is closed or hidden does
-  not end control, but ending the service's caller does, as it does for the view.
+  on. The desktop's orange "Stop Screen Sharing" button is already shown for the view and does not
+  change when control starts (`remote_access.rs` in `crates/shell-gtk`), so it does not tell the
+  two apart. Changing the shell is not part of this ADR. The app has one window and exits when it
+  is closed. Its bus connection then drops, which ends the service's caller and with it control and
+  the view, as ADR 0028 decided for the view.
 
 ### 3. The protocol, the input messages and the bounds
 
@@ -186,7 +195,7 @@ second cap.
 | The pointer leaves the shared monitor | The service confines it. The compositor does not, for a session without a linked stream. Step 3's tests cover the clamp. |
 | A key or button that is dangerous in itself (Ctrl+Alt+Delete, a system shortcut, power) | The first version passes every key but the power keys and the media keys the table leaves out. Shortcuts of the compositor still work: the person who allowed control sees what happens. *(to verify)* that remote input does not trigger the compositor's session shortcuts differently from physical input. |
 | The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included, just as physical input does. Nothing in `runtime.rs`, `polkit.rs` or `consent_window.rs` refuses it. This slice does not change that, and the person who allowed control is there to watch, as attended help is defined. Open question 2 asks whether to change it. |
-| The person cannot tell that control is on | The persistent line, the desktop's orange indicator, and **Stop control**. |
+| The person cannot tell that control is on | The persistent line in the host's app, and **Stop control**. The desktop's Stop Screen Sharing button is already shown for the view, so it does not tell control apart. |
 | A same-user process on the host asks for input | Not new. The service opens its RemoteDesktop session as an ordinary portal client with its own bus connection, as in ADR 0028 for the screen, and meets the portal's dialog. |
 
 ## Delivery steps: one pull request each
