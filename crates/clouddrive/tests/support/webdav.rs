@@ -468,6 +468,24 @@ fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
         let all: String = shares.values().map(String::as_str).collect();
         return ocs("200 OK", 200, &all);
     }
+    // One share by its id, or the answer of Nextcloud 35.0.4 without it.
+    if let Some(id) = query.strip_prefix('/') {
+        let id = format!("<element><id>{id}</id>");
+        let all: String = shares.values().map(String::as_str).collect();
+        let found = all
+            .split_inclusive("</element>")
+            .find(|one| one.starts_with(&id));
+        return match found {
+            Some(element) => ocs("200 OK", 200, element),
+            None => respond(
+                "404 Not Found",
+                "",
+                "<?xml version=\"1.0\"?><ocs><meta><status>failure</status>\
+                 <statuscode>404</statuscode>\
+                 <message>Wrong share ID, share does not exist</message></meta><data/></ocs>",
+            ),
+        };
+    }
     let path = query
         .strip_prefix("?path=")
         .and_then(|query| query.strip_suffix("&reshares=true"));

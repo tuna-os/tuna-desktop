@@ -637,6 +637,26 @@ fn links_special_files_and_temporary_files_are_not_uploaded() {
 }
 
 #[test]
+fn portal_temporary_files_are_not_uploaded() {
+    let fixture = Fixture::new(&[]);
+    fs::create_dir(fixture.local("docs")).unwrap();
+    let temporary = [".xdp-a.txt-Ab12Cd", "docs/.xdp-b.odt-Ef34Gh"];
+    for name in temporary {
+        fs::write(fixture.local(name), "half saved").unwrap();
+    }
+    // Only that prefix: other hidden files are ordinary ones.
+    fs::write(fixture.local(".xdpfile"), "mine").unwrap();
+    assert!(fixture.drive.sync(&|_| {}).unwrap().failed.is_empty());
+    assert_eq!(fixture.remote.paths(), [".xdpfile"]);
+    for name in temporary {
+        assert_eq!(
+            fs::read_to_string(fixture.local(name)).unwrap(),
+            "half saved"
+        );
+    }
+}
+
+#[test]
 fn a_name_that_is_not_utf8_is_reported_and_other_files_still_sync() {
     let f = Fixture::new(&[]);
     let name = OsStr::from_bytes(b"caf\xe9.txt");

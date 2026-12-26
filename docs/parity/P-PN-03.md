@@ -13,6 +13,7 @@
 - proof:G-QS-DIM-OPAQUE
 - proof:G-QS-DIM-ALL
 - proof:QS-DIM
+- proof:QS-BOUNDS
 - proof:G-QS-EXTERNAL-SYNC
 - proof:G-QS-SERVICES
 - proof:G-QS-WIFI-MENU
@@ -78,4 +79,5 @@ the volume slider's sound output menu (`services.rs`) enumerates PipeWire device
 as the Audio Devices Hider and Renamer extensions do, it leaves out the outputs `org.tuna.shell.audio-devices` hides (never the one in use) and shows renamed ones under their custom names (`crates/shell-gtk/src/audio_devices.rs`, G-QS-SOUND-HIDE-RENAME);
 the microphone slider has the same kind of menu, offered with more than one input, whose pick sets the default source (`services.rs`, `audio_state.rs`, G-QS-INPUT-MENU: fixture-backed, two microphones, one input hides the arrow, an unplugged microphone is never written).
 Still open on #1733: the stock Settings mixer (profiles, per-app volume, balance/fade/subwoofer, which is GNOME Settings driving pipewire-pulse, not re-implemented in the shell), alert selection, drag-end and hardware-key feedback sounds, the `input-feedback-sounds` consumer and the XWayland bell;
+GTK 4.22's accessible bounds of the popover's buttons match where they are drawn (QS-BOUNDS, `docs/testing/accessible-bounds.md`; toggle menus are not covered);
 the Night Light tile toggles `night-light-enabled` (G-QS-NIGHT; the tint itself is P-DS-01) and the UPower battery indicator follows hotplug, charge state and the percentage setting, and quick settings lead with GNOME 51's battery pill (`PowerToggle`: icon and `Intl` percentage; the state and time left, in GNOME Settings' battery-row words, are the panel battery's tooltip and accessible name; a charge threshold reads "Not charging") (`crates/shell-gtk/src/battery.rs`, G-BATTERY)

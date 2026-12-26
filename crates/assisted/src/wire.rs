@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use tuna_assist::{PairingError, MAX_MESSAGE_LEN};
 
 use crate::discovery::Subnet;
+use crate::frames::SEND_WINDOW;
 use crate::signer::SignError;
 
 /// Pairing's own ALPN.
@@ -118,11 +119,14 @@ fn endpoint_error(error: impl fmt::Display) -> RunError {
 }
 
 fn builder(alpns: Vec<Vec<u8>>) -> Builder {
-    // One stream, and no datagrams: all that pairing uses.
+    // One stream, and no datagrams: all that pairing uses. A session's helper
+    // later allows one unidirectional stream, for frames (ADR 0028, step 4a),
+    // and the send window keeps what a host queues for it small.
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
+        .send_window(SEND_WINDOW)
         .build();
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)

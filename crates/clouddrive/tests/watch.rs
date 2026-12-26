@@ -173,6 +173,7 @@ fn what_is_left_out_of_a_sync_or_deleted_starts_none() {
     let before = session.settled_listings();
     session.write(".tuna-clouddrive-x.tmp", "one");
     session.write(".goutputstream-x", "one");
+    session.write(".xdp-a.txt-Ab12Cd", "one");
     std::os::unix::fs::symlink("first.txt", session.root().join("link")).unwrap();
     std::fs::remove_file(session.root().join("first.txt")).unwrap();
     assert_eq!(session.settled_listings(), before);
