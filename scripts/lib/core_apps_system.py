@@ -420,12 +420,18 @@ def _ime_search(desktop, actor, query, reopen_search=False):
     return {"composition": result, "restored": restored}
 
 
-def _copy_entry(desktop, actor, expected):
-    _require(_focused_entry(desktop, actor).get("text") == expected, "clipboard source entry is not focused exact text")
+def _copy_entry(desktop, actor, expected, directory=False):
+    # directory=True accepts the path with one trailing slash, as
+    # _entry_with_text does: Nautilus completes the location entry
+    # asynchronously, so the entry may gain the slash between the write's
+    # read and this copy. Source and clipboard are each checked against
+    # the same accepted set rather than the state the write happened to see.
+    accepted = (expected, expected + "/") if directory else (expected,)
+    _require(_focused_entry(desktop, actor).get("text") in accepted, "clipboard source entry is not focused exact text")
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
     result = desktop.clipboard()
-    _require(base64.b64decode(result["base64"]).decode() == expected, "native clipboard does not contain selected app text")
+    _require(base64.b64decode(result["base64"]).decode() in accepted, "native clipboard does not contain selected app text")
     return result
 
 
@@ -1401,8 +1407,8 @@ def _baobab(desktop):
     entry = _focused_entry(desktop, picker)
     evidence["portal_ime"] = {"actor": picker, "caller": actor,
                             "composition": desktop.ime(picker, entry.get("name", ""), field_path=entry["path"])}
-    written = _write_entry(desktop, picker, _focused_entry(desktop, picker), fixture["scanned"]["path"], directory=True)
-    evidence["path_clipboard"] = _copy_entry(desktop, picker, written["text"])
+    _write_entry(desktop, picker, _focused_entry(desktop, picker), fixture["scanned"]["path"], directory=True)
+    evidence["path_clipboard"] = _copy_entry(desktop, picker, fixture["scanned"]["path"], directory=True)
     _click(desktop, picker, "Close", roles=("push button", "button"))
     evidence["ime_cancel_preserved_scan"] = inspected(actor, "after-ime-cancel")
     original_interface = desktop.tree(actor)
