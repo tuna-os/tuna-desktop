@@ -10,7 +10,8 @@
 //!
 //! Files can be written and new files and folders made, all in the content
 //! folder, from where a sync uploads them. Opening or truncating an online-only
-//! file downloads it first. Nothing can be removed, renamed or linked.
+//! file downloads it first. Nothing can be removed, renamed or linked. Free
+//! space is that of the content folder.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
@@ -28,9 +29,9 @@ use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
     Generation, INodeNo, LockOwner, Mode, MountOption, OpenAccMode, OpenFlags, Owner, RenameFlags,
     ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen,
-    ReplyWrite, Request, SecurityContext, SetAttr, TimeOrNow, WriteFlags,
+    ReplyStatfs, ReplyWrite, Request, SecurityContext, SetAttr, TimeOrNow, WriteFlags,
 };
-use rustix::fs::{OFlags, Stat, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT};
+use rustix::fs::{OFlags, Stat, StatVfs, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT};
 
 use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
@@ -329,6 +330,24 @@ fn attr(inode: u64, kind: FileType, size: u64, modified: SystemTime, perm: u16) 
     }
 }
 
+/// Of an item in the content folder. Owner and times are the content file's,
+/// so that a change of them shows.
+fn local_attr(inode: u64, kind: FileType, stat: &Stat) -> FileAttr {
+    let size = match kind {
+        FileType::Directory => 0,
+        _ => u64::try_from(stat.st_size).unwrap_or(0),
+    };
+    let modified = time(stat.st_mtime, stat.st_mtime_nsec as u32);
+    let perm = (stat.st_mode & 0o777) as u16;
+    FileAttr {
+        atime: time(stat.st_atime, stat.st_atime_nsec as u32),
+        ctime: time(stat.st_ctime, stat.st_ctime_nsec as u32),
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        ..attr(inode, kind, size, modified, perm)
+    }
+}
+
 impl View {
     fn new(drive: Arc<Drive>) -> Self {
         let mut numbers = Numbers::default();
@@ -413,11 +432,11 @@ impl View {
         let item = self.item(path)?;
         let kind = item.kind().ok_or(Errno::ENOENT)?;
         let (size, modified, perm) = match item {
-            Item::Local(stat) => (
-                u64::try_from(stat.st_size).unwrap_or(0),
-                time(stat.st_mtime, stat.st_mtime_nsec as u32),
-                (stat.st_mode & 0o777) as u16,
-            ),
+            Item::Local(stat) => {
+                let inode = self.number(path, kind);
+                self.drive.save_numbers();
+                return Ok(local_attr(inode, kind, &stat));
+            }
             Item::Listed(entry) => {
                 let (size, perm) = match entry.kind {
                     CatalogueKind::Folder => (0, 0o700),
@@ -447,13 +466,17 @@ impl View {
                 Ok(attributes)
             }
             None => {
-                let content = self.drive.content_folder().symlink_metadata();
-                let content = content.map_err(|error| io_errno(&error))?;
-                let modified = time(content.mtime(), content.mtime_nsec() as u32);
-                let perm = (content.mode() & 0o777) as u16;
-                Ok(attr(ROOT, FileType::Directory, 0, modified, perm))
+                let content = rustix::fs::lstat(self.drive.content_folder());
+                let content = content.map_err(|error| io_errno(&error.into()))?;
+                Ok(local_attr(ROOT, FileType::Directory, &content))
             }
         }
+    }
+
+    /// The space of the file system that writes go to.
+    fn space(&self) -> Result<StatVfs, Errno> {
+        let space = rustix::fs::statvfs(self.drive.content_folder());
+        space.map_err(|error| io_errno(&error.into()))
     }
 
     /// The entries of a folder, sorted by name, with `.` and `..`.
@@ -696,6 +719,22 @@ impl Filesystem for DriveFs {
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.view.inode_attributes(ino.0) {
             Ok(attributes) => reply.attr(&TTL, &attributes),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
+        match self.view.space() {
+            Ok(space) => reply.statfs(
+                space.f_blocks,
+                space.f_bfree,
+                space.f_bavail,
+                space.f_files,
+                space.f_ffree,
+                space.f_bsize as u32,
+                space.f_namemax as u32,
+                space.f_frsize as u32,
+            ),
             Err(error) => reply.error(error),
         }
     }
@@ -1019,6 +1058,7 @@ impl Filesystem for DriveFs {
 mod tests {
     use std::fs;
     use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
 
     use rustix::io::Errno as Os;
@@ -1342,6 +1382,53 @@ mod tests {
         assert_eq!(metadata.mode() & 0o7777, 0o400);
         assert_eq!(metadata.modified().unwrap(), at);
         assert_eq!(fs::read_to_string(&file).unwrap(), "con");
+    }
+
+    #[test]
+    fn a_change_of_a_local_item_shows_in_its_attributes() {
+        let fixture = fixture(&[]);
+        let file = fixture.content.join("a.txt");
+        fs::write(&file, "content").unwrap();
+        let inode = fixture.stat("a.txt").unwrap().ino.0;
+        let mut changes = SetAttr::default();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        changes.atime = Some(TimeOrNow::SpecificTime(at));
+        // To the owner it has: all that one may do without privileges.
+        let metadata = fs::metadata(&file).unwrap();
+        changes.uid = Some(metadata.uid());
+        changes.gid = Some(metadata.gid());
+        let shown = match fixture.view.change(inode, &changes, None) {
+            Ok(Changed::Done(shown)) => shown,
+            _ => panic!("not changed"),
+        };
+        let metadata = fs::metadata(&file).unwrap();
+        assert_eq!(shown.atime, at);
+        assert_eq!(shown.mtime, metadata.modified().unwrap());
+        let changed = time(metadata.ctime(), metadata.ctime_nsec() as u32);
+        assert_eq!(shown.ctime, changed);
+        assert_eq!((shown.uid, shown.gid), (metadata.uid(), metadata.gid()));
+    }
+
+    #[test]
+    fn the_owner_shown_is_the_content_files() {
+        let fixture = fixture(&[]);
+        fs::write(fixture.content.join("a.txt"), "content").unwrap();
+        let path = RelPath::new("a.txt").unwrap();
+        let mut stat = fixture.view.drive.tree().stat(&path).unwrap().unwrap();
+        // Another group needs a user that has two.
+        stat.st_uid += 1;
+        stat.st_gid += 2;
+        let shown = local_attr(2, FileType::RegularFile, &stat);
+        assert_eq!((shown.uid, shown.gid), (stat.st_uid, stat.st_gid));
+    }
+
+    #[test]
+    fn the_space_is_that_of_the_content_folder() {
+        let fixture = fixture(&[]);
+        let shown = fixture.view.space().ok().unwrap();
+        let content = rustix::fs::statvfs(&fixture.content).unwrap();
+        assert!(shown.f_blocks > 0);
+        assert_eq!(shown.f_blocks, content.f_blocks);
     }
 
     #[test]

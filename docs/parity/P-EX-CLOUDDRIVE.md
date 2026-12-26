@@ -79,6 +79,7 @@
 - proof:G-CLOUDDRIVE-MOUNT-CATALOGUE
 - proof:G-CLOUDDRIVE-MOUNT-LIMIT
 - proof:G-CLOUDDRIVE-MOUNT-OPEN
+- proof:G-CLOUDDRIVE-MOUNT-WRITE
 - cargo:the_listing_and_the_numbers_are_kept_across_a_restart
 - cargo:a_file_is_trusted_only_as_a_whole_and_for_its_drive
 - cargo:new_numbers_are_above_the_saved_high_water_mark

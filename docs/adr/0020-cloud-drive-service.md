@@ -1550,8 +1550,7 @@ option, so by default a placeholder is not on disk for anyone. Where it says
 that nobody has tried.
 
 The mount of 3a-2a differs from the design below in this. It shows no extended
-attributes, and a
-download does not set the content file's time to the remote one. A process
+attributes, and a download does not set the content file's time to the remote one. A process
 waiting for a download cannot interrupt it.
 
 As built in 3d-1:
@@ -1575,7 +1574,9 @@ As built in 3d-2a:
 - The mount is read-write. Writing, `truncate`, `O_TRUNC`, `fsync`, making files
   and folders, and `chmod`, `chown` and times of local items work on the content
   folder. `chmod` drops the set-user-ID, set-group-ID and sticky bits. Of the
-  root, only the times can be set.
+  root, only the times can be set. A local item shows the owner and times of
+  its content file, and the mount shows the free space of the content folder's
+  file system.
 - Writing to or truncating an online-only file downloads it first, as `open`
   does, with the same limit and refused readers, also when it is truncated to
   nothing. `chmod`, `chown` and times of it, or of a server folder that the
