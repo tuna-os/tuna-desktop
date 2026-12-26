@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,38 @@ class Controls:
 
     def identity(self):
         return {"test_control_identity": self.nonce}
+
+
+class TreeFixtureBaseline(unittest.TestCase):
+    """Run 51909605761: each Baobab fixture file held one more 4 KiB block at
+    tree-read than at tree-prepare, with the same bytes, digest and mtime,
+    which failed the unchanged-payload check."""
+
+    def test_baseline_is_taken_after_the_fixture_reaches_disk(self):
+        flushed, written_back = set(), []
+        real_stat, real_fsync = Path.stat, os.fsync
+
+        def fsync(descriptor):
+            real_fsync(descriptor)
+            flushed.add(os.fstat(descriptor).st_ino)
+
+        def late_allocation(path, **kwargs):
+            actual = real_stat(path, **kwargs)
+            if not stat.S_ISREG(actual.st_mode):
+                return actual
+            settled = actual.st_ino in flushed or written_back
+            return SimpleNamespace(st_mode=actual.st_mode, st_size=actual.st_size, st_mtime_ns=actual.st_mtime_ns,
+                                   st_blocks=actual.st_size // 512 + (8 if settled else 0))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            context = Controls(Path(temporary))
+            context.owner.pw_gid = os.getgid()
+            with mock.patch.object(guest.os, "fsync", fsync), mock.patch.object(guest.os, "chown"), \
+                    mock.patch.object(Path, "stat", late_allocation):
+                before = guest._tree(context, True)
+                written_back.append(True)
+                after = guest._tree(context)
+        self.assertEqual(before, after)
 
 
 class JournalProducerControls(unittest.TestCase):
