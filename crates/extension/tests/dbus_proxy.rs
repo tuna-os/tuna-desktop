@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 use tuna_extension::sandbox::landlock_abi;
 use tuna_extension::supervisor::launch;
 use tuna_extension::Manifest;
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
 
 const DECLARED: &str = "org.tuna.test.Declared";
 const UNDECLARED: &str = "org.tuna.test.Undeclared";
@@ -119,8 +123,7 @@ impl Bus {
     fn extension(&self, sandbox: &str, body: &str) -> Manifest {
         let id = "org.tuna.test.Bus";
         let exec = self.path("extension");
-        std::fs::write(&exec, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&exec, &format!("#!/bin/sh\n{body}\n"));
         let text = format!(
             "id = \"{id}\"\nname = \"Bus\"\nexec = \"{}\"\napi = 1\n[sandbox]\nfs-read = [\"{}\"]\n{sandbox}",
             exec.display(),

@@ -53,6 +53,11 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
 };
 
 const ROUNDS: usize = 20;
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
 const BTN_LEFT: u32 = 0x110;
 
 #[derive(Default)]
@@ -745,8 +750,7 @@ impl Drop for Runtime {
 }
 
 fn script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 fn xdotool(args: &[&str]) -> Option<String> {

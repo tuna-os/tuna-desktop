@@ -1,8 +1,10 @@
 //! The shell's end of `org.tuna.Shell.SharePrompter1` (ADR 0020, "The path to
-//! the person"): `Confirm` and `Cancel` with their system-modal dialog. The
-//! rules are `tuna_shell_host::share_prompt`; this serves them on the bus,
-//! draws the dialog and tells the gate when the session is unlocked and active.
-//! `ShowLink` and `Warn` are not implemented.
+//! the person"): `Confirm` and `Cancel` with their system-modal dialog,
+//! `ShowLink` with the offer to copy a new public link and `Warn` with the
+//! warning. The rules are `tuna_shell_host::share_prompt`; this serves them on
+//! the bus, draws them and tells the gate when the session is unlocked and
+//! active. One is on screen at a time: a `Confirm` dialog, else the offer,
+//! else the oldest warning. None is drawn while the session is not available.
 //!
 //! Every member first checks its caller ([`may_call`]); anything unknown
 //! refuses. Nothing exports an action that confirms, and the confirming button
@@ -11,6 +13,7 @@
 //! own time and not by when the shell got to it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -21,8 +24,8 @@ use gtk4 as gtk;
 use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_host::share_prompt::{
-    may_call, ConfirmDelay, ConfirmError, DialogContent, Line, Refusal, SharePromptGate, Values,
-    CANCEL, DIALOG_TIMEOUT, SERVICE_NAME,
+    may_call, ConfirmDelay, ConfirmError, DialogContent, Line, Refusal, Request, SharePromptGate,
+    ShowLinkError, Values, CANCEL, DIALOG_TIMEOUT, OFFER_TIMEOUT, SERVICE_NAME,
 };
 
 pub const BUS_NAME: &str = "org.tuna.Shell.SharePrompter";
@@ -39,6 +42,13 @@ const ERROR_INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const ERROR_NOT_SUPPORTED: &str = "org.freedesktop.DBus.Error.NotSupported";
 const ERROR_TOO_LARGE: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
 const ERROR_BUSY: &str = "org.tuna.Shell.SharePrompter1.Error.Busy";
+const ERROR_FAILED: &str = "org.freedesktop.DBus.Error.Failed";
+
+/// The button that closes the link offer and a warning.
+const CLOSE: &str = "Close";
+/// `ShowLink` fails if the offer is not on screen after this long, before the
+/// service gives up on the reply (10 seconds).
+const SHOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CARD_WIDTH: i32 = 480;
 /// Kept free above and below the card.
@@ -62,11 +72,26 @@ type OnAnswer = Rc<dyn Fn(bool)>;
 pub trait Surface {
     /// The dialog, not yet on screen. `None` if it cannot be shown in full.
     fn prepare(&self, content: &DialogContent, on_answer: OnAnswer) -> Option<Box<dyn Dialog>>;
+
+    /// The link offer or a warning, as [`prepare`](Self::prepare): `Close`,
+    /// and `content.confirm` if it names one. Neither has a delay.
+    fn prepare_notice(
+        &self,
+        content: &DialogContent,
+        on_answer: OnAnswer,
+    ) -> Option<Box<dyn Dialog>>;
+
+    /// Puts `text` on the clipboard.
+    fn copy(&self, text: &str);
 }
 
 /// A prepared dialog. Dropping it takes it off the screen.
 pub trait Dialog {
     fn present(&self);
+
+    /// Calls `shown` once, when the dialog has been drawn. Set before
+    /// [`present`](Self::present).
+    fn on_shown(&self, shown: Box<dyn FnOnce()>);
 }
 
 struct Pending {
@@ -77,10 +102,35 @@ struct Pending {
     _dialog: Box<dyn Dialog>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Offer,
+    Warning,
+}
+
+/// The link offer or a warning on screen.
+struct Notice {
+    kind: Kind,
+    serial: u64,
+    _dialog: Box<dyn Dialog>,
+}
+
+/// The open link offer, on screen or not.
+struct Offer {
+    serial: u64,
+    timer: glib::SourceId,
+    /// The reply to `ShowLink` and its deadline, until the offer is shown.
+    reply: Option<(Respond, glib::SourceId)>,
+}
+
 pub struct Prompter {
     gate: RefCell<SharePromptGate>,
     surface: Box<dyn Surface>,
     pending: RefCell<Option<Pending>>,
+    notice: RefCell<Option<Notice>>,
+    offer: RefCell<Option<Offer>>,
+    /// Warnings not yet dismissed, the one on screen first.
+    warnings: RefCell<VecDeque<DialogContent>>,
     serial: Cell<u64>,
     /// The compositor's lock state, `None` while unknown.
     locked: Cell<Option<bool>>,
@@ -88,6 +138,9 @@ pub struct Prompter {
     active: Cell<bool>,
     /// [`DIALOG_TIMEOUT`], shorter only in a test of its timer.
     timeout: Cell<Duration>,
+    /// [`OFFER_TIMEOUT`] and [`SHOWN_TIMEOUT`], likewise.
+    offer_timeout: Cell<Duration>,
+    shown_timeout: Cell<Duration>,
 }
 
 impl Prompter {
@@ -96,10 +149,15 @@ impl Prompter {
             gate: RefCell::default(),
             surface,
             pending: RefCell::default(),
+            notice: RefCell::default(),
+            offer: RefCell::default(),
+            warnings: RefCell::default(),
             serial: Cell::new(0),
             locked: Cell::new(None),
             active: Cell::new(false),
             timeout: Cell::new(DIALOG_TIMEOUT),
+            offer_timeout: Cell::new(OFFER_TIMEOUT),
+            shown_timeout: Cell::new(SHOWN_TIMEOUT),
         })
     }
 
@@ -123,6 +181,8 @@ impl Prompter {
                 }
                 respond(Reply::Done);
             }
+            "ShowLink" => self.show_link(caller, params, respond),
+            "Warn" => self.warn(params, respond),
             _ => respond(Reply::Error(ERROR_NOT_SUPPORTED)),
         }
     }
@@ -141,8 +201,7 @@ impl Prompter {
             Err(ConfirmError::Refused(Refusal::Busy)) => return respond(Reply::Error(ERROR_BUSY)),
             Err(ConfirmError::Refused(Refusal::Declined)) => return respond(Reply::Answer(false)),
         };
-        let serial = self.serial.get() + 1;
-        self.serial.set(serial);
+        let serial = self.next_serial();
         let weak = Rc::downgrade(self);
         let on_answer: OnAnswer = Rc::new(move |yes| {
             if let Some(me) = weak.upgrade() {
@@ -153,6 +212,8 @@ impl Prompter {
             self.gate.borrow_mut().not_shown();
             return respond(Reply::Error(ERROR_TOO_LARGE));
         };
+        // A warning gives way, and returns when this dialog has closed.
+        drop(self.notice.take());
         dialog.present();
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(self.timeout.get(), move || {
@@ -169,6 +230,243 @@ impl Prompter {
         });
     }
 
+    fn next_serial(&self) -> u64 {
+        let serial = self.serial.get() + 1;
+        self.serial.set(serial);
+        serial
+    }
+
+    fn show_link(self: &Rc<Self>, caller: &str, params: &glib::Variant, respond: Respond) {
+        let Some((address,)) = params.get::<(String,)>() else {
+            return respond(Reply::Error(ERROR_INVALID));
+        };
+        let now = Instant::now();
+        let allowed = self.gate.borrow_mut().show_link(caller, &address, now);
+        if let Err(error) = allowed {
+            return respond(Reply::Error(match error {
+                ShowLinkError::NotAllowed => ERROR_ACCESS_DENIED,
+                ShowLinkError::Unavailable => ERROR_FAILED,
+                ShowLinkError::Address => ERROR_INVALID,
+            }));
+        }
+        let content = self.gate.borrow().link_offer(now).map(|o| o.content());
+        let serial = self.next_serial();
+        let dialog = content.and_then(|content| {
+            self.surface
+                .prepare_notice(&content, self.on_notice_answer(serial))
+        });
+        let Some(dialog) = dialog else {
+            self.gate.borrow_mut().close_link_offer();
+            return respond(Reply::Error(ERROR_TOO_LARGE));
+        };
+        // An offer whose time has run out, with its timer still to fire.
+        if let Some(old) = self.offer.take() {
+            old.timer.remove();
+        }
+        drop(self.notice.take());
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(self.offer_timeout.get(), move || {
+            if let Some(me) = weak.upgrade() {
+                me.offer_timed_out(serial);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let deadline = glib::timeout_add_local_once(self.shown_timeout.get(), move || {
+            if let Some(me) = weak.upgrade() {
+                me.not_shown_in_time(serial);
+            }
+        });
+        *self.offer.borrow_mut() = Some(Offer {
+            serial,
+            timer,
+            reply: Some((respond, deadline)),
+        });
+        let weak = Rc::downgrade(self);
+        dialog.on_shown(Box::new(move || {
+            if let Some(me) = weak.upgrade() {
+                me.offer_shown();
+            }
+        }));
+        dialog.present();
+        *self.notice.borrow_mut() = Some(Notice {
+            kind: Kind::Offer,
+            serial,
+            _dialog: dialog,
+        });
+    }
+
+    /// The offer is on screen: `ShowLink` returns.
+    fn offer_shown(&self) {
+        let reply = self
+            .offer
+            .borrow_mut()
+            .as_mut()
+            .and_then(|o| o.reply.take());
+        if let Some((respond, deadline)) = reply {
+            deadline.remove();
+            respond(Reply::Done);
+        }
+    }
+
+    fn not_shown_in_time(self: &Rc<Self>, serial: u64) {
+        let respond = match self.offer.borrow_mut().as_mut() {
+            // The source that called this is gone: nothing to remove.
+            Some(offer) if offer.serial == serial => offer.reply.take(),
+            _ => None,
+        };
+        if let Some((respond, _)) = respond {
+            self.end_offer();
+            respond(Reply::Error(ERROR_FAILED));
+        }
+    }
+
+    fn offer_timed_out(self: &Rc<Self>, serial: u64) {
+        let offer = self.offer.borrow_mut().take_if(|o| o.serial == serial);
+        if let Some(offer) = offer {
+            // The source that called this is gone: nothing to remove.
+            self.drop_offer(offer.reply);
+        }
+    }
+
+    /// Closes the offer; a `ShowLink` still waiting for it fails.
+    fn end_offer(self: &Rc<Self>) {
+        let offer = self.offer.take();
+        let reply = offer.and_then(|offer| {
+            offer.timer.remove();
+            offer.reply
+        });
+        self.drop_offer(reply);
+    }
+
+    fn drop_offer(self: &Rc<Self>, reply: Option<(Respond, glib::SourceId)>) {
+        self.gate.borrow_mut().close_link_offer();
+        let notice = self.notice.borrow_mut().take_if(|n| n.kind == Kind::Offer);
+        drop(notice);
+        if let Some((respond, deadline)) = reply {
+            deadline.remove();
+            respond(Reply::Error(ERROR_FAILED));
+        }
+        self.refresh();
+    }
+
+    fn warn(self: &Rc<Self>, params: &glib::Variant, respond: Respond) {
+        let Some(values) = values(params) else {
+            return respond(Reply::Error(ERROR_INVALID));
+        };
+        let Ok(content) = Request::warning(&values) else {
+            return respond(Reply::Error(ERROR_INVALID));
+        };
+        // Nothing is prepared while locked: it is accepted and held.
+        if self.available()
+            && self
+                .surface
+                .prepare_notice(&content, Rc::new(|_| {}))
+                .is_none()
+        {
+            return respond(Reply::Error(ERROR_TOO_LARGE));
+        }
+        if self.gate.borrow_mut().warn(&values).is_err() {
+            return respond(Reply::Error(ERROR_INVALID));
+        }
+        self.refresh();
+        respond(Reply::Done);
+    }
+
+    fn on_notice_answer(self: &Rc<Self>, serial: u64) -> OnAnswer {
+        let weak = Rc::downgrade(self);
+        Rc::new(move |yes| {
+            if let Some(me) = weak.upgrade() {
+                me.notice_answered(serial, yes);
+            }
+        })
+    }
+
+    /// A button of the offer or of a warning.
+    fn notice_answered(self: &Rc<Self>, serial: u64, yes: bool) {
+        let kind = self
+            .notice
+            .borrow()
+            .as_ref()
+            .filter(|n| n.serial == serial)
+            .map(|n| n.kind);
+        match kind {
+            Some(Kind::Offer) => {
+                // The person acted on it, so it was shown.
+                self.offer_shown();
+                if yes {
+                    let gate = self.gate.borrow();
+                    if let Some(offer) = gate.link_offer(Instant::now()) {
+                        self.surface.copy(&offer.address);
+                    }
+                }
+                self.end_offer();
+            }
+            Some(Kind::Warning) => {
+                self.warnings.borrow_mut().pop_front();
+                drop(self.notice.take());
+                self.refresh();
+            }
+            None => {}
+        }
+    }
+
+    /// Puts on screen, or takes off, the offer or warning that is due.
+    fn refresh(self: &Rc<Self>) {
+        let available = self.available();
+        if available {
+            let held = self.gate.borrow_mut().take_warnings();
+            self.warnings.borrow_mut().extend(held);
+        }
+        let offered = self
+            .gate
+            .borrow()
+            .link_offer(Instant::now())
+            .map(|o| o.content());
+        let due = if !available || self.pending.borrow().is_some() {
+            None
+        } else if offered.is_some() {
+            Some(Kind::Offer)
+        } else if !self.warnings.borrow().is_empty() {
+            Some(Kind::Warning)
+        } else {
+            None
+        };
+        if self.notice.borrow().as_ref().map(|n| n.kind) == due {
+            return;
+        }
+        drop(self.notice.take());
+        let Some(kind) = due else { return };
+        let serial = self.next_serial();
+        let prepare = |content: &DialogContent| {
+            self.surface
+                .prepare_notice(content, self.on_notice_answer(serial))
+        };
+        let dialog = match offered {
+            Some(content) => prepare(&content),
+            // One that cannot be shown now is kept and lets the next go first.
+            None => (0..self.warnings.borrow().len()).find_map(|_| {
+                let front = self.warnings.borrow().front().and_then(prepare);
+                if front.is_none() {
+                    self.warnings.borrow_mut().rotate_left(1);
+                }
+                front
+            }),
+        };
+        match dialog {
+            Some(dialog) => {
+                dialog.present();
+                *self.notice.borrow_mut() = Some(Notice {
+                    kind,
+                    serial,
+                    _dialog: dialog,
+                });
+            }
+            // It no longer fits, so no offer may stay open.
+            None if kind == Kind::Offer => self.end_offer(),
+            None => {}
+        }
+    }
+
     fn is_open(&self, serial: u64) -> bool {
         self.pending
             .borrow()
@@ -176,33 +474,35 @@ impl Prompter {
             .is_some_and(|p| p.serial == serial)
     }
 
-    fn answered(&self, serial: u64, yes: bool) {
+    fn answered(self: &Rc<Self>, serial: u64, yes: bool) {
         if self.is_open(serial) {
             let confirmed = self.gate.borrow_mut().close(yes, Instant::now());
             self.finish(confirmed);
         }
     }
 
-    fn timed_out(&self, serial: u64) {
+    fn timed_out(self: &Rc<Self>, serial: u64) {
         if self.is_open(serial) {
             self.gate.borrow_mut().close(false, Instant::now());
             // The source that called this is gone: nothing to remove.
             if let Some(pending) = self.pending.take() {
                 (pending.respond)(Reply::Answer(false));
             }
+            self.refresh();
         }
     }
 
     /// Takes the dialog down and replies; the gate has closed it already.
-    fn finish(&self, confirmed: bool) {
+    fn finish(self: &Rc<Self>, confirmed: bool) {
         if let Some(pending) = self.pending.take() {
             pending.timer.remove();
             (pending.respond)(Reply::Answer(confirmed));
         }
+        self.refresh();
     }
 
     /// `caller` left the bus.
-    pub fn caller_left(&self, caller: &str) {
+    pub fn caller_left(self: &Rc<Self>, caller: &str) {
         let own = self
             .pending
             .borrow()
@@ -214,18 +514,23 @@ impl Prompter {
         }
     }
 
-    pub fn sync_lock(&self, locked: Option<bool>) {
+    pub fn sync_lock(self: &Rc<Self>, locked: Option<bool>) {
         self.locked.set(locked);
         self.sync_available();
     }
 
-    pub fn set_active(&self, active: bool) {
+    pub fn set_active(self: &Rc<Self>, active: bool) {
         self.active.set(active);
         self.sync_available();
     }
 
-    fn sync_available(&self) {
-        let available = self.locked.get() == Some(false) && self.active.get();
+    /// Whether the session is known to be unlocked and active.
+    fn available(&self) -> bool {
+        self.locked.get() == Some(false) && self.active.get()
+    }
+
+    fn sync_available(self: &Rc<Self>) {
+        let available = self.available();
         let closed = self
             .gate
             .borrow_mut()
@@ -233,6 +538,16 @@ impl Prompter {
         if closed {
             self.finish(false);
         }
+        // `ShowLink` fails if the offer was not yet on screen.
+        let waiting = self
+            .offer
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| o.reply.is_some());
+        if !available && waiting {
+            self.end_offer();
+        }
+        self.refresh();
     }
 }
 
@@ -404,7 +719,9 @@ fn activates(key: gdk::Key) -> bool {
 /// The dialog's widgets.
 struct Card {
     root: gtk::Box,
+    /// `Cancel`, or `Close` on the offer and a warning.
     cancel: gtk::Button,
+    /// Not in the card of a warning, whose content names no second button.
     confirm: gtk::Button,
 }
 
@@ -419,7 +736,7 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-fn card(content: &DialogContent) -> Card {
+fn card(content: &DialogContent, dismiss: &str) -> Card {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
     root.set_property("accessible-role", gtk::AccessibleRole::AlertDialog);
     root.update_property(&[gtk::accessible::Property::Label(content.title)]);
@@ -444,11 +761,14 @@ fn card(content: &DialogContent) -> Card {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     buttons.add_css_class("modal-dialog-button-box");
     buttons.set_homogeneous(true);
-    let cancel = gtk::Button::with_label(CANCEL);
+    let cancel = gtk::Button::with_label(dismiss);
     let confirm = gtk::Button::with_label(content.confirm);
     for button in [&cancel, &confirm] {
         button.add_css_class("modal-dialog-button");
-        buttons.append(button);
+    }
+    buttons.append(&cancel);
+    if !content.confirm.is_empty() {
+        buttons.append(&confirm);
     }
     root.append(&buttons);
     Card {
@@ -492,6 +812,22 @@ impl Dialog for LayerDialog {
     fn present(&self) {
         self.fade.present();
         self.cancel.grab_focus();
+    }
+
+    fn on_shown(&self, shown: Box<dyn FnOnce()>) {
+        let shown = Rc::new(Cell::new(Some(shown)));
+        self.window.connect_map(move |window| {
+            let Some(clock) = window.frame_clock() else {
+                return;
+            };
+            let shown = shown.clone();
+            clock.connect_after_paint(move |_| {
+                if let Some(shown) = shown.take() {
+                    shown();
+                }
+            });
+            window.queue_draw();
+        });
     }
 }
 
@@ -578,14 +914,46 @@ fn connect(window: &gtk::Window, card: &Card, on_answer: OnAnswer, clock: Clock)
     window.add_controller(keys);
 }
 
+/// Hooks the buttons of the offer or a warning, and `window`'s closing and
+/// Escape, to `on_answer`.
+fn connect_notice(window: &gtk::Window, card: &Card, on_answer: OnAnswer) {
+    let answer = on_answer.clone();
+    card.cancel.connect_clicked(move |_| answer(false));
+    let answer = on_answer.clone();
+    card.confirm.connect_clicked(move |_| answer(true));
+    let answer = on_answer.clone();
+    window.connect_close_request(move |_| {
+        answer(false);
+        glib::Propagation::Stop
+    });
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            on_answer(false);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(keys);
+}
+
+fn copy(text: &str) {
+    if let Some(display) = gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}
+
 /// Whether `card` is shown in full on a screen of `screen_height`: nothing may
 /// be cut off or scroll out of view.
 fn fits(card: &gtk::Box, screen_height: i32) -> bool {
     card.measure(gtk::Orientation::Vertical, CARD_WIDTH).1 <= screen_height - SCREEN_MARGIN
 }
 
-impl Surface for LayerDialogs {
-    fn prepare(&self, content: &DialogContent, on_answer: OnAnswer) -> Option<Box<dyn Dialog>> {
+impl LayerDialogs {
+    /// The window of `content`'s card, not yet on screen. `None` if it does
+    /// not fit.
+    fn layer(&self, content: &DialogContent, dismiss: &str) -> Option<(LayerDialog, Card)> {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some(content.title));
@@ -599,13 +967,34 @@ impl Surface for LayerDialogs {
         }
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
-        let card = card(content);
+        let card = card(content, dismiss);
         let dialog = LayerDialog::new(window, &card);
         if !fits(&card.root, smallest_monitor_height()?) {
             return None;
         }
+        Some((dialog, card))
+    }
+}
+
+impl Surface for LayerDialogs {
+    fn prepare(&self, content: &DialogContent, on_answer: OnAnswer) -> Option<Box<dyn Dialog>> {
+        let (dialog, card) = self.layer(content, CANCEL)?;
         connect(&dialog.window, &card, on_answer, Clock::default());
         Some(Box::new(dialog))
+    }
+
+    fn prepare_notice(
+        &self,
+        content: &DialogContent,
+        on_answer: OnAnswer,
+    ) -> Option<Box<dyn Dialog>> {
+        let (dialog, card) = self.layer(content, CLOSE)?;
+        connect_notice(&dialog.window, &card, on_answer);
+        Some(Box::new(dialog))
+    }
+
+    fn copy(&self, text: &str) {
+        copy(text);
     }
 }
 
@@ -838,10 +1227,51 @@ mod tests {
         open: Cell<u32>,
         answer: RefCell<Option<OnAnswer>>,
         too_big: Cell<bool>,
+        /// The offers and warnings on screen, oldest first: a number and
+        /// the title and lines.
+        notices: RefCell<Vec<(u32, String)>>,
+        prepared: Cell<u32>,
+        notice_answer: RefCell<Option<OnAnswer>>,
+        copied: RefCell<Vec<String>>,
+        /// Holds back the drawing of the next offer.
+        stalled: Cell<bool>,
     }
 
     struct Fake(Rc<Seen>);
     struct FakeDialog(Rc<Seen>, Cell<bool>);
+    struct FakeNotice {
+        seen: Rc<Seen>,
+        id: u32,
+        text: String,
+        answer: OnAnswer,
+        shown: Cell<Option<Box<dyn FnOnce()>>>,
+    }
+
+    impl Dialog for FakeNotice {
+        fn present(&self) {
+            *self.seen.notice_answer.borrow_mut() = Some(self.answer.clone());
+            let notice = (self.id, self.text.clone());
+            self.seen.notices.borrow_mut().push(notice);
+            if !self.seen.stalled.get() {
+                if let Some(shown) = self.shown.take() {
+                    shown();
+                }
+            }
+        }
+
+        fn on_shown(&self, shown: Box<dyn FnOnce()>) {
+            self.shown.set(Some(shown));
+        }
+    }
+
+    impl Drop for FakeNotice {
+        fn drop(&mut self) {
+            self.seen
+                .notices
+                .borrow_mut()
+                .retain(|(id, _)| *id != self.id);
+        }
+    }
 
     impl Surface for Fake {
         fn prepare(&self, _: &DialogContent, on_answer: OnAnswer) -> Option<Box<dyn Dialog>> {
@@ -851,6 +1281,28 @@ mod tests {
             *self.0.answer.borrow_mut() = Some(on_answer);
             Some(Box::new(FakeDialog(self.0.clone(), Cell::new(false))))
         }
+
+        fn prepare_notice(
+            &self,
+            content: &DialogContent,
+            answer: OnAnswer,
+        ) -> Option<Box<dyn Dialog>> {
+            if self.0.too_big.get() {
+                return None;
+            }
+            self.0.prepared.set(self.0.prepared.get() + 1);
+            Some(Box::new(FakeNotice {
+                seen: self.0.clone(),
+                id: self.0.prepared.get(),
+                text: format!("{content:?}"),
+                answer,
+                shown: Cell::new(None),
+            }))
+        }
+
+        fn copy(&self, text: &str) {
+            self.0.copied.borrow_mut().push(text.to_owned());
+        }
     }
 
     impl Dialog for FakeDialog {
@@ -859,6 +1311,8 @@ mod tests {
             self.0.presented.set(self.0.presented.get() + 1);
             self.0.open.set(self.0.open.get() + 1);
         }
+
+        fn on_shown(&self, _: Box<dyn FnOnce()>) {}
     }
 
     impl Drop for FakeDialog {
@@ -934,15 +1388,234 @@ mod tests {
         assert_eq!(seen.presented.get(), 0, "no dialog");
     }
 
+    const URL: &str = "https://cloud.example/index.php/s/abc";
+
+    /// `ShowLink` of `address` from `caller`.
+    fn show_link(prompter: &Rc<Prompter>, caller: &str, address: &str) -> Replies {
+        let params = (address,).to_variant();
+        call(prompter, true, caller, "ShowLink", &params)
+    }
+
+    fn warn(prompter: &Rc<Prompter>, file: &str) -> Replies {
+        let fields = glib::VariantDict::new(None);
+        fields.insert("file-name", file);
+        let params = glib::Variant::tuple_from_iter([fields.end()]);
+        call(prompter, true, SERVICE, "Warn", &params)
+    }
+
+    /// A public link confirmed by [`SERVICE`].
+    fn confirm_link(prompter: &Rc<Prompter>, seen: &Seen) {
+        let replies = confirm(prompter);
+        press(seen, true);
+        assert_eq!(*replies.borrow(), [Reply::Answer(true)]);
+    }
+
+    /// What is on screen besides a `Confirm` dialog, at most one.
+    fn on_screen(seen: &Seen) -> Option<String> {
+        let notices = seen.notices.borrow();
+        assert!(notices.len() <= 1, "one at a time: {notices:?}");
+        notices.first().map(|(_, text)| text.clone())
+    }
+
+    fn shows(seen: &Seen, text: &str) -> bool {
+        on_screen(seen).is_some_and(|shown| shown.contains(text))
+    }
+
+    fn answer_notice(seen: &Seen, yes: bool) {
+        let answer = seen.notice_answer.borrow().clone().expect("a notice");
+        answer(yes);
+    }
+
     #[test]
-    fn share_prompter_does_not_implement_show_link_or_warn() {
+    fn share_prompter_offers_a_confirmed_public_link_to_copy() {
+        let _context = crate::test_dispatch_guard();
+        for copy in [true, false] {
+            let (prompter, seen) = unlocked();
+            confirm_link(&prompter, &seen);
+            let replies = show_link(&prompter, SERVICE, URL);
+            assert_eq!(*replies.borrow(), [Reply::Done]);
+            for text in ["plan.odt", "Nextcloud", "Copy Link"] {
+                assert!(shows(&seen, text), "{text}");
+            }
+            assert!(!shows(&seen, URL), "the address is never shown");
+            // The connection leaving does not close it.
+            prompter.caller_left(SERVICE);
+            assert!(on_screen(&seen).is_some());
+            answer_notice(&seen, copy);
+            assert_eq!(on_screen(&seen), None);
+            let copied: &[&str] = if copy { &[URL] } else { &[] };
+            assert_eq!(*seen.copied.borrow(), copied);
+            answer_notice(&seen, true);
+            assert_eq!(seen.copied.borrow().len(), copied.len(), "closed");
+            assert_eq!(replies.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn share_prompter_refuses_a_link_not_confirmed_twice_or_with_a_bad_address() {
+        let _context = crate::test_dispatch_guard();
+        let denied = [Reply::Error(ERROR_ACCESS_DENIED)];
+        let (prompter, seen) = unlocked();
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), denied);
+        confirm_link(&prompter, &seen);
+        assert_eq!(*show_link(&prompter, ":1.8", URL).borrow(), denied);
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), [Reply::Done]);
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), denied);
+        assert!(shows(&seen, "Copy Link"), "the offer stays");
+
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        let bad = show_link(&prompter, SERVICE, "http://cloud.example/s/a");
+        assert_eq!(*bad.borrow(), [Reply::Error(ERROR_INVALID)]);
+        assert_eq!(on_screen(&seen), None);
+        let not_a_string = call(&prompter, true, SERVICE, "ShowLink", &().to_variant());
+        assert_eq!(*not_a_string.borrow(), [Reply::Error(ERROR_INVALID)]);
+    }
+
+    #[test]
+    fn share_prompter_leaves_no_offer_open_that_cannot_be_shown() {
         let _context = crate::test_dispatch_guard();
         let (prompter, seen) = unlocked();
-        for method in ["ShowLink", "Warn"] {
-            let replies = call(&prompter, true, SERVICE, method, &request());
-            assert_eq!(*replies.borrow(), [Reply::Error(ERROR_NOT_SUPPORTED)]);
+        confirm_link(&prompter, &seen);
+        seen.too_big.set(true);
+        let replies = show_link(&prompter, SERVICE, URL);
+        assert_eq!(*replies.borrow(), [Reply::Error(ERROR_TOO_LARGE)]);
+        seen.too_big.set(false);
+        assert!(prompter.gate.borrow().link_offer(Instant::now()).is_none());
+
+        // Locked before it was drawn.
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        seen.stalled.set(true);
+        let replies = show_link(&prompter, SERVICE, URL);
+        assert!(replies.borrow().is_empty(), "not yet on screen");
+        prompter.sync_lock(Some(true));
+        assert_eq!(*replies.borrow(), [Reply::Error(ERROR_FAILED)]);
+        prompter.sync_lock(Some(false));
+        assert_eq!(on_screen(&seen), None);
+
+        // Never drawn.
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        seen.stalled.set(true);
+        prompter.shown_timeout.set(Duration::ZERO);
+        let replies = show_link(&prompter, SERVICE, URL);
+        wait_until("the deadline", || !replies.borrow().is_empty());
+        assert_eq!(*replies.borrow(), [Reply::Error(ERROR_FAILED)]);
+        assert_eq!(on_screen(&seen), None);
+        assert!(prompter.gate.borrow().link_offer(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn share_prompter_is_busy_while_the_link_offer_is_open_for_two_minutes() {
+        let _context = crate::test_dispatch_guard();
+        let (prompter, seen) = unlocked();
+        assert_eq!(prompter.offer_timeout.get(), OFFER_TIMEOUT);
+        confirm_link(&prompter, &seen);
+        prompter.offer_timeout.set(Duration::from_millis(10));
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), [Reply::Done]);
+        assert_eq!(*confirm(&prompter).borrow(), [Reply::Error(ERROR_BUSY)]);
+        assert!(shows(&seen, "Copy Link"), "still there");
+        // The time runs on while it is hidden.
+        prompter.sync_lock(Some(true));
+        wait_until("the offer's time", || prompter.offer.borrow().is_none());
+        prompter.sync_lock(Some(false));
+        assert_eq!(on_screen(&seen), None);
+        assert!(prompter.gate.borrow().link_offer(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn share_prompter_hides_the_link_offer_while_locked_or_inactive() {
+        let _context = crate::test_dispatch_guard();
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), [Reply::Done]);
+        for way in ["locked", "unknown", "inactive"] {
+            match way {
+                "locked" => prompter.sync_lock(Some(true)),
+                "unknown" => prompter.sync_lock(None),
+                _ => prompter.set_active(false),
+            }
+            assert_eq!(on_screen(&seen), None, "{way}");
+            prompter.sync_lock(Some(false));
+            prompter.set_active(true);
+            assert!(shows(&seen, "Copy Link"), "{way}: it returns");
         }
-        assert_eq!(seen.presented.get(), 0);
+        // The same state again leaves it in place.
+        let prepared = seen.prepared.get();
+        prompter.sync_lock(Some(false));
+        assert_eq!(seen.prepared.get(), prepared);
+        answer_notice(&seen, true);
+        assert_eq!(*seen.copied.borrow(), [URL]);
+
+        // Locked before `ShowLink`: nothing to offer.
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        prompter.sync_lock(Some(true));
+        let replies = show_link(&prompter, SERVICE, URL);
+        assert_eq!(*replies.borrow(), [Reply::Error(ERROR_FAILED)]);
+        assert_eq!(on_screen(&seen), None);
+    }
+
+    #[test]
+    fn share_prompter_holds_a_warning_until_unlock_and_dismissal() {
+        let _context = crate::test_dispatch_guard();
+        let (prompter, seen) = unlocked();
+        prompter.sync_lock(Some(true));
+        assert_eq!(*warn(&prompter, "plan.odt").borrow(), [Reply::Done]);
+        assert_eq!(seen.prepared.get(), 0, "nothing on the lock screen");
+        prompter.sync_lock(Some(false));
+        assert!(shows(&seen, "plan.odt"));
+        prompter.set_active(false);
+        assert_eq!(on_screen(&seen), None);
+        prompter.set_active(true);
+        assert!(shows(&seen, "plan.odt"), "not dismissed yet");
+        answer_notice(&seen, false);
+        assert_eq!(on_screen(&seen), None);
+        prompter.sync_lock(Some(true));
+        prompter.sync_lock(Some(false));
+        assert_eq!(on_screen(&seen), None, "dismissed");
+        assert_eq!(*warn(&prompter, "").borrow(), [Reply::Error(ERROR_INVALID)]);
+        seen.too_big.set(true);
+        assert_eq!(
+            *warn(&prompter, "plan.odt").borrow(),
+            [Reply::Error(ERROR_TOO_LARGE)]
+        );
+    }
+
+    #[test]
+    fn share_prompter_queues_warnings_behind_what_is_open() {
+        let _context = crate::test_dispatch_guard();
+        let (prompter, seen) = unlocked();
+        let dialog = confirm(&prompter);
+        warn(&prompter, "first.odt");
+        assert_eq!(on_screen(&seen), None, "behind the dialog");
+        assert!(dialog.borrow().is_empty());
+        press(&seen, true);
+        assert!(shows(&seen, "first.odt"));
+        warn(&prompter, "second.odt");
+        assert!(shows(&seen, "first.odt"), "not replaced");
+        // The offer goes first; the warnings wait.
+        assert_eq!(*show_link(&prompter, SERVICE, URL).borrow(), [Reply::Done]);
+        assert!(shows(&seen, "Copy Link"));
+        warn(&prompter, "third.odt");
+        assert!(shows(&seen, "Copy Link"), "not replaced");
+        answer_notice(&seen, false);
+        for file in ["first.odt", "second.odt", "third.odt"] {
+            assert!(shows(&seen, file), "{file}");
+            answer_notice(&seen, false);
+        }
+        assert_eq!(on_screen(&seen), None);
+
+        // A later request takes the screen, and the warning returns.
+        let (prompter, seen) = unlocked();
+        warn(&prompter, "plan.odt");
+        let dialog = confirm(&prompter);
+        assert_eq!(seen.open.get(), 1);
+        assert_eq!(on_screen(&seen), None);
+        press(&seen, false);
+        assert_eq!(*dialog.borrow(), [Reply::Answer(false)]);
+        assert!(shows(&seen, "plan.odt"));
     }
 
     #[test]
@@ -1118,7 +1791,7 @@ mod tests {
     fn shows_the_content() {
         let values = values(&request()).unwrap();
         let content = Request::parse(&values).unwrap().content();
-        let card = card(&content);
+        let card = card(&content, CANCEL);
         let mut shown = Vec::new();
         texts(card.root.upcast_ref(), &mut shown);
         assert_eq!(shown.first().map(String::as_str), Some(content.title));
@@ -1134,6 +1807,81 @@ mod tests {
         assert_eq!(card.cancel.label().as_deref(), Some(CANCEL));
         assert_eq!(card.confirm.label().as_deref(), Some(content.confirm));
         assert!(card.confirm.action_name().is_none());
+    }
+
+    fn offers_and_warns() {
+        let (prompter, seen) = unlocked();
+        confirm_link(&prompter, &seen);
+        show_link(&prompter, SERVICE, URL);
+        let gate = prompter.gate.borrow();
+        let offered = gate.link_offer(Instant::now()).unwrap().content();
+        let fields = glib::VariantDict::new(None);
+        fields.insert("file-name", "plan.odt");
+        let params = glib::Variant::tuple_from_iter([fields.end()]);
+        let warning = Request::warning(&values(&params).unwrap()).unwrap();
+        for (content, buttons) in [(&offered, 2), (&warning, 1)] {
+            let card = card(content, CLOSE);
+            let mut shown = Vec::new();
+            texts(card.root.upcast_ref(), &mut shown);
+            assert_eq!(shown.first().map(String::as_str), Some(content.title));
+            assert!(shown.iter().any(|t| t == "plan.odt"));
+            assert!(!shown.iter().any(|t| t.contains(URL)));
+            assert!(fits(&card.root, 768));
+            let row = card.cancel.parent().unwrap();
+            assert_eq!(row.observe_children().n_items(), buttons);
+            let dialog = LayerDialog::new(gtk::Window::new(), &card);
+            let answers = Rc::new(RefCell::new(Vec::new()));
+            let into = answers.clone();
+            connect_notice(
+                &dialog.window,
+                &card,
+                Rc::new(move |yes| into.borrow_mut().push(yes)),
+            );
+            let drawn = Rc::new(Cell::new(0));
+            let count = drawn.clone();
+            dialog.on_shown(Box::new(move || count.set(count.get() + 1)));
+            assert_eq!(drawn.get(), 0, "not before it is presented");
+            dialog.present();
+            wait_until("the notice is drawn", || drawn.get() == 1);
+            assert_eq!(
+                GtkWindowExt::focus(&dialog.window),
+                Some(card.cancel.clone().upcast())
+            );
+            card.cancel.emit_clicked();
+            dialog.window.close();
+            let keys = dialog.window.observe_controllers();
+            let keys = (0..keys.n_items())
+                .filter_map(|i| keys.item(i).and_downcast::<gtk::EventControllerKey>())
+                .find(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .expect("the notice's keys");
+            use gtk::glib::translate::IntoGlib;
+            assert!(keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gdk::Key::Escape.into_glib(),
+                    &0u32,
+                    &gdk::ModifierType::empty()
+                ],
+            ));
+            assert_eq!(answers.take(), [false, false, false]);
+            if buttons == 2 {
+                card.confirm.emit_clicked();
+                assert_eq!(answers.take(), [true]);
+            }
+        }
+    }
+
+    fn copies_to_the_clipboard() {
+        copy(URL);
+        let clipboard = gdk::Display::default().unwrap().clipboard();
+        let read = Rc::new(RefCell::new(None));
+        let into = read.clone();
+        clipboard.read_text_async(gio::Cancellable::NONE, move |text| {
+            *into.borrow_mut() = Some(text);
+        });
+        wait_until("the clipboard is read", || read.borrow().is_some());
+        let text = read.take().unwrap().unwrap();
+        assert_eq!(text.as_deref(), Some(URL));
     }
 
     fn refuses_what_does_not_fit() {
@@ -1154,7 +1902,7 @@ mod tests {
             }
             let params = glib::Variant::tuple_from_iter([fields.end()]);
             let content = Request::parse(&values(&params).unwrap()).unwrap().content();
-            card(&content).root
+            card(&content, CANCEL).root
         };
         let ordinary = card_for("ada");
         assert!(fits(&ordinary, 768));
@@ -1168,7 +1916,7 @@ mod tests {
         let content = Request::parse(&values(&request()).unwrap())
             .unwrap()
             .content();
-        let card = card(&content);
+        let card = card(&content, CANCEL);
         let dialog = LayerDialog::new(gtk::Window::new(), &card);
         // GTK would pick the first button by itself.
         GtkWindowExt::set_focus(&dialog.window, Some(&card.confirm));
@@ -1204,7 +1952,7 @@ mod tests {
             let content = Request::parse(&values(&request()).unwrap())
                 .unwrap()
                 .content();
-            let card = card(&content);
+            let card = card(&content, CANCEL);
             let window = gtk::Window::new();
             window.set_child(Some(&card.root));
             let answers = Rc::new(RefCell::new(Vec::new()));
@@ -1416,6 +2164,8 @@ mod tests {
         takes_a_key_press_only_after_the_delay();
         takes_a_pointer_press_only_on_the_button_after_the_delay();
         times_out_by_itself();
+        offers_and_warns();
+        copies_to_the_clipboard();
         println!("SHARE-PROMPT-DIALOG ran");
     }
 }
