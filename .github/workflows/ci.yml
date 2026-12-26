@@ -2097,13 +2097,21 @@ jobs:
             recipients_of_a_webdav_drive_are_found_over_the_bus \
             a_recipient_search_counts_only_what_is_searched_for_over_the_bus \
             a_valid_share_request_ends_in_no_confirmation_over_the_bus \
-            share_requests_that_break_a_rule_are_refused_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 40 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            share_requests_that_break_a_rule_are_refused_over_the_bus \
+            a_checked_prompter_is_shown_what_the_server_says_and_nothing_is_sent_over_the_bus \
+            only_a_checked_and_declared_prompter_is_asked_over_the_bus \
+            every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
+            three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
+            closing_the_drive_closes_the_dialog_over_the_bus \
+            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 46 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
             && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log"; then
-            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log"
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
+            && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/confirm.log"; then
+            cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-CONFLICT pass A two-sided change keeps both files and signals the conflict' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2116,6 +2124,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-IDS pass ListShareIds returns the id, label, creator and creation time of each share of a file on a WebDAV test server shaped like Nextcloud, with only reading requests and without a link or token' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2137,7 +2146,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-WATCH pass A file saved or moved into a drive folder, also in a new subfolder, is uploaded to the mock remote long before the timer, but not while paused or backing off, and what a sync writes itself starts no further sync' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
-            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" || true
+            cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" || true
             exit 1
           fi
       # The catalogue of a drive, and a content folder apart from the public
