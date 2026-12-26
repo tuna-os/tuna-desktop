@@ -1262,9 +1262,13 @@ def _contacts(desktop):
 
 
 def run(desktop):
-    """Return five receipts only after each real principal journey completes."""
-    pending = ["org.gnome.Nautilus", "org.gnome.TextEditor", "org.gnome.Console",
-               "org.gnome.Calendar", "org.gnome.Contacts"]
+    """Return this leg's receipts only after each real principal journey completes.
+
+    Two legs run this domain (core_apps_legs.LEGS): each boot prepares its own
+    fixture and drives only the applications it is assigned.
+    """
+    pending = [app for app in ("org.gnome.Nautilus", "org.gnome.TextEditor", "org.gnome.Console",
+                               "org.gnome.Calendar", "org.gnome.Contacts") if app in desktop.assigned]
     current, result = None, []
     dav_attempted = False
     try:
@@ -1274,19 +1278,25 @@ def run(desktop):
         desktop.retain("production-DAV-admission", desktop.await_state("production-DAV-listener-admitted",
             lambda: desktop.guest("data", "dav-state"), lambda row: row.get("ready"), timeout=30))
         desktop.retain("production-DAV-source-input-setup", desktop.guest("data", "dav-provision"))
-        current = pending.pop(0)
-        result.append(_files(desktop, fixture))
-        current = pending.pop(0)
-        editor_result, editor = _editor(desktop)
-        current = pending.pop(0)
-        console_result = _console(desktop, editor)
-        result.append(desktop.result(editor, "native-open-cancel-edit-clipboard-save-cancel-grant",
-                                     editor_result, installed_signed_release_qualified=False))
-        result.append(console_result)
-        current = pending.pop(0)
-        result.append(_calendar(desktop))
-        current = pending.pop(0)
-        result.append(_contacts(desktop))
+        # Files, Text Editor and Console share one leg: Console's default file
+        # consumer is the editor, which is receipted after the console.
+        if "org.gnome.Nautilus" in pending:
+            current = pending.pop(0)
+            result.append(_files(desktop, fixture))
+        if "org.gnome.TextEditor" in pending:
+            current = pending.pop(0)
+            editor_result, editor = _editor(desktop)
+            current = pending.pop(0)
+            console_result = _console(desktop, editor)
+            result.append(desktop.result(editor, "native-open-cancel-edit-clipboard-save-cancel-grant",
+                                         editor_result, installed_signed_release_qualified=False))
+            result.append(console_result)
+        if "org.gnome.Calendar" in pending:
+            current = pending.pop(0)
+            result.append(_calendar(desktop))
+        if "org.gnome.Contacts" in pending:
+            current = pending.pop(0)
+            result.append(_contacts(desktop))
         return result
     except Exception as error:
         # Retain failure classification without probing an app after a lock,
