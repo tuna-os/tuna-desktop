@@ -100,11 +100,13 @@ repository must stay a file move, so it links no toolkit, IPC, media or other wo
 name = "remote-assist-transport"
 crates = ["tuna-assisted"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
-allow = ["tuna-assist", "postcard", "zbus", "zbus_*", "zvariant", "zvariant_*"]
+allow = ["tuna-assist", "postcard", "zbus", "zbus_*", "zvariant", "zvariant_*",
+         "glib", "glib-sys", "glib-macros", "gobject-sys", "gio-sys"]
 reason = """The attended-help LAN transport and service (#1825, ADR 0023 steps 3a to 3b-ii) runs
 tuna-assist's handshake over QUIC, serves org.tunaos.Assist1 and asks tuna-identityd for the
-identity signature, both through zbus: it links tuna-assist and no other workspace crate, toolkit
-or media, so consent and capture stay with the portal and the compositor.
+identity signature, both through zbus. It encodes video with GStreamer, so it links GLib's core
+(ADR 0028 step 4b-i), but no other workspace crate, toolkit, the gio crate (glib itself links gio-sys) or PipeWire library, so consent
+and capture stay with the portal and the compositor.
 postcard is iroh's own encoding (iroh-relay), not the control protocol: tuna-shell-control stays
 forbidden."""
 
