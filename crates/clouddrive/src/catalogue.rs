@@ -7,8 +7,9 @@
 //! is missing, damaged or not this drive's is replaced, and costs no local
 //! file. Nothing here logs: names are private.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,13 +40,19 @@ pub(crate) fn catalogue_file(store: &Path) -> PathBuf {
     file.into()
 }
 
-/// Raises the shared counter past what `saved` has, and past every number of
-/// an earlier run whose file is lost or could not be saved: the time, with
-/// room for a million numbers for each second of it.
+/// Where new numbers begin at `seconds` since the Unix epoch, with `saved` as
+/// the mark of the file. Past every number of an earlier run whose file is
+/// lost or could not be saved: the time, with room for a million numbers for
+/// each second of it.
+fn floor(saved: u64, seconds: u64) -> u64 {
+    saved.max(seconds.min(MAX_INODE >> 20) << 20)
+}
+
+/// Raises the shared counter to the [`floor`] of now.
 fn raise_inodes(saved: u64) {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let time = now.map_or(0, |now| now.as_secs()).min(MAX_INODE >> 20) << 20;
-    NEXT_INODE.fetch_max(saved.max(time), Ordering::Relaxed);
+    let seconds = now.map_or(0, |now| now.as_secs());
+    NEXT_INODE.fetch_max(floor(saved, seconds), Ordering::Relaxed);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,22 +221,30 @@ impl Catalogue {
             numbers: self.numbers.iter().collect::<Vec<_>>(),
         };
         let saved = serde_json::to_vec(&contents)
-            .map_err(std::io::Error::from)
+            .map_err(io::Error::from)
             .and_then(|bytes| store::replace(&kept.folder, &kept.name, &bytes));
         self.changed = saved.is_err();
     }
 
     /// Replaces the content with that of a listing. An item that is gone
-    /// loses its number: one back at its path is new. `local` tells whether
-    /// the drive has something at a path, which a mount then still shows,
-    /// with the number it had.
-    pub fn update(&mut self, listed: BTreeMap<RelPath, Listed>, local: impl Fn(&RelPath) -> bool) {
+    /// loses its number: one back at its path is new. `local` tells what the
+    /// drive has at a path, which a mount shows instead of the listing's
+    /// item, so it keeps the number it had. An error keeps it too.
+    pub fn update(
+        &mut self,
+        listed: BTreeMap<RelPath, Listed>,
+        local: impl Fn(&RelPath) -> io::Result<Option<NumberKind>>,
+    ) {
+        let may_be_local =
+            |path: &RelPath, kind| local(path).map_or(true, |found| found == Some(kind));
         let mut before = std::mem::take(&mut self.entries);
-        let mut added = BTreeSet::new();
+        // Items that are no longer at their path: of another kind, or gone.
+        let mut replaced = Vec::new();
         let mut changed = false;
         for (path, item) in listed {
-            let old = before.get(&path).filter(|old| old.kind == item.kind);
-            let inode = old.map_or_else(new_inode, |old| old.inode);
+            let old = before.remove(&path);
+            let same = old.as_ref().filter(|old| old.kind == item.kind);
+            let inode = same.map_or_else(new_inode, |old| old.inode);
             let entry = CatalogueEntry {
                 path: path.as_str().to_owned(),
                 kind: item.kind,
@@ -237,26 +252,42 @@ impl Catalogue {
                 modified: item.modified,
                 inode,
             };
-            changed |= before.remove(&path).as_ref() != Some(&entry);
-            added.insert(path.clone());
+            changed |= old.as_ref() != Some(&entry);
+            if let Some(old) = old.filter(|old| old.kind != entry.kind) {
+                replaced.push((path.clone(), old));
+            }
             self.entries.insert(path, entry);
         }
         changed |= !before.is_empty();
-        for (path, gone) in before {
-            // Not one that was replaced by another kind of item.
-            if !added.contains(&path) {
-                let numbered = Numbered {
-                    inode: gone.inode,
-                    kind: gone.kind.into(),
-                    listed: true,
-                };
-                self.numbers.entry(path).or_insert(numbered);
+        replaced.extend(before);
+        for (path, old) in replaced {
+            let kind = NumberKind::from(old.kind);
+            // A number of the mount's own for that kind comes first.
+            let numbered = self.numbers.get(&path).is_some_and(|n| n.kind == kind);
+            if !numbered && may_be_local(&path, kind) {
+                let inode = old.inode;
+                let listed = true;
+                self.numbers.insert(
+                    path,
+                    Numbered {
+                        inode,
+                        kind,
+                        listed,
+                    },
+                );
             }
         }
         let count = self.numbers.len();
-        // The listing's new number takes the place of its old one.
-        self.numbers
-            .retain(|path, n| !(n.listed && added.contains(path)) && local(path));
+        self.numbers.retain(|path, n| {
+            let listed = self.entries.get(path);
+            let listed = listed.is_some_and(|entry| NumberKind::from(entry.kind) == n.kind);
+            if n.listed {
+                // The listing's new number takes the place of its old one.
+                !listed && may_be_local(path, n.kind)
+            } else {
+                may_be_local(path, n.kind) || listed && matches!(local(path), Ok(None))
+            }
+        });
         self.changed |= changed || count != self.numbers.len();
     }
 
@@ -333,7 +364,7 @@ mod tests {
             (RelPath::new(path).unwrap(), item)
         });
         let mut catalogue = Catalogue::default();
-        catalogue.update(listed.into_iter().collect(), |_| false);
+        catalogue.update(listed.into_iter().collect(), |_| Ok(None));
         let names = |folder: Option<&str>| {
             let folder = folder.map(|folder| RelPath::new(folder).unwrap());
             let children = catalogue.children(folder.as_ref());
@@ -351,6 +382,7 @@ mod tests {
         assert!(names(Some("docs0")).is_empty());
         assert!(names(Some("gone")).is_empty());
     }
+
     #[test]
     fn a_file_is_trusted_only_as_a_whole_and_for_its_drive() {
         let dir = tempfile::tempdir().unwrap();
@@ -363,7 +395,7 @@ mod tests {
             modified: None,
         };
         let path = RelPath::new("a").unwrap();
-        catalogue.update([(path.clone(), item)].into(), |_| true);
+        catalogue.update([(path.clone(), item)].into(), |_| Ok(None));
         catalogue.save();
         let saved = std::fs::read_to_string(&file).unwrap();
         assert_eq!(open("mine").entries(), catalogue.entries());
@@ -381,6 +413,19 @@ mod tests {
             std::fs::write(&file, &damaged).unwrap();
             assert!(open("mine").entries().is_empty(), "{damaged}");
         }
+    }
+
+    #[test]
+    fn new_numbers_start_no_lower_than_the_time() {
+        let seconds = 1_800_000_000;
+        // Without a file, or with a mark from before the clock moved on.
+        assert_eq!(floor(0, seconds), seconds << 20);
+        assert_eq!(floor(7, seconds), seconds << 20);
+        // A mark above the time stays.
+        let mark = (seconds << 20) + 1;
+        assert_eq!(floor(mark, seconds), mark);
+        // A clock far ahead does not use up the counter.
+        assert_eq!(floor(0, u64::MAX), MAX_INODE);
     }
 
     #[test]

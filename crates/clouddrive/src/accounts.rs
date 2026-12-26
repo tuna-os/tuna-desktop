@@ -574,10 +574,12 @@ impl Names {
                 return Ok(Some(found));
             }
         }
+        // First: once the record says it is a real folder, nothing would
+        // restore its mode.
+        std::fs::set_permissions(root, mode).map_err(|_| Reason::Local)?;
         // Without this on disk, the folder must not be used as a real one.
         self.mounted.remove(id);
         self.save().map_err(|_| Reason::Local)?;
-        std::fs::set_permissions(root, mode).map_err(|_| Reason::Local)?;
         Ok(None)
     }
 

@@ -28,6 +28,7 @@ pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
 };
+use crate::mount::shown_kind;
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
@@ -1212,7 +1213,10 @@ impl Drive {
         let mut listing = result?;
         {
             let mut catalogue = lock(&self.catalogue);
-            let local = |path: &RelPath| !matches!(self.tree.stat(path), Ok(None));
+            let local = |path: &RelPath| {
+                let found = self.tree.stat(path)?;
+                Ok(found.and_then(|stat| shown_kind(&stat)))
+            };
             catalogue.update(std::mem::take(&mut listing.catalogued), local);
             // Under the lock: the new numbers are saved before they are seen.
             catalogue.save();

@@ -133,6 +133,20 @@ fn number_kind(kind: FileType) -> NumberKind {
     }
 }
 
+fn file_type(stat: &Stat) -> Option<FileType> {
+    match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+        rustix::fs::FileType::RegularFile => Some(FileType::RegularFile),
+        rustix::fs::FileType::Directory => Some(FileType::Directory),
+        rustix::fs::FileType::Symlink => Some(FileType::Symlink),
+        _ => None,
+    }
+}
+
+/// What a mount shows for a local item, `None` if nothing.
+pub(crate) fn shown_kind(stat: &Stat) -> Option<NumberKind> {
+    file_type(stat).map(number_kind)
+}
+
 #[derive(Default)]
 struct Numbers {
     by_path: HashMap<RelPath, Numbered>,
@@ -152,12 +166,7 @@ impl Item {
     /// `None` for what is not shown: pipes, sockets and devices.
     fn kind(&self) -> Option<FileType> {
         match self {
-            Self::Local(stat) => match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
-                rustix::fs::FileType::RegularFile => Some(FileType::RegularFile),
-                rustix::fs::FileType::Directory => Some(FileType::Directory),
-                rustix::fs::FileType::Symlink => Some(FileType::Symlink),
-                _ => None,
-            },
+            Self::Local(stat) => file_type(stat),
             Self::Listed(entry) => Some(match entry.kind {
                 CatalogueKind::Folder => FileType::Directory,
                 CatalogueKind::File => FileType::RegularFile,
@@ -719,6 +728,7 @@ mod tests {
             &public, &apart, remote, &store, "mock",
         ));
     }
+
     #[test]
     fn the_listing_and_the_numbers_are_kept_across_a_restart() {
         let mut fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two"), ("gone", "x")]);
@@ -757,5 +767,48 @@ mod tests {
         fixture.remote.write("later", "new");
         fixture.view.drive.refresh(&|_| {}).unwrap();
         assert!(!before.contains(&fixture.stat("later").unwrap().ino.0));
+    }
+
+    #[test]
+    fn a_number_is_kept_while_the_listing_takes_over_from_a_local_file() {
+        let mut fixture = fixture(&[]);
+        fs::write(fixture.content.join("new"), "local").unwrap();
+        let number = fixture.stat("new").unwrap().ino.0;
+        fixture.remote.write("new", "local");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+        // As Free up space does.
+        fs::remove_file(fixture.content.join("new")).unwrap();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        fixture.restart();
+        assert_eq!(fixture.stat("new").unwrap().ino.0, number);
+    }
+
+    #[test]
+    fn a_local_item_keeps_its_number_when_the_server_has_another_kind() {
+        // A downloaded file that is now a folder, and the other way round.
+        for (before, after) in [("x", "x/y"), ("x/y", "x")] {
+            let mut fixture = fixture(&[(before, "one")]);
+            fixture.view.drive.open(before, &|_| {}).unwrap();
+            let paths = if before == "x" {
+                vec!["x"]
+            } else {
+                vec!["x", "x/y"]
+            };
+            let numbers = |fixture: &Fixture| {
+                let numbers = paths.iter().map(|path| fixture.stat(path).unwrap().ino.0);
+                numbers.collect::<Vec<_>>()
+            };
+            let numbered = numbers(&fixture);
+            fixture.remote.remove(before);
+            fixture.remote.write(after, "two");
+            for _ in 0..2 {
+                fixture.view.drive.refresh(&|_| {}).unwrap();
+            }
+            // Nothing has looked since, so the file must hold them.
+            fixture.restart();
+            assert_eq!(numbers(&fixture), numbered, "{before}");
+        }
     }
 }

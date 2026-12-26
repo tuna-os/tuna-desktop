@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use support::bus::{connect, Bus};
+use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
 use support::webdav::DavServer;
-use support::MockRemote;
+use support::{give_it_time, wait_until, MockRemote, FAST};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::mount::{mount, Mounted};
+use tuna_clouddrive::service;
 
 const ENETUNREACH: i32 = 101;
 const EROFS: i32 = 30;
@@ -310,6 +311,65 @@ fn mount_of_a_new_account_folder_survives_a_restart() {
         assert!(tree(&root).is_empty(), "{start}");
         assert_eq!(mode(&root), 0o500, "{start}");
     }
+}
+
+#[test]
+fn mount_goes_and_comes_with_the_account() {
+    let bus = Bus::start();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (home, state, data) = (base.join("home"), base.join("state"), base.join("data"));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&state).unwrap();
+    let server = DavServer::with(&[("a.txt", "one"), ("b.txt", "two")]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("a", &server)]);
+    let builder = service::serve(connect(&bus.address), Vec::new());
+    let connection = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&connection, FAST)).unwrap();
+    let settle = Duration::from_millis(20);
+    let following = accounts::follow_with_placeholders(&connection, &home, &state, settle, &data);
+    let _following = zbus::block_on(following).unwrap();
+
+    let root = home.join("Nextcloud");
+    let folders = || {
+        let folders: Vec<(String, String)> = call(&client, "ListFolders", &()).unwrap();
+        folders.len()
+    };
+    let readable = |name: &str, content: &str| {
+        let path = root.join(name);
+        bounded(move || fs::read_to_string(path).ok()).as_deref() == Some(content)
+    };
+    // While mounted, the root has the mode of the content folder, 0700.
+    let closed = || {
+        let mode = fs::symlink_metadata(&root).unwrap().permissions().mode();
+        folders() == 0 && mode & 0o7777 == 0o500
+    };
+    wait_until("mounted", || readable("a.txt", "one"));
+
+    goa.switch_files("a", false);
+    wait_until("unmounted", closed);
+    assert!(tree(&root).is_empty());
+
+    goa.switch_files("a", true);
+    wait_until("mounted again", || readable("b.txt", "two"));
+    assert!(readable("a.txt", "one"));
+    assert_eq!(folders(), 1);
+
+    // A file held open keeps the old drive, so the next one waits for it.
+    let path = root.join("a.txt");
+    let file = bounded(move || fs::File::open(path)).unwrap();
+    goa.switch_files("a", false);
+    wait_until("unmounted with a file open", closed);
+    goa.switch_files("a", true);
+    give_it_time();
+    assert!(closed(), "reopened while a file was open");
+    drop(file);
+    wait_until("mounted after the close", || readable("a.txt", "one"));
+    wait_until("listed after the close", || folders() == 1);
+
+    goa.switch_files("a", false);
+    wait_until("unmounted at the end", closed);
 }
 
 #[test]
