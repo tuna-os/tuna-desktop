@@ -7,7 +7,7 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
+one of keyboard, grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
 """
 import argparse
 import json
@@ -24,9 +24,24 @@ from PIL import Image, ImageChops, ImageStat  # noqa: E402
 from tuna_agent.session import Session  # noqa: E402
 
 SLOWER = 8
+# A window with a text field.
+FIELD = """
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+def start(app):
+    field = Gtk.Entry()
+    field.update_property([Gtk.AccessibleProperty.LABEL], ["Field"])
+    Gtk.ApplicationWindow(application=app, title="Fields", child=field, default_width=500).present()
+app = Gtk.Application(application_id="org.tuna.proof.Field")
+app.connect("activate", start)
+app.run([])
+"""
+# More than a line of a notification.
+LONG = "One two three four five six seven eight nine ten. " * 6
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
+PARTS = ("keyboard", "grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
 
 
 def main():
@@ -366,6 +381,34 @@ class Check:
         self.picture().save(self.out / "let-go.png")
         assert none + 20 < held < there - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
         print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
+
+    def keyboard(self):
+        """More characters come up out of their key, and go back down."""
+        accessible = "org.gnome.desktop.a11y"
+        self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "true")
+        self.session.launch([self.python, "-c", FIELD])
+        self.opened("org.tuna.proof.Field")
+        self.press("text box:Field")
+        self.pressed()
+        self.wait("the keyboard comes", lambda: self.finds('button "Hide Keyboard"'))
+        self.rests("the keyboard")
+        where = self.agent("hover", "button:e")
+        said = subprocess.run(where, capture_output=True, text=True, timeout=30, check=True).stdout
+        x, y = map(int, said.split()[-1].split(","))
+        above = (x - 200, y - 140, 400, 105)
+        self.moves("more characters come out of a key", above,
+                   lambda: self.run("xdotool", "mousedown", "1"), 0.15, 0.5)
+        self.run("xdotool", "mouseup", "1")
+        self.pointer(x + 66, y)
+        self.moves("and go back", above, lambda: self.run("xdotool", "click", "1"), 0.15)
+        key = lambda: self.picture((x - 20, y - 20, 1, 1)).getpixel((0, 0))  # noqa: E731
+        usual = key()
+        self.setting(f"{accessible}.interface", "high-contrast", "true")
+        self.wait("high contrast changes the keys", lambda: key() != usual)
+        self.picture().save(self.out / "keyboard.png")
+        print(f"ok: a key is {usual}, and {key()} with high contrast", flush=True)
+        self.setting(f"{accessible}.interface", "high-contrast", "false")
+        self.setting(f"{accessible}.applications", "screen-keyboard-enabled", "false")
 
     def app(self, name, title, command):
         apps = self.session.dir / "home/.local/share/applications"
