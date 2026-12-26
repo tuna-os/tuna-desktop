@@ -6,12 +6,17 @@ Prepared payloads and emulated backend settings are controls, not app receipts.
 from __future__ import annotations
 
 import base64
+import re
 import time
 
 
 TITLE = "Tuna Media Control"
 PALETTE = ((255, 0, 0), (0, 255, 0), (0, 0, 255),
            (255, 255, 0), (255, 0, 255), (0, 255, 255))
+
+
+CAMERA_UNITS = ("pipewire.socket", "pipewire-pulse.socket", "pipewire-pulse.service",
+                "pipewire.service", "wireplumber.service")
 
 
 def _require(condition, message):
@@ -734,27 +739,139 @@ def _grant(d, actor, relaunched):
             "permission_store": d.guest("desktop", "camera-permission", actor=actor)}
 
 
-def _camera_stream_lost(d, actor):
+def _normal_camera_page(tree):
+    """The shutter as before the loss, and no message of any kind."""
+    return (any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(tree))
+            and not any(n["role"] == "label" and n["name"] for n in _nodes(tree)))
+
+
+class _LossReads:
+    """Every look at Snapshot's page from the stop to the verdict.
+
+    A five-second toast can only be missed between the start of one tree read
+    and the end of the next, so that is the gap kept. A read that fails
+    leaves the gap open until one succeeds.
+    """
+
+    def __init__(self, d, actor, since):
+        self.d, self.actor, self.last_start = d, actor, since
+        self.longest_gap = 0.0
+        self.toast = self.other = None
+
+    def look(self, tree):
+        if _contains(tree, "Could not play camera stream"):
+            self.toast = self.toast or tree
+        elif not _normal_camera_page(tree):
+            self.other = self.other or tree
+        return tree
+
+    def tree(self):
+        started = time.monotonic()
+        tree = self.d.tree(self.actor)
+        self.longest_gap = max(self.longest_gap, time.monotonic() - self.last_start)
+        self.last_start = started
+        return self.look(tree)
+
+    def after(self, call):
+        """call(), followed by a tree read whether or not it failed."""
+        try:
+            return call()
+        finally:
+            try:
+                self.tree()
+            except Exception:
+                pass  # the next successful read measures the gap
+
+
+def _camera_silent_disconnect(d, actor, photos, reads, diagnostic):
+    """Require the exact upstream gap: the stream died and Snapshot was told nothing.
+
+    pipewiresrc posts no bus message when the daemon connection drops
+    (docs/upstream-reports/pipewire-gst-src-silent-disconnect.md), so
+    aperture stays Ready and Snapshot has nothing to toast (run
+    51859607353: two identical frames 31 s apart and the same normal
+    controls in every read). Anything else raises.
+    """
+    outage = reads.after(lambda: _camera_outage_held(d))
+    _require([row["Id"] for row in outage["units"]] == list(CAMERA_UNITS),
+             "not every camera unit was reported: " + repr(outage["units"]))
+    departed = reads.after(lambda: d.guest("desktop", "departed", actor=actor))
+    _require(departed["original_process_departed"] is False, "the Snapshot that lost the stream departed")
+    process = diagnostic["snapshot"]
+    main = [row["state"] for row in process["threads"] if row["tid"] == actor["pid"]]
+    _require(main in (["S"], ["R"]), "Snapshot main thread is not running or idle: " + repr(main))
+    # Without this the journal is empty whether or not an error was logged.
+    _require(process["output_in_journal"] is True, "Snapshot output does not reach the journal")
+    _require(not process.get("journal_unreadable")
+             and not re.search(r"(?i)error|critical|panic|fail|could not", process["journal"]),
+             "Snapshot journal is unreadable or holds an error: " + process["journal"][-2000:])
+    # A live viewfinder would turn white, and Vivid's clock overlay would move.
+    before = reads.after(lambda: d.observe("camera-pipewire-silent-before-pattern", actor))
+    reads.after(lambda: d.guest("media", "camera-pattern", mode="white"))
+    try:
+        after = reads.after(lambda: d.observe("camera-pipewire-silent-after-pattern", actor))
+    finally:
+        reads.after(lambda: d.guest("media", "camera-pattern", mode="bars"))
+    reads.look(before)
+    reads.look(after)
+    _require(vivid_gallery_pixels(before["frame_path"], before["frame_bounds"])["matches"],
+             "the stopped viewfinder does not hold the Vivid bars")
+    _require(before["frame_bounds"] == after["frame_bounds"]
+             and _frame_image(before["frame_path"], before["frame_bounds"]).tobytes()
+             == _frame_image(after["frame_path"], after["frame_bounds"]).tobytes(),
+             "the viewfinder is still moving")
+    _require(reads.after(lambda: _camera_inventory(d)) == photos, "a photo was written during the outage")
+    # Answered by the app's own main loop, so it is not hung. It also closes the last gap.
+    tree = reads.tree()
+    _require(reads.other is None, "Snapshot shows another message or page for the lost stream")
+    _require(reads.longest_gap < 5,
+             "tree reads left room for a five-second toast: %.1f s" % reads.longest_gap)
+    return {"outage": outage, "longest_read_gap_sec": reads.longest_gap, "snapshot": process,
+            "native_tree": tree, "frame_before_pattern_change": before,
+            "frame_after_pattern_change": after}
+
+
+def _camera_stream_lost(d, actor, photos=None, since=None, journal_since=None):
     """Wait for Snapshot to report the lost stream, keeping what was on screen.
 
-    Run 51460800990 read no tree at all here, so take a frame while the
-    five-second toast can still be up, and on failure keep the unit states,
-    a second frame, and Snapshot's thread states and journal.
+    Returns the toast as native_no_stream, however late it was read, or, only
+    for the characterised upstream silent disconnect,
+    native_silent_disconnect. Run 51460800990 read no tree at all here, so
+    take a frame while the five-second toast can still be up, and on failure
+    keep the unit states, a second frame, and Snapshot's thread states and
+    journal, reading the tree between all of them.
     """
+    reads = _LossReads(d, actor, time.monotonic() if since is None else since)
     d.observe("camera-pipewire-loss-after-stop")
     try:
-        return _wait_text(d, actor, "camera-real-pipewire-loss", "Could not play camera stream", timeout=30)
-    except Exception:
-        evidence = {}
+        return {"native_no_stream": d.await_state(
+            "camera-real-pipewire-loss", reads.tree,
+            lambda tree: _contains(tree, "Could not play camera stream"), timeout=30)}
+    except Exception as expired:
+        evidence, silent = {}, None
+        try:
+            reads.tree()
+        except Exception:
+            pass
         for key, read in (("services", lambda: d.guest("media", "camera-service", mode="status")),
                           ("frame", lambda: d.observe("camera-pipewire-loss-expired")),
-                          ("snapshot", lambda: d.guest("media", "camera-process", pid=actor["pid"]))):
+                          ("snapshot", lambda: d.guest("media", "camera-process", pid=actor["pid"],
+                                                       since=journal_since))):
             try:
-                evidence[key] = read()
+                evidence[key] = reads.after(read)
             except Exception as error:
                 evidence[key] = repr(error)[:2000]
+        if isinstance(expired, TimeoutError) and reads.toast is None:
+            try:
+                silent = _camera_silent_disconnect(d, actor, photos, reads, evidence)
+            except Exception as error:
+                evidence["silent_disconnect_rejected"] = repr(error)[:2000]
         d.retain("camera-pipewire-loss-diagnostic", evidence)
-        raise
+        if isinstance(expired, TimeoutError) and reads.toast is not None:
+            return {"native_no_stream": reads.toast}
+        if silent is None:
+            raise
+        return {"native_silent_disconnect": silent}
 
 
 def _camera_outage_held(d):
@@ -817,6 +934,8 @@ def _camera(d):
     finally:
         restored = d.guest("media", "camera-device", mode="restore")
         d.guest("media", "camera-pattern", mode="bars")
+    # The Snapshot that will lose its stream logs to the journal.
+    d.guest("media", "camera-capture", mode="install")
     live[0] = _snapshot_start(d, guard)
     def recovered(actor, relaunched):
         _wait_text(d, actor, "camera-device-recovered", "Take Picture", timeout=30)
@@ -828,6 +947,7 @@ def _camera(d):
     service_baseline = recovery["baseline"]
     actor = live[0]
     before_service_loss = _camera_inventory(d)
+    stop_requested = time.monotonic()
     stopped = d.guest("media", "camera-service", mode="stop")
     try:
         # Snapshot 51 keeps its camera page, shutter included, when the
@@ -838,7 +958,11 @@ def _camera(d):
         # window.rs toasts "Could not take picture", and the shutter it
         # disabled before the attempt stays disabled, as it is re-enabled
         # only once a picture is stored (camera.rs take_picture).
-        no_stream = _camera_stream_lost(d, actor)
+        # pipewiresrc may instead stop without any bus error: the
+        # viewfinder then stays Ready, nothing is toasted, and
+        # _camera_stream_lost must prove that exact gap.
+        loss = _camera_stream_lost(d, actor, photos=before_service_loss, since=stop_requested,
+                                   journal_since=stopped["stopped_at"])
         _button(d, actor, "Take Picture")
         refused = d.await_state("camera-pipewire-loss-shutter-refused", lambda: d.tree(actor),
             lambda t: not any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(t)), timeout=30)
@@ -847,6 +971,7 @@ def _camera(d):
         outage = _camera_outage_held(d)
     finally:
         service_restore = d.guest("media", "camera-service", mode="restore")
+        d.guest("media", "camera-capture", mode="restore")
     live[0] = d.restart(actor, "Camera")
     def restored_service(actor, relaunched):
         _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
@@ -857,7 +982,7 @@ def _camera(d):
         return {"consumer": consumer, "ime": ime}
     restoration = _streaming(d, guard, live, restored_service)
     evidence["service_loss"] = {"baseline": service_baseline, "stop": stopped,
-        "native_no_stream": no_stream, "shutter_refused": refused, "output_inventory": no_output,
+        **loss, "shutter_refused": refused, "output_inventory": no_output,
         "outage_held": outage,
         "restore": service_restore, "native_consumer": restoration["consumer"]}
     evidence["ime"] = restoration["ime"]
