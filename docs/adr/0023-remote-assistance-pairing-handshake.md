@@ -17,7 +17,7 @@ Delivery step 1, the handshake library in `crates/assist`, and step 2, the signi
 transport (3a), mDNS discovery (3b-i), both sides of the service (3b-ii) and the proof on an
 isolated network (3c-i) are built, as is the check of NAT traversal against a hostile peer that
 installation waited for, and installation (3c-ii): the packages install `tuna-assisted`, for LAN use
-only. The host app is installed hidden from the app grid
+only. The host app is installed, and shown in the app grid since step 6c
 ([ADR 0028 step 5b](0028-remote-assistance-consent-and-view-only.md#as-built-step-5b)). A test of the installed `tuna-identityd`
 signing for the installed `tuna-assisted` is in place (`G-ASSIST-INSTALLED-SIGN`, under 3c-ii
 below). The
