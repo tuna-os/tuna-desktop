@@ -1423,5 +1423,41 @@ class SettledRemoveClick(unittest.TestCase):
         self.assertEqual([call.args[2:] for call in calls["_click"].call_args_list], [("gitg",)])
 
 
+class LogsConsumerSearch(unittest.TestCase):
+    """gnome-logs 50.0 tokenize_search_string (gl-journal-model.c) reads "a b"
+    as journal field a holding b, so a two-word message query shows "No
+    Results" (runs 51857517359 and 51859607353)."""
+
+    TOKEN = "CORE_JOURNAL_a1234567"
+
+    def test_the_consumer_query_finds_the_selected_entry_only(self):
+        payload = self.TOKEN + " producer-payload"
+        messages = (payload, "UNSELECTED_" + self.TOKEN)
+        typed, shown = [], []
+
+        def results():
+            words = typed[-1].split()
+            # Two or more words name a field; no journal field matches these.
+            return [m for m in messages if len(words) == 1 and words[0].lower() in m.lower()]
+
+        def await_text(_desktop, _actor, label, text, **_):
+            if label == "logs-consumer-baseline":
+                shown.extend(results())
+                raise LookupError("seen")
+            return {"nodes": [{"path": [0], "role": "list"}, {"path": [0, 0], "role": "label", "name": payload}]}
+
+        desktop = mock.Mock()
+        desktop.guest.return_value = {"token": self.TOKEN, "absent": "CORE_ABSENT_a1234567", "entries": []}
+        with mock.patch.multiple(core_apps_system, _click=mock.DEFAULT, _ime_search=mock.DEFAULT,
+                                 _copy_entry=mock.DEFAULT, _record=mock.DEFAULT, _await_text=await_text,
+                                 _visible=lambda tree: tree.get("nodes", []) if isinstance(tree, dict) else [],
+                                 _content_strings=lambda tree: "",
+                                 _search=lambda _desktop, _actor, query: typed.append(query)):
+            core_apps_system._logs(desktop)
+            with self.assertRaises(LookupError):
+                desktop.crosscut.call_args.args[1](desktop.start.return_value, "baseline")
+        self.assertEqual(shown, [payload])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -353,8 +353,14 @@ wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
-the column full width, as Super+F does, and unmaximize restores its width;
-edge tiling requests still keep the column's current width. Every output has
+the column full width, as Super+F does, and unmaximize restores its width.
+A full-width column's client is told it is maximized and draws no resize
+border, so the compositor stands in for it in the gap just outside the column,
+up to 10 px and never more than the gap: it takes a drag or double click there
+as one on that edge, and shows the resize cursor on the edges a drag would move.
+A parent blocked by its modal dialog, and the fixed dimension of a fixed-size
+window, have no such border.
+Edge tiling requests still keep the column's current width. Every output has
 a strip of its own, on GNOME's one shared workspace list rather than niri's
 list per output. With `workspaces-only-on-primary` on, the default, a
 secondary output's strip is the same on every workspace.

@@ -163,6 +163,11 @@ pub struct Preview {
 /// GNOME's `.workspace-background` corner radius and `box-shadow`
 /// (`_window-picker.scss:56-61`), in logical pixels.
 const CARD_RADIUS: f64 = 30.0;
+/// The shadow's corners are square although the card's are 30 px: St blurs
+/// a rounded silhouette and nine-slices it stretched past that corner
+/// (`st-theme-node-drawing.c`), and a square shape matches GNOME 51.2's
+/// pixels (docs/parity/P-AN-07.md).
+const CARD_SHADOW_CORNER: f64 = 0.0;
 const CARD_SHADOW_Y: f64 = 4.0;
 const CARD_SHADOW_BLUR: f64 = 16.0;
 const CARD_SHADOW_SPREAD: f64 = 4.0;
@@ -176,9 +181,6 @@ pub struct CardLook {
     pub closed: f64,
     /// How far from the window picker toward the app grid.
     pub grid: f64,
-    /// The app grid's active card width over the output's width (0 in
-    /// a scene that never reaches the grid).
-    pub grid_scale: f64,
 }
 
 /// How one frame draws a workspace card, in output pixels.
@@ -209,22 +211,35 @@ pub fn clip_radius(look: CardLook) -> f64 {
 /// GNOME 51's card at `look` on an output of `scale`, `span` work area
 /// widths wide. Mutter clips the picture before it is scaled into the
 /// card (`meta-background-content.c`), so the drawn radius is
-/// [`clip_radius`] times `span`. The shadow does not scale with the card
-/// in the picker; the app grid keeps Tuna's card-scaled shadow, as GNOME
-/// 51's is not measured there.
-pub fn card_style(look: CardLook, span: f64, active: bool, scale: f64) -> CardStyle {
-    let k = if active { 1.0 } else { INACTIVE_SCALE };
-    let grid = look.grid.clamp(0.0, 1.0);
-    let factor = scale + (look.grid_scale * k - scale) * grid;
+/// [`clip_radius`] times `span`. The shadow and its corners never scale
+/// with the card, in the app grid either (measured from GNOME 51.2's
+/// frames).
+pub fn card_style(look: CardLook, span: f64, scale: f64) -> CardStyle {
     CardStyle {
         radius: clip_radius(look) * scale * span,
-        factor,
-        corner_radius: CARD_RADIUS * factor,
-        shadow_y: CARD_SHADOW_Y * factor,
-        shadow_blur: CARD_SHADOW_BLUR * factor,
-        shadow_spread: CARD_SHADOW_SPREAD * factor,
+        factor: scale,
+        corner_radius: CARD_SHADOW_CORNER * scale,
+        shadow_y: CARD_SHADOW_Y * scale,
+        shadow_blur: CARD_SHADOW_BLUR * scale,
+        shadow_spread: CARD_SHADOW_SPREAD * scale,
         shadow_alpha: CARD_SHADOW_ALPHA,
     }
+}
+
+/// The shadow of the cards on an output of `scale`, reaching under the
+/// curve of a card at its roundest.
+pub fn card_shadow_template(scale: f64) -> tuna_wallpaper::ShadowSlices {
+    let style = card_style(CardLook::default(), 1.0, scale);
+    tuna_wallpaper::card_shadow(
+        (CARD_RADIUS * scale) as f32,
+        tuna_wallpaper::Shadow {
+            corner: style.corner_radius as f32,
+            dy: style.shadow_y as f32,
+            blur: style.shadow_blur as f32,
+            spread: style.shadow_spread as f32,
+            alpha: style.shadow_alpha as f32,
+        },
+    )
 }
 
 impl OverviewLayout {
@@ -233,7 +248,7 @@ impl OverviewLayout {
         let span = self.area.map_or(1.0, |(_, work)| {
             f64::from(card.rect.size.w) / f64::from(work.size.w)
         });
-        card_style(self.look, span, card.active, scale)
+        card_style(self.look, span, scale)
     }
 }
 
@@ -1263,7 +1278,6 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
         look: CardLook {
             closed: from.look.closed + (to.look.closed - from.look.closed) * p,
             grid: from.look.grid + (to.look.grid - from.look.grid) * p,
-            grid_scale: from.look.grid_scale.max(to.look.grid_scale),
         },
         ..Default::default()
     };
@@ -3712,7 +3726,6 @@ pub fn app_grid_layout_directed(
     out.look = CardLook {
         closed: 0.0,
         grid: 1.0,
-        grid_scale: w / f64::from(output.size.w.max(1)),
     };
     // The strip sits a fixed band below the work area's top, as GNOME's
     // workspaces box does; the shell places the icon grid below it with
@@ -4194,16 +4207,19 @@ mod tests {
                 // The corner and shadow the frame is drawn with.
                 let progress = motion.progress().max(1e-9);
                 let look = transition(&open, progress, output(), 32, &[]).look;
-                let style = card_style(look, 1.0, false, 1.0);
+                let style = card_style(look, 1.0, 1.0);
                 assert!(
                     (clip_radius(look) - number(&sample["clip_radius"])).abs() <= 0.05,
                     "{name} {t} ms: radius {}, GNOME {}",
                     clip_radius(look),
                     sample["clip_radius"]
                 );
+                // The card's border radius. St's shadow corners are not
+                // drawn with it (see `card_style`).
                 for corner in sample["corner_radius"].as_array().unwrap() {
-                    assert_eq!(style.corner_radius, number(corner), "{name} {t} ms");
+                    assert_eq!(CARD_RADIUS, number(corner), "{name} {t} ms");
                 }
+                assert_eq!(style.corner_radius, 0.0, "{name} {t} ms");
                 let shadow = &sample["box_shadow"];
                 assert_eq!(number(&shadow["x"]), 0.0);
                 assert_eq!(shadow["inset"], false);
@@ -4245,7 +4261,7 @@ mod tests {
     fn card_shadows_do_not_scale_with_the_card() {
         let open = layout(output(), 32, &[0], 0, &[]);
         for scale in [1.0, 1.25, 2.0] {
-            let settled = card_style(open.look, 1.0, true, scale);
+            let settled = card_style(open.look, 1.0, scale);
             assert_eq!(settled.radius, 30.0 * scale);
             for p in [0.0, 0.25, 0.5, 1.0] {
                 let frame = transition(&open, p, output(), 32, &[]);
@@ -4265,18 +4281,122 @@ mod tests {
         }
     }
 
-    /// GNOME's app grid cards are square; their shadow stays card-scaled,
-    /// and the morph to it runs between the two rests.
+    /// GNOME's app grid cards are square, under the picker's shadow at
+    /// its full size. Measured from the pixels of GNOME 51.2's
+    /// `overview-app-grid-show-settled.png` and `-0000.png` (run
+    /// 51590356307, 1280x800, scale 1): the blue channel outward from the
+    /// 192 px wide grid card and the 922 px wide picker card, over a
+    /// background of 38. The two agree within one level, and the grid's
+    /// neighbouring card within one of those; the left and right corners
+    /// of each are equal. The tolerance is two levels: one of 8-bit
+    /// rounding and one between St's blur and Tuna's. A card-scaled shadow
+    /// is gone 4 px from the grid card, and one with 30 px corners is
+    /// three levels light below the card's corners.
     #[test]
-    fn app_grid_cards_are_square_over_a_card_scaled_shadow() {
+    fn app_grid_cards_are_square_over_the_gnome_51_shadow() {
+        let picker = layout(output(), 32, &[0], 0, &[]);
         let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
-        let width = f64::from(grid.cards[0].rect.size.w);
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size as i32, template.margin as i32);
+        let middle = margin + template.inner as i32;
+        // Distances in pixels past an edge, or past both edges of a corner.
+        let edges = [0, 4, 8, 12, 16, 20, 24];
+        let corners = [0, 2, 4, 8, 12];
+        // Below, left, above, above left and right, below left and right.
+        let grid_measured: [&[i32]; 5] = [
+            &[31, 32, 33, 34, 35, 36, 37],
+            &[32, 33, 34, 35, 36, 37, 38],
+            &[33, 34, 35, 36, 37, 38],
+            &[36, 37, 37, 38, 38],
+            &[34, 35, 36, 37, 38],
+        ];
+        let picker_measured: [&[i32]; 5] = [
+            &[31, 32, 32, 34, 35, 36, 37],
+            &[32, 32, 34, 35, 36, 37, 38],
+            &[32, 34, 35, 36, 37, 38],
+            &[36, 36, 37, 38, 38],
+            &[34, 35, 36, 37, 38],
+        ];
+        for (name, layout, measured) in [
+            ("grid", &grid, grid_measured),
+            ("picker", &picker, picker_measured),
+        ] {
+            for card in &layout.cards {
+                let factor = layout.card_style(card, 1.0).factor;
+                // The template's pixel `d` output pixels before or after
+                // the card, as drawn `factor` times its size.
+                let step = |d: i32| ((f64::from(d) + 0.5) / factor) as i32;
+                let before = |d: i32| margin - 1 - step(d);
+                let after = |d: i32| size - margin + step(d);
+                let level = |x: i32, y: i32| {
+                    let alpha = if (0..size).contains(&x) && (0..size).contains(&y) {
+                        template.pixels[((y * size + x) * 4 + 3) as usize]
+                    } else {
+                        0
+                    };
+                    (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
+                };
+                let edge = [
+                    edges.map(|d| level(middle, after(d))).to_vec(),
+                    edges.map(|d| level(before(d), middle)).to_vec(),
+                    edges[..6]
+                        .iter()
+                        .map(|&d| level(middle, before(d)))
+                        .collect(),
+                ];
+                let corner = [
+                    (corners.map(|d| level(before(d), before(d))), measured[3]),
+                    (corners.map(|d| level(after(d), before(d))), measured[3]),
+                    (corners.map(|d| level(before(d), after(d))), measured[4]),
+                    (corners.map(|d| level(after(d), after(d))), measured[4]),
+                ];
+                let drawn = edge
+                    .into_iter()
+                    .zip(measured)
+                    .chain(corner.map(|(drawn, measured)| (drawn.to_vec(), measured)));
+                for (drawn, measured) in drawn {
+                    assert_eq!(drawn.len(), measured.len());
+                    assert!(
+                        drawn.iter().zip(measured).all(|(a, b)| (a - b).abs() <= 2),
+                        "{name}: drawn {drawn:?}, GNOME {measured:?}"
+                    );
+                }
+            }
+        }
         let rest = grid.card_style(&grid.cards[0], 2.0);
-        assert_eq!(rest.radius, 0.0);
-        assert!((rest.shadow_blur - 16.0 * width / 1280.0).abs() < 1e-9);
+        assert_eq!((rest.radius, rest.corner_radius), (0.0, 0.0));
         // Closing from the grid stays square.
         let half = transition(&grid, 0.5, output(), 32, &[]);
         assert_eq!(half.card_style(&half.cards[0], 1.0).radius, 0.0);
+    }
+
+    /// The picker's card is rounded (21.6 px drawn) over the shadow's
+    /// square corner, so the shadow has to reach under the card's curve:
+    /// no gap and no fringe. Measured on the diagonal from each corner
+    /// pixel of the card inward in GNOME 51.2's
+    /// `overview-app-grid-show-0000.png`, the pixels its curve leaves.
+    #[test]
+    fn the_shadow_fills_the_picker_cards_rounded_corners_as_gnome_51() {
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size, template.margin);
+        let above = [35, 35, 34, 34, 33, 33];
+        let below = [33, 33, 33, 32, 32, 32];
+        for (k, (above, below)) in (0..).zip(above.into_iter().zip(below)) {
+            let (near, far) = (margin + k, size - margin - 1 - k);
+            for (x, y, gnome) in [
+                (near, near, above),
+                (far, near, above),
+                (near, far, below),
+                (far, far, below),
+            ] {
+                let alpha = template.pixels[((y * size + x) * 4 + 3) as usize];
+                let level = (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32;
+                assert!(
+                    (level - gnome).abs() <= 2,
+                    "{k} px in at {x},{y}: drawn {level}, GNOME {gnome}"
+                );
+            }
+        }
     }
 
     /// The corner radius measured from the pixels of GNOME 51.2's
@@ -4507,6 +4627,13 @@ mod tests {
                         "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
                     );
                 }
+                // The radius does not change as the card fades: a circle
+                // fitted to the top corners of GNOME's frames is 21.75 px
+                // wherever the card still stands 27 levels off the
+                // background (to 100 ms of the fade out, from 50 ms of
+                // the fade in), good to 0.75 px. Fainter frames do not
+                // tell.
+                assert!((scene.card_style(card, 1.0).radius - 21.75).abs() <= 0.75);
             }
         }
     }

@@ -403,6 +403,9 @@
 #               files of such a folder, and only a click on Move to Trash
 #               sends RemoveFolder, with exactly the listed paths
 #               (emulated service)
+#   G-CLOUDDRIVE-SHARE-PROMPT-REFUSED (--cloud-drives-only) the share
+#                    prompter refuses callers that are not the installed
+#                    cloud drive service, without a dialog
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter

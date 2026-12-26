@@ -66,6 +66,7 @@ impl Chrome {
             ),
         };
         crate::a11y::follow(window, &control, &keyboard);
+        crate::pointer_trace::attach(window);
         crate::a11y::screen_reader_key(&control);
         Self {
             _control: control,

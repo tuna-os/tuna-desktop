@@ -29,6 +29,7 @@ mod i18n;
 mod initial_setup;
 mod input;
 mod logind;
+mod pointer_trace;
 mod portal_opt_out;
 mod power;
 mod presence;

@@ -10,29 +10,35 @@
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
 //! adds and removes them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use futures_lite::future;
 use zbus::connection::Builder;
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
 use crate::conditions::Watch;
-use crate::drive::{Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
+use crate::drive::{Asked, Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
 use crate::engine::{Access, EngineError, ListedShare, Recipient, Share, ShareKind, Version};
+use crate::mount::Mounted;
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
+mod confirm;
 mod location;
 mod recent;
 mod removal;
 mod search;
 
+pub(crate) use confirm::Values;
+pub use confirm::{Confirmation, Role};
 pub(crate) use removal::Take;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
@@ -43,16 +49,29 @@ pub const INTERFACE: &str = "org.tuna.CloudDrive1";
 pub struct Folder {
     name: String,
     root: String,
-    drive: Drive,
+    /// Of a drive whose root is a mount, for as long as the drive is open.
+    mounted: Mutex<Option<Mounted>>,
+    drive: Arc<Drive>,
     /// That of the account, if the drive is of one.
     location: Option<location::Location>,
 }
 
 impl Folder {
     pub fn new(name: impl Into<String>, drive: Drive) -> Self {
+        Self::shared(name, Arc::new(drive), None)
+    }
+
+    /// As [`new`](Self::new), for a drive that [`mounted`](crate::mount) has
+    /// at its root, if that is given.
+    pub(crate) fn shared(
+        name: impl Into<String>,
+        drive: Arc<Drive>,
+        mounted: Option<Mounted>,
+    ) -> Self {
         Self {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
+            mounted: Mutex::new(mounted),
             drive,
             location: None,
         }
@@ -96,9 +115,9 @@ pub enum Error {
     Offline(String),
     HeldChanged(String),
     UnsyncedChanged(String),
-    /// The person did not confirm a share change. Not returned yet.
+    /// The person did not confirm a share change.
     Declined(String),
-    /// Another share change is being confirmed. Not returned yet.
+    /// Another share change is being confirmed, or one was asked just now.
     Busy(String),
     /// Nobody can be asked to confirm a share change.
     NoConfirmation(String),
@@ -212,31 +231,47 @@ pub(crate) struct Served {
     searches: Arc<search::Turn>,
     /// The same for `ListRecent`, which must not give up a search.
     recents: Arc<search::Turn>,
-    /// The last field, so that the drive is gone before it tells.
-    _released: Released,
+    /// Set once the folder is removed.
+    closed: Gone,
 }
 
 impl Served {
-    fn new(folder: Folder, released: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+    fn new(folder: Folder) -> Arc<Self> {
         Arc::new(Self {
             folder,
             signals: Mutex::new(true),
             told_held: Mutex::default(),
             searches: Arc::default(),
             recents: Arc::default(),
-            _released: Released(released),
+            closed: Gone::default(),
         })
     }
 }
 
-/// Calls its function when dropped.
-struct Released(Option<Box<dyn Fn() + Send + Sync>>);
+/// Something that goes once, and can be waited for.
+#[derive(Default)]
+struct Gone(Mutex<(bool, Vec<Waker>)>);
 
-impl Drop for Released {
-    fn drop(&mut self) {
-        if let Some(released) = &self.0 {
-            released();
-        }
+impl Gone {
+    fn set(&self) {
+        let mut state = lock(&self.0);
+        state.0 = true;
+        state.1.drain(..).for_each(Waker::wake);
+    }
+
+    async fn wait(&self) {
+        future::poll_fn(|context| {
+            let mut state = lock(&self.0);
+            if state.0 {
+                return Poll::Ready(());
+            }
+            let waker = context.waker();
+            if !state.1.iter().any(|known| known.will_wake(waker)) {
+                state.1.push(waker.clone());
+            }
+            Poll::Pending
+        })
+        .await;
     }
 }
 
@@ -291,12 +326,16 @@ struct Shared {
     signalled_reason: Mutex<Option<Reason>>,
     /// The closed folders that may be removed, by account ID. In memory only.
     removable: Mutex<BTreeMap<String, Arc<removal::Removable>>>,
+    /// Which share request may ask the person.
+    confirmations: confirm::Confirmations,
+    /// The roots that are mount points, which may not be removed.
+    mounted: Mutex<BTreeSet<String>>,
 }
 
 impl Shared {
-    fn new(folders: Vec<Folder>) -> Self {
+    fn new(folders: Vec<Folder>, confirmation: Confirmation) -> Self {
         let entries = folders.into_iter().map(|folder| Entry {
-            served: Served::new(folder, None),
+            served: Served::new(folder),
             alarm: None,
         });
         let state = State {
@@ -308,6 +347,8 @@ impl Shared {
             signalled: Mutex::new((Overall::UpToDate, 0)),
             signalled_reason: Mutex::default(),
             removable: Mutex::default(),
+            confirmations: confirm::Confirmations::new(confirmation),
+            mounted: Mutex::default(),
         };
         *lock(&shared.signalled) = shared.overall();
         shared
@@ -487,7 +528,8 @@ impl Service {
         folder: Folder,
         released: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Arc<Served>> {
-        let served = Served::new(folder, Some(Box::new(released)));
+        folder.drive.when_gone(released);
+        let served = Served::new(folder);
         {
             let mut state = lock(&self.shared.state);
             served.folder.drive.set_paused(state.paused());
@@ -518,6 +560,9 @@ impl Service {
             // No longer in the list, so the end of a pause cannot undo it.
             served.folder.drive.set_paused(true);
         }
+        served.closed.set();
+        // The drive is closed: its mount goes with it.
+        drop(lock(&served.folder.mounted).take());
         {
             let mut signals = lock(&served.signals);
             *signals = false;
@@ -560,6 +605,12 @@ impl Service {
     pub(crate) fn offer_removal(&self, id: &str, served: Arc<Served>, take: removal::Take) {
         let removable = removal::Removable::new(served, take);
         lock(&self.shared.removable).insert(id.to_owned(), Arc::new(removable));
+    }
+
+    /// `RemoveFolder` of the folder at `root` fails from now on: it is a
+    /// mount point, and its files are elsewhere.
+    pub(crate) fn refuse_removal(&self, root: String) {
+        lock(&self.shared.mounted).insert(root);
     }
 
     /// The account `id` is back: its folder may not be removed any more. Waits
@@ -622,19 +673,32 @@ impl CloudDrive {
         Ok(result.await?)
     }
 
-    /// Every `Request…`: refuses what breaks a rule, and the rest too, as
-    /// there is no way yet to ask the person (ADR 0020). Nothing is sent that
-    /// changes a share.
-    async fn without_confirmation(
+    /// Every `Request…`: refuses what breaks a rule or comes too soon, and
+    /// asks the person about the rest (ADR 0020). Nothing is sent that changes
+    /// a share, so this is always an error.
+    async fn confirm(
         &self,
         path: String,
+        header: Header<'_>,
         emitter: SignalEmitter<'_>,
-        request: impl FnOnce(&Drive, &str) -> Result<(), DriveError> + Send + 'static,
+        request: impl FnOnce(&Drive, &str) -> Result<Asked, DriveError> + Send + 'static,
     ) -> Result<(), Error> {
-        self.on_drive(path, emitter, |drive, path, _| request(drive, path))
+        let _turn = self.0.confirmations.begin()?;
+        let (served, relative) = self.0.find(&path).ok_or(DriveError::InvalidPath)?;
+        let folder = served.clone();
+        let connection = emitter.connection().clone();
+        let find = move |_: &Shared| Some((served, relative));
+        let asked = self
+            .on_found(find, emitter, |drive, path, _| request(drive, path))
             .await?;
+        let values = asked.values(&folder.folder.name)?;
         let text = "nobody can be asked to confirm the share change";
-        Err(Error::NoConfirmation(text.to_owned()))
+        let (Some(values), Some(caller)) = (values, header.sender()) else {
+            return Err(Error::NoConfirmation(text.to_owned()));
+        };
+        let confirmations = &self.0.confirmations;
+        let asking = confirmations.ask(&connection, caller.to_owned(), &folder.closed, values);
+        Err(asking.await)
     }
 }
 
@@ -844,9 +908,10 @@ impl CloudDrive {
         kind: String,
         recipient: String,
         access: String,
+        #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        self.without_confirmation(path, emitter, move |drive, path| {
+        self.confirm(path, header, emitter, move |drive, path| {
             let kind = match kind.as_str() {
                 "person" => ShareKind::Person,
                 "group" => ShareKind::Group,
@@ -869,9 +934,10 @@ impl CloudDrive {
         path: String,
         id: String,
         access: String,
+        #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        self.without_confirmation(path, emitter, move |drive, path| {
+        self.confirm(path, header, emitter, move |drive, path| {
             let access = wire_access(&access)?;
             drive.check_share_request(path, ShareRequest::Change { id: &id, access })
         })
@@ -883,9 +949,10 @@ impl CloudDrive {
         &self,
         path: String,
         id: String,
+        #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
-        self.without_confirmation(path, emitter, move |drive, path| {
+        self.confirm(path, header, emitter, move |drive, path| {
             drive.check_share_request(path, ShareRequest::Remove { id: &id })
         })
         .await
@@ -1002,6 +1069,17 @@ pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
     serve_with_privacy(builder, folders, Arc::new(recent::remember_setting))
 }
 
+/// [`serve`], with other ways to check the compositor and the prompter and to
+/// tell the time, which only tests choose.
+pub fn serve_with_confirmation(
+    builder: Builder<'_>,
+    folders: Vec<Folder>,
+    confirmation: Confirmation,
+) -> Builder<'_> {
+    let remember = Arc::new(recent::remember_setting);
+    serve_over(builder, folders, remember, confirmation)
+}
+
 /// [`serve`], with another way to tell whether the person lets the desktop
 /// remember recent files, which `ListRecent` asks each time.
 pub fn serve_with_privacy<'a>(
@@ -1009,7 +1087,16 @@ pub fn serve_with_privacy<'a>(
     folders: Vec<Folder>,
     remember: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Builder<'a> {
-    let shared = Arc::new(Shared::new(folders));
+    serve_over(builder, folders, remember, Confirmation::default())
+}
+
+fn serve_over<'a>(
+    builder: Builder<'a>,
+    folders: Vec<Folder>,
+    remember: Arc<dyn Fn() -> bool + Send + Sync>,
+    confirmation: Confirmation,
+) -> Builder<'a> {
+    let shared = Arc::new(Shared::new(folders, confirmation));
     builder
         .serve_at(search::PATH, search::SearchProvider(shared.clone()))
         .serve_at(PATH, CloudDrive(shared, remember))

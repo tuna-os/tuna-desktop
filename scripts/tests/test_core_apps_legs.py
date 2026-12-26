@@ -528,8 +528,44 @@ class LegBudget(unittest.TestCase):
             desktop.close = lambda current: None
             desktop.result(actor, 'operation', {}, ime_applicability='x')
         self.run_leg(journey)
-        self.assertEqual(self.printed, f'native Core: {self.APP} started at 1 s\n'
-                                       f'native Core: {self.APP} completed at 60 s\n')
+        printed = [line for line in self.printed.splitlines() if line.startswith('native Core: ')]
+        self.assertEqual(printed, [f'native Core: {self.APP} started at 1 s',
+                                   f'native Core: {self.APP} completed at 60 s'])
+
+    def test_an_exhausted_leg_says_where_its_time_went(self):
+        def journey(desktop):
+            desktop._dismiss_welcome = Mock(side_effect=InterruptedError)
+            desktop.guest('data', 'dav-start')
+            with contextlib.suppress(InterruptedError):
+                desktop.start(self.APP, 'label')
+            for _ in range(3):
+                desktop.guest('desktop', 'tree')
+            self.spend(10)
+            with contextlib.suppress(InterruptedError):
+                desktop.start('org.gnome.Contacts', 'label')
+            desktop.guest('data', 'eds')
+            self.spend()
+            desktop.guest('data', 'eds')
+        self.run_leg(journey)
+        profile = self.evidence['core-apps-time-profile']
+        self.assertEqual(profile['applications'], [
+            {'app': 'setup', 'seconds': 2, 'guest_calls': 2, 'guest_seconds': 2, 'kinds': [
+                {'kind': 'guest-data-dav-start', 'calls': 1, 'seconds': 1},
+                {'kind': 'guest-desktop-prepare', 'calls': 1, 'seconds': 1}]},
+            {'app': self.APP, 'seconds': 13, 'guest_calls': 3, 'guest_seconds': 3, 'kinds': [
+                {'kind': 'guest-desktop-tree', 'calls': 3, 'seconds': 3}]},
+            {'app': 'org.gnome.Contacts', 'seconds': 1 + core_apps.LEG_BUDGET_SECONDS, 'guest_calls': 1,
+             'guest_seconds': 1, 'kinds': [{'kind': 'guest-data-eds', 'calls': 1, 'seconds': 1}]}])
+        self.assertIn(f'native Core time: {self.APP} 13 s, of which 3 s in 3 guest calls\n', self.printed)
+        self.assertIn(f'native Core time: {self.APP} guest-desktop-tree: 3 calls, 3 s\n', self.printed)
+        # Evidence keeps the files up to the incomplete matrix first.
+        order = list(self.evidence)
+        self.assertLess(order.index('core-apps-time-profile'), order.index('incomplete-core-apps-matrix'))
+
+    def test_a_passing_leg_records_its_time_profile(self):
+        self.assertIsNone(self.run_leg(self.complete))
+        self.assertEqual([row['app'] for row in self.evidence['core-apps-time-profile']['applications']],
+                         ['setup'])
 
 
 class Receipt(unittest.TestCase):
@@ -1095,8 +1131,8 @@ class Workflow(unittest.TestCase):
         rows = job['strategy']['matrix']['include']
         # A promoted gate writes no result file: its row would report MISSING.
         self.assertEqual([row['gate'] for row in rows],
-                         ['V-SOUND-PROFILE', 'V-SETTINGS-USERS', 'V-SETTINGS-REGION', 'V-SETTINGS-PRINTER-ADD',
-                          'V-SETTINGS-NETWORK', 'V-SOUND-PROFILE-RESTART'])
+                         ['V-SETTINGS-USERS', 'V-SETTINGS-REGION', 'V-SETTINGS-PRINTER-ADD',
+                          'V-SETTINGS-NETWORK'])
         self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
                                 for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
@@ -1127,7 +1163,7 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+        report, gate = 'settings-users', 'V-SETTINGS-USERS'
 
         def run_step(root):
             summary = root / 'summary.md'
@@ -1221,7 +1257,7 @@ class Workflow(unittest.TestCase):
 
     def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
         step = self.jobs['sound-feedback-report']['steps'][-1]
-        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+        report, gate = 'settings-users', 'V-SETTINGS-USERS'
 
         def run_step(files):
             with tempfile.TemporaryDirectory() as tmp:
@@ -1240,11 +1276,11 @@ class Workflow(unittest.TestCase):
             self.assertEqual(lines[-2], f'::{stop[1]}::')
             return stop[1], lines[1:-2], lines[-1]
 
-        verdict = f'{gate} (report-only): FAIL no profile row'
+        verdict = f'{gate} (report-only): FAIL no name row'
         token, body, last = run_step({
             'verdict.txt': verdict + '\n',
             # Neither file ends in a newline: the resume line stays its own.
-            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no profile row"}',
+            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no name row"}',
             f'{report}.json': 'EARLY' + 'x' * 20000 + 'LATE'})
         self.assertEqual((body[0], last), (verdict, verdict))
         text = '\n'.join(body)

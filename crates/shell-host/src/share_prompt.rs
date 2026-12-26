@@ -1,8 +1,9 @@
 //! The logic of the shell's share confirmation prompter (ADR 0020, "The path
 //! to the person"): when it may show a dialog, what the dialog says, when its
-//! answer is a yes, and the link offer. Nothing serves
-//! `org.tuna.Shell.SharePrompter1` or calls this yet. Whatever will must
-//! refuse every member to a caller that [`may_call`] does not accept.
+//! answer is a yes, and the link offer. The GTK shell serves `Confirm` and
+//! `Cancel` of `org.tuna.Shell.SharePrompter1` with it (`share_prompter.rs`);
+//! nothing draws the link offer or a warning yet. Whatever serves a member
+//! must refuse it to a caller that [`may_call`] does not accept.
 
 mod caller;
 mod delay;
@@ -86,6 +87,13 @@ impl SharePromptGate {
         }
         self.dialog = Some((caller.to_owned(), now));
         Ok(())
+    }
+
+    /// The dialog [`confirm`](Self::confirm) just gave could not be shown:
+    /// nothing opened, so no pause starts.
+    pub fn not_shown(&mut self) {
+        self.dialog = None;
+        self.asked_link = None;
     }
 
     /// Closes the open dialog, however it ended, and starts the pause.
@@ -268,6 +276,17 @@ mod tests {
                 "{way}"
             );
             assert_eq!(gate.open(SERVICE, at(closed, 10)), Ok(()), "{way}");
+        }
+    }
+
+    #[test]
+    fn share_prompt_starts_no_pause_for_a_dialog_never_shown() {
+        let start = Instant::now();
+        let mut gate = unlocked(start);
+        for _ in 0..=DIALOGS_BEFORE_LONG_PAUSE {
+            assert_eq!(gate.open(SERVICE, start), Ok(()));
+            gate.not_shown();
+            assert!(!gate.close(true, start), "no dialog to confirm");
         }
     }
 
