@@ -19,9 +19,12 @@ NOTIFY_SETTLE="${NOTIFY_SETTLE:-1.5}"
 NOTIFY_SENT=0
 NOTIFY_CLIENTS=""
 # Over the accessible tree: what shows.
-# shellcheck disable=SC2016 # jq variables
-NOTIFY_JQ='def shows($t): any(.[]; .showing and (((.name // "") + " " + (.description // "")) | contains($t)));
-def named($n): any(.[]; .showing and .name == $n);'
+NOTIFY_JQ="$(
+    cat <<'JQ'
+def shows($t): any(.[]; .showing and (((.name // "") + " " + (.description // "")) | contains($t)));
+def named($n): any(.[]; .showing and .name == $n);
+JQ
+)"
 
 notify_app_schema() {
     printf '%s.application:/org/gnome/desktop/notifications/application/tuna-capture-%s/' "$NOTIFY_SCHEMA" "$1"
@@ -115,7 +118,6 @@ notify_banner() {
     notify_wait "shows(\"$2 $3 summary\") | not" "the $2 $3 banner did not leave"
 }
 
-# shellcheck disable=SC2034 # CLOSE_DIALOG_STEP is read by the sourced failure report
 notify_capture() {
     # An earlier run's files would pass for this one's.
     rm -f "${OUT:?}"/2[67]*-notify-*.png "${OUT:?}"/2[67]*-notify-*.json
@@ -131,7 +133,8 @@ notify_capture() {
     notify_banner 26b-notify-force-expanded chat normal true "the force-expanded chat banner"
     notify_banner 26c-notify-critical mail critical true "the expanded critical mail banner"
 
-    CLOSE_DIALOG_STEP="locking the screen"
+    # The sourced failure report reads it.
+    export CLOSE_DIALOG_STEP="locking the screen"
     xdotool key super+l
     close_dialog_poll "$NOTIFY_WAIT" '.locked' || close_dialog_fail "Super+L did not lock"
     sleep "$NOTIFY_SETTLE"

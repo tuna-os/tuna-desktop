@@ -121,8 +121,7 @@ set -eu
 OUT="$FAKE_WORLD/out" WORK="$FAKE_WORLD/work" WID=7 PIDS="" HUNG_PID="" PY="$FAKE_WORLD/bin/py"
 export TUNA_COMPOSITOR_STATE="$OUT/compositor-state.json"
 cleanup() {
-    # shellcheck disable=SC2086
-    [ -z "$PIDS" ] || kill $PIDS 2>/dev/null || true
+    for pid in $PIDS; do kill "$pid" 2>/dev/null || true; done
 }
 park() { :; }
 . "$ROOT/scripts/lib/tuna-settings.sh"
