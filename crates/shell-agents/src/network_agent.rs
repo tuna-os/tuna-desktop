@@ -222,7 +222,9 @@ impl NetworkAgent {
             values: BTreeMap::new(),
         });
         let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
+        // The caller's thread-default context: the shell's default context
+        // in production, a fresh context in tests.
+        glib::MainContext::ref_thread_default().spawn_local(async move {
             let prompt = if setting == "vpn" {
                 network_secrets::vpn(&connection, &hints, flags).await
             } else {
@@ -410,7 +412,7 @@ impl NetworkAgent {
         let generation = self.generation.get();
         *self.replying.borrow_mut() = Some((p.connection_path.clone(), p.setting.clone()));
         let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
+        glib::MainContext::ref_thread_default().spawn_local(async move {
             let conn = network_secrets::section(&p.connection, "connection");
             let uuid = network_secrets::text(conn.as_ref(), "uuid");
             let id = network_secrets::text(conn.as_ref(), "id");
@@ -514,7 +516,7 @@ impl NetworkAgent {
 
 /// Save/DeleteSecrets use the same libsecret attributes as GNOME's agent.
 fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBusMethodInvocation) {
-    glib::MainContext::default().spawn_local(async move {
+    glib::MainContext::ref_thread_default().spawn_local(async move {
         let conn = network_secrets::section(&connection, "connection");
         let uuid = network_secrets::text(conn.as_ref(), "uuid");
         let id = network_secrets::text(conn.as_ref(), "id");
@@ -760,12 +762,16 @@ mod tests {
         test: impl FnOnce(Rc<NetworkAgent>, Rc<Recording>, gio::DBusConnection) -> F,
     ) {
         let _dispatch = crate::test_dispatch_guard();
-        let context = glib::MainContext::default();
+        // A context of its own: the registration closure is thread-local,
+        // and sharing the default context let another test's block_on
+        // finalize it on the wrong thread and abort the suite.
+        let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
                 context.block_on(async {
                     let (near, far) = UnixStream::pair().unwrap();
-                    let server = glib::MainContext::default().spawn_local(peer(near, true));
+                    let server =
+                        glib::MainContext::ref_thread_default().spawn_local(peer(near, true));
                     let client = peer(far, false).await;
                     let server = server.await.unwrap();
                     let surface = Rc::new(Recording::default());
@@ -775,7 +781,7 @@ mod tests {
                         .unwrap()
                         .lookup_interface("org.freedesktop.NetworkManager.SecretAgent")
                         .unwrap();
-                    server
+                    let registration = server
                         .register_object(AGENT_PATH, &info)
                         .method_call(move |_, _, _, _, method, params, invocation| {
                             calls.method_call(method, params, invocation);
@@ -783,6 +789,9 @@ mod tests {
                         .build()
                         .unwrap();
                     test(agent, surface, client).await;
+                    // Unregister on this thread before the connections drop,
+                    // so the thread-local closure is finalized here.
+                    let _ = server.unregister_object(registration);
                 });
             })
             .unwrap();
@@ -791,7 +800,7 @@ mod tests {
     fn call(client: &gio::DBusConnection, method: &str, params: glib::Variant) -> Reply {
         let client = client.clone();
         let method = method.to_owned();
-        glib::MainContext::default().spawn_local(async move {
+        glib::MainContext::ref_thread_default().spawn_local(async move {
             client
                 .call_future(
                     None,

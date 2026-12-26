@@ -907,7 +907,7 @@ for (const [searches, stage, directions] of [
 const stuck = load({resizable: false});
 await assert.rejects(stuck.script.run(), /timed out waiting for window 1 at 640x360/);
 assert.equal(stuck.saved().stage, 'window fixture');
-assert.equal(stuck.saved().directions.length, 4);
+assert.equal(stuck.saved().directions.length, 6);
 assert.deepEqual(stuck.clients.map(c => c.exited), [true]);
 
 const fake = load();
@@ -925,7 +925,7 @@ fake.grid.ease = function (props) {
 };
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview transitions done');
-const [show, , search, clear, showWindows, hideWindows] = fake.saved().directions;
+const [show, , search, clear, searchApps, clearApps, showWindows, hideWindows] = fake.saved().directions;
 assert.deepEqual([showWindows.name, hideWindows.name], ['app-grid-show-windows', 'app-grid-hide-windows']);
 // A landscape and a portrait window, with the pointer off their previews.
 assert.deepEqual(showWindows.windows,
@@ -953,7 +953,13 @@ assert.equal(search.settled.search_results.opacity, 255);
 assert.deepEqual(clear.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
 // The app grid is sampled with the search hidden and the entry unfocused.
 assert.deepEqual([...new Set(show.samples.map(s => s.search_results.visible))], [false]);
-assert.deepEqual(fake.focused, ['entry', 'controls', 'entry']);
+assert.deepEqual(fake.focused, ['entry', 'controls', 'entry', 'entry']);
+// Searching from Show Apps starts and ends on the app grid, state 2.
+assert.deepEqual([searchApps.name, clearApps.name], ['search-show-app-grid', 'search-clear-app-grid']);
+for (const direction of [searchApps, clearApps])
+    assert.deepEqual([...new Set([...direction.samples, direction.settled].map(s => s.state))], [2]);
+assert.deepEqual(searchApps.samples.map(s => s.search_results.paint_opacity), [0, 63.75, 127.5, 191.25, 255, 255]);
+assert.deepEqual(clearApps.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
 NODE
 mkdir "$TMP/fake-transitions"
 node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"
