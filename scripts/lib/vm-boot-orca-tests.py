@@ -1029,9 +1029,10 @@ class PublicOrcaNavigation(unittest.TestCase):
                 state["locked"] = False
             if not predicate({"state": {"locked": state["locked"]}}):
                 raise RuntimeError("state deadline")
-        def public_capture(label, expected, action, derive=None):
-            events.append((label, expected))
+        def public_capture(label, expected, action, *also, derive=None):
+            events.append((label, expected, *also))
             action()
+            events.append("captured")
             if derive:
                 return {"bullet_characters": bullets, "plaintext_spoken": plaintext}
         def pam_unlock():
@@ -1052,8 +1053,11 @@ class PublicOrcaNavigation(unittest.TestCase):
         events, state, execute = self.unlock_gate()
         execute()
         self.assertEqual(events, [
-            ("meta_l", "l"), ("orca-unlock-prompt", "password"), ("ret",), ("focus", "Password", True),
-            ("orca-unlock-typing", None), ("type", "t"), ("type", "u"), ("type", "n"), ("type", "a"),
+            # The lock window speaks its title when it takes focus, so the
+            # capture is already running when Super+L is pressed.
+            ("orca-unlock-prompt", "password", "lock screen"), ("meta_l", "l"), ("ret",),
+            ("focus", "Password", True), "captured",
+            ("orca-unlock-typing", None), ("type", "t"), ("type", "u"), ("type", "n"), ("type", "a"), "captured",
             ("ret",), "restore", ("V-ORCA-SHELL-UNLOCK", True)])
         self.assertFalse(state["locked"])
 
@@ -1067,6 +1071,41 @@ class PublicOrcaNavigation(unittest.TestCase):
                 self.assertEqual(events[-2:], [("esc",), "cleanup-unlock"])
                 self.assertFalse(state["locked"])
                 self.assertNotIn(("V-ORCA-SHELL-UNLOCK", True), events)
+
+    def test_public_speech_tokens_keep_only_the_fixed_lock_screen_title(self):
+        entries = [{"kind": "speech", "text": "Lock Screen frame"},
+                   {"kind": "speech", "text": "private lock text"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["lock screen"])
+        self.assertEqual(lane.public_speech_tokens([{"kind": "speech", "text": "Lock Screensaver"},
+                                                    {"kind": "speech", "text": "password text"}]), ["password"])
+
+    def test_unlock_prompt_capture_requires_the_lock_screen_title(self):
+        tree = ast.parse(Path(lane.__file__).read_text())
+        capture = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "public_capture")
+        for spoken, passes in ((["Lock Screen frame", "Password password text"], True),
+                               (["Password password text"], False)):
+            start, end, before, after = OrcaPublicWindow().receipts()
+            triggers = iter([before, after])
+            pcm = base64.b64encode(b"\x00\x10" * 192000).decode()
+            def run(action, *arguments):
+                if action == "orca-speech-start":
+                    return {**start, "orca": "reader"}
+                if action == "orca-speech-end":
+                    return {**end, "orca": "reader", "pcm": pcm,
+                            "speech": [{"kind": "speech", "text": text} for text in spoken]}
+                return {**next(triggers), "selection": {"orca": "reader"}}
+            with self.subTest(spoken=spoken), tempfile.TemporaryDirectory() as out:
+                scope = {"agent": SimpleNamespace(run=run), "os": os, "json": json, "evidence": out,
+                         "time": SimpleNamespace(sleep=lambda seconds: None), "same_reader": lambda actual: True,
+                         "public_speech_tokens": lane.public_speech_tokens,
+                         "require_public_speech_window": lane.require_public_speech_window}
+                exec(compile(ast.Module(body=[capture], type_ignores=[]), "actual-public-capture", "exec"), scope)
+                call = lambda: scope["public_capture"]("orca-unlock-prompt", "password", lambda: None, "lock screen")
+                if passes:
+                    call()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "presenter label"):
+                        call()
 
     def test_public_speech_tokens_never_retain_arbitrary_presenter_text(self):
         entries = [{"kind": "speech", "text": "Search entry private trailing text"},
