@@ -332,7 +332,9 @@ sp_request() {
     while IFS= read -r text; do
         jq -e --arg text "$text" 'any(.texts[]; . == $text)' "$found" >/dev/null ||
             fail "$gate" "the dialog of $member ($name) does not show '$text': $(jq -c .texts "$found")"
-    done <<<"$texts"
+    done <<TEXTS
+$texts
+TEXTS
 }
 
 # sp_unanswered WHAT: the caller still waits.
@@ -357,7 +359,7 @@ sp_button() {
     local points
     points="$(sp_points "$ARTIFACTS/share-prompt-service-$1.json" "$CSTATE")" ||
         fail G-CLOUDDRIVE-SHARE-PROMPT-SERVICE "could not place the dialog's buttons"
-    if [ "$2" = share ]; then head -1; else tail -1; fi <<<"$points"
+    if [ "$2" = share ]; then printf '%s\n' "$points" | head -1; else printf '%s\n' "$points" | tail -1; fi
 }
 
 # Host input: a click on Cancel.
@@ -396,19 +398,30 @@ share_prompt_service_gate() {
     # The shell pauses for 10 minutes after 3 dialogs in a row without a yes,
     # and the first gate has had two.
     sp_restart_shell
-    sp_request person Share $'plan.odt\nSam Person\nsam7\ncan view' \
+    sp_request person Share 'plan.odt
+Sam Person
+sam7
+can view' \
         RequestShare person sam7 view
     xdotool key Escape
     sp_declined "Escape"
 
     # Past the shell's pause after a dialog.
     sleep 11
-    sp_request link Share $'plan.odt\nAnyone with the link\ncan view' \
+    sp_request link Share 'plan.odt
+Anyone with the link
+can view' \
         RequestShare public-link "''" view
     sp_cancel link
 
     sleep 11
-    sp_request change "Change Access" $'plan.odt\nSam Person\ns3cret-id\nAlice\nalice-id\ncan view\ncan edit' \
+    sp_request change "Change Access" 'plan.odt
+Sam Person
+s3cret-id
+Alice
+alice-id
+can view
+can edit' \
         RequestShareChange "'7'" edit
     # Past the confirming button's delay: XTEST from an X client of the
     # session, with the X focus on its own window, and on the button.
@@ -424,12 +437,19 @@ share_prompt_service_gate() {
     point="$(sp_button change share)"
     DISPLAY="$SP_X11" xdotool mousemove "${point%,*}" "${point#*,}" click 1
     sp_unanswered "an XTEST click at $point"
+    sp_xev_click "${point%,*}" "${point#*,}" ||
+        fail "$gate" "the XTEST click at $point did not reach the X11 window"
     xdotool key Escape
     sp_declined "Escape"
 
     # The third dialog of this shell without a yes.
     sp_restart_shell
-    sp_request removal "Remove Access" $'plan.odt\nAnyone with the link\nfor 8\nAlice\nalice-id\nThis share ends.' \
+    sp_request removal "Remove Access" 'plan.odt
+Anyone with the link
+for 8
+Alice
+alice-id
+This share ends.' \
         RequestShareRemoval "'8'"
     sp_cancel removal
 

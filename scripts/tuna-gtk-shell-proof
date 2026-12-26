@@ -155,9 +155,12 @@
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --share-prompt-isolation-only runs panel readiness,
-#   G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020 condition 2; needs
-#   xdg-dbus-proxy, xev, root or sudo and a bus that reports ProcessFD) and
-#   G-SHELL-STABLE only.
+#   G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (ADR 0020 condition 2),
+#   G-CLOUDDRIVE-SHARE-PROMPT-SERVICE (the built tuna-clouddrive asks the
+#   shell's prompter; a source build also builds it and its
+#   share-prompt-server example, and TUNA_PROOF_BIN_DIR must hold both) and
+#   G-SHELL-STABLE only. Needs xdg-dbus-proxy, xev, root or sudo and a bus
+#   that reports ProcessFD.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
 #   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD,

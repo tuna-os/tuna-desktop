@@ -3,6 +3,7 @@
 XTEST clicks go, and what the accessibility client records and accepts."""
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,17 @@ def load_client():
     with mock.patch.dict(sys.modules, {"gi": types.ModuleType("gi"), "gi.repository": repository}):
         spec.loader.exec_module(module)
     return module
+
+
+class PosixShell(unittest.TestCase):
+    def test_the_slice_has_no_bash_only_strings(self):
+        # The proof is #!/bin/sh: dash stops at `<<<` and keeps `$'...'` as
+        # text. Where sh is bash, the test below passes all the same.
+        text = (ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh").read_text()
+        found = [number for number, line in enumerate(text.splitlines(), 1)
+                 # `$'` opens a word; `'^name$'` only ends a pattern.
+                 if not line.lstrip().startswith("#") and re.search(r"<<<|(?<![^\s=(])\$'", line)]
+        self.assertEqual(found, [], "bash-only <<< or $'...' in a POSIX sh library")
 
 
 class Points(unittest.TestCase):
