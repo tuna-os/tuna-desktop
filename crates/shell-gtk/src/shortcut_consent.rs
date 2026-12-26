@@ -1,14 +1,18 @@
-//! The shortcuts-inhibitor consent dialog. The rules and the stored verdicts
-//! behind it are `tuna_shell_agents::shortcut_consent`.
+//! The shortcuts-inhibitor consent dialog: which app asks, and its question.
+//! The rules and the stored verdicts behind it are
+//! `tuna_shell_agents::shortcut_consent`; the shell draws the [`View`].
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use gtk::prelude::*;
-use gtk4 as gtk;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_agents::shortcut_consent::{Choice, Question, ShortcutConsent};
+use tuna_shell_agents::shortcut_consent::{Question, ShortcutConsent};
+
+use crate::consent::{Choice, OnChoice, View};
+
+const HINT: &str = "You can restore shortcuts by pressing Super+Escape";
+
+pub type Answer = Rc<dyn Fn(u64, bool)>;
 
 /// The desktop id the compositor's app id names.
 fn desktop_id(app: &str) -> String {
@@ -48,107 +52,39 @@ fn title(name: Option<&str>) -> String {
 }
 
 pub struct Consent {
-    window: gtk::Window,
-    /// The modal fade in and out (`ModalDialog`, 100 ms).
-    fade: crate::transient::ModalFade,
-    title: gtk::Label,
+    view: Rc<dyn View>,
     service: Rc<ShortcutConsent>,
     /// The request the dialog was last shown for.
     shown: Cell<u64>,
 }
 
 impl Consent {
-    pub fn new(app: &gtk::Application, answer: Rc<dyn Fn(u64, bool)>) -> Rc<Self> {
-        let window = gtk::Window::new();
-        window.set_application(Some(app));
-        window.set_title(Some("Allow inhibiting shortcuts"));
-        window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some(tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.add_css_class("modal-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_margin_top(24);
-        card.set_margin_bottom(24);
-        let title = gtk::Label::new(None);
-        title.add_css_class("message-dialog-title");
-        title.set_wrap(true);
-        title.set_max_width_chars(50);
-        card.append(&title);
-        let hint = gtk::Label::new(Some("You can restore shortcuts by pressing Super+Escape"));
-        hint.add_css_class("message-dialog-description");
-        hint.set_wrap(true);
-        card.append(&hint);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.add_css_class("modal-dialog-button-box");
-        let deny = gtk::Button::with_label("Deny");
-        let allow = gtk::Button::with_label("Allow");
-        for button in [&deny, &allow] {
-            button.add_css_class("modal-dialog-button");
-            buttons.append(button);
-        }
-        card.append(&buttons);
-        window.set_child(Some(&card));
-        let ui = Rc::new(Self {
-            fade: crate::transient::ModalFade::new(&window),
-            window,
-            title,
-            service: ShortcutConsent::new(answer),
-            shown: Cell::new(0),
+    pub fn new(make: impl FnOnce(OnChoice) -> Rc<dyn View>, answer: Answer) -> Rc<Self> {
+        let ui = Rc::new_cyclic(|weak: &Weak<Self>| {
+            let weak = weak.clone();
+            Self {
+                view: make(Rc::new(move |choice| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.choose(choice);
+                    }
+                })),
+                service: ShortcutConsent::new(answer),
+                shown: Cell::new(0),
+            }
         });
         let weak = Rc::downgrade(&ui);
         ui.service.on_question(move |question| {
             if let Some(ui) = weak.upgrade() {
-                ui.title.set_text(&self::title(question.name.as_deref()));
                 ui.shown.set(question.request);
-                ui.fade.present();
+                ui.view.show(&title(question.name.as_deref()), HINT);
             }
-        });
-        let weak = Rc::downgrade(&ui);
-        deny.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Deny);
-            }
-        });
-        let weak = Rc::downgrade(&ui);
-        allow.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Allow);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        let weak = Rc::downgrade(&ui);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(ui) = weak.upgrade() {
-                    ui.choose(Choice::Escape);
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        ui.window.add_controller(keys);
-        let weak = Rc::downgrade(&ui);
-        ui.window.connect_close_request(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Close);
-            }
-            glib::Propagation::Stop
         });
         ui
     }
 
     pub fn dismiss(&self) {
         self.service.dismiss();
-        self.fade.hide();
+        self.view.hide();
     }
 
     pub fn sync(self: &Rc<Self>, request: Option<(u64, String)>) {
@@ -168,7 +104,7 @@ impl Consent {
 
     fn choose(&self, choice: Choice) {
         if self.service.answer(self.shown.get(), choice) {
-            self.fade.hide();
+            self.view.hide();
         }
     }
 }

@@ -179,3 +179,5 @@ The refraction's lighting (`gloss`, `fresnel_*`, `specular_strength`, `edge_shad
 The refraction's `refraction_style`, `rim_width`, `reach` and `texture_repeat` are drawn too (the `refraction_shape` control feature; `cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`), and the same gate changes `reach` live.
 The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys.
 The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
+
+Runa Tuna sends the same settings through the same file, with the refraction, the lock screen's effects and the overview's windows, and has the overview's component styles; `runa/defaults` checks the lock screen's effects and the overview's windows in a session and `runa/looks` a light dash. Nothing in a session checks the refraction there.

@@ -4,10 +4,6 @@
 //! one.
 
 use gio::prelude::*;
-use gtk4 as gtk;
-use gtk4::prelude::{ButtonExt, WidgetExt};
-
-use crate::services::Tile;
 
 const SCHEMA: &str = "org.tuna.shell.wm";
 /// `windowed`, `mosaic` or `scrolling`.
@@ -81,7 +77,6 @@ pub fn settings() -> Option<gio::Settings> {
     })
 }
 
-/// The layout in force.
 pub fn current(settings: &gio::Settings) -> Layout {
     Layout::from_nick(&settings.string(KEY))
 }
@@ -91,7 +86,6 @@ pub fn scrolling(settings: &gio::Settings) -> bool {
     current(settings) == Layout::Scrolling
 }
 
-/// Switch to `layout`; a failed write is logged.
 pub fn set(settings: &gio::Settings, layout: Layout) {
     if current(settings) != layout {
         if let Err(error) = settings.set_string(KEY, layout.nick()) {
@@ -101,7 +95,7 @@ pub fn set(settings: &gio::Settings, layout: Layout) {
 }
 
 /// Keep the layout in force as the one the tile goes back to.
-fn remember(settings: &gio::Settings) {
+pub fn remember(settings: &gio::Settings) {
     let layout = current(settings);
     if layout != Layout::Windowed && settings.string(KEY_LAST) != layout.nick() {
         let _ = settings.set_string(KEY_LAST, layout.nick());
@@ -110,7 +104,7 @@ fn remember(settings: &gio::Settings) {
 
 /// The layout a press of the tile switches to: Windowed, or from it the
 /// last other layout.
-fn after_press(settings: &gio::Settings) -> Layout {
+pub fn after_press(settings: &gio::Settings) -> Layout {
     if current(settings) != Layout::Windowed {
         return Layout::Windowed;
     }
@@ -119,48 +113,6 @@ fn after_press(settings: &gio::Settings) -> Layout {
         Layout::Windowed => Layout::Scrolling,
         last => last,
     }
-}
-
-/// Drive the tile and its menu `items` from the key, whoever changes it
-/// (Super+Shift+T in the compositor, gsettings), and the key from them.
-pub fn wire(
-    tile: &Tile,
-    header_icon: &gtk::Image,
-    items: Vec<(Layout, gtk::Button, gtk::Image)>,
-    settings: Option<&gio::Settings>,
-) {
-    let Some(settings) = settings else {
-        tile.present(false);
-        return;
-    };
-    for (layout, button, _) in &items {
-        let (settings, layout) = (settings.clone(), *layout);
-        button.connect_clicked(move |_| set(&settings, layout));
-    }
-    let sync = {
-        let (tile, header_icon) = (tile.clone(), header_icon.clone());
-        move |settings: &gio::Settings| {
-            let layout = current(settings);
-            remember(settings);
-            tile.show_state(layout != Layout::Windowed, Some(layout.label()));
-            tile.icon.set_icon_name(Some(layout.icon()));
-            header_icon.set_icon_name(Some(layout.icon()));
-            for (item, _, ornament) in &items {
-                ornament.set_visible(*item == layout);
-            }
-        }
-    };
-    sync(settings);
-    {
-        let (settings, sync) = (settings.clone(), sync.clone());
-        tile.on_user_toggle(move |_| {
-            set(&settings, after_press(&settings));
-            // Also when the key could not be written: the press alone
-            // must not leave the tile showing another layout.
-            sync(&settings);
-        });
-    }
-    settings.connect_changed(Some(KEY), move |settings, _| sync(settings));
 }
 
 #[cfg(test)]

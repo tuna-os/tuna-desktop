@@ -1,0 +1,548 @@
+//! Dialogs over the session or a window, Run a Command, and the window menu.
+
+use std::sync::Arc;
+
+use adw::icon::symbolic;
+use adw::shell;
+use rune::*;
+
+use crate::direction;
+use crate::end_session::BOOT_OPTIONS;
+use crate::notices::Icon;
+use crate::popups::Popup;
+use crate::removal::Answer;
+use crate::session::{Cmd, Cmds, Dialog, Ending, Files, Same, Session, Stuck, WindowMenu};
+use crate::uninstall::text;
+use crate::words::{ptr, ptrs, tr};
+
+/// The width GNOME gives dialogs, without their padding.
+const WIDTH: f32 = 352.0;
+/// The same of the question before an app is uninstalled.
+const REMOVE_WIDTH: f32 = 312.0;
+/// The same of a question about files.
+const FILES_WIDTH: f32 = 363.0;
+/// The same of the dialog over a window.
+const STUCK_WIDTH: f32 = 411.0;
+
+/// A surface that can answer.
+trait Answers: 'static {
+    fn answer(&self, cmd: &Cmd);
+}
+
+impl Answers for Popup {
+    fn answer(&self, cmd: &Cmd) {
+        self.cmds.send(cmd.clone());
+    }
+}
+
+impl Answers for Warning {
+    fn answer(&self, cmd: &Cmd) {
+        self.cmds.send(cmd.clone());
+    }
+}
+
+impl Warning {
+    fn stuck(&self) -> Option<&Stuck> {
+        self.session.stuck.iter().find(|s| s.window == self.window)
+    }
+}
+
+/// The dialog over one window that doesn't answer.
+pub struct Warning {
+    pub session: Arc<Session>,
+    pub cmds: Cmds,
+    pub shown: bool,
+    /// Whose it is. The surface keeps its last one while it goes away.
+    pub window: u64,
+}
+
+/// Whether an app's data goes with it.
+fn data_choice(delete: bool) -> El {
+    let row = |key: &str, title, detail, on, answer| {
+        shell::modal_radio(key, title, detail, on)
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Remove(answer)))
+    };
+    let keep = row(
+        "keep-data",
+        text::KEEP_DATA,
+        text::KEEP_DATA_SUBTITLE,
+        !delete,
+        Answer::DeleteData(false),
+    );
+    let gone = row(
+        "delete-data",
+        text::DELETE_DATA,
+        text::DELETE_DATA_SUBTITLE,
+        delete,
+        Answer::DeleteData(true),
+    );
+    shell::modal_radios("App Data", [keep, gone])
+}
+
+/// The size of the pictures in the lists of a dialog.
+pub const PICTURE: f32 = 64.0;
+
+/// A list under its title. Each has a picture, a name and maybe something more. `key` tells it from
+/// the dialog's other list.
+fn list(
+    key: &'static str,
+    title: &str,
+    rows: impl Iterator<Item = (El, String, Option<String>)>,
+) -> [El; 2] {
+    let rows = rows.map(|(picture, name, more)| {
+        let more = more.map(|m| shell::line(m, shell::small(400.0)));
+        let words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .justify_center()
+            .child(shell::line(name, shell::bold()))
+            .children(more);
+        row().w_full().gap(12.0).child(picture).child(words)
+    });
+    let list = col().w_full().mt(12.0).gap(6.0).children(rows);
+    [
+        shell::modal_text(title, shell::bold()),
+        shell::scrolling(list.max_h(200.0), key, 0.0),
+    ]
+}
+
+/// What is under the text of the dialog that ends the session, and in its list of people.
+fn ending(ending: &Ending) -> (Vec<El>, Vec<El>) {
+    let install = ending.install.map(|on| {
+        let label = ptr("checkbox", "Install pending software updates");
+        let check = shell::modal_check("install-updates", &label, on)
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::InstallUpdates(!on)));
+        row().w_full().mt(18.0).justify_center().child(check)
+    });
+    let warning = ending.low_battery.then(|| {
+        let text = tr("Low battery power: please plug in before installing updates");
+        shell::modal_note(&text, true).mt(18.0)
+    });
+    let people = ending.people.iter().map(|(name, picture)| {
+        let picture = match picture {
+            Icon::Picture(picture) => el()
+                .size(PICTURE, PICTURE)
+                .radius(PICTURE / 2.0)
+                .pixels(picture),
+            _ => shell::avatar(PICTURE),
+        };
+        (picture, name.clone(), None)
+    });
+    let people = match ending.people.is_empty() {
+        true => Vec::new(),
+        false => list("people", &tr("Other users are logged in"), people).into(),
+    };
+    (install.into_iter().chain(warning).collect(), people)
+}
+
+/// How high the files of a question are together.
+const FILES: f32 = 160.0;
+
+/// The files a question is about. Only those in sight are built.
+fn files(files: &Files) -> El {
+    let count = files.names.len();
+    let name = |p: &Popup, i: usize| {
+        let files = p.session.files.as_ref();
+        files
+            .and_then(|f| f.names.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let rows = col()
+        .key("files")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            count,
+            23.0,
+            |_: &Popup, i| i.to_string().into(),
+            move |p: &Popup, i| {
+                let words = text(name(p, i)).font(shell::body()).color(shell::tint(1.0));
+                words.w_full().wrap().padding(2.0).role("listitem")
+            },
+        );
+    let list = col()
+        .w_full()
+        .mt(18.0)
+        .h(FILES)
+        .fill(Color::srgb(0x1e1e1e))
+        .child(rows);
+    let list = list.role("list").label(files.label).focusable(true);
+    shell::scrolling(list, "files-list", 0.0)
+}
+
+/// The card of a dialog, with more under its text and before its buttons.
+fn card<S: Answers>(
+    s: &Session,
+    dialog: &Dialog,
+    (under, more): (Vec<El>, Vec<El>),
+    width: f32,
+    boot_menu: bool,
+) -> El {
+    let text = |body: &str| shell::modal_text(body, shell::body());
+    let texts: Vec<El> = match (s.delete_data, &s.files) {
+        (Some(_), _) => vec![text(&dialog.body).mt(12.0)],
+        (None, Some(_)) => dialog.body.split("\n\n").map(text).collect(),
+        (None, None) => vec![text(&dialog.body)],
+    };
+    let mut card = direction::read(shell::modal_card(&dialog.title, width))
+        .description(dialog.body.clone())
+        .child(shell::modal_title(&dialog.title))
+        .children(texts)
+        .children(under);
+    if !dialog.busy.is_empty() {
+        let rows = dialog.busy.iter().map(|busy| {
+            let app = s.app(&busy.app);
+            let name = app.map_or(busy.app.clone(), |a| a.name.clone());
+            let icon = match s.icon(app) {
+                Some(icon) => el().size(PICTURE, PICTURE).pixels(icon),
+                None => symbolic(
+                    "application-x-executable-symbolic",
+                    PICTURE,
+                    shell::tint(1.0),
+                ),
+            };
+            (icon, name, Some(busy.reason.clone()))
+        });
+        let title = tr("Some applications are busy or have unsaved work");
+        card = card.children(list("busy", &title, rows));
+    }
+    card = card.children(more);
+    let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
+        // The boot menu takes the place of the button to restart.
+        let (label, cmd, key) = match cmd {
+            Cmd::EndSession(Some(_)) if boot_menu => {
+                let label = ptrs("button", BOOT_OPTIONS);
+                (label, Cmd::BootOptions, "boot-options".to_owned())
+            }
+            _ => (*label, cmd.clone(), format!("answer-{i}")),
+        };
+        let button = match cmd {
+            Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
+            Cmd::CloudAnswer(_, true) if s.files.as_ref().is_some_and(|f| f.destructive) => {
+                shell::modal_destructive(&key, label)
+            }
+            _ => shell::modal_button(&key, label),
+        };
+        button
+            .focus_ring_always()
+            .on_press(move |p: &mut S| p.answer(&cmd))
+    });
+    let cancel = dialog.cancel.clone();
+    card.child(shell::modal_buttons(buttons))
+        .modal(false, move |p: &mut S| p.answer(&cancel))
+}
+
+/// The key of the button Enter presses.
+pub fn default_button(dialog: &Dialog) -> String {
+    format!("answer-{}", dialog.default)
+}
+
+pub fn over(size: (f32, f32), shade: El, card: El) -> El {
+    let page = col()
+        .size(size.0, size.1)
+        .items_center()
+        .justify_center()
+        .child(shade)
+        .child(card);
+    shell::fading(page.key("page")).hit()
+}
+
+pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    asking(p, p.session.dialog.as_ref(), true, cx)
+}
+
+/// This dialog over all of the screen. What the session tells beside its `own` dialog, such as the
+/// choice to delete data or who else is signed in, belongs to no other.
+pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let Some(dialog) = dialog.filter(|_| p.shown) else {
+        return el();
+    };
+    let (w, h) = p.session.screen;
+    let (more, width) = match (p.session.delete_data, &p.session.ending) {
+        _ if !own => (Default::default(), WIDTH),
+        (Some(delete), _) => ((Vec::new(), vec![data_choice(delete)]), REMOVE_WIDTH),
+        _ if let Some(about) = &p.session.files => {
+            let some = !about.names.is_empty();
+            (
+                (some.then(|| files(about)).into_iter().collect(), Vec::new()),
+                FILES_WIDTH,
+            )
+        }
+        (None, Some(more)) => (ending(more), WIDTH),
+        (None, None) => (Default::default(), WIDTH),
+    };
+    let ending = p.session.ending.as_ref().filter(|_| own && p.alt);
+    let boot_menu = ending.is_some_and(|e| e.boot_menu);
+    let card = card::<Popup>(&p.session, dialog, more, width, boot_menu);
+    over((w, h), shell::modal_shade(w, h), card)
+}
+
+pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
+    shell::focus_ring(cx);
+    let Some(stuck) = p.stuck().filter(|_| p.shown) else {
+        return el();
+    };
+    let [.., w, h] = stuck.at;
+    let shade = el()
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .fill(Color::srgb(0).alpha(0.3));
+    over(
+        (w, h),
+        shade,
+        card::<Warning>(
+            &p.session,
+            &stuck.dialog,
+            Default::default(),
+            STUCK_WIDTH,
+            false,
+        ),
+    )
+}
+
+/// The Run a Command dialog.
+pub struct Run {
+    pub session: Arc<Session>,
+    pub cmds: Cmds,
+    pub shown: bool,
+    pub edit: TextEdit,
+    /// Which of the earlier commands is in the field, and what was in it before.
+    past: Option<(usize, String)>,
+    completed: Option<Same<(String, String)>>,
+}
+
+impl Run {
+    pub fn new(cmds: Cmds) -> Self {
+        Self {
+            session: Arc::default(),
+            cmds,
+            shown: false,
+            edit: TextEdit::default(),
+            past: None,
+            completed: None,
+        }
+    }
+
+    pub fn open(&mut self, tx: &mut Tx) {
+        self.edit = TextEdit::default();
+        self.past = None;
+        tx.focus_when_shown("command", false);
+    }
+
+    pub fn set(&mut self, session: Arc<Session>) {
+        let completion = session.run.as_ref().and_then(|r| r.completion.clone());
+        self.session = session;
+        if completion == self.completed {
+            return;
+        }
+        self.completed = completion;
+        // Typing may have gone on.
+        if let Some(done) = &self.completed
+            && done.0 == self.edit.text
+        {
+            let text = format!("{}{}", done.0, done.1);
+            self.fill(text);
+        }
+    }
+
+    /// Puts something else in the field, with the caret after it.
+    fn fill(&mut self, text: String) {
+        // A new edit would lose the caret.
+        let end = text.len();
+        self.edit.replace_text(text);
+        self.edit.set_caret(end);
+    }
+
+    fn run(&mut self, terminal: bool) {
+        self.cmds.send(match self.edit.text.trim() {
+            "" => Cmd::CloseRun,
+            line => Cmd::Run(line.to_owned(), terminal),
+        });
+    }
+
+    /// Goes through the earlier commands and back to what was typed.
+    fn step(&mut self, back: bool) {
+        let history = match &self.session.run {
+            Some(run) => &run.history,
+            None => return,
+        };
+        let (at, typed) = match self.past.take() {
+            Some(past) => past,
+            None => (history.len(), self.edit.text.clone()),
+        };
+        let at = match back {
+            true => at.saturating_sub(1),
+            false => (at + 1).min(history.len()),
+        };
+        let text = history.get(at).unwrap_or(&typed).clone();
+        self.past = (at < history.len()).then_some((at, typed));
+        self.fill(text);
+    }
+}
+
+fn run_key(r: &mut Run, key: &KeyEvent, _: &mut Tx) -> bool {
+    match key.key {
+        Key::Escape => r.cmds.send(Cmd::CloseRun),
+        Key::Tab => r.cmds.send(Cmd::CompleteRun(r.edit.text.to_string())),
+        Key::Up => r.step(true),
+        Key::Down => r.step(false),
+        Key::Enter if key.mods.ctrl => r.run(true),
+        _ => return false,
+    }
+    true
+}
+
+pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
+    shell::focus_ring(cx);
+    let Some(run) = r.session.run.as_ref().filter(|_| r.shown) else {
+        return el();
+    };
+    let field = text_input(&r.edit, shell::body())
+        .key("command")
+        .label(tr("Run a Command"))
+        .single_line()
+        .grow(1.0)
+        .color(shell::tint(0.98))
+        .on_edit(|r: &mut Run| &mut r.edit)
+        .on_submit(|r: &mut Run, _| r.run(false))
+        .on_key_preview(run_key);
+    let hint = run.error.clone();
+    let hint = text(hint.unwrap_or_else(|| tr("Press ESC to close")))
+        .font(shell::small(400.0))
+        .color(Color::srgb(0xc4c4c7))
+        .align(Align::Center)
+        .w_full()
+        .wrap()
+        .mt(12.0)
+        .role("status");
+    let card = direction::read(shell::modal_card(&tr("Run a Command"), WIDTH))
+        .pb(6.0)
+        .child(shell::modal_title(&tr("Run a Command")))
+        .child(shell::modal_entry().mt(11.0).child(field))
+        .child(hint);
+    let (w, h) = r.session.screen;
+    over((w, h), shell::modal_shade(w, h), card)
+}
+
+/// Wide enough for the longest of GNOME's rows.
+fn menu_width() -> f32 {
+    (261.0 * shell::look().text_scale.max(1.0)).round()
+}
+/// The border and padding of the menu.
+const MENU_AROUND: f32 = 7.0;
+
+fn menu_height(menu: &WindowMenu) -> f32 {
+    let height = |row: &Option<_>| match row {
+        Some(_) => shell::window_menu_row_height(),
+        None => shell::WINDOW_MENU_LINE,
+    };
+    menu.rows.iter().map(height).sum::<f32>() + 2.0 * MENU_AROUND
+}
+
+/// Where the menu goes to be all on the screen, a little below the pointer if it can.
+fn menu_at(menu: &WindowMenu, screen: (f32, f32)) -> (f32, f32) {
+    let fit = |at: f32, size: f32, screen: f32| at.min(screen - size).max(0.0);
+    let (x, y) = menu.at;
+    (
+        fit(x, menu_width(), screen.0),
+        fit(y + MENU_AROUND, menu_height(menu), screen.1),
+    )
+}
+
+pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    shell::focus_ring(cx);
+    let Some(menu) = p.session.window_menu.as_ref().filter(|_| p.shown) else {
+        return el();
+    };
+    let rows = menu.rows.iter().enumerate().map(|(i, row)| match row {
+        None => shell::window_menu_line(),
+        Some(row) => {
+            let cmd = row.cmd.clone();
+            shell::window_menu_row(&format!("row-{i}"), row.label, row.enabled, row.checked)
+                .on_press(move |p: &mut Popup| p.cmds.send(cmd.clone()))
+        }
+    });
+    let (x, y) = menu_at(menu, p.session.screen);
+    let card = direction::read(shell::window_menu("Window Menu"))
+        .absolute(x, y)
+        .w(menu_width())
+        .children(rows);
+    let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
+    let (w, h) = p.session.screen;
+    el().size(w, h)
+        .child(shell::appearing(card).modal(true, close))
+}
+
+/// Up and down go through the menu's rows.
+pub fn menu_key(p: &mut Popup, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(menu) = &p.session.window_menu else {
+        return false;
+    };
+    let rows: Vec<usize> = (0..menu.rows.len())
+        .filter(|i| menu.rows[*i].as_ref().is_some_and(|r| r.enabled))
+        .collect();
+    let at = tx
+        .focused()
+        .and_then(|k| k.rsplit("row-").next()?.parse().ok())
+        .and_then(|i: usize| rows.iter().position(|r| *r == i));
+    let next = match (&key.key, at) {
+        (Key::Down, Some(at)) => (at + 1) % rows.len(),
+        (Key::Up, Some(at)) => (at + rows.len() - 1) % rows.len(),
+        (Key::Down, None) => 0,
+        (Key::Up, None) => rows.len() - 1,
+        _ => return false,
+    };
+    tx.focus(format!("row-{}", rows[next]), true);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::WindowRow;
+
+    #[test]
+    fn window_menu_stays_on_the_screen() {
+        let row = WindowRow {
+            label: "Hide",
+            enabled: true,
+            checked: false,
+            cmd: Cmd::CloseWindowMenu(None),
+        };
+        let menu = |at| WindowMenu {
+            at,
+            rows: vec![Some(row.clone()), None],
+        };
+        assert_eq!(menu_height(&menu((0.0, 0.0))), 37.0 + 19.0 + 14.0);
+        let at = |at| menu_at(&menu(at), (1280.0, 800.0));
+        assert_eq!(at((100.0, 50.0)), (100.0, 57.0));
+        assert_eq!(at((1270.0, 790.0)), (1019.0, 730.0));
+        assert_eq!(at((-5.0, -5.0)), (0.0, 2.0));
+    }
+
+    #[test]
+    fn run_goes_back_to_what_was_typed() {
+        let (send, _keep) = async_channel::unbounded();
+        let mut run = Run::new(Cmds(send, async_channel::unbounded().0));
+        run.session = Arc::new(Session {
+            run: Some(crate::session::RunCommand {
+                error: None,
+                history: vec!["old".into(), "new".into()],
+                completion: None,
+            }),
+            ..Default::default()
+        });
+        run.edit = TextEdit::new("typed");
+        let mut text = |back| {
+            run.step(back);
+            run.edit.text.clone()
+        };
+        assert_eq!([true, true, true].map(&mut text), ["new", "old", "old"]);
+        assert_eq!(
+            [false, false, false].map(&mut text),
+            ["new", "typed", "typed"]
+        );
+    }
+}

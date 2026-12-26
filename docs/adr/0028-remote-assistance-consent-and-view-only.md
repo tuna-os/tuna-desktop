@@ -1,6 +1,6 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii and 5 are built: the
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a and 6b are built: the
   [host app](#as-built-step-5a) calls `Allow` on the person's press, and since
   [step 5b](#as-built-step-5b) the packages install it, hidden from the app grid. After `Allow`
   and the portal grant, the service sends the screen to the paired helper, view only. There is no
@@ -330,7 +330,7 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 5a (built) | The host app: invite, the consent prompt with the name or fingerprint, end. Installed by nothing until 5b | State logic, a stand-in `org.tunaos.Assist1` on a private bus, widgets under X11 | `G-ASSIST-HOST-APP-LOGIC`, `desktop-proofs` | Yes, the prompt |
 | 5b (built) | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6a (built) | `OpenFrames` on `org.tunaos.Assist1`: the helper's caller takes the received frames on a pipe. Nothing decodes them | Private bus: frames arrive intact from the first; only the browsing caller, once; a stalled reader delays no ending; every ending closes the pipe | `G-ASSIST-FRAMES-HANDOFF`, `desktop-proofs` | Yes |
-| 6b | A bounded VP8 decoder that enforces 7680×4320 and 4 MiB | Good frames decode; bad and over-size ones are refused | Named with the step | Yes, the frame parser |
+| 6b (built) | A bounded VP8 decoder that enforces 7680×4320 and 4 MiB | Good frames decode; bad and over-size ones are refused | `G-ASSIST-DECODE`, `desktop-proofs` | Yes, the frame parser |
 | 6c | The helper's UI and viewer in `crates/assist-app`; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
@@ -452,6 +452,25 @@ bytes, not checked beyond their length: 6b's decoder must treat them as hostile.
 
 `G-ASSIST-FRAMES-HANDOFF` tests this on a private bus with stand-ins. Step 6a needs a security
 review before it merges.
+
+## As built (step 6b)
+
+[`decoder.rs`](../../crates/assist-app/src/decoder.rs) in the host app's crate takes the pipe of
+[step 6a](#as-built-step-6a). Nothing calls it: the app does not call `OpenFrames` and shows no
+picture until 6c.
+
+- A thread reads one frame at a time. A length of zero or over 4 MiB is refused before anything is
+  allocated. A pipe that ends, also inside a frame, is a normal end.
+- The VP8 frame header (RFC 6386) is checked before `vp8dec` sees the frame. Every keyframe needs
+  the start code and a size from 1×1 to 7680×4320; the first frame must be a keyframe.
+- The first refusal, or the first frame `vp8dec` cannot decode, ends the decoder for good.
+- At most one frame waits to be decoded, and until it is taken the reader is held up. At most one
+  decoded picture waits, and a newer one replaces it. Pictures are RGBA, `width * 4` bytes a row.
+- A read cannot be interrupted, so after a drop or a refusal the thread keeps the pipe until the
+  read under way returns.
+
+`G-ASSIST-DECODE` tests this with frames `vp8enc` makes of test pictures. The frame parser needs a
+security review before it merges.
 
 ## Consequences
 

@@ -347,7 +347,7 @@ mod runtime {
                 // The subscriptions live as long as the shell.
                 std::mem::forget(sub);
             }
-            crate::services::watch_name(&conn, NM, move |owned| {
+            crate::bus_names::watch_name(&conn, NM, move |owned| {
                 if owned {
                     me.schedule_reload();
                 } else {
@@ -482,7 +482,7 @@ mod runtime {
                     let Some(id) = me.notify.post_with_actions(
                         SYSTEM_SOURCE,
                         SYSTEM_ICON,
-                        "Sign in to Network",
+                        &crate::i18n::tr("Sign in to Network"),
                         &name,
                         &actions,
                         Urgency::Normal,

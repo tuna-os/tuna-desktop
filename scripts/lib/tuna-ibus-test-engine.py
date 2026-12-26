@@ -17,7 +17,13 @@ Pinyin with several hanzi ("ni" -> 你, 尼, 泥) shows IBus's lookup table,
 which the panel (Tuna Desktop's GTK shell, as GNOME Shell) draws; a click on
 a candidate commits it ("candidate clicked INDEX BUTTON STATE" is
 printed), as do 1-9 and Space (the highlighted one).
+
+With TUNA_TEST_ENGINE_EVERY_FIELD it composes into password fields too, as
+an engine may that does not look at the field's purpose, and prints "key"
+for each key it gets.
 """
+import os
+
 import gi
 
 gi.require_version("IBus", "1.0")
@@ -25,6 +31,7 @@ from gi.repository import GLib, GObject, IBus  # noqa: E402
 
 TABLE = {"nihao": "你好", "ni": "你", "hao": "好"}
 CANDIDATES = {"ni": ["你", "尼", "泥"]}
+EVERY_FIELD = bool(os.environ.get("TUNA_TEST_ENGINE_EVERY_FIELD"))
 BLOCKING = (
     IBus.ModifierType.CONTROL_MASK
     | IBus.ModifierType.MOD1_MASK
@@ -139,7 +146,9 @@ class TunaTestEngine(IBus.Engine):
             return False
         # Like real composing engines (ibus-libpinyin, ibus-anthy), never
         # compose into a password field: the lock entry must get the keys.
-        if self.get_content_type()[0] == IBus.InputPurpose.PASSWORD:
+        if EVERY_FIELD:
+            print("tuna-ibus-test-engine: key", flush=True)
+        elif self.get_content_type()[0] == IBus.InputPurpose.PASSWORD:
             return False
         ch = IBus.keyval_to_unicode(keyval)
         if len(ch) == 1 and "a" <= ch <= "z":

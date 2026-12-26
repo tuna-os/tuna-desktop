@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+# Extensions that tell of the system and mark the shell, and the window they are managed in, in a
+# headless session.
+#
+# Usage: runa/marks GTK_BIN_DIR RUNA_BINARY EXTENSION_BIN_DIR
+#
+# What an extension hears of a restart that is due, Power Status with its mark on the power button
+# and the battery, each kind of mark in pixels, and the quota of AI agents from a stand-in for
+# `ccleft serve`. The Extensions window opens from search and from a notification, and switches an
+# extension on. GTK_BIN_DIR has tuna-extensions too, and EXTENSION_BIN_DIR tuna-extension-hello,
+# tuna-ext-power-status and tuna-ext-agent-quota. Takes about two minutes.
+set -euo pipefail
+[ $# = 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+lib=$root/scripts/lib
+exts=$(realpath "$3")
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/schemas" "$dir/stubs" "$dir/status/run" "$dir/quota"
+# shellcheck source=runa/data/extension-tree.sh
+. "$root/runa/data/extension-tree.sh"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$1")/tuna-extensions" "$dir/bin/tuna-extensions"
+cat >"$dir/bin/tuna-shell-gtk" <<END
+#!/bin/sh
+# As on a real desktop; the test session's own kind can't tell one program of another's changes.
+export GSETTINGS_BACKEND=dconf
+# Nobody is new here.
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
+exec "$(realpath "$2")" "\$@"
+END
+chmod +x "$dir/bin/tuna-shell-gtk"
+cp "$root"/share/tuna/extensions/schemas/*.gschema.xml "$dir/schemas/"
+glib-compile-schemas "$dir/schemas"
+name=runa-marks-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$dir/tree/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+children=()
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    [ ${#children[@]} = 0 ] || kill "${children[@]}" 2>/dev/null || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() {
+    echo "FAIL: $1" >&2
+    agent snapshot >&2 || true
+    list >&2 || true
+    agent logs >&2 || true
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within twenty seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 80); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.25; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+# describes NAME TEXT: what has this name has this description.
+describes() { agent snapshot | grep -F -- "$1" | grep -qF -- "$2"; }
+list() {
+    agent run gdbus call --session --dest org.tuna.Shell.Extensions \
+        --object-path /org/tuna/Shell/Extensions --method org.tuna.Shell.Extensions.List | tr -d '\\'
+}
+extensions=org.tuna.shell.extensions
+setting() { agent run env GSETTINGS_BACKEND=dconf gsettings "$@"; }
+enable() { setting set $extensions enabled-extensions "$1" >/dev/null; }
+is_on() { [ "$(setting get $extensions enabled-extensions)" = "$1" ]; }
+shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
+
+mapfile -t bus < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+export DBUS_SYSTEM_BUS_ADDRESS=${bus[0]}
+children+=("${bus[1]}")
+TUNA_STUB_SERVICES=upower "$python" "$lib/tuna-service-stubs.py" "$dir/stubs" >/dev/null 2>&1 &
+children+=($!)
+upower() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower \
+        --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+        --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.Device "$@"
+}
+check "the stand-in for UPower is there" upower Percentage "<60.0>"
+battery() { upower IsPresent "<$1>" >/dev/null; }
+battery false
+export TUNA_SYSTEM_STATUS_ROOT=$dir/status
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+home=$(agent run printenv HOME)
+
+# manifest NAME PROGRAM CAPABILITIES [MORE]
+manifest() {
+    local id=org.tuna.extensions.$1
+    printf 'id = "%s"\nname = "%s"\nexec = "%s"\napi = 1\ncapabilities = [%s]\n%s\n' \
+        "$id" "$1" "$2" "$3" "${4:-}" >"$manifests/$id.toml"
+}
+
+# port ID PROGRAM ENV...: the manifest of one of Tuna's, started with what points it at stand-ins.
+port() {
+    local id=org.tuna.extensions.$1 program=$2; shift 2
+    printf '#!/bin/sh\nexport %s\nexec "%s"\n' "$*" "$exts/$program" >"$dir/$program"
+    chmod +x "$dir/$program"
+    sed -e "s|^exec = .*|exec = \"$dir/$program\"|" \
+        -e "s|^fs-read = \[|&\"$dir\", \"$exts\", \"$home\", |" \
+        "$root/share/tuna/extensions/$id.toml" >"$manifests/$id.toml"
+}
+
+# What the system says
+manifest SystemStatus "$exts/tuna-extension-hello" '"add-indicator", "read-system-status"'
+status=org.tuna.extensions.SystemStatus
+none="restart pending=false refused=1"
+enable "['$status']"
+check "one that may ask hears that no restart is due, and nothing of what isn't there" shows "$none"
+touch -d @1700000000 "$dir/status/run/reboot-required"
+check "it hears when one is, and since when" \
+    shows "restart pending=true since=1700000000 source=reboot-required refused=1"
+rm "$dir/status/run/reboot-required"
+check "and when it isn't any more" shows "$none"
+setting set $extensions revoked-capabilities "{'$status': ['read-system-status']}"
+check "without the permission it hears nothing" hides "restart pending"
+setting reset $extensions revoked-capabilities
+enable "[]"
+
+# Marks. colours NAME: how many pixels of the first row of quick settings are in its colour.
+colours() {
+    agent screenshot "$dir/shot.png" >/dev/null
+    "$python" - "$dir/shot.png" "$1" <<'END'
+import sys
+from PIL import Image
+want = {"accent": (0x35, 0x84, 0xE4), "warning": (0xCD, 0x93, 0x09), "error": (0xC0, 0x1C, 0x28)}[sys.argv[2]]
+row = Image.open(sys.argv[1]).convert("RGB")
+row = row.crop((row.width - 400, 40, row.width, 100))
+print(sum(all(abs(a - b) < 6 for a, b in zip(p, want)) for p in row.getdata()))
+END
+}
+# toned TONE LEAST: it is in this colour, and in no other's.
+toned() {
+    local other
+    [ "$(colours "$1")" -gt "$2" ] || return 1
+    for other in accent warning error; do
+        [ "$other" = "$1" ] || [ "$(colours $other)" -lt 40 ] || return 1
+    done
+}
+plain() { [ $(($(colours accent) + $(colours warning) + $(colours error))) -lt 40 ]; }
+# mark TONE BADGE
+mark() {
+    printf '#!/bin/sh\nexec "%s" "%s" "mark-%s" Peer /dev/null\n' \
+        "$(command -v "$python")" "$lib/tuna-extension-peer.py" "$1-$2" >"$dir/mark-$1"
+    chmod +x "$dir/mark-$1"
+    manifest "Mark$1" "$dir/mark-$1" '"add-indicator", "decorate-shell"'
+}
+mark accent dot
+mark warning 42
+mark error none
+enable "[]"
+agent click menu:System >/dev/null
+check "quick settings are open" shows '"Power Off Menu"'
+hides "marked by" || fail "nothing is marked at first"
+check "and nothing has a colour" plain
+marked() {
+    check "$1: the control says whose mark it is" describes "$2" "marked by Mark$1$3"
+    # A round button has less of it than the battery.
+    check "$1: and has its colour" toned "$1" "$4"
+    shot "mark-$1-$5"
+}
+enable "['org.tuna.extensions.Markaccent']"
+marked accent '"Power Off Menu"' "" 600 button
+enable "['org.tuna.extensions.Markaccent', 'org.tuna.extensions.Markwarning']"
+marked warning '"Power Off Menu"' ", count 42" 600 button
+enable "['org.tuna.extensions.Markaccent', 'org.tuna.extensions.Markwarning', 'org.tuna.extensions.Markerror']"
+marked error '"Power Off Menu"' "" 600 button
+battery true
+marked error '"Battery 60%"' "" 1200 battery
+describes '"Power Off Menu"' "marked by" && fail "the power button has none beside a battery"
+enable "['org.tuna.extensions.Markaccent', 'org.tuna.extensions.Markwarning']"
+marked warning '"Battery 60%"' ", count 42" 1200 battery
+enable "['org.tuna.extensions.Markaccent']"
+marked accent '"Battery 60%"' "" 1200 battery
+pkill -KILL -f "^[^ ]*python[^ ]* $lib/tuna-extension-peer.py mark-accent" || fail "there is one to stop"
+printf '#!/bin/sh\nexit 1\n' >"$dir/mark-accent"
+check "one that crashes loses its mark" hides "marked by"
+check "and its colour" plain
+battery false
+enable "[]"
+agent key Escape >/dev/null
+
+# Power Status: the shell tells it of the restart, and it shows a button or marks the power button
+port PowerStatus tuna-ext-power-status "GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR='$dir/schemas'"
+mark_power() {
+    agent run gsettings --schemadir "$dir/schemas" set org.tuna.extensions.power-status power-button "$1" >/dev/null
+}
+mkdir -p "$dir/status/run/ostree"
+touch "$dir/status/run/ostree/staged-deployment"
+enable "['org.tuna.extensions.PowerStatus']"
+check "an update that waits has a button in the bar" shows "Restart to finish updating"
+check "in yellow" describes '"Restart to finish updating"' warning
+agent click "Restart to finish updating" >/dev/null
+check "its menu offers a restart" shows "Restart…"
+shot power-status
+agent click "Restart…" >/dev/null
+check "which asks first" shows 'button "Cancel"'
+agent key Escape >/dev/null
+mark_power true
+check "the power button is marked in its place, if so set" hides "Restart to finish updating"
+agent click menu:System >/dev/null
+check "and says whose mark it is" describes '"Power Off Menu"' "marked by Power Status"
+check "in yellow too" toned warning 600
+touch -d "8 days ago" "$dir/status/run/ostree/staged-deployment"
+check "after a week it is red" toned error 600
+agent key Escape >/dev/null
+mark_power false
+check "and so is the button, which says why" \
+    describes '"Restart recommended: update waiting 8 days"' error
+enable "[]"
+check "it goes when it is switched off" hides "Restart recommended"
+
+# The agents' quota
+port AgentQuota tuna-ext-agent-quota "GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR='$dir/schemas'"
+"$python" - "$dir/quota" 2>/dev/null <<'END' &
+import http.server, os, sys
+os.chdir(sys.argv[1])
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        with open("asked", "a") as log:
+            log.write(f"{self.path}\n")
+        super().do_GET()
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open("port.new", "w") as f:
+    f.write(str(server.server_port))
+os.rename("port.new", "port")
+server.serve_forever()
+END
+children+=($!)
+readings() {
+    cat >"$dir/quota/new" <<END
+{"readings": [
+ {"provider": "claude", "homes": ["home"], "plan": "max", "state": "ok", "windows": [
+  {"id": "five_hour", "kind": "five_hour", "binding": true, "remaining_pct": $1},
+  {"id": "seven_day", "kind": "weekly", "binding": false, "remaining_pct": 97}]},
+ {"provider": "codex", "homes": [], "state": "auth_required", "windows": []}]}
+END
+    mv "$dir/quota/new" "$dir/quota/readings"
+}
+readings 63
+check "the stand-in for ccleft is there" test -s "$dir/quota/port"
+quota=org.tuna.extensions.agent-quota
+set_quota() { agent run gsettings --schemadir "$dir/schemas" set $quota "$@" >/dev/null; }
+enable "['org.tuna.extensions.AgentQuota']"
+running() { list | grep -qF '"state":"running"'; }
+check "the quota meter runs" running
+sleep 6
+{ hides "Agent quota" && [ ! -e "$dir/quota/asked" ]; } || fail "it asks nobody until it is told whom"
+echo "ok: it asks nobody until it is told whom"
+set_quota endpoint "http://127.0.0.1:$(cat "$dir/quota/port")"
+check "then it shows what is left" shows "63%"
+check "and of what" shows "Agent quota: 63% left (claude 5-hour)"
+agent click "menu:63%" >/dev/null
+for row in "claude · home (max)" "5-hour" "63% left" "Weekly" "97% left" "codex" "Sign-in required" "Updated"; do
+    check "its menu has $row" shows "$row"
+done
+shot quota
+readings 7
+agent click Refresh >/dev/null
+check "Refresh asks again" shows "Agent quota: 7% left"
+agent key Escape >/dev/null
+set_quota endpoint "''"
+check "without a server it goes" hides "Agent quota"
+enable "[]"
+
+# The window
+agent key super >/dev/null
+agent type "extensions" >/dev/null
+check "search finds the Extensions window" shows 'button "Extensions"'
+agent click 'button:Extensions' >/dev/null
+window() { agent status | jq -e '.. | strings | select(. == "org.tuna.Extensions")'; }
+check "and opens it" window
+check "it lists what is there" shows "Markaccent"
+shot window
+agent key alt+F4 >/dev/null
+check "it can be closed" hides "Turn Off User Extensions"
+printf '#!/bin/sh\n[ -e "%s" ] || exit 1\nexec "%s" "%s" good Zed /dev/null\n' \
+    "$dir/mended" "$(command -v "$python")" "$lib/tuna-extension-peer.py" >"$dir/zed"
+chmod +x "$dir/zed"
+manifest Zed "$dir/zed" '"add-indicator"'
+enable "['org.tuna.extensions.Zed']"
+check "the user hears of one that keeps failing" shows "“Zed” was turned off"
+agent click button:Expand >/dev/null
+check "with a way to more" shows 'button "Details"'
+agent click button:Details >/dev/null
+check "which opens the window" window
+check "at that extension, with the reason" shows "Turned off: the extension stopped (exited)"
+shot window-details
+touch "$dir/mended"
+agent click button:Restart >/dev/null
+check "its Restart reaches Runa" shows 'button "Zed"'
+sleep 2; shot window-restarted
+# With the keyboard: a list's scrolling moves its rows from where the agent takes them to be.
+for _ in $(seq 60); do
+    agent key Tab >/dev/null
+    if agent snapshot | grep -qE 'switch "Turn on Zed".*\[focused\]'; then break; fi
+done
+agent key space >/dev/null
+check "its switch turns it off" is_on "@as []"
+check "and it is gone" hides 'button "Zed"'
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

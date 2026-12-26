@@ -1351,6 +1351,7 @@ pub struct Runtime {
     dnd_escape_held: bool,
     /// A client's drag through the overview (#1189).
     dnd_overview: crate::dnd_overview::DndOverview,
+    typed_ahead: crate::typed_ahead::TypedAhead,
     /// PipeWire, connected on the first screen cast (#61).
     pipewire: Option<crate::screencast::PipeWire>,
     /// Running screen casts.
@@ -2543,6 +2544,7 @@ impl Runtime {
             touch: touch::RuntimeTouch::default(),
             dnd_escape_held: false,
             dnd_overview: Default::default(),
+            typed_ahead: Default::default(),
             orca: crate::orca::Reader::new(&socket_name, a11y_keyboard.clone()),
             a11y_keyboard,
             pipewire: None,
@@ -3703,6 +3705,9 @@ impl Runtime {
                         }
                     }
                 }
+            }
+            if self.types_ahead(&input) {
+                return;
             }
             self.manager.on_input(&mut self.state, input);
             for backward in self.manager.take_input_source_switches() {
@@ -5028,6 +5033,44 @@ impl Runtime {
                 self.manager.switch_to_workspace(&mut self.state, last);
             }
             self.manager.switch_relative(&mut self.state, 1);
+        }
+    }
+
+    /// Whether a key waits for the search entry of an overview that opens
+    /// ([`crate::typed_ahead`]).
+    fn types_ahead(&mut self, input: &ManagerInput) -> bool {
+        let ManagerInput::Key {
+            keycode,
+            pressed,
+            time,
+        } = *input
+        else {
+            return false;
+        };
+        self.deliver_typed_ahead();
+        let chord = self.state.seat.get_keyboard().is_some_and(|keyboard| {
+            let held = keyboard.modifier_state();
+            held.ctrl || held.alt || held.logo
+        });
+        self.typed_ahead.take((keycode, pressed, time), chord)
+    }
+
+    /// Hand over what was typed while the overview opened once its surface
+    /// has the keyboard.
+    fn deliver_typed_ahead(&mut self) {
+        let open = self.control.overview_open() && !self.is_locked();
+        let ready = open
+            && self
+                .state
+                .overview_keyboard_surface()
+                .is_some_and(|surface| self.state.keyboard_focus_root() == Some(surface));
+        for (keycode, pressed, time) in self.typed_ahead.follow(open, ready, Instant::now()) {
+            let key = ManagerInput::Key {
+                keycode,
+                pressed,
+                time,
+            };
+            self.manager.on_input(&mut self.state, key);
         }
     }
 
@@ -8597,6 +8640,41 @@ impl Runtime {
         Ok(!self.exit)
     }
 
+    /// Before a frame of something that moves: the shell's surfaces that
+    /// were just asked for theirs get a moment ([`crate::shell_turn`]).
+    fn let_shell_draw(&mut self) -> Result<usize, RuntimeError> {
+        if self.animation_clock.is_manual()
+            || !self.in_motion(Instant::now(), self.animation_clock.now())
+        {
+            return Ok(0);
+        }
+        let Some(output) = self.state.primary_output() else {
+            return Ok(0);
+        };
+        let turn = crate::shell_turn::turn(crate::frame_timing::refresh_of(&output));
+        let mut requests = 0;
+        crate::grid_trace::event(&self.state, "shell_turn_begin", format_args!(""));
+        while let Some(left) = self.state.shell_turn.left(Instant::now(), turn) {
+            // Interrupted or failed: the frame is drawn as it is.
+            if !matches!(
+                crate::wake::ready_within(&self.display, Some(left)),
+                Ok(true)
+            ) {
+                break;
+            }
+            requests += self
+                .display
+                .dispatch_clients(&mut self.state)
+                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        }
+        crate::grid_trace::event(
+            &self.state,
+            "shell_turn_end",
+            format_args!("requests={requests}"),
+        );
+        Ok(requests)
+    }
+
     fn run_tick(&mut self, idle: bool) -> Result<bool, RuntimeError> {
         // A full tick draws what the page flips it follows changed.
         self.flip_changed = false;
@@ -8619,10 +8697,13 @@ impl Runtime {
         if let Some(keyboard) = self.state.seat.get_keyboard() {
             keyboard.repeat_key_if_due(Instant::now());
         }
-        let requests = self
+        let mut requests = self
             .display
             .dispatch_clients(&mut self.state)
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        if !idle {
+            requests += self.let_shell_draw()?;
+        }
         let timers_released = self.release_due_timers();
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
@@ -8669,6 +8750,7 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        self.deliver_typed_ahead();
         // Not under an overview drag, whose drop targets are workspaces.
         if self.overview_drag.is_none()
             && self
@@ -15575,6 +15657,7 @@ fn send_frame_callbacks_with_tab_hidden(
     let Some(output) = state.primary_output() else {
         return;
     };
+    state.shell_turn.ask(state.shell_surfaces_waiting());
     for surface in state.toplevels() {
         if throttled.contains(surface.wl_surface()) || tab_hidden.contains(surface.wl_surface()) {
             continue;

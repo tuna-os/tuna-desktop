@@ -27,6 +27,7 @@ use gio::prelude::*;
 
 use tuna_shell_host::favorites::{Favorites, FAVORITES_FILE};
 
+use crate::i18n::tr;
 use crate::live_apps::LiveApps;
 use crate::providers;
 
@@ -264,7 +265,7 @@ impl AppFavorites {
         };
         let (this, id) = (Rc::downgrade(self), desktop_id.to_owned());
         self.notify(
-            format!("{name} Pinned to Dash"),
+            tr("%s Pinned to Dash").replacen("%s", &name, 1),
             Rc::new(move || {
                 if let Some(this) = this.upgrade() {
                     this.unpin(&id);
@@ -311,7 +312,7 @@ impl AppFavorites {
         let Some(name) = name else { return };
         let (this, id) = (Rc::downgrade(self), desktop_id.to_owned());
         self.notify(
-            format!("{name} Unpinned From Dash"),
+            tr("%s Unpinned From Dash").replacen("%s", &name, 1),
             Rc::new(move || {
                 if let Some(this) = this.upgrade() {
                     this.add(&id, pos);

@@ -298,11 +298,11 @@ shell ([P-AN-07](../parity/P-AN-07.md)).
 ## Runa against the GTK shell
 
 Runa, the shell on Rune that will replace the GTK shell ([ADR 0027](../adr/0027-rune-shell.md)),
-is on the branch `claude/upbeat-dirac-m6jn8d`. The `runa` workflow
-(`.github/workflows/runa.yml`) is on `main` and checks that branch out. It
+is in `runa/`. The `runa` workflow (`.github/workflows/runa.yml`)
 runs Runa's format check, clippy and tests, then compares its pixels with the
-GTK shell's and fails when an element is further off than the branch allows.
-The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it:
+GTK shell's and fails when an element is further off than `runa/parity` allows.
+The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it, pushes to
+`main` that touch Runa or the crates it shares do. By hand:
 
 ```sh
 gh workflow run runa.yml --ref main
@@ -314,9 +314,7 @@ with the GTK shell" must fail with lines ending in `0.0% allowed`, which shows
 that an exceeded limit fails the run; a run that is red for another reason
 shows nothing. An earlier step fails, and the comparison does not run, when a
 setting it needs, such as `org.gnome.shell favorite-apps`, is not installed.
-`-f ref=<branch or commit>` tests something else than the branch's head. Pushes
-to the branch that touch Runa or the crates it shares start it too, once the
-branch has merged `main`.
+`-f ref=<branch or commit>` tests something else than `main`.
 
 ## Rounded background blur parity
 

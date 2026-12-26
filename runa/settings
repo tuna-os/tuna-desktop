@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop.
+#
+# Usage: runa/settings GTK_BIN_DIR RUNA_BINARY
+#
+# tuna-settings has to be beside RUNA_BINARY, as Cargo puts it. Its desktop file is taken from
+# there too, or from where runa/setup puts it. Takes about 20 seconds.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+beside=$(dirname "$(realpath "$2")")
+entry=org.tunaos.Settings.desktop
+[ -e "$beside/$entry" ] && entry=$beside/$entry || entry=$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/$entry
+bins=$(mktemp -d)
+mkdir -p "$bins/path" "$bins/share/applications"
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$beside/tuna-settings" "$bins/path/tuna-settings"
+cp "$entry" "$bins/share/applications/org.tunaos.Settings.desktop"
+mkdir -p "$bins/share/tuna/extensions"
+cat >"$bins/share/tuna/extensions/org.tuna.proof.Notes.toml" <<END
+id = "org.tuna.proof.Notes"
+name = "Proof Notes"
+exec = "/bin/false"
+api = 1
+search-prefix = "nt "
+capabilities = ["add-search-provider"]
+END
+cat >"$bins/tuna-shell-gtk" <<END
+#!/bin/sh
+# As on a real desktop; the test session's own kind can't tell one program of another's changes.
+export GSETTINGS_BACKEND=dconf
+export PATH="$bins/path:\$PATH" XDG_DATA_DIRS="$bins/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Nobody is new here.
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
+exec "$(realpath "$2")" "\$@"
+END
+chmod +x "$bins/tuna-shell-gtk"
+name=runa-settings-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; rm -r "$bins"' EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# shows TEXT [MARK]: a line of what is on the screen has both.
+shows() {
+    local lines
+    lines=$(agent snapshot | grep -F -- "$1") && [[ $lines == *"${2:-$1}"* ]]
+}
+settings() { pgrep -cf "^$bins/path/tuna-settings|^tuna-settings" || true; }
+one() { [ "$(settings)" = 1 ]; }
+
+agent start --bin-dir "$bins" >/dev/null
+agent click menu:System >/dev/null
+check "quick settings have a Settings button" shows 'button "Settings"'
+agent click button:Settings >/dev/null
+check "it opens Tuna Settings" one
+check "which is a window of the session" shows 'frame "Settings"'
+
+ask() { agent run env GSETTINGS_BACKEND=dconf "$bins/path/tuna-settings" "$@" >/dev/null; }
+ask appearance
+check "asked for a panel, the same window turns to it" shows 'heading "Appearance"'
+check "and there is no second one" one
+
+scheme() { [ "$(agent run env GSETTINGS_BACKEND=dconf gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
+agent click "Dark" >/dev/null
+check "it changes the style" scheme prefer-dark
+agent click menu:System >/dev/null
+check "which quick settings show" shows 'toggle button "Dark Style"' '[pressed]'
+agent click "Dark Style" >/dev/null
+check "and can change back" scheme default
+check "which Settings shows" shows 'radio button "Default"' '[checked]'
+agent key Escape >/dev/null
+
+on() { [[ $(agent run env GSETTINGS_BACKEND=dconf gsettings get org.tuna.shell.extensions enabled-extensions) == *Notes* ]]; }
+off() { ! on; }
+question='button "Turn On"'
+ask extensions
+check "it lists the extensions" shows 'toggle button "Proof Notes"'
+agent click "toggle button:Proof Notes" >/dev/null
+check "one that sees what is typed isn't turned on without a question" shows "$question"
+check "which says what it sees" shows "Sees what you type in search after"
+check "and until then it is off" off
+agent click button:Cancel >/dev/null
+check "Cancel leaves it off" off
+gone() { ! shows "$question"; }
+check "and closes the question" gone
+agent click "toggle button:Proof Notes" >/dev/null
+check "it asks again" shows "$question"
+agent click "button:Turn On" >/dev/null
+check "Turn On turns it on" on
+
+agent open gnome-calculator >/dev/null
+check "another window has the focus" shows 'focused: org.gnome.Calculator'
+agent click menu:System >/dev/null
+agent click button:Settings >/dev/null
+check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
+check "and still there is only one" one
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

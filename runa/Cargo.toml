@@ -1,0 +1,87 @@
+# Runa Tuna: the Tuna Desktop shell on the Rune UI framework (proof of concept).
+#
+# A workspace of its own, so that Rune, its toolchain and its lockfile stay out
+# of the desktop's. Run ./setup first: it puts a patched Rune in .deps/rune.
+[workspace]
+resolver = "3"
+exclude = [".deps"]
+
+[package]
+name = "runa-tuna"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+default-run = "runa-tuna"
+description = "Tuna Desktop's shell drawn with Rune (proof of concept, docs/rfc/0001-runa-tuna.md)"
+publish = false
+
+[dependencies]
+# Every Rune line must name the same revision as rune-adwaita does (./setup checks).
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "90e533ac5bb8c75553b85b4618ae8769e50509bf", default-features = false }
+# The settings app, built with the shell as src/bin/tuna-settings.rs.
+tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "90e533ac5bb8c75553b85b4618ae8769e50509bf" }
+tuna-agent = { path = "../crates/agent" }
+tuna-auth-prompt = { path = "../crates/auth-prompt", features = ["parts"] }
+tuna-backlight = { path = "../crates/backlight" }
+tuna-background = { path = "../crates/background" }
+tuna-extension = { path = "../crates/extension" }
+tuna-ibus = { path = "../crates/ibus" }
+tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
+tuna-output = { path = "../crates/output" }
+tuna-osk = { path = "../crates/osk", default-features = false }
+tuna-ipp = { path = "../crates/ipp" }
+tuna-shell-agents = { path = "../crates/shell-agents" }
+tuna-shell-host = { path = "../crates/shell-host" }
+tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
+aes = "0.9"
+async-channel = "2"
+cbc = "0.2"
+# From 2.58 on GMountOperation knows VeraCrypt.
+gio = { version = "0.22", features = ["v2_58"] }
+glib = "0.22"
+glib-unix = "0.22"
+hkdf = "0.13"
+jiff = "1"
+libc = "0.2"
+libgweather = "4.8"
+num-bigint = "0.5"
+# As in the GTK shell: what the microphone and camera switches of Settings do.
+pipewire = { version = "0.10", features = ["v0_3_33"] }
+# The pictures of drawing tablets, as the GTK shell draws them.
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+roxmltree = "0.21"
+rustix = { version = "1.1.6", features = ["event", "process", "rand"] }
+serde_json = "1"
+sha2 = "0.11"
+svgtypes = "0.16"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+xkbcommon = "0.9"
+zeroize = "1"
+
+[dev-dependencies]
+# Only to check that what is typed can't be serialised.
+serde = "1"
+tempfile = "3"
+# A pointer for headless sway, in examples/lock-says.rs.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = ".deps/rune/crates/rune" }
+rune-headless = { path = ".deps/rune/crates/rune-headless" }
+rune-kit-core = { path = ".deps/rune/crates/rune-kit-core" }
+
+# From the same checkout, so that Cargo.lock names no Git repository and a distribution can build
+# this without a network (tuna-os/ohio does).
+[patch."https://github.com/hanthor/rune-adwaita"]
+rune-adwaita = { path = ".deps/rune-adwaita/crates/rune-adwaita" }
+tuna-settings = { path = ".deps/rune-adwaita/apps/tuna-settings" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

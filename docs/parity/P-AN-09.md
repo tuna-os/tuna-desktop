@@ -190,3 +190,5 @@ the card's reversal mid-way, the drawn position of a zooming message and the key
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
 by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;
 GTK snaps that CSS transition under Reduced Motion: a known difference, not fixed.
+
+Runa Tuna opens the parts of quick settings on the same curve, turned round where they are, expands the messages of the list and moves the keyboard's popups (`runa/motion`). It uncovers what a message expands to by its height, where GNOME also scales it.

@@ -210,6 +210,7 @@ pub mod session_system_inhibitor;
 mod settings_backend;
 pub mod shake;
 pub(crate) mod shell_identity_dbus;
+mod shell_turn;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;
@@ -234,6 +235,7 @@ mod touch_grab;
 pub mod touchpad_swipe;
 mod transient_family;
 pub mod transitions;
+mod typed_ahead;
 pub mod unlock;
 pub mod unresponsive;
 pub mod user_upgrade;
@@ -296,6 +298,8 @@ pub struct State {
     /// Surface commits applied so far, whatever applied them: a client
     /// request, or a refresh cycle releasing a held-back one.
     pub(crate) commit_count: u64,
+    /// Who of the shell was just asked for a frame.
+    pub(crate) shell_turn: shell_turn::ShellTurn,
     pub(crate) window_icons: window_icons::WindowIcons,
     compositor_state: CompositorState,
     shm_state: ShmState,
@@ -303,8 +307,7 @@ pub struct State {
     // Held alive for the output globals; never read directly.
     _output_manager_state: OutputManagerState,
     seat_state: SeatState<State>,
-    // Kept alive for the seat global; input routing (R4) attaches here later.
-    #[allow(dead_code)]
+    /// The one seat: input routing and focus go through it.
     seat: Seat<State>,
     /// Display handle for client lookups that need no round-trip
     /// (clipboard focus follows keyboard focus by resolving the
@@ -1087,6 +1090,7 @@ impl CompositorHandler for State {
         crate::redraw_stats::commit(&self.panel_surfaces, surface);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
+        self.shell_turn.committed(surface);
         on_commit_buffer_handler::<State>(surface);
         crate::color_management::damage_changed(surface);
         self.check_color_representation_tree(surface);
@@ -1714,6 +1718,7 @@ impl State {
             pointer_scene_dirty: true,
             pointer_reported_away: None,
             commit_count: 0,
+            shell_turn: Default::default(),
             initial_outputs: std::collections::HashMap::new(),
             strip_focused_output: None,
             outputs: Vec::new(),

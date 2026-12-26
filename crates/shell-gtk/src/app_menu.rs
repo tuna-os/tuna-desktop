@@ -42,6 +42,7 @@ use tuna_shell_host::apps::AppEntry;
 
 use crate::app_favorites::{desktop_id, AppFavorites};
 use crate::overview::OverviewActions;
+use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
@@ -115,19 +116,6 @@ impl Facts {
     fn store_page(&self) -> bool {
         self.flatpak && self.store
     }
-}
-
-/// Whether a desktop file path is a Flatpak export, as Bazaar
-/// Companion tells (`/var/lib/flatpak/exports/share/applications/`,
-/// `~/.local/share/flatpak/exports/share/applications/`, or any
-/// installation's `…/flatpak/exports/share/applications/`).
-pub fn is_flatpak_export(path: &str) -> bool {
-    path.contains("/flatpak/exports/share/applications/")
-}
-
-/// The store page for desktop id `id` (with or without `.desktop`).
-pub fn appstream_uri(id: &str) -> String {
-    format!("appstream:{}", id.strip_suffix(".desktop").unwrap_or(id))
 }
 
 /// An app icon's menu: GNOME's rows for `facts`. `AppIcon.popupMenu`
@@ -398,16 +386,10 @@ impl AppMenus {
             dual_gpu: self.switcheroo.has_dual_gpu(),
             prefers_non_default_gpu: menu.prefers_non_default_gpu,
             software: tuna_shell_host::apps::desktop_file_exists(SOFTWARE),
-            // The desktop file the id resolves to, in XDG order (gio
-            // 0.22 has no `DesktopAppInfo`).
-            flatpak: subject.entry.as_ref().is_some_and(|entry| {
-                let file = desktop_id(&entry.app_id);
-                tuna_shell_host::apps::default_app_dirs()
-                    .iter()
-                    .map(|dir| dir.join(&file))
-                    .find(|path| path.is_file())
-                    .is_some_and(|path| is_flatpak_export(&path.to_string_lossy()))
-            }),
+            flatpak: subject
+                .entry
+                .as_ref()
+                .is_some_and(|entry| is_flatpak(&desktop_id(&entry.app_id))),
             store: store_pages_enabled() && store_app().is_some(),
         }
     }
@@ -567,7 +549,7 @@ impl AppMenus {
                     crate::app_remove::Request {
                         desktop_id: desktop_id(&entry.app_id),
                         name: entry.name.clone(),
-                        store: crate::app_remove::Store::from_app_info(&store),
+                        store: crate::uninstall::Store::from_app_info(&store),
                         tile: Some(tile.clone().upcast()),
                     },
                 );
@@ -580,40 +562,6 @@ impl AppMenus {
             }
             (_, None) => {}
         }
-    }
-}
-
-/// A Flatpak app's store page (Bazaar Companion's `_openInBazaar`): the
-/// store launched with `appstream:<id>`.
-fn open_store_page(id: &str) {
-    let Some(store) = store_app() else { return };
-    let context = tuna_shell_host::apps::application_launch_context();
-    if let Err(e) = store.launch_uris(&[&appstream_uri(id)], Some(&context)) {
-        eprintln!("tuna-shell-gtk: App Details: {e}");
-    }
-}
-
-/// The installed app among `apps` whose desktop id is `store_app_id`
-/// (with or without `.desktop`).
-pub fn find_store<'a>(store_app_id: &str, apps: &'a [gio::AppInfo]) -> Option<&'a gio::AppInfo> {
-    let wanted = desktop_id(store_app_id);
-    apps.iter()
-        .find(|info| info.id().is_some_and(|id| id == wanted))
-}
-
-/// The store: `org.tuna.shell.app-menu store-app-id` if that app is
-/// installed; with the key empty, whatever handles `appstream:` URIs.
-pub(crate) fn store_app() -> Option<gio::AppInfo> {
-    thread_local! {
-        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
-    }
-    let id = SETTINGS
-        .with(|s| s.as_ref().map(|s| s.string("store-app-id").to_string()))
-        .unwrap_or_default();
-    if id.is_empty() {
-        gio::AppInfo::default_for_uri_scheme("appstream")
-    } else {
-        find_store(&id, &gio::AppInfo::all()).cloned()
     }
 }
 
@@ -707,17 +655,6 @@ fn menu_content(
     (menu, first)
 }
 
-/// `org.tuna.shell.app-menu flatpak-store-pages`: Bazaar Companion's
-/// App Details and Uninstall for Flatpak apps (docs/extension-ports.md).
-/// Off by default, so the menu is GNOME 51's; an image such as Ohio turns
-/// it on for its Dakota heritage.
-fn store_pages_enabled() -> bool {
-    thread_local! {
-        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
-    }
-    SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("flatpak-store-pages")))
-}
-
 /// An app menu with a heading, a separator and items, for the accessible
 /// bounds test.
 #[cfg(test)]
@@ -764,31 +701,6 @@ mod tests {
             software: true,
             ..Facts::default()
         }
-    }
-
-    #[test]
-    fn flatpak_exports_are_told_apart() {
-        for path in [
-            "/var/lib/flatpak/exports/share/applications/org.mozilla.firefox.desktop",
-            "/home/u/.local/share/flatpak/exports/share/applications/io.github.kolunmi.Bazaar.desktop",
-            "/mnt/extra/flatpak/exports/share/applications/com.example.App.desktop",
-        ] {
-            assert!(is_flatpak_export(path), "{path}");
-        }
-        for path in [
-            "/usr/share/applications/org.gnome.Nautilus.desktop",
-            "/home/u/.local/share/applications/flatpak.desktop",
-        ] {
-            assert!(!is_flatpak_export(path), "{path}");
-        }
-        assert_eq!(
-            appstream_uri("org.mozilla.firefox.desktop"),
-            "appstream:org.mozilla.firefox"
-        );
-        assert_eq!(
-            appstream_uri("org.mozilla.firefox"),
-            "appstream:org.mozilla.firefox"
-        );
     }
 
     #[test]

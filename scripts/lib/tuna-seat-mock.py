@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """logind's seat and AccountsService for scripts/tuna-lock-auth-proof (#1454).
 
-Usage: tuna-seat-mock.py --address BUS --log FILE.jsonl
+Usage: tuna-seat-mock.py --address BUS --log FILE.jsonl [--gdm]
 
 Owns org.freedesktop.login1 and org.freedesktop.Accounts on the private bus
 at BUS (never the host's system bus) with what the lock screen's
@@ -18,6 +18,10 @@ PropertiesChanged AccountsService sends:
     gdbus call --address BUS --dest org.freedesktop.Accounts \\
         --object-path /org/freedesktop/Accounts \\
         --method org.freedesktop.Accounts.Test.SetHasMultipleUsers true
+
+With --gdm it also owns org.gnome.DisplayManager, whose LocalDisplayFactory's
+CreateTransientDisplay is how libgdm gets a login screen when there is none.
+SetLoginSession false on the test interface takes c5 away.
 
 ActivateSessionOnSeat only records the call: no seat changes hands. Every
 method call is appended to FILE.jsonl as one JSON object (interface, member,
@@ -39,6 +43,8 @@ LOGIND = "org.freedesktop.login1"
 ACCOUNTS = "org.freedesktop.Accounts"
 ACCOUNTS_PATH = "/org/freedesktop/Accounts"
 ACCOUNTS_TEST = f"{ACCOUNTS}.Test"
+GDM = "org.gnome.DisplayManager"
+GDM_FACTORY = "/org/gnome/DisplayManager/LocalDisplayFactory"
 ROOT = "/org/freedesktop/login1"
 USER = f"{ROOT}/user/self"
 SEAT = f"{ROOT}/seat/seat0"
@@ -78,6 +84,10 @@ INTROSPECTION = f"""
   </interface>
   <interface name="{ACCOUNTS_TEST}">
     <method name="SetHasMultipleUsers"><arg type="b" direction="in"/></method>
+    <method name="SetLoginSession"><arg type="b" direction="in"/></method>
+  </interface>
+  <interface name="{GDM}.LocalDisplayFactory">
+    <method name="CreateTransientDisplay"><arg type="o" direction="out"/></method>
   </interface>
 </node>
 """
@@ -123,7 +133,9 @@ def answer(member, args):
         return GLib.Variant("(o)", (SESSION.format("c5" if args[0] == "c5" else "c1"),))
     if member == "GetSeat" and args == ("seat0",):
         return GLib.Variant("(o)", (SEAT,))
-    if member in ("SetLockedHint", "SetHasMultipleUsers") or (
+    if member == "CreateTransientDisplay":
+        return GLib.Variant("(o)", ("/org/gnome/DisplayManager/Displays/1",))
+    if member in ("SetLockedHint", "SetHasMultipleUsers", "SetLoginSession") or (
             member == "ActivateSessionOnSeat" and args == ("c5", "seat0")):
         return GLib.Variant("()", ())
     return None
@@ -134,6 +146,7 @@ def main():
     parser.add_argument("--address", required=True,
                         help="private bus address (never the host system bus)")
     parser.add_argument("--log", required=True, help="JSON-lines call log")
+    parser.add_argument("--gdm", action="store_true", help="also stand in for GDM")
     options = parser.parse_args()
     log = open(options.log, "a", buffering=1, encoding="utf-8")
 
@@ -145,6 +158,9 @@ def main():
             OBJECTS[ACCOUNTS_PATH, ACCOUNTS].update(changed)
             conn.emit_signal(None, ACCOUNTS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                              GLib.Variant("(sa{sv}as)", (ACCOUNTS, changed, [])))
+        if member == "SetLoginSession":
+            idents = ("c1", "c5") if args[0] else ("c1",)
+            OBJECTS[SEAT, f"{LOGIND}.Seat"]["Sessions"] = session_list(*idents)
         log.write(json.dumps({"interface": iface, "member": member, "args": list(args),
                               "outcome": "refused" if reply is None else "ok"}, sort_keys=True) + "\n")
         if reply is None:
@@ -161,10 +177,12 @@ def main():
         | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
         None, None)
     node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
+    if options.gdm:
+        OBJECTS[GDM_FACTORY, f"{GDM}.LocalDisplayFactory"] = {}
     for path, iface in OBJECTS:
         conn.register_object(path, node.lookup_interface(iface), method_call, get_property, None)
     # AccountsService last: the shell reads everything when it appears.
-    for name in (LOGIND, ACCOUNTS):
+    for name in (*([GDM] if options.gdm else []), LOGIND, ACCOUNTS):
         reply = conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                                "org.freedesktop.DBus", "RequestName",
                                GLib.Variant("(su)", (name, 4)),  # DO_NOT_QUEUE

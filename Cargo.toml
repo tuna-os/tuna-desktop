@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-exclude = ["third-party/reis", "third-party/smithay"]
+# runa: Runa Tuna, the Rune shell, is a workspace of its own (runa/README.md).
+exclude = ["runa", "third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
     "crates/assist",

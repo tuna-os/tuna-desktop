@@ -51,6 +51,13 @@ RUN case "$DESKTOP" in gnome|tuna) ;; *) exit 1 ;; esac && \
       *) exit 1 ;; \
     esac
 
+# The welcome of a first login would lie over the frame probe's window, which is drawn once a second
+# while nobody can see it, and over all that is measured after it.
+RUN printf "[org.gnome.shell]\nwelcome-dialog-last-shown-version='999'\n" \
+      > /usr/share/glib-2.0/schemas/99-tuna-perf.gschema.override && \
+    glib-compile-schemas /usr/share/glib-2.0/schemas && \
+    test "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.shell welcome-dialog-last-shown-version)" = "'999'"
+
 RUN --mount=type=secret,id=benchmark-ssh-key \
     case "$CORRAL_SSH" in \
       false) ;; \

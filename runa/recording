@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Records the screen with Runa in a headless session, and plays the first and last picture back.
+#
+# Usage: runa/recording GTK_BIN_DIR RUNA_BINARY
+#
+# That nothing is recorded without the red button in the top bar, that the button, the shortcut and
+# the lock each end it with a whole file, and that lockdown and other programs get none. Needs
+# gst-launch-1.0 with pipewiresrc, wireplumber and ffmpeg. Takes a minute. With KEEP=PREFIX the
+# recordings and pictures stay.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+for tool in gst-launch-1.0 pipewire wireplumber ffmpeg ffprobe; do
+    command -v "$tool" >/dev/null || { echo "recording: $tool is missing" >&2; exit 2; }
+done
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-recording-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    [ -z "${KEEP:-}" ] || cp -r "$videos" "$KEEP" || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$bins"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs 2>&1 | tail -30 >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.25; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+BUTTON='button "Stop Screencast"'
+files() { find "$videos" -name '*.webm' 2>/dev/null | wc -l; }
+count() { [ "$(files)" = "$1" ]; }
+encoding() { pgrep -f "gst-launch-1.0.*$videos" >/dev/null; }
+idle() { ! encoding; }
+newest() { find "$videos" -name '*.webm' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
+
+# Opens the tool for a recording and starts one of the whole screen.
+begin() {
+    agent key ctrl+shift+alt+r >/dev/null
+    check "the shortcut opens the tool" shows 'button "Capture"'
+    agent key c >/dev/null
+    agent key Return >/dev/null
+    check "the red button is there" shows "$BUTTON"
+    check "the screen is recorded" encoding
+}
+
+# The newest file is whole: it can be decoded to its end, and the red button is in its first and last
+# picture. It is read from the start for both: ffmpeg can't seek in a file of GStreamer 1.28, whose
+# muxer puts the only cue a millisecond before the keyframe.
+whole() {
+    local file size at one red green
+    file=$(newest)
+    size=$(ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 "$file")
+    [ "$size" = "${1:-1280,800}" ] || fail "a recording of $size"
+    for at in first last; do
+        one=()
+        [ "$at" = last ] || one=(-frames:v 1)
+        ffmpeg -v error -y -xerror -i "$file" "${one[@]}" -update 1 "$bins/frame.png" </dev/null ||
+            fail "the $at picture of the recording"
+        read -r red green _ < <(ffmpeg -v error -i "$bins/frame.png" -f rawvideo \
+            -vf crop=60:16:1162:8,scale=1:1:flags=area,format=rgb24 - | od -An -tu1)
+        [ "$red" -gt $((green + 80)) ] || fail "a recording with the red button from the start ($red $green)"
+        [ -z "${KEEP:-}" ] || cp "$bins/frame.png" "$KEEP-$(files)-$at.png"
+    done
+    echo "ok: the red button is in its first and last picture"
+}
+
+agent start --bin-dir "$bins" >/dev/null
+videos=$(agent run printenv HOME)/Videos
+check "the bar has its buttons" shows 'button "Activities"'
+hides "$BUTTON" || fail "a red button with nothing recorded"
+
+begin
+sleep 2.5
+agent click "button:Stop Screencast" >/dev/null
+check "the button ends it" hides "$BUTTON"
+check "with a file" count 1
+idle || fail "it still records"
+whole
+check "which a notification says" shows "Screencast Recorded"
+
+begin
+sleep 1.5
+agent key ctrl+shift+alt+r >/dev/null
+check "the shortcut ends it" hides "$BUTTON"
+check "with a file" count 2
+whole
+
+agent run gsettings set org.gnome.desktop.lockdown disable-save-to-disk true
+agent key ctrl+shift+alt+r >/dev/null
+check "the tool opens" shows 'button "Capture"'
+agent key Return >/dev/null
+check "where saving is forbidden a notification says so" shows "Screencast Failed to Start"
+idle || fail "it records"
+count 2 || fail "a file where saving is forbidden"
+agent run gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
+
+refused() {
+    { agent run gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1 || true; } | grep -q AccessDenied
+}
+begin
+check "a stranger can't stop it" refused org.gnome.Shell.Screencast.StopScreencast
+shows "$BUTTON" || fail "the red button of a recording that goes on"
+sleep 1.5
+agent key super+l >/dev/null
+check "the lock ends it" idle
+check "with a file" count 3
+whole
+
+# GStreamer says that the lock took its picture away.
+problems=$(agent logs --problems | grep -v "GstPipeWireSrc:pipewiresrc0: stream error" || true)
+case $problems in '' | *"no crashes"*) echo "ok: nothing crashed" ;; *) echo "$problems" >&2; fail "a clean log" ;; esac

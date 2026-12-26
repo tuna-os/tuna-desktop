@@ -225,6 +225,25 @@ impl Tracker {
         }
     }
 
+    /// The PipeWire instance and, by id and serial, the nodes this tracker
+    /// muted and has not restored yet.
+    pub fn owned(&self) -> Option<(u32, Vec<(u64, u64)>)> {
+        let serial = |id: &u64| Some((*id, *self.serials.get(id)?));
+        let nodes = self.muted_by_policy.iter().filter_map(serial);
+        Some((self.cookie?, nodes.collect()))
+    }
+
+    /// A tracker that goes on with what [`Self::owned`] said before a restart.
+    /// The next plan drops nodes of another instance or with another serial.
+    pub fn resumed(cookie: u32, nodes: Vec<(u64, u64)>) -> Self {
+        Self {
+            muted_by_policy: nodes.iter().map(|(id, _)| *id).collect(),
+            serials: nodes.into_iter().collect(),
+            cookie: Some(cookie),
+            ..Self::default()
+        }
+    }
+
     /// Nodes this tracker muted and has not restored yet (tests).
     #[cfg(test)]
     fn tracked(&self) -> &BTreeSet<u64> {
