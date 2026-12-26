@@ -195,8 +195,6 @@ impl Session {
         let (mut frames_out, mut frames_in) = (None, None);
         let frames = match role {
             Role::Host => {
-                // Control messages leave before queued frame data.
-                let _ = link.send.set_priority(1);
                 frames_out = Some(FrameSender {
                     queue: give,
                     stopped: stop.subscribe(),
@@ -218,9 +216,12 @@ impl Session {
                 Frames::In(give)
             }
         };
-        tokio::spawn(drive(
-            role, link, timing, local, queued, stopped, report, frames,
-        ));
+        let ends = Ends {
+            queued,
+            stopped,
+            report,
+        };
+        tokio::spawn(drive(role, link, timing, local, ends, frames));
         Self {
             role,
             endpoint,
@@ -306,18 +307,28 @@ impl Drop for Session {
     }
 }
 
+/// The task's ends of its `Session`'s channels.
+struct Ends {
+    /// The notices to send.
+    queued: mpsc::UnboundedReceiver<u8>,
+    stopped: watch::Receiver<bool>,
+    report: mpsc::UnboundedSender<SessionEvent>,
+}
+
 /// Runs a session to its end, then closes the connection and the endpoint.
-#[allow(clippy::too_many_arguments)]
 async fn drive(
     role: Role,
     link: Link,
     timing: Timing,
     local: Option<Vec<Subnet>>,
-    mut queued: mpsc::UnboundedReceiver<u8>,
-    mut stopped: watch::Receiver<bool>,
-    report: mpsc::UnboundedSender<SessionEvent>,
+    ends: Ends,
     mut frames: Frames,
 ) {
+    let Ends {
+        mut queued,
+        mut stopped,
+        report,
+    } = ends;
     let Link {
         endpoint,
         connection,
@@ -355,13 +366,7 @@ async fn drive(
             Some(closed) => closed_by(closed),
             None => SessionEnd::Here(Cause::Lost),
         },
-        // After the control writer, which so gets the send window first.
-        end = async {
-            match ready.await {
-                Ok(()) => frames.run(&connection).await,
-                Err(_) => pending().await,
-            }
-        } => match connection.close_reason() {
+        end = frames_once_checked(&mut frames, &connection, ready) => match connection.close_reason() {
             Some(closed) => closed_by(closed),
             None => end,
         },
@@ -391,6 +396,19 @@ async fn drive(
         let _ = report.send(SessionEvent::Ended(end));
     }
     endpoint.close().await;
+}
+
+/// Runs the frame stream once `checked` says the path check has passed, and
+/// never if its sender is dropped first.
+async fn frames_once_checked(
+    frames: &mut Frames,
+    connection: &Connection,
+    checked: oneshot::Receiver<()>,
+) -> SessionEnd {
+    match checked.await {
+        Ok(()) => frames.run(connection).await,
+        Err(_) => pending().await,
+    }
 }
 
 /// Whether a path to `remote` stays on one of the `local` subnets. A relay
@@ -965,6 +983,51 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn no_frame_stream_opens_before_the_path_check_has_passed() {
+        let patient = Timing {
+            silence: WAIT * 3,
+            ..Timing::default()
+        };
+        for passes in [true, false] {
+            // The session is given no frame, so only the one here opens a stream.
+            let (session, peer) = linked(Role::Host, patient, 1 << 16).await;
+            peer.connection
+                .set_max_concurrent_uni_streams(VarInt::from_u32(1));
+            let (give, queued) = mpsc::channel(1);
+            give.try_send(b"one".to_vec()).unwrap();
+            let (checked, check) = oneshot::channel();
+            let connection = session.connection.clone();
+            let sending = tokio::spawn(async move {
+                let mut frames = Frames::Out {
+                    queued,
+                    stream: None,
+                };
+                frames_once_checked(&mut frames, &connection, check).await
+            });
+            let early = timeout(Duration::from_millis(500), peer.connection.accept_uni()).await;
+            assert!(early.is_err(), "a stream opened before the check");
+            if passes {
+                checked.send(()).unwrap();
+                let mut video = timeout(WAIT, peer.connection.accept_uni())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut got = [0; 7];
+                timeout(WAIT, video.read_exact(&mut got))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(got[..], on_wire(b"one"));
+            } else {
+                drop(checked);
+                let late = timeout(Duration::from_millis(500), peer.connection.accept_uni()).await;
+                assert!(late.is_err(), "a stream opened without the check");
+            }
+            sending.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_frame_over_the_limit_is_not_queued() {
         let (session, _peer) = linked(Role::Host, Timing::default(), 1 << 16).await;
         assert!(session.frame_sender().is_some());
@@ -1040,15 +1103,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_link_that_stops_answering_holds_up_the_source_at_the_send_window() {
-        let server = wire::endpoint(
-            Some((Ipv4Addr::LOCALHOST, 0).into()),
-            vec![SESSION_ALPN.to_vec()],
-        )
-        .await
-        .unwrap();
-        let client = wire::endpoint(Some((Ipv4Addr::LOCALHOST, 0).into()), Vec::new())
+        // As in the migration test: the only path is through the relay. A
+        // direct one would not be cut.
+        let apart = [Subnet::new(Ipv4Addr::new(127, 0, 0, 3).into(), 32)];
+        let server = wire::endpoint_on(&apart, vec![SESSION_ALPN.to_vec()])
             .await
             .unwrap();
+        let client = wire::endpoint_on(&only(1), Vec::new()).await.unwrap();
         let (cut, is_cut) = watch::channel(false);
         let front = relay(server.bound_sockets()[0], is_cut).await;
         let address = EndpointAddr::from_parts(server.id(), [TransportAddr::Ip(front)]);

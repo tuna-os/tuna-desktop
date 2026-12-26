@@ -2470,13 +2470,14 @@ jobs:
             session::tests::no_ending_drains_the_frame_stream \
             session::tests::a_side_that_stops_resets_the_frame_stream_before_it_says_so \
             session::tests::no_frame_arrives_after_any_ending \
-            session::tests::a_hosts_session_takes_no_frame_stream > "$RUNNER_TEMP/assist/frames.log" 2>&1 \
-            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/assist/frames.log" \
+            session::tests::a_hosts_session_takes_no_frame_stream \
+            session::tests::no_frame_stream_opens_before_the_path_check_has_passed > "$RUNNER_TEMP/assist/frames.log" 2>&1 \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/frames.log" \
             && cargo test --locked -p tuna-assisted --test contract -- --exact \
             a_frame_crosses_a_paired_session_intact > "$RUNNER_TEMP/assist/frames-pairing.log" 2>&1 \
             && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/frames-pairing.log"; then
             cat "$RUNNER_TEMP"/assist/frames.log "$RUNNER_TEMP"/assist/frames-pairing.log
-            printf '%s\n' 'G-ASSIST-FRAMES pass Over loopback, frames given as bytes cross a session from host to helper intact, up to 4 MiB; an over-long one is refused from its length and ends the session; a receiver or link that stalls holds up the source instead of growing a queue, and control messages still pass; after each tried ending the stream is not drained and the helper gives out no frame; the host accepts no unidirectional stream. No screen content is read or encoded' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-FRAMES pass Over loopback, frames given as bytes cross a session from host to helper intact, up to 4 MiB; an over-long one is refused from its length and ends the session; a receiver or link that stalls holds up the source instead of growing a queue, and control messages still pass; after each tried ending the stream is not drained and the helper gives out no frame; the host accepts no unidirectional stream; none is opened before the path check has passed. No screen content is read or encoded' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/frames*.log
             exit 1

@@ -60,6 +60,7 @@
 - cargo:a_side_that_stops_resets_the_frame_stream_before_it_says_so
 - cargo:no_frame_arrives_after_any_ending
 - cargo:a_hosts_session_takes_no_frame_stream
+- cargo:no_frame_stream_opens_before_the_path_check_has_passed
 - cargo:a_frame_crosses_a_paired_session_intact
 - cargo:an_invitation_code_is_ten_crockford_characters_in_two_groups
 - cargo:every_invitation_code_character_is_equally_likely
