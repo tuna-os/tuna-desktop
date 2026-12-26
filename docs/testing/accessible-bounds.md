@@ -49,6 +49,7 @@ switches, scales and check buttons that the surface showed under test.
 
 The shortcuts overlay's footer (the tour buttons, hidden under test) uses the
 same margins but is not measured.
+
 ## Not measured yet
 
 These have padding or a border around controls in their stylesheets:

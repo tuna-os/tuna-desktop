@@ -6375,6 +6375,7 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
