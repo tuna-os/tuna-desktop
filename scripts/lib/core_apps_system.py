@@ -1380,8 +1380,11 @@ def _baobab(desktop):
         return {"tree": tree, "filesystem": state, "frame": desktop.observe("baobab-" + phase, current)}
     evidence["scan"] = inspected(actor, "initial")
     evidence["native_selected_nested_row"] = _select_table_row(desktop, actor, "nested")
-    desktop.keys("menu")
-    _click(desktop, actor, "Copy Path to Clipboard", roles=("menu item",))
+    # Baobab opens the row menu on the `Menu` keysym (baobab-main-window.ui).
+    # That is QMP `compose` (KEY_COMPOSE); QMP `menu` is KEY_MENU, which XKB
+    # reads as XF86MenuKB. The popover maps after the key, so wait for it.
+    desktop.keys("compose")
+    _click_settled(desktop, actor, "baobab-row-context-menu", "Copy Path to Clipboard", roles=("menu item",))
     evidence["native_scan_path_clipboard"] = desktop.clipboard()
     _require(base64.b64decode(evidence["native_scan_path_clipboard"]["base64"]).decode()
              == fixture["scanned"]["path"] + "/nested", "Baobab selected recursive scan row did not export exact real clipboard path")

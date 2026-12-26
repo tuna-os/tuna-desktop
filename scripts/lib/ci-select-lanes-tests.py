@@ -1143,6 +1143,18 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_the_assist_host_app_runs_the_lane_that_proves_its_logic(self):
+        # #1825, ADR 0028 step 5a: G-ASSIST-HOST-APP-LOGIC runs in
+        # desktop-proofs; no package installs the app.
+        for path in ("crates/assist-app/src/model.rs",
+                     "crates/assist-app/src/ui.rs",
+                     "crates/assist-app/tests/bus.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('desktop-proofs', lanes)
+                    self.assertNotIn('arch-package', lanes)
+
     def test_assist_runs_the_lane_that_asks_the_real_portal(self):
         # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
         for path in ("crates/assisted/src/portal.rs",

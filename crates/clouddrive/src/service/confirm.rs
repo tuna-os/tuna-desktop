@@ -222,6 +222,14 @@ async fn within<T>(time: Duration, work: impl Future<Output = Option<T>>) -> Opt
     .await
 }
 
+/// Whether the drive has closed, or the caller is not there, as `present`
+/// finds out from the bus.
+async fn gone<E>(present: impl Future<Output = Result<bool, E>>, closed: &Gone) -> bool {
+    let present = present.await.unwrap_or(false);
+    // Read after the reply, so that a close during the wait counts.
+    !present || closed.is_set()
+}
+
 /// Calls a unique name, which starts nothing, and gives the reply only if it
 /// comes from that connection, or is an error of the bus. `sent` is set when
 /// the call goes out.
@@ -342,7 +350,7 @@ impl Confirmations {
             return true;
         };
         let name = BusName::from(caller.clone());
-        closed.is_set() || !bus.name_has_owner(name).await.unwrap_or(false)
+        gone(bus.name_has_owner(name), closed).await
     }
 
     /// Calls a member of the prompter that returns nothing, and tells whether
@@ -576,6 +584,20 @@ mod tests {
         let credentials = process.credentials();
         drop(process);
         assert!(!runs(&credentials, &installed, owner));
+    }
+
+    #[test]
+    fn a_drive_that_closes_while_the_bus_is_asked_about_the_caller_is_noticed() {
+        let closed = Gone::default();
+        let present = async {
+            closed.set();
+            Ok::<_, ()>(true)
+        };
+        assert!(future::block_on(gone(present, &closed)));
+        let open = Gone::default();
+        assert!(!future::block_on(gone(async { Ok::<_, ()>(true) }, &open)));
+        assert!(future::block_on(gone(async { Ok::<_, ()>(false) }, &open)));
+        assert!(future::block_on(gone(async { Err(()) }, &open)));
     }
 
     #[test]

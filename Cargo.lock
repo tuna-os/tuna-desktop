@@ -7632,6 +7632,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-assist-app"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-lite",
+ "gtk4",
+ "libadwaita",
+ "serde",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "tuna-assisted"
 version = "0.1.0"
 dependencies = [

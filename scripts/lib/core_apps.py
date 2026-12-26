@@ -1412,6 +1412,28 @@ class Desktop(NativeDesktop):
                                  lambda value: not any(node['showing'] and node['role'] == 'drawing area'
                                                        for node in value['nodes']))
             self.keys('ctrl', 'q')
+        elif actor['id'] == 'org.gnome.Yelp':
+            # Yelp has no quit accelerator: yelp-application.c binds only
+            # win.yelp-window-close to Ctrl+W, and the process exits 5 s
+            # (inactivity-timeout) after its last window. In run 51925733203
+            # Ctrl+Q did nothing. The installed help: handler had opened a
+            # second window, so each one is closed in turn.
+            window = actor
+            while True:
+                self.keys('ctrl', 'w')
+                state = self.await_state(
+                    'yelp-window-closed', self.state,
+                    lambda value: not any(row['id'] == window['window_id'] for row in value['windows']))
+                remaining = [row['id'] for row in state['windows'] if row['app_id'] == actor['id']]
+                if not remaining:
+                    break
+                window = self.await_state('native-owner-yelp-window',
+                                          lambda: self.guest('desktop', 'discover', app_id=actor['id'],
+                                                             window_id=remaining[0]),
+                                          lambda value: value.get('pid') is not None)
+                if (window['pid'], window['start_ticks']) != (actor['pid'], actor['start_ticks']):
+                    raise RuntimeError('another Help window is not owned by the original app process')
+                self.select(window)
         else:
             self.keys('ctrl', 'q')
         if actor['id'] in ('org.gnome.Calendar', 'org.gnome.Software'):

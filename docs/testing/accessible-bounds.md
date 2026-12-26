@@ -11,15 +11,19 @@ To fix a container without moving anything, give it `padding: 0` and put the
 space on its children as margins. Draw a border as an `outline` with
 `outline-offset: -1px`, which takes no room. `popover.tuna-qs` in
 `crates/shell-gtk/src/style.css` does both. The modal dialog cards
-(`.modal-dialog`) give the space to their children. GTK counts a CSS margin
+(`.modal-dialog`) give the space to their children. Where children can be
+hidden, so that `:first-child` would miss the first one shown, one inner box
+takes the margin instead (`.unlock-power-list`,
+`.login-dialog-auth-menu-list`). GTK counts a CSS margin
 inside a widget's size request, so a child that asks for a width has to add its
 margins to it (`close_dialog.rs`).
 
 `QS-BOUNDS`, `DIALOG-BOUNDS` and `MENU-BOUNDS`
-(`crates/shell-gtk/src/a11y_text_tests.rs`) hold the quick-settings buttons,
-the dialogs' buttons, entries and check buttons, and the buttons, search
-entries, list rows and message cards of the date menu, clipboard history,
-layout tour and shortcuts overlay to their drawn positions. `GREETER-BOUNDS`
+(`crates/shell-gtk/src/a11y_text_tests.rs`) hold the quick-settings buttons
+and toggle menu items, the dialogs' buttons, entries and check buttons, and
+the buttons, entries, search entries, list rows and message cards of the date
+menu, clipboard history, layout tour, shortcuts overlay, notification banner,
+tray, dwell, app and window menus and lock screen to their drawn positions. `GREETER-BOUNDS`
 (`crates/greeter/src/bounds_tests.rs`) does the same for the login screen's
 buttons, entries, check buttons and user rows, the entry's text and the peek
 icon.
@@ -33,6 +37,15 @@ switches, scales and check buttons that the surface showed under test.
 | Surface | Containers (left, top inset) | Offset | Status |
 |---|---|---|---|
 | Quick settings | popover contents (19, 19) | (-19, -19) | Fixed |
+| Quick settings toggle menus: items shown under test | `.qs-menu` (13, 13) | (-13, -13) | Fixed |
+| Notification banner: expand and close | `.message.banner` (7, 7), `.message-header` (6, 0) | (-13, -7) | Fixed |
+| Notification banner: action button | `.message.banner` (7, 7) | (-7, -7) | Fixed |
+| Tray menu (items and a submenu), dwell chooser and app menu | popover contents (7, 7) | (-7, -7) | Fixed |
+| Window menu | `.popup-menu-content` (7, 7) | (-7, -7) | Fixed |
+| Lock screen: power rows | `.unlock-power-rows` (6, 6) | (-6, -6) | Fixed |
+| Lock screen: Login Options menu | `.login-dialog-auth-menu-button-popup` (18, 18) | (-18, -18) | Fixed |
+| Lock screen: media controls | `.message.media-message` (17, 13) | (-17, -13) | Fixed |
+| Lock screen: choice list rows and web login buttons | none | (0, 0) | Already correct |
 | Date menu: message header | contents (7, 7), `.calendar-area` (4, 4), `.message` (7, 7), `.message-header` (6, 0) | (-24, -18) | Fixed |
 | Date menu: media controls | contents, `.calendar-area`, `.message` (7, 7), `.message-box` (6, 6) | (-24, -24) | Fixed |
 | Date menu: group header | contents, `.calendar-area`, `.message-group-header` (6, 6) | (-17, -17) | Fixed |
@@ -77,11 +90,10 @@ same margins but is not measured.
 
 These have padding or a border around controls in their stylesheets:
 
-- Shell: quick-settings toggle menus (`.qs-menu`, 13px, inside the fixed
-  popover), tray, dwell, app and window menus, dock and dash, app grid and
-  folder dialog, dock previews, window switcher, screenshot UI, IBus candidate
-  popup, on-screen keyboard popovers and notification banners.
-- Lock screen (`window.tuna-lock`): power rows and the authentication menu
-  popup.
+- Shell: dock and dash, app grid and folder dialog, dock previews, window
+  switcher, screenshot UI, IBus candidate popup and on-screen keyboard
+  popovers.
+- Lock screen (`window.tuna-lock`): the parental controls shield and the
+  on-screen keyboard.
 - Login screen: the on-screen keyboard's popovers, the prompt's choice list
   and web login steps, and the timed-out conflict toast.

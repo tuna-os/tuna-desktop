@@ -79,6 +79,13 @@ impl RelPath {
         &self.0
     }
 
+    /// Where this path is once `from` is renamed to `to`: `None` if it is
+    /// neither `from` nor below it.
+    pub(crate) fn moved(&self, from: &Self, to: &Self) -> Option<Self> {
+        let rest = self.0.strip_prefix(&from.0)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| Self(format!("{}{rest}", to.0)))
+    }
+
     /// The folders the path is in, outermost first.
     pub fn parents(&self) -> impl Iterator<Item = Self> + '_ {
         let ends = self.0.match_indices('/').map(|(end, _)| end);
@@ -256,25 +263,21 @@ pub enum Installed {
     Open,
 }
 
-/// How often each path is held open.
-type OpenFiles = Arc<Mutex<HashMap<RelPath, usize>>>;
+/// The path of each [`Held`], by its number.
+type OpenFiles = Arc<Mutex<HashMap<u64, RelPath>>>;
 
-/// Keeps a path from being replaced or removed until dropped.
+/// Keeps a path from being replaced or removed until dropped. It follows a
+/// [rename](Tree::rename) of it or of a folder it is in.
 #[derive(Debug)]
 pub struct Held {
     open: OpenFiles,
-    path: RelPath,
+    number: u64,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = open.get_mut(&self.path) {
-            *count -= 1;
-            if *count == 0 {
-                open.remove(&self.path);
-            }
-        }
+        open.remove(&self.number);
     }
 }
 
@@ -339,24 +342,92 @@ impl Tree {
     /// opening the file: a replacement or removal under way is waited for,
     /// and none starts afterwards.
     pub fn hold_open(&self, path: &RelPath) -> Held {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        *open.entry(path.clone()).or_default() += 1;
+        open.insert(number, path.clone());
         Held {
             open: self.open.clone(),
-            path: path.clone(),
+            number,
         }
     }
 
     pub fn is_open(&self, path: &RelPath) -> bool {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        open.contains_key(path)
+        open.values().any(|held| held == path)
     }
 
     /// Runs `step`, one rename, unless `path` is held open. None is added
     /// until it is done.
     fn unless_open<R>(&self, path: &RelPath, step: impl FnOnce() -> R) -> Option<R> {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        (!open.contains_key(path)).then(step)
+        (!open.values().any(|held| held == path)).then(step)
+    }
+
+    /// Removes a file or symlink, not a folder.
+    pub(crate) fn remove_file(&self, path: &RelPath) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        Ok(unlinkat(&folder, path.split().1, AtFlags::empty())?)
+    }
+
+    /// Removes an empty folder.
+    pub(crate) fn remove_folder(&self, path: &RelPath) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        Ok(unlinkat(&folder, path.split().1, AtFlags::REMOVEDIR)?)
+    }
+
+    /// Whether all that is below the folder at `path` would be within
+    /// [`MAX_DEPTH`] if that folder had `components` components: a folder
+    /// below it may have one less, so that a scan enters it.
+    pub(crate) fn fits_at(&self, path: &RelPath, components: usize) -> io::Result<bool> {
+        self.fits_below(&self.descend(Some(path.as_str()), false)?, components)
+    }
+
+    /// Goes no deeper than the limit.
+    fn fits_below(&self, folder: &OwnedFd, components: usize) -> io::Result<bool> {
+        for entry in Dir::read_from(folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let fits = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory if components + 1 < MAX_DEPTH => {
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    let below = openat(folder, name, flags, Mode::empty())?;
+                    self.fits_below(&below, components + 1)?
+                }
+                FileType::Directory => false,
+                _ => components < MAX_DEPTH,
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Renames the file or folder at `from` to `to`, whose folder must be
+    /// there, replacing a file or empty folder there as `rename` does, unless
+    /// `replace` is false. What holds it, or a file below it, open goes with
+    /// it, in one step for [`install`](Self::install) and
+    /// [`remove`](Self::remove).
+    pub(crate) fn rename(&self, from: &RelPath, to: &RelPath, replace: bool) -> io::Result<()> {
+        let (old, new) = (self.folder(from, false)?, self.folder(to, false)?);
+        let flags = match replace {
+            true => RenameFlags::empty(),
+            false => RenameFlags::NOREPLACE,
+        };
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        renameat_with(&old, from.split().1, &new, to.split().1, flags)?;
+        for held in open.values_mut() {
+            if let Some(moved) = held.moved(from, to) {
+                *held = moved;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the folder at `path` is still the root that was opened.

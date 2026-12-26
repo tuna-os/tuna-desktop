@@ -274,9 +274,13 @@ impl AuthMenu {
         list.add_css_class("login-dialog-auth-menu-button-popup");
         list.set_halign(gtk::Align::End);
         list.set_visible(false);
+        // Holds the popup's inset as a margin (style.css).
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        rows.add_css_class("login-dialog-auth-menu-list");
+        list.append(&rows);
         let heading = gtk::Label::new(Some(Self::SECTION));
         heading.add_css_class("login-dialog-auth-menu-item-section-label");
-        list.append(&heading);
+        rows.append(&heading);
         let select = Rc::new(select);
         // authServicesLegacy.js `Mechanisms`, in order, then SSSD's; the one in use is
         // the pressed one (GNOME's dot).
@@ -295,7 +299,7 @@ impl AuthMenu {
             item.add_css_class("login-dialog-auth-menu-item");
             let select = select.clone();
             item.connect_clicked(move |_| select(service));
-            list.append(&item);
+            rows.append(&item);
             (service, item)
         })
         .collect();
@@ -1735,6 +1739,10 @@ impl LockUi {
         power_rows.set_valign(gtk::Align::Start);
         power_rows.set_margin_top(48);
         power_rows.set_visible(false);
+        // Holds the rows' inset as a margin (style.css).
+        let power_list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        power_list.add_css_class("unlock-power-list");
+        power_rows.append(&power_list);
         let mut power_buttons = Vec::new();
         for (action, label) in [
             (crate::power::Action::Suspend, "Suspend"),
@@ -1750,7 +1758,7 @@ impl LockUi {
                     ui.power_row_clicked(action);
                 }
             });
-            power_rows.append(&row);
+            power_list.append(&row);
             power_buttons.push((action, row));
         }
         {
@@ -2607,7 +2615,7 @@ fn generation_changed(current: &Cell<Option<u64>>, next: Option<u64>) -> bool {
 }
 
 #[cfg(test)]
-mod auth_transport_ui_tests {
+pub(crate) mod auth_transport_ui_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -2707,6 +2715,96 @@ mod auth_transport_ui_tests {
         assert_eq!(begins[n - 2].0, AuthService::Password);
         assert_eq!(begins[n - 1].0, AuthService::Fingerprint);
         (begins[n - 2].1, begins[n - 1].1)
+    }
+
+    /// Which part of the lock screen [`bounds_preview`] brings up.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Preview {
+        /// The power rows.
+        Power,
+        /// The prompt with the Login Options menu open.
+        LoginOptions,
+        /// GDM's choice list in the entry's place.
+        Choices,
+        /// Web login's dialog in the entry's place.
+        WebLogin,
+        /// The clock page with a media player.
+        Media,
+    }
+
+    /// A lock screen showing `part`, for the accessible bounds test.
+    pub(crate) fn bounds_preview(part: Preview) -> (Rc<LockUi>, gtk::Window) {
+        let calls = Rc::new(Calls::default());
+        calls.smartcard.set(true);
+        calls.web_login.set(matches!(part, Preview::WebLogin));
+        let (ui, window) = lock_ui(&calls);
+        window.set_default_size(1920, 1080);
+        match part {
+            Preview::Power => {
+                let screens = ui.screens.borrow();
+                screens[0].power_rows.set_visible(true);
+                for (_, row) in &screens[0].power_buttons {
+                    row.set_visible(true);
+                }
+            }
+            Preview::LoginOptions => {
+                lift(&ui, &calls, None);
+                ui.drive(|_, _| ());
+                let menu = ui.screens.borrow()[0].auth_menu.clone();
+                menu.button.set_active(true);
+            }
+            Preview::Choices => {
+                let (password, _) = lift(&ui, &calls, None);
+                ui.auth_event(
+                    password,
+                    AuthService::Password,
+                    &AuthEvent::ChoiceQuery {
+                        sequence: 1,
+                        prompt: "Select a certificate".into(),
+                        choices: vec![("cert-1".into(), "Ada (Authentication)".into())],
+                    },
+                );
+            }
+            Preview::WebLogin => {
+                let curtain = ui.screens.borrow()[0].curtain.clone();
+                let input = ui.screens.borrow()[0].input.clone();
+                ui.lift(&curtain, &input, None);
+                let web_id = calls
+                    .begins
+                    .borrow()
+                    .iter()
+                    .find(|(s, _)| *s == AuthService::WebLogin)
+                    .expect("web login begun")
+                    .1;
+                ui.auth_event(
+                    web_id,
+                    AuthService::WebLogin,
+                    &AuthEvent::WebLogin {
+                        sequence: 1,
+                        button: Some("Log In".into()),
+                        message: "Log in online with another device".into(),
+                        url: "https://idp.example.org/device/".into(),
+                        code: Some("1234-5678".into()),
+                    },
+                );
+            }
+            Preview::Media => {
+                let player = crate::lock_notifications::MediaEntry {
+                    bus_name: "org.mpris.MediaPlayer2.bounds".to_owned(),
+                    source: "Player".to_owned(),
+                    source_icon: None,
+                    title: "Track".to_owned(),
+                    body: "Artist".to_owned(),
+                    cover_url: None,
+                    playing: true,
+                    can_go_previous: true,
+                    can_go_next: true,
+                };
+                ui.set_media(Rc::new(move || vec![player.clone()]), Rc::new(|_, _| {}));
+                ui.refresh_media();
+            }
+        }
+        (ui, window)
     }
 
     fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -4438,7 +4536,10 @@ mod auth_transport_ui_tests {
         toggle.set_visible(true);
         toggle.set_active(true);
         other_user.set_visible(true);
-        let row = rows.first_child().expect("no power rows");
+        let row = rows
+            .first_child()
+            .and_then(|list| list.first_child())
+            .expect("no power rows");
         let enters = [Key::Return, Key::KP_Enter, Key::ISO_Enter];
         for (name, control) in [
             ("Power", toggle.upcast_ref::<gtk::Widget>()),

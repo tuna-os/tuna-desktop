@@ -655,6 +655,29 @@ fn menu_content(
     (menu, first)
 }
 
+/// An app menu with a heading, a separator and items, for the accessible
+/// bounds test.
+#[cfg(test)]
+pub(crate) fn bounds_preview() -> gtk::Popover {
+    let popover = crate::transient::MenuPopover::new_popover();
+    popover.add_css_class("tuna-shell-popover");
+    popover.add_css_class("tuna-app-menu");
+    popover.set_has_arrow(false);
+    let item = |label: &str| Row::Item {
+        label: label.to_owned(),
+        command: Command::NewWindow,
+    };
+    let rows = [
+        Row::Heading("Open Windows".to_owned()),
+        item("Document"),
+        Row::Separator,
+        item("New Window"),
+    ];
+    let (content, _) = menu_content(&rows, &(Rc::new(|_: &Command| {}) as _), &popover);
+    popover.set_child(Some(&content));
+    popover
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

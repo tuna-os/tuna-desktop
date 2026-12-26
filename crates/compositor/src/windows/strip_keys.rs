@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use smithay::input::keyboard::xkb;
-use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
+use tuna_shell_control::{Direction, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
 
 use super::accelerators::accelerator_matches;
 use crate::tablet_actions::{
@@ -24,6 +24,10 @@ pub(super) enum StripAction {
     FocusWindow(i32),
     MoveColumn(i32),
     MoveColumnEnd(i32),
+    MoveColumnToMonitor(Direction),
+    /// Only with another output on that axis; without one the chord keeps
+    /// the action bound to it next ([`StripKeys::action_below`]).
+    FocusMonitor(Direction),
     MoveColumnToWorkspace(i32),
     MoveColumnToPreviousWorkspace,
     /// The workspace at this index, from 0; past the end, the last one.
@@ -86,7 +90,7 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 78] = {
+const KEYS: [(&str, StripAction, &[&str]); 86] = {
     use StripAction as A;
     [
         (
@@ -119,13 +123,33 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
                 "<Super><Control><Alt>Down",
             ],
         ),
+        // Before the move actions, whose chords these share.
+        (
+            "focus-monitor-left",
+            A::FocusMonitor(Direction::Left),
+            &["<Super><Shift>Left"],
+        ),
+        (
+            "focus-monitor-right",
+            A::FocusMonitor(Direction::Right),
+            &["<Super><Shift>Right"],
+        ),
+        (
+            "focus-monitor-up",
+            A::FocusMonitor(Direction::Up),
+            &["<Super><Shift>Up"],
+        ),
+        (
+            "focus-monitor-down",
+            A::FocusMonitor(Direction::Down),
+            &["<Super><Shift>Down"],
+        ),
         (
             "move-column-left",
             A::MoveColumn(-1),
             &[
                 "<Super><Shift>Left",
                 "<Super><Control>Left",
-                "<Super><Control><Shift>Left",
                 "<Super><Shift>comma",
                 "<Super><Control>comma",
                 "<Super><Control><Shift>comma",
@@ -137,7 +161,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Right",
                 "<Super><Control>Right",
-                "<Super><Control><Shift>Right",
                 "<Super><Shift>period",
                 "<Super><Control>period",
                 "<Super><Control><Shift>period",
@@ -152,6 +175,26 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             "move-column-to-last",
             A::MoveColumnEnd(1),
             &["<Super><Control>End"],
+        ),
+        (
+            "move-column-to-monitor-left",
+            A::MoveColumnToMonitor(Direction::Left),
+            &["<Super><Control><Shift>Left"],
+        ),
+        (
+            "move-column-to-monitor-right",
+            A::MoveColumnToMonitor(Direction::Right),
+            &["<Super><Control><Shift>Right"],
+        ),
+        (
+            "move-column-to-monitor-up",
+            A::MoveColumnToMonitor(Direction::Up),
+            &["<Super><Control><Shift>Up"],
+        ),
+        (
+            "move-column-to-monitor-down",
+            A::MoveColumnToMonitor(Direction::Down),
+            &["<Super><Control><Shift>Down"],
         ),
         (
             "move-column-to-workspace-up",
@@ -179,7 +222,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Up",
                 "<Super><Control>Up",
-                "<Super><Control><Shift>Up",
                 "<Super><Shift><Alt>Up",
                 "<Super><Control><Shift><Alt>Up",
             ],
@@ -190,7 +232,6 @@ const KEYS: [(&str, StripAction, &[&str]); 78] = {
             &[
                 "<Super><Shift>Down",
                 "<Super><Control>Down",
-                "<Super><Control><Shift>Down",
                 "<Super><Shift><Alt>Down",
                 "<Super><Control><Shift><Alt>Down",
             ],
@@ -483,21 +524,32 @@ impl StripKeys {
 
     /// The action a press of `key` with `mods` (`MOD_*` bits) held makes.
     pub(super) fn action(&self, key: &PressedKey, mods: u32) -> Option<StripAction> {
+        self.action_among(key, mods, |_| true)
+    }
+
+    /// [`Self::action`] as if no chord focused a monitor.
+    pub(super) fn action_below(&self, key: &PressedKey, mods: u32) -> Option<StripAction> {
+        self.action_among(key, mods, |a| !matches!(a, StripAction::FocusMonitor(_)))
+    }
+
+    fn action_among(
+        &self,
+        key: &PressedKey,
+        mods: u32,
+        wanted: impl Fn(StripAction) -> bool,
+    ) -> Option<StripAction> {
+        let bound = || self.bound.iter().filter(|b| wanted(b.action));
         // A chord naming exactly these modifiers goes before one that
         // reaches its keysym through Shift.
-        self.bound
-            .iter()
+        bound()
             .find(|b| b.mods == mods && key.raw.contains(&b.keysym))
             .or_else(|| {
-                self.bound
-                    .iter()
+                bound()
                     .find(|b| accelerator_matches(b.keysym, b.mods, &key.raw, key.modified, mods))
             })
             .or_else(|| {
                 let latin = key.latin?;
-                self.bound
-                    .iter()
-                    .find(|b| b.mods == mods && b.keysym == latin)
+                bound().find(|b| b.mods == mods && b.keysym == latin)
             })
             .map(|b| b.action)
     }
@@ -614,10 +666,19 @@ mod tests {
         assert!(invalid.is_empty(), "{invalid:?}");
         for (i, b) in bound.iter().enumerate() {
             assert_ne!(b.mods & MOD_LOGO, 0, "{b:?} has no Super");
+            // Only a monitor focus chord may lie over another action.
+            let under: Vec<_> = bound[..i]
+                .iter()
+                .filter(|o| (o.keysym, o.mods) == (b.keysym, b.mods))
+                .collect();
             assert!(
-                !bound[..i]
-                    .iter()
-                    .any(|o| (o.keysym, o.mods) == (b.keysym, b.mods)),
+                matches!(
+                    under[..],
+                    [] | [Bound {
+                        action: StripAction::FocusMonitor(_),
+                        ..
+                    }]
+                ),
                 "{b:?} is bound twice"
             );
         }

@@ -831,6 +831,32 @@ fn reported(widget: &gtk::Widget, top: &gtk::Widget) -> (i32, i32) {
     (x, y)
 }
 
+/// `widget`'s drawn and reported places in `top`, when they differ.
+fn off_by(name: &str, widget: &gtk::Widget, top: &gtk::Widget) -> Option<String> {
+    // The drawn box starts at the border, which `compute_bounds` gives.
+    let drawn = widget.compute_bounds(top).expect("allocated");
+    let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+    let told = reported(widget, top);
+    (told != drawn).then(|| {
+        format!(
+            "{name}: {} {:?}: reported {told:?}, drawn {drawn:?}, under {:?}",
+            widget.type_(),
+            widget.css_classes(),
+            insets(widget, top)
+        )
+    })
+}
+
+/// A control, or what else assistive technology is pointed at here.
+fn is_control(widget: &gtk::Widget) -> bool {
+    widget.is::<gtk::Button>()
+        || widget.is::<gtk::Entry>()
+        || widget.is::<gtk::PasswordEntry>()
+        || widget.is::<gtk::SearchEntry>()
+        || widget.is::<gtk::ListBoxRow>()
+        || widget.has_css_class("message")
+}
+
 #[test]
 fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
     if !admitted("TUNA_REQUIRE_QS_BOUNDS") {
@@ -857,9 +883,34 @@ fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
             })
         })
         .collect();
+    let mut off = off;
+    let menus: Vec<gtk::Box> = all::<gtk::Box>(&surface.root)
+        .into_iter()
+        .filter(|w| w.has_css_class("qs-menu"))
+        .collect();
+    let mut items = 0;
+    for body in &menus {
+        // body, its motion bin, then the revealer.
+        let revealer = body.parent().and_then(|bin| bin.parent()).expect("a menu");
+        revealer.set_visible(true);
+        pump(Duration::from_millis(200));
+        for button in all::<gtk::Button>(body.upcast_ref()) {
+            if button.is_mapped() {
+                items += 1;
+                off.extend(off_by("toggle menu", button.upcast_ref(), &surface.root));
+            }
+        }
+        revealer.set_visible(false);
+        pump(Duration::from_millis(100));
+    }
+    assert!(
+        !menus.is_empty() && items > 0,
+        "{} menus, {items} items",
+        menus.len()
+    );
     close(surface);
     assert!(off.is_empty(), "{}", off.join("\n"));
-    println!("QS-BOUNDS pass every button of the quick-settings popover is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+    println!("QS-BOUNDS pass every button of the quick-settings popover and its toggle menus is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
 #[test]
@@ -1018,52 +1069,138 @@ fn busy_date_menu(app: &adw::Application) -> Surface {
     surface
 }
 
+use crate::lock::auth_transport_ui_tests::Preview;
+
+fn lock(name: &'static str, part: Preview) -> Surface {
+    let (ui, window) = crate::lock::auth_transport_ui_tests::bounds_preview(part);
+    pump(Duration::from_millis(800));
+    Surface {
+        name,
+        root: window.upcast(),
+        keep: vec![Box::new(ui)],
+    }
+}
+
+/// A banner with an action, expanded so the action shows.
+fn banner(app: &adw::Application) -> Surface {
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = notify::NotifyUi::build(app.upcast_ref(), center.clone(), false);
+    center.lock().unwrap().notify(
+        "Banner App",
+        "Banner",
+        "A body",
+        vec![tuna_shell_host::notifications::NotificationAction {
+            id: "open".to_owned(),
+            label: "Open".to_owned(),
+        }],
+        Urgency::Normal,
+        None,
+    );
+    ui.refresh();
+    let surface = window("notification banner", "tuna-banners", vec![Box::new(ui)]);
+    for button in all::<gtk::Button>(&surface.root) {
+        if button.has_css_class("message-expand-button") && button.is_mapped() {
+            button.emit_clicked();
+        }
+    }
+    pump(Duration::from_millis(400));
+    assert!(
+        all::<gtk::Button>(&surface.root)
+            .iter()
+            .any(|b| b.is_mapped() && b.label().as_deref() == Some("Open")),
+        "the banner shows no action"
+    );
+    surface
+}
+
+fn tray_menu() -> Surface {
+    let (button, keep) = tray::bounds_preview();
+    let popover = button.popover().expect("a tray menu");
+    let surface = menu("tray menu", &popover, vec![keep]);
+    // The submenu too.
+    for header in all::<gtk::Button>(&surface.root) {
+        if header.has_css_class("popup-submenu-menu-item") {
+            header.emit_clicked();
+        }
+    }
+    pump(Duration::from_millis(600));
+    surface
+}
+
+fn dwell_menu() -> Surface {
+    let chooser = pointer_a11y::DwellChooser::new(Rc::new(|_| {}));
+    let popover = chooser.button.popover().expect("a chooser menu");
+    menu("dwell menu", &popover, vec![Box::new(chooser)])
+}
+
+fn app_menu() -> Surface {
+    menu("app menu", &app_menu::bounds_preview(), Vec::new())
+}
+
+fn window_menu_surface(app: &adw::Application) -> Surface {
+    let ui = window_menu::WindowMenu::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    ui.open(&tuna_shell_host::control::WindowMenuRequest {
+        window: 7,
+        x: 500,
+        y: 280,
+        maximized: false,
+        above: false,
+        sticky: false,
+        workspace_left: true,
+        workspace_right: true,
+        mosaic_floated: None,
+        mosaic_can_toggle: false,
+        capture_excluded: None,
+        strip_floated: None,
+    });
+    pump(Duration::from_millis(400));
+    let root = ui.window().clone().upcast();
+    Surface {
+        name: "window menu",
+        root,
+        keep: vec![Box::new(ui)],
+    }
+}
+
 #[test]
 fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
     if !admitted("TUNA_REQUIRE_MENU_BOUNDS") {
         return;
     }
     let app = app("org.tuna.MenuBoundsProof");
-    let builders: [&dyn Fn() -> Surface; 5] = [
+    let builders: [&dyn Fn() -> Surface; 15] = [
         &|| busy_date_menu(&app),
+        &|| banner(&app),
+        &tray_menu,
+        &dwell_menu,
+        &app_menu,
+        &|| window_menu_surface(&app),
+        &|| lock("lock power rows", Preview::Power),
+        &|| lock("lock Login Options", Preview::LoginOptions),
+        &|| lock("lock choice list", Preview::Choices),
+        &|| lock("lock web login", Preview::WebLogin),
         &|| clipboard_menu(3),
         &|| tour_offer(&app),
         &|| tour_step(&app),
         &|| shortcuts(&app, SCREEN),
+        &|| lock("lock media", Preview::Media),
     ];
     let mut off = Vec::new();
     for build in builders {
         let surface = build();
         let mut controls = 0;
         for widget in all::<gtk::Widget>(&surface.root) {
-            if !widget.is_mapped()
-                || !(widget.is::<gtk::Button>()
-                    || widget.is::<gtk::SearchEntry>()
-                    || widget.is::<gtk::ListBoxRow>()
-                    || widget.has_css_class("message"))
-            {
+            if !widget.is_mapped() || !is_control(&widget) {
                 continue;
             }
             controls += 1;
-            let drawn = widget.compute_bounds(&surface.root).expect("allocated");
-            // The drawn box starts at the border, which `compute_bounds` gives.
-            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
-            let told = reported(&widget, &surface.root);
-            if told != drawn {
-                off.push(format!(
-                    "{}: {} {:?}: reported {told:?}, drawn {drawn:?}, under {:?}",
-                    surface.name,
-                    widget.type_(),
-                    widget.css_classes(),
-                    insets(&widget, &surface.root)
-                ));
-            }
+            off.extend(off_by(surface.name, &widget, &surface.root));
         }
         assert!(controls > 0, "{}: no controls", surface.name);
         close(surface);
     }
     assert!(off.is_empty(), "{}", off.join("\n"));
-    println!("MENU-BOUNDS pass every button, search entry, list row and message card of the date menu, clipboard history, layout tour cards and shortcuts overlay is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+    println!("MENU-BOUNDS pass every button, entry, search entry, list row and message card of the date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus and lock screen is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
 #[test]

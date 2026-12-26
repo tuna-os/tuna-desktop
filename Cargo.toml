@@ -5,6 +5,7 @@ exclude = ["runa", "third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
     "crates/assist",
+    "crates/assist-app",
     "crates/assisted",
     "crates/auth-prompt",
     "crates/background",

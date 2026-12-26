@@ -1093,6 +1093,69 @@ fn tooltip_text(title: &str, body: &str) -> Option<String> {
     }
 }
 
+/// A tray button whose menu has a check row, a submenu and a separator,
+/// for the accessible bounds test. The tray has no worker.
+#[cfg(test)]
+pub(crate) fn bounds_preview() -> (gtk::MenuButton, Box<dyn std::any::Any>) {
+    let (to_worker, worker) = mpsc::channel();
+    let tray = Rc::new(Tray {
+        row: gtk::Box::new(gtk::Orientation::Horizontal, 4),
+        slots: RefCell::new(Vec::new()),
+        items: RefCell::new(Vec::new()),
+        to_worker,
+        on_popdown: Rc::new(|| {}),
+        escape_guard: Rc::default(),
+        on_tray_escape: Rc::new(|_| glib::Propagation::Proceed),
+    });
+    let row = |id, label: &str| MenuNode {
+        id,
+        label: label.to_owned(),
+        enabled: true,
+        separator: false,
+        submenu: false,
+        toggle: Toggle::None,
+        icon_name: String::new(),
+        icon_data: Vec::new(),
+        children: Vec::new(),
+    };
+    let item = Item {
+        service: ":1.1/StatusNotifierItem".into(),
+        accessible_name: "Bounds".into(),
+        icon_name: String::new(),
+        icon_theme_path: String::new(),
+        pixmap: None,
+        label: String::new(),
+        tooltip: None,
+        menu: vec![
+            MenuNode {
+                toggle: Toggle::Check(true),
+                ..row(1, "Enabled")
+            },
+            MenuNode {
+                separator: true,
+                ..row(2, "")
+            },
+            MenuNode {
+                submenu: true,
+                children: vec![row(4, "Inside")],
+                ..row(3, "More")
+            },
+            row(5, "Quit"),
+        ],
+        methods: ItemMethods::from_introspection(None),
+        identity: TrayIdentity {
+            id: "bounds".into(),
+            title: String::new(),
+            processes: Vec::new(),
+        },
+    };
+    let slot = tray.slot(&item);
+    tray.row.append(&slot.button);
+    tray.row.remove(&slot.button);
+    let button = slot.button.clone();
+    (button, Box::new((tray, slot, worker)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

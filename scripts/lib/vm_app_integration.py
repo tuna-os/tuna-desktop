@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -148,6 +148,11 @@ CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
 REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
+
+# V-CAPTURE-CAST-PIXELS: its one case; the colour of V-CAPTURE-LOCK's window
+# (tuna-vm-app-integration scale_client_worker).
+CAST_CASES = ("frame",)
+CAST_COLOUR = (255, 0, 255)
 
 # V-CAPTURE-SCREENSHOT: its cases in order; the shell's screenshot UI by its
 # layer namespace (tuna_shell_control::SCREENSHOT_NAMESPACE).
@@ -773,6 +778,18 @@ def window_screenshot_problems(answer, picture, size):
     points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
     return [problem for point, colour in zip(points, SHOT_HALVES)
             if (problem := colour_problem(image, point, colour))]
+
+
+def cast_frame_problems(picture, size, steps=24):
+    """A decoded frame of a window cast: the window's size, and its colour at
+    every point of a grid over it."""
+    if picture["size"] != size:
+        return [f"the frame is {picture['size']}, the window {size}"]
+    image = decoded_picture(picture)
+    points = [(size[0] * (2 * i + 1) // (2 * steps), size[1] * (2 * j + 1) // (2 * steps))
+              for i in range(steps) for j in range(steps)]
+    wrong = [problem for point in points if (problem := colour_problem(image, point, CAST_COLOUR))]
+    return [f"{len(wrong)} of {len(points)} points differ: {wrong[0]}"] if wrong else []
 
 
 def no_color_problems(answer, expected=None):
@@ -2405,14 +2422,14 @@ class Lane:
         """One real click on the window, which then draws itself again."""
         self.qmp.click(*(int(v) for v in center(shared["rect"])))
 
-    def capture_granted(self, shared, detail):
+    def capture_granted(self, shared, detail, gate="capture-lock"):
         shared["window"] = True
         window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
         rects = detail["windows"] = self.pick_windows(window)
         shared["rect"] = rects["ordinary"]
         shared["client"], answer = self.pick_request(
             detail, "granted", {"ordinary"}, shared["clients"], lambda: self.share_window("ordinary"),
-            action="app-screencast-consume", gate="capture-lock")
+            action="app-screencast-consume", gate=gate)
         problems = share_problems(answer, rects, "ordinary")
         if problems:
             return problems
@@ -2496,6 +2513,25 @@ class Lane:
         if answer["response"] == 0 or answer["streams"]:
             return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
         return []
+
+    # ---- V-CAPTURE-CAST-PIXELS ------------------------------------------
+    def run_capture_cast_pixels(self):
+        """A window cast granted with real keys shows that window. A cancelled
+        share gives no stream: V-CAPTURE-LOCK's asks-again case."""
+        return self.run_lock_cases("capture-cast-pixels", CAST_CASES, (self.capture_cast_pixels,))
+
+    def capture_cast_pixels(self, shared, detail):
+        problems = self.capture_granted(shared, detail, gate="capture-cast-pixels")
+        if problems:
+            return problems
+        scale = self.screenshot_scale()
+        size = [round(value * scale) for value in detail["windows"]["ordinary"][2:]]
+        picture = self.app("app-screencast-frame", shared["client"])
+        detail.update(window_size=size, picture_size=picture["size"])
+        width, height, rgb = decoded_picture(picture)
+        with open(os.path.join(self.evidence, "capture-cast-pixels-frame.ppm"), "wb") as stream:
+            stream.write(b"P6 %d %d 255\n" % (width, height) + rgb)
+        return cast_frame_problems(picture, size)
 
     # ---- V-CAPTURE-SCREENSHOT -------------------------------------------
     def run_capture_screenshot(self):
@@ -5012,7 +5048,8 @@ X11_APP_GATES = {
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
-         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-SCREENSHOT",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
+         "V-CAPTURE-SCREENSHOT",
          "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
@@ -5232,6 +5269,11 @@ def run(qmp, connect, out, record, display_bus):
                "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
                "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
                "request shows the share dialog again (app-integration/capture-lock.json)")
+        cast = lane.run_capture_cast_pixels()
+        record("V-CAPTURE-CAST-PIXELS", not cast,
+               "; ".join(cast)[:900] if cast else
+               "a window cast granted with real keys in the GNOME share dialog gives a decoded PipeWire frame of the "
+               "window's size with the window's colour throughout (app-integration/capture-cast-pixels.json)")
         screenshot = lane.run_capture_screenshot()
         record("V-CAPTURE-SCREENSHOT", not screenshot,
                "; ".join(screenshot)[:900] if screenshot else

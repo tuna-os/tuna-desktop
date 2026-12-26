@@ -786,11 +786,11 @@ warning are on screen one at a time, in that order of precedence. The service an
 the GTK shell's prompter have not been tested together: each is tested with
 stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
-yes is also `NoConfirmation` and only reading requests are sent. This is because
-[conditions](#conditions) 1 to 3 are not met for the sending code, the service
-has not been tested with the shell's prompter, and the security review of the
-sending code (condition 5) is missing; condition 4 is
-[measured with the service](#measured-with-the-service). Turned on, the service sends the
+yes is also `NoConfirmation` and only reading requests are sent. The sending
+code has had its [security review](#review-of-the-services-share-code), which
+says what shows each [condition](#conditions). Sending stays off because the
+service has not been tested with the shell's prompter, and turning it on is a
+slice of its own. Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
@@ -810,8 +810,9 @@ accessibility half is also tested on the GTK widgets under Xvfb
 screen is refused rather than scrolled, and a press does not confirm once it no
 longer fits; and blanking the screen without locking it does not restart the
 delay. The shell prompter has had its
-[security review](#review-of-the-shell-prompter). Code that creates, changes or
-removes a share needs its own security review, and must meet the review's
+[security review](#review-of-the-shell-prompter), and the service's share code
+[its own](#review-of-the-services-share-code). Other code that creates, changes
+or removes a share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -1550,17 +1551,17 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1 and 3d-2a are done, of the sub-slices 3a to 3g under
-   [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
-   folders only with `--placeholders`. 3d-2b is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1 and 3d-2b-2a are done, of the sub-slices 3a to 3g
+   under [Placeholders on disk](#placeholders-on-disk). The service mounts new
+   drive folders only with `--placeholders`. 3d-2b-2b, links, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1 and 3d-2a are
-implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
+3d-2b-1 and 3d-2b-2a are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1615,6 +1616,46 @@ As built in 3d-2a:
   (*unverified*). A temporary or lock file of another name that an app makes
   stays, and is uploaded.
 - Setting an extended attribute is not supported.
+
+As built in 3d-2b-1, which lifts some of the refusals of 3d-2a:
+
+- Local files and symbolic links can be removed and renamed, also over an
+  online-only file, which is not downloaded. `unlink` and `rename` of an
+  online-only file, `rmdir`, `rename` of a folder, `link`, `symlink` and
+  `mknod` are `EPERM`; that includes folders that only this device has.
+  `RENAME_EXCHANGE` is `EINVAL`.
+- `.goutputstream-*` and `.xdp-*` files can be made. The scan and the file
+  watch still leave them out, so one that stays is not uploaded.
+- A name is marked hidden if the remote may have the file. The mark is kept in
+  the catalogue's file with the revision it hides: the one that the local
+  content was based on, else the listed one, which the catalogue now keeps. So
+  a newer version that was not downloaded shows at once. An upload that ends
+  after the file was removed or renamed moves the mark to what it uploaded.
+- A new file, or a rename, can take a hidden name. `mkdir` of it is `EPERM`, as
+  the remote's file would be in the folder's way. So is renaming a symbolic
+  link onto a name where the remote may have a file.
+- A file that is replaced or removed while open stays readable and writable
+  through its handle, and `ftruncate` works on it. Its name stays held until it
+  is closed, so a sync does not update what took its place before then.
+- Stand-ins are treated as other local files.
+
+As built in 3d-2b-2a, which lifts the refusal of `rmdir` and `rename` for
+folders that only this device has:
+
+- A server folder is one that the catalogue has from a listing, or with a file
+  below it that has a base, a remote revision or a hidden mark. So a folder is
+  one from the upload of a file in it, before any listing and after a restart.
+- A folder can be renamed over an empty folder that only this device has.
+  Inode numbers and open-file protection follow it.
+- A folder is not renamed to a deeper place if something in it would then be
+  too deep (`EINVAL`): the mount would not show it, and it would not be synced.
+- A folder renamed while a file in it is uploaded keeps the upload: the server
+  then has the file under the old name, which is hidden, and the next sync
+  uploads it under the new one. The old folder then shows, empty, as a server
+  folder.
+- A folder whose file was removed during its upload is a server folder.
+- A folder that shows nothing but holds what the mount does not show, such as a
+  pipe or a temporary file of the service, is `ENOTEMPTY`.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -1672,7 +1713,7 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
   not shown until the next listing.
 - It also keeps an inode number for each path, also for what the mount shows
   from the content folder only. A number is not reused, stays through a
-  download and a restart and, from 3d-2b, follows a rename. The kernel builds a FUSE file handle
+  download and a restart and, from 3d-2b-1, follows a rename. The kernel builds a FUSE file handle
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
@@ -1762,7 +1803,8 @@ and:
   to the real folder today. The core treats the old name as today: its
   placeholder remains, a new file uploads, a pinned file is downloaded again.
 - So that the old name does not come back at once as online-only, the catalogue
-  marks it hidden: it is not shown, and a new file may take the name. The mark
+  marks it hidden: it is not shown, and a new file, but no folder, may take the
+  name. The mark
   goes when the remote revision changes, the file is pinned or downloaded, or
   a file is made there. A lost catalogue shows the name again.
 - `unlink` and `rename` of an online-only file are refused: nothing local would
@@ -1774,7 +1816,9 @@ and:
   under its old name. So `rm -r` removes the local files and then fails on the
   folder. This differs from the real folder of today, where such a folder can
   be removed. It can be once a listing no longer has it.
-- Any other folder is removed and renamed as usual.
+- Any other folder is removed and renamed as usual, except that a rename cannot
+  take anything in it past the depth limit of 128 levels for a file and 127 for
+  a folder.
 - Making a file or folder in a server folder that the content folder does not
   have yet makes that folder there first. Until then, its mode and times cannot
   be changed.
@@ -2010,8 +2054,10 @@ work and a missing `/dev/fuse` fails the job.
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
-| 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both`, `mount_delete_and_rename_are_refused` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b | Replace, delete, rename and links of files and folders as above, with the hidden marks, server folders and stand-ins | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_link_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2b | Links, as above | | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
@@ -2379,8 +2425,8 @@ fixes below were made with it.
 
 **Verdict: passed with the fixes below, for the shell prompter only.** The
 service's sending code did not exist at the reviewed commit. It was merged
-since, turned off, and this review does not cover it. It still needs its own
-review and conditions 1 to 3. Condition 4 has since been
+since, turned off, and this review does not cover it; it has
+[its own review](#review-of-the-services-share-code). Condition 4 has since been
 [measured with the service](#measured-with-the-service) on Nextcloud 35.0.4.
 
 #### Covered
@@ -2467,3 +2513,102 @@ checks what.
 | Again after the dialog was covered | `only_what_takes_the_keyboard_covers_the_share_prompt`, `a_share_prompt_is_not_covered_by_a_drag_icon_or_a_client_cursor`, `a_share_prompt_leaves_out_the_drag_icon`, `a_share_prompt_replaces_a_clients_pointer_and_tablet_cursor`, `a_share_prompt_leaves_out_the_switchers_window_images` (`crates/compositor`), widgets (focus) |
 | No exported action presses the button | Widgets; `G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` for accessibility and XTEST |
 | A headless compositor does not take the name | `nested_headless_and_greeter_compositors_do_not_take_the_name` |
+
+### Review of the service's share code
+
+Claude, an AI agent, did this review on 2026-12-26 on the maintainer's delegated
+authority, for [#3173](https://github.com/tuna-os/tuna-desktop/issues/3173)
+(condition 5). It is **not an independent audit by a person**. It reviewed the
+code at
+[`a429e6b32`](https://github.com/tuna-os/tuna-desktop/commit/a429e6b32), and the
+fix below was made with it.
+
+**Verdict: passed with the fix below, for the service's share code.** This does
+not turn sending on: the shipped service has no switch. The service and the
+shell's prompter have still not been tested together.
+
+#### Covered
+
+- `crates/clouddrive/src/service/confirm.rs`, the share members and `confirm` of
+  `service.rs`, `drive/share.rs`, `drive/share/send.rs`, `drive/outcome.rs` and
+  the sharing requests and answer parsing of `webdav.rs`.
+- The caller leaving, the drive closing, a service restart, busy and pause
+  rules, public link handling, and what is returned, stored or written.
+- That `ureq` 3.6.0 does not retry a request and reports a failed connection
+  only before writing one.
+
+**Not covered:** the shell and the compositor (their tests are only named
+below); the service with the shell's prompter; a session on real hardware; a new
+run against a real Nextcloud; a real Flatpak sandbox; the Files plugin; zbus,
+`ureq` (beyond the above), TLS and the XML parser.
+
+No other way was found to send a request without a yes from the checked
+prompter's own reply, to send it twice, or to remove a share that is not new.
+The service installs no logger, and `Debug` shows neither a link nor its token.
+
+#### Findings
+
+| # | Finding | Disposition |
+| --- | --- | --- |
+| 1 | Before sending, whether the drive had closed was read before the bus was asked whether the caller was still there, so a drive that closed while the bus answered was not noticed and the request was sent | Fixed: read after the reply (`a_drive_that_closes_while_the_bus_is_asked_about_the_caller_is_noticed`) |
+| 2 | Several owed tests ran only with sending off, or were missing | Added (below) |
+| 3 | A caller that leaves, or a drive that closes, between that last check and the request leaving does not stop it | Accepted: the person has confirmed it, and no check can be at the same instant as the send |
+| 4 | The file's content can change between the dialog and the request, also by the caller writing to it and a sync uploading it; its id stays, so the new content is shared | Accepted: a share is of the file, and shows later content in any case |
+| 5 | With an account at an `http` address, a new public link is made and then removed, as its address cannot be offered | Accepted: the stated row of *After sending*; a removal that fails is `CheckShare` |
+
+A native program of the same user can still do without the dialog
+([above](#accepted-native-programs-of-the-same-user)).
+
+#### Tests owed by the service
+
+The rows follow *Tests an implementation owes*, then the compositor's and the
+shell's. "On" marks a test of the service with sending on. Service tests are in
+`crates/clouddrive` and use the WebDAV test server and the stand-ins.
+
+| Requirement | Tests |
+| --- | --- |
+| No request for each row of *No answer, no share* | On: `every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus`, `nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus`, `without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus`, `a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus` (before sending), `a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus` (before sending). Lock and inactive session are the shell's: `share_prompt_declines_unless_unlocked_and_active` |
+| Each row of *After sending*: result, requests and `Warn` | On: `a_request_that_cannot_leave_is_offline_over_the_bus`, `a_refused_change_is_failed_only_if_nothing_changed_over_the_bus`, `only_a_new_share_that_grants_more_than_confirmed_is_removed_over_the_bus`, `a_change_without_a_clear_answer_or_check_is_to_be_checked_over_the_bus`, `a_new_public_link_is_only_offered_by_the_prompter_over_the_bus` |
+| After a yes, a changed file, share or recipient, or no list of shares, sends nothing | On: `after_a_yes_what_changed_on_the_server_is_changed_over_the_bus`, `after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus` |
+| A `POST` answered with an older share removes nothing and offers no link | On: `only_a_new_share_that_grants_more_than_confirmed_is_removed_over_the_bus` |
+| Folder, unsynced file, unlisted ids, other kinds, look-alike links: no dialog | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus` |
+| `FindRecipients` refuses one character and gives at most 20 | `a_recipient_search_counts_only_what_is_searched_for_over_the_bus`, `a_recipient_search_gives_at_most_20_people_and_groups` |
+| Unusable names refuse; reordering characters show as `�` | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus`; `a_checked_prompter_is_shown_what_the_server_says_and_nothing_is_sent_over_the_bus`, `share_requests_that_break_a_rule_are_refused_over_the_bus` |
+| `Busy` for 10 seconds after each way of closing | On: `every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus`; shell: `share_prompt_pauses_after_every_way_of_closing` |
+| Share id of another file or not digits; `ListShareIds` gives no link or token | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus`; `the_share_ids_of_a_webdav_file_are_listed_over_the_bus` |
+| Ownership, also an unknown user id and another sign-in name | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus`, `a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus`; real server: `G-CLOUDDRIVE-SHARE-NEXTCLOUD` |
+| Wording of change and removal dialogs | `share_prompt_words_a_removal_as_the_end_of_one_share`, `share_prompt_writes_each_dialog_line_for_line` |
+| Replaced after the yes sends nothing; after the last read, the new share is removed | On: `after_a_yes_what_changed_on_the_server_is_changed_over_the_bus`, `a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus` |
+| A removal is told by the id, also of a renamed file | On: `a_confirmed_change_is_sent_once_with_only_what_the_dialog_showed_over_the_bus` |
+| Invisible characters and separators in name, id, label, path; look-alike links | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus`; `a_file_or_drive_name_that_breaks_text_is_not_shown`, `characters_that_reorder_text_or_are_not_seen_are_shown_as_replacements` |
+| A reply or signal from another connection changes nothing | On: `without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus` |
+| Failed executable check, undeclared name, other inode, no `ProcessFD`: no call | On: `without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus`; `another_inode_at_the_installed_path_fails`, `without_a_process_fd_of_the_live_pid_even_the_genuine_one_fails`, `share_prompt_caller_refuses_an_exe_link_that_reads_as_the_installed_path` |
+| The shell refuses other callers, links and addresses | [Tests owed by the shell](#tests-owed-by-the-shell) |
+| Dialog from server and records, request equal to it; no link or name returned, stored or written | On: `no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus` |
+| Caller leaves or drive closes after the request arrives: check, removal and `Warn` still happen | On: `a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus`, `a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus` |
+| `Busy` while unfinished; `Confirm` refused during a link offer, also after a restart | On: `a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus`, `a_link_offer_without_a_reply_keeps_the_request_unfinished_and_removes_the_link_over_the_bus`, `nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus` (the prompter's `Busy`); shell: `share_prompter_ignores_cancel_and_leaving_of_another_connection` |
+| The link offer names the confirmed file | `share_prompt_allows_one_link_offer_after_a_confirmed_public_link` |
+| `can_delete`, `can_edit`, own account as recipient | On: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus` |
+| Link from address and token, also below a path; an unusable token removes it | On: `a_new_public_link_is_only_offered_by_the_prompter_over_the_bus`; `a_link_is_made_of_the_accounts_address_and_a_usable_token` |
+| No `expireDate`, `password` or `attributes`; added expiry succeeds; required password fails | On: `a_confirmed_change_is_sent_once_with_only_what_the_dialog_showed_over_the_bus`, `a_new_public_link_is_only_offered_by_the_prompter_over_the_bus`; real server: `G-CLOUDDRIVE-SHARE-NEXTCLOUD` |
+| Sharee search parameters; other kind or similar id refused | `recipients_of_a_webdav_drive_are_found_over_the_bus`; on: `a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus` |
+| 10 minute pause after 3 without a yes; a yes resets | On: `every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus`; `three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus`, `share_prompt_pauses_long_after_three_dialogs_without_a_yes` |
+| A wrong `Confirm` field shows no dialog | `share_prompt_refuses_missing_unknown_and_wrongly_typed_fields` |
+| `tuna-mcp` has no share tool | `no_tool_requests_or_confirms_a_share` |
+| Locked session: `ShowLink` fails and the link is removed; `Warn` held; offer hidden | On: `a_new_public_link_is_only_offered_by_the_prompter_over_the_bus` (a failed offer); `share_prompter_hides_the_link_offer_while_locked_or_inactive`, `share_prompter_holds_a_warning_until_unlock_and_dismissal` |
+| A restart sends nothing again | On: `a_restarted_service_does_not_send_a_request_again_over_the_bus` |
+| The compositor lists only the live shell; the name cannot be replaced | `only_the_live_supervised_shells_names_are_listed`, `the_name_cannot_be_replaced` |
+| A nested or greeter compositor does not take the name | `nested_headless_and_greeter_compositors_do_not_take_the_name`, `nested_and_greeter_compositors_leave_the_identity_name_free` |
+| The shell's dialog and link offer | [Tests owed by the shell](#tests-owed-by-the-shell) |
+
+#### Conditions
+
+1. Met: each owed requirement has a test above.
+2. Met as far as its gate goes: `G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION` (and
+   `G-CLOUDDRIVE-SHARE-A11Y` for accessibility) run in CI, not in this review,
+   with Flatpak's proxy rules but no real sandbox, and XTEST only.
+3. Met: `nested_headless_and_greeter_compositors_do_not_take_the_name` and
+   `nested_and_greeter_compositors_leave_the_identity_name_free`.
+4. Met for Nextcloud 35.0.4 ([measured](#measured-with-the-service),
+   `G-CLOUDDRIVE-SHARE-NEXTCLOUD`).
+5. This review.
