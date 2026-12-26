@@ -117,6 +117,10 @@ becomes "moves its columns".
   changes the home: by opening the window there, dragging it, using a
   monitor chord, or joining it to a column, whose home it then takes.
   `strip_output` differs from the home only while the home is disconnected.
+  A column has one home. Its windows can be moved to different monitors
+  outside scroll mode, so entering it gives the whole column the home of its
+  first window, connected or not (the output the column lands on, if that
+  window has none).
 - **A strip is identified by a key**, `StripKey { output, workspace }`. The
   workspace is `None` for a secondary output while
   `workspaces-only-on-primary` is on: that output has one strip, shown on

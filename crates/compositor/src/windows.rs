@@ -12688,21 +12688,30 @@ impl WindowManager {
         }
     }
 
-    /// Give every window of a column one output: what `choose` says for
-    /// the column's first window.
+    /// Give every window of a column one output, what `choose` says for
+    /// the column's first window, and one home (ADR 0019): that window's,
+    /// kept while it is disconnected, else the output itself. Homes differ
+    /// after windows were moved outside scroll mode.
     fn assign_strip_outputs(&mut self, choose: impl Fn(&ManagedWindow) -> Option<String>) {
-        let mut columns: HashMap<u64, String> = HashMap::new();
+        let mut columns: HashMap<u64, (String, Option<String>)> = HashMap::new();
         for id in self.stacking.clone() {
             let Some(window) = self.windows.get(&id) else {
                 continue;
             };
-            let chosen = choose(window);
-            let output = columns
+            let (output, home) = columns
                 .entry(window.strip_column)
-                .or_insert_with(|| self.strip_output_for(chosen.as_deref()))
+                .or_insert_with(|| {
+                    let output = self.strip_output_for(choose(window).as_deref());
+                    let home = window
+                        .preferred_output
+                        .clone()
+                        .or_else(|| Some(output.clone()).filter(|name| !name.is_empty()));
+                    (output, home)
+                })
                 .clone();
             if let Some(window) = self.windows.get_mut(&id) {
                 window.strip_output = output;
+                window.preferred_output = home;
             }
         }
     }

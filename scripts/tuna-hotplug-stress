@@ -1194,11 +1194,13 @@ def run(args):
                      lambda: tablet_output() != before)
             output = tablet_output()
             pen_lands(output)
-            stored = subprocess.check_output(
-                ["gsettings", "get", f"org.gnome.desktop.peripherals.tablet:{TABLET_PATH}", "output"],
-                env=env, text=True).strip()
-            if stored != "['', '', '']" if output is None else f"'{output}'" not in stored:
-                raise RuntimeError(f"switch-monitor to {output or 'the span'} stored {stored}")
+            def stored():
+                value = subprocess.check_output(
+                    ["gsettings", "get", f"org.gnome.desktop.peripherals.tablet:{TABLET_PATH}", "output"],
+                    env=env, text=True).strip()
+                return value == "['', '', '']" if output is None else f"'{output}'" in value
+            # The compositor maps the tablet before the setting reads back.
+            wait_for(f"switch-monitor to {output or 'the span'} to be stored", stored)
             return output
 
         @ends_with_a_alone

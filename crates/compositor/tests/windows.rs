@@ -29154,6 +29154,49 @@ fn a_window_opening_in_a_displaced_column_takes_its_home() {
     assert!(output_columns(&f, "secondary").contains(&vec![id_a, new]));
 }
 
+/// ADR 0019: a column has one home, its first window's, though its windows
+/// were moved to different monitors outside scroll mode, so an unplug and
+/// replug takes no column off the output it stood on.
+#[test]
+fn a_column_entering_scroll_mode_takes_its_first_windows_home() {
+    for only_on_primary in [false, true] {
+        for moved in [0, 1] {
+            for unplugged in [false, true] {
+                let case = format!("{only_on_primary} moved {moved} unplugged {unplugged}");
+                let mut f = two_output_windows();
+                set_only_on_primary(&mut f, only_on_primary);
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                let first = output_columns(&f, "tuna-0")[0][0];
+                assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+                chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+                let column = output_columns(&f, "tuna-0")[0].clone();
+                assert_eq!(column.len(), 2, "{case}");
+                assert!(f.manager.set_scroll(&mut f.comp.state, false));
+                move_right(&mut f, column[moved]);
+                if unplugged {
+                    strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+                }
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager.reconcile(&mut f.comp.state);
+                let home = if moved == 0 { "secondary" } else { "tuna-0" };
+                for id in &column {
+                    assert_eq!(f.manager.preferred_output(*id), Some(home), "{case}");
+                }
+                if !unplugged {
+                    assert!(output_columns(&f, home).contains(&column), "{case}");
+                    let before = f.manager.strips_summary();
+                    strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+                    replug_secondary(&mut f, 1024, 768);
+                    assert_eq!(f.manager.strips_summary(), before, "{case}");
+                } else {
+                    replug_secondary(&mut f, 1024, 768);
+                    assert!(output_columns(&f, home).contains(&column), "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// A disconnected output's views are kept only while a window has its home
 /// there.
 #[test]
