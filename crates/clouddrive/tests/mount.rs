@@ -29,6 +29,7 @@ const ENETUNREACH: i32 = 101;
 const EPERM: i32 = 1;
 const EIO: i32 = 5;
 const EINVAL: i32 = 22;
+const ENOTEMPTY: i32 = 39;
 const EAGAIN: i32 = 11;
 
 struct Fixture {
@@ -368,7 +369,7 @@ fn mount_write_conflict_keeps_both() {
 }
 
 #[test]
-fn mount_refuses_folder_link_and_online_only_changes() {
+fn mount_refuses_link_and_online_only_changes() {
     let remote = MockRemote::with(&[
         ("online.txt", "one"),
         ("docs/kept.txt", "two"),
@@ -381,7 +382,6 @@ fn mount_refuses_folder_link_and_online_only_changes() {
     let (refused, exchange) = bounded(move || {
         // The server keeps it, so no folder may take its name.
         fs::remove_file(public.join("gone.txt")).unwrap();
-        fs::create_dir(public.join("empty")).unwrap();
         let kept = public.join("docs/kept.txt");
         let online = public.join("online.txt");
         let rename = |from: &Path, to: &str| fs::rename(from, public.join(to));
@@ -401,10 +401,7 @@ fn mount_refuses_folder_link_and_online_only_changes() {
         );
         let refused = [
             ("unlink online", fs::remove_file(&online)),
-            ("rmdir", fs::remove_dir(public.join("empty"))),
-            ("rmdir server", fs::remove_dir(public.join("docs"))),
             ("rename online", rename(&online, "moved")),
-            ("rename folder", rename(&public.join("empty"), "moved")),
             ("link", fs::hard_link(&kept, public.join("linked"))),
             (
                 "symlink",
@@ -423,13 +420,148 @@ fn mount_refuses_folder_link_and_online_only_changes() {
     assert_eq!(read(fixture.public.join("docs/kept.txt")).unwrap(), "two");
     let mut content = tree(&fixture.content);
     content.sort();
-    let (docs, empty) = (fixture.content.join("docs"), fixture.content.join("empty"));
-    assert_eq!(content, [docs.clone(), docs.join("kept.txt"), empty]);
+    let docs = fixture.content.join("docs");
+    assert_eq!(content, [docs.clone(), docs.join("kept.txt")]);
     assert_eq!(
         fixture.remote.paths(),
         ["docs/kept.txt", "gone.txt", "online.txt"]
     );
     assert_eq!(fixture.remote.fetches(), 2);
+}
+
+/// The error of an access that is to fail.
+fn code(result: io::Result<()>) -> Option<i32> {
+    result.err().and_then(|error| error.raw_os_error())
+}
+
+#[test]
+fn mount_refuses_to_remove_or_rename_a_server_folder() {
+    let remote = MockRemote::with(&[("docs/a.txt", "one"), ("gone", "two")]);
+    let fixture = fixture(remote);
+    fixture.drive.open("docs/a.txt", &|_| {}).unwrap();
+    fixture.drive.open("gone", &|_| {}).unwrap();
+    let public = fixture.public.clone();
+    bounded(move || {
+        fs::remove_file(public.join("docs/a.txt")).unwrap();
+        fs::remove_file(public.join("gone")).unwrap();
+        fs::create_dir(public.join("up")).unwrap();
+        fs::write(public.join("up/new"), "new").unwrap();
+        fs::create_dir(public.join("mine")).unwrap();
+    });
+    // Uploaded, and in no listing yet.
+    fixture.drive.sync(&|_| {}).unwrap();
+    let public = fixture.public.clone();
+    let refused = bounded(move || {
+        let rename = |from: &str, to: &str| fs::rename(public.join(from), public.join(to));
+        [
+            // It shows nothing, and the server still has its file.
+            ("rmdir", fs::remove_dir(public.join("docs"))),
+            ("rename", rename("docs", "moved")),
+            ("rename onto", rename("mine", "docs")),
+            ("rmdir uploaded", fs::remove_dir(public.join("up"))),
+            ("rename uploaded", rename("up", "moved")),
+            ("rename onto uploaded", rename("mine", "up")),
+            ("rename onto hidden", rename("mine", "gone")),
+        ]
+        .map(|(what, result)| (what, code(result)))
+    });
+    for (what, error) in refused {
+        assert_eq!(error, Some(EPERM), "{what}");
+    }
+    assert_eq!(
+        names(fixture.public.clone()),
+        [".nomedia", "docs", "mine", "up"]
+    );
+    assert_eq!(fixture.remote.paths(), ["docs/a.txt", "gone", "up/new"]);
+}
+
+#[test]
+fn mount_removes_and_renames_local_folders() {
+    let remote = MockRemote::with(&[]);
+    let fixture = fixture(remote);
+    let public = fixture.public.clone();
+    let mut file = bounded(move || {
+        fs::create_dir_all(public.join("mine/sub")).unwrap();
+        fs::write(public.join("mine/sub/a"), "one").unwrap();
+        fs::create_dir(public.join("empty")).unwrap();
+        fs::File::open(public.join("mine/sub/a")).unwrap()
+    });
+    let public = fixture.public.clone();
+    let numbers = ["mine", "mine/sub", "mine/sub/a"].map(|path| inode(public.join(path)));
+    bounded(move || {
+        let full = fs::remove_dir(public.join("mine"));
+        assert_eq!(code(full), Some(ENOTEMPTY));
+        let onto = fs::rename(public.join("empty"), public.join("mine"));
+        assert_eq!(code(onto), Some(ENOTEMPTY));
+        fs::remove_dir(public.join("empty")).unwrap();
+        fs::rename(public.join("mine"), public.join("moved")).unwrap();
+    });
+    let public = fixture.public.clone();
+    assert_eq!(names(public.clone()), [".nomedia", "moved"]);
+    let moved = ["moved", "moved/sub", "moved/sub/a"].map(|path| inode(public.join(path)));
+    assert_eq!(moved, numbers);
+
+    // The open file is protected where it is now.
+    fixture.drive.sync(&|_| {}).unwrap();
+    fixture.remote.write("moved/sub/a", "theirs");
+    fixture.drive.sync(&|_| {}).unwrap();
+    let content = fixture.content.join("moved/sub/a");
+    assert_eq!(fs::read_to_string(&content).unwrap(), "one");
+    assert!(fixture.drive.free_up_space("moved/sub/a", &|_| {}).is_err());
+    let mut read = String::new();
+    io::Read::read_to_string(&mut file, &mut read).unwrap();
+    assert_eq!(read, "one");
+    drop(file);
+    wait_until("the update", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        fs::read_to_string(&content).unwrap() == "theirs"
+    });
+}
+
+#[test]
+fn mount_rename_of_a_folder_during_an_upload_loses_nothing() {
+    let remote = MockRemote::with(&[]);
+    let fixture = fixture(remote);
+    let public = fixture.public.clone();
+    bounded(move || {
+        fs::create_dir(public.join("mine")).unwrap();
+        fs::write(public.join("mine/a"), "content").unwrap();
+    });
+    let public = fixture.public.clone();
+    fixture.remote.during_next_upload(move || {
+        bounded(move || fs::rename(public.join("mine"), public.join("moved")).unwrap());
+    });
+    for _ in 0..2 {
+        let report = fixture.drive.sync(&|_| {}).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
+    // Nothing is removed or renamed there, and the old name stays hidden.
+    assert_eq!(fixture.remote.paths(), ["mine/a", "moved/a"]);
+    assert_eq!(read(fixture.public.join("moved/a")).unwrap(), "content");
+    assert!(names(fixture.public.join("mine")).is_empty());
+}
+
+#[test]
+fn stand_ins_act_as_in_a_real_folder() {
+    let remote = MockRemote::with(&[("page", "")]);
+    remote.set_web_only("page");
+    let fixture = fixture(remote);
+    fixture.drive.sync(&|_| {}).unwrap();
+    let public = fixture.public.clone();
+    assert!(read(public.join("page.tuna-web"))
+        .unwrap()
+        .contains("web browser"));
+    bounded(move || {
+        let moved = public.join("moved.tuna-web");
+        fs::rename(public.join("page.tuna-web"), &moved).unwrap();
+        assert!(fs::read_to_string(&moved).unwrap().contains("web browser"));
+        fs::remove_file(moved).unwrap();
+    });
+    assert_eq!(names(fixture.public.clone()), [".nomedia"]);
+    fixture.drive.sync(&|_| {}).unwrap();
+    assert_eq!(names(fixture.public.clone()), [".nomedia", "page.tuna-web"]);
+    assert_eq!(fixture.remote.paths(), ["page"]);
+    assert_eq!(fixture.remote.fetches(), 0);
 }
 
 /// As GLib saves: a temporary file, renamed over the target.

@@ -294,7 +294,10 @@ requires.
    So is step 4b-i: the VP8 encoder, tested with test pictures (`G-ASSIST-ENCODE`).
    So is step 4b-ii: after the portal grant the screen is sent to the paired helper, view only
    (`G-ASSIST-VIEW`).
-   This slice is partial: there is no app and no viewer, so nobody can see that picture.
+   Of its step 5, 5a is built: the host app with the consent prompt, in `crates/assist-app`
+   (`G-ASSIST-HOST-APP-LOGIC`). 5b, installing it and its accessibility journey, is not.
+   This slice is partial: no package installs an app and there is no viewer, so nobody can see that
+   picture.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

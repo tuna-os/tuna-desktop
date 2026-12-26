@@ -142,6 +142,11 @@ struct Kept {
     root: String,
 }
 
+/// Whether `path` is in `folder`, at any depth.
+pub(crate) fn is_below(path: &RelPath, folder: &RelPath) -> bool {
+    path.parents().any(|parent| parent == *folder)
+}
+
 #[derive(Default)]
 pub(crate) struct Catalogue {
     entries: BTreeMap<RelPath, CatalogueEntry>,
@@ -349,6 +354,14 @@ impl Catalogue {
     /// Whether `path` has a [hidden mark](Self::hide), listed or not.
     pub fn is_marked(&self, path: &RelPath) -> bool {
         self.hidden.contains_key(path)
+    }
+
+    /// Whether the remote has, or may have, a folder at `path`: a listing had
+    /// it, or a file below it has a [hidden mark](Self::hide).
+    pub fn has_folder(&self, path: &RelPath) -> bool {
+        let entry = self.entries.get(path);
+        entry.is_some_and(|entry| entry.kind == CatalogueKind::Folder)
+            || self.hidden.keys().any(|hidden| is_below(hidden, path))
     }
 
     /// Notes that an upload from here gave the file at `path` this

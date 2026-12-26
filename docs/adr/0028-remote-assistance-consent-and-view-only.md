@@ -1,7 +1,8 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i and 4b-ii are built. There is no app, so nothing calls
-  `Allow` for a person yet. After `Allow`
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i and 4b-ii are built. Of step 5, 5a is built: the
+  [host app](#as-built-step-5a) that calls `Allow` on the person's press. 5b is not: no package
+  installs it and no accessibility journey drives it, so no installed system has it. After `Allow`
   and the portal grant, the service sends the screen to the paired helper, view only. There is no
   viewer: the helper's service discards the frames. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
@@ -326,7 +327,8 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 4a (built) | The frame stream, fed with bytes. No capture, encoder or new dependency | Over loopback: a frame arrives intact; an over-long one ends the session; a stalled receiver does not grow the queue; no frame arrives after an ending; control messages still pass | `G-ASSIST-FRAMES`, `desktop-proofs` | Yes |
 | 4b-i (built) | The encoder, sending to a test receiver; the package dependencies. No capture | Over loopback: a frame decodes to the test picture; a stalled receiver drops raw frames; no frame after the session ends; an oversize source is refused; the install checks | `G-ASSIST-ENCODE`, `desktop-proofs`; `G-ASSIST-INSTALL` | Yes |
 | 4b-ii (built) | `OpenPipeWireRemote`, the portal node, the service sending frames and `viewing`; the `pipewiresrc` plugin requirement | No frame before the grant; a decoded frame of the screen arrives; no frame two seconds after each ending | `G-ASSIST-VIEW`, `portal-security` | Yes |
-| 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
+| 5a (built) | The host app: invite, the consent prompt with the name or fingerprint, end. Installed by nothing | State logic, a stand-in `org.tunaos.Assist1` on a private bus, widgets under X11 | `G-ASSIST-HOST-APP-LOGIC`, `desktop-proofs` | Yes, the prompt |
+| 5b | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
@@ -387,6 +389,23 @@ unidirectional stream. No finding needs a code change. This review does not cove
 
 Steps 1 to 4b-i send no screen content; step 4b-ii does. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
+
+## As built (step 5a)
+
+[`crates/assist-app`](../../crates/assist-app/src/lib.rs) is a GTK4/libadwaita window that talks
+only to `org.tunaos.Assist1`, on one connection. It invites, shows the code and label with Cancel,
+shows the prompt once `paired` is reported, and ends the session. `Allow` comes only from a press of
+View only; Enter and the initial focus are on Refuse, Escape refuses, and closing the window calls
+nothing. A verified Matrix ID with any character outside printable ASCII is not drawn, because it
+could read as another ID: the prompt shows the key with no mark. No hyphen is inserted where the ID,
+key or code wraps. If the app loses the session bus, it shows that the window no longer works and
+offers no button. Signals name no invitation, so the client reads replies and signals in the order the bus
+sent them and takes no signal while a `StartInvitation` reply is awaited. The host gets no signal
+when the screen starts to be sent, so the session screen does not say that the helper is viewing.
+
+`G-ASSIST-HOST-APP-LOGIC` runs its cargo tests against a stand-in service. It is not a journey
+against the real service, and no security review of the prompt has been made. Step 5b installs the
+app and adds `G-ASSIST-HOST-APP`.
 
 ## Consequences
 
