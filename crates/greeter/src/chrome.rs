@@ -246,6 +246,16 @@ fn follow_group<K: PromptKeys + 'static>(keyboard: Weak<K>) -> impl Fn(&str) + '
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_bottom_group_is_spaced_by_margin_so_accessible_bounds_hold() {
+        let selector = "window.tuna-greeter .login-dialog-bottom-button-group {";
+        let (_, rest) = include_str!("style.css")
+            .split_once(selector)
+            .expect("the bottom button group's rule");
+        let (rule, _) = rest.split_once('}').expect("the rule's end");
+        assert_eq!(rule.trim(), "margin: 32px;");
+    }
+
     #[derive(Default)]
     struct Heard(RefCell<Vec<String>>);
 
