@@ -27,6 +27,11 @@
 - cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:the_app_grid_swap_previews_match_the_gnome_51_capture
+- cargo:a_drag_during_the_app_grid_swap_leaves_the_other_previews_alone
+- cargo:a_drag_starting_during_the_app_grid_swap_picks_the_preview_up_where_it_is
+- cargo:a_hovered_preview_keeps_its_growth_through_the_app_grid_swap
+- cargo:the_app_grid_swap_starts_from_an_unfinished_morph
+- cargo:a_window_closing_on_the_way_to_the_grid_does_not_move_the_others
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
@@ -183,6 +188,9 @@ Part way, the spacing makes Tuna's slots wider by 1.19 and 0.61 px, so its previ
 With 32 px in place of 30.2 the captured x matches within 0.002 px and width and height within 0.5 px.
 The spacing, and so the rest layout, is unchanged here.
 A morph reversed part way and the scroll-mode column still blend previews straight between the two scenes.
+A hovered or dragged preview, and a swap that begins during another motion, start and end on the drawn previews: what either end frame is off GNOME's path by is carried across it.
+The other previews are spread as if a dragged window were still in place.
+These interruptions are held by unit tests, not captured on GNOME.
 Neighbouring cards keep their windows in place on them, and pixels are not compared.
 
 Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
