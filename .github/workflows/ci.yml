@@ -6458,6 +6458,7 @@ jobs:
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/gtk-shell/card-expand/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
             --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
