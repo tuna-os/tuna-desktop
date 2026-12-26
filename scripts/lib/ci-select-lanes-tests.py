@@ -1127,6 +1127,16 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_assist_runs_the_lane_that_asks_the_real_portal(self):
+        # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
+        for path in ("crates/assisted/src/portal.rs",
+                     "crates/assisted/examples/assist-net-proof-side.rs",
+                     "scripts/lib/tuna-assist-consent-proof.py",
+                     "tests/portal-reference/assist-consent-run.sh"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('portal-security', pr(path, run=run))
+
     def test_the_installed_services_network_runs_the_lane_that_uses_it(self):
         # #1825: G-ASSIST-INSTALLED-SIGN runs in desktop-proofs; its test is
         # in crates/identityd/tests, which selects that lane too.

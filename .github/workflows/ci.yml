@@ -4184,13 +4184,24 @@ jobs:
           test -n "$package"
           tar --zstd -xf "$package" -C "$RUNNER_TEMP/candidate"
 
+      # G-ASSIST-CONSENT drives the packaged tuna-assisted with the pairing
+      # proof's test programs, which arch-package builds.
+      - name: Download the attended-help test programs
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: assist-proof-driver
+          path: ${{ runner.temp }}/assist-proof-driver
+      - name: Add the attended-help test programs beside the candidate
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
+        run: install -Dm0755 "$RUNNER_TEMP/assist-proof-driver/assist-net-proof-side" "$RUNNER_TEMP/candidate/proof/assist-net-proof-side"
       - name: Test packaged compositor with actual GNOME 51 portal consent
         id: portal-security
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
         timeout-minutes: 25
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/journey-report.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/custom-shortcuts-run.sh tests/portal-reference/gnome52-screencast-run.sh tests/portal-reference/assist-consent-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
@@ -4448,6 +4459,21 @@ jobs:
           path: |
             target/ci-arch/release/examples/protocol-probe
             target/ci-arch/release/examples/shortcut-inhibit-client
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-ASSIST-CONSENT's host and helper driver (#1825), a CI fixture for
+      # package-proofs' portal-security lane: its own artifact, never in the
+      # package or tuna-arch.
+      - name: Build the attended-help test programs
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
+            cargo build --locked --release -p tuna-assisted --example assist-net-proof-side"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security')
+        with:
+          name: assist-proof-driver
+          path: target/ci-arch/release/examples/assist-net-proof-side
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Fetch locked workspace inputs for offline protocol metadata
@@ -6255,6 +6281,7 @@ jobs:
             --assertions ledger-in/portal-security/stock-sound/assertions.txt \
             --assertions ledger-in/portal-security/stock-screen-reader/assertions.txt \
             --assertions ledger-in/portal-security/stock-custom-shortcuts/assertions.txt \
+            --assertions ledger-in/portal-security/assist-consent/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
