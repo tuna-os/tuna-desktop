@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tuna-overview-dash-reference"
+COMMITTED = Path(__file__).resolve().parents[2] / "tests/gnome-reference/overview-dash-reference.json"
 IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-DASH-REFERENCE ", "OVERVIEW-DASH-RAW "
 TITLE = "GNOME 51 overview dash"
@@ -177,6 +178,27 @@ class OverviewDashReference(unittest.TestCase):
     def test_a_missing_frame_or_image_identity_is_rejected(self):
         self.assert_rejected(synthetic_capture(), "frame dash-add-50.png is missing", missing="dash-add-50.png")
         self.assert_rejected(synthetic_capture(), "no image identity", image="nothing\n")
+
+
+class CommittedReference(unittest.TestCase):
+    """The measured GNOME 51 reference, once it is in the repository."""
+
+    def test_it_is_a_complete_gnome_51_capture(self):
+        if not COMMITTED.exists():
+            self.skipTest(f"{COMMITTED.name} is not committed yet (run 51888072513)")
+        reference = json.loads(COMMITTED.read_text())
+        self.assertRegex(reference["gnome"]["gnome_shell"], r"^51\.")
+        image = reference["gnome"]["image"]
+        self.assertEqual(image[0], "image")
+        self.assertTrue(image[1])
+        self.assertEqual([d["name"] for d in reference["directions"]], list(DIRECTIONS))
+        for direction in reference["directions"]:
+            with self.subTest(direction["name"]):
+                part, times, _ = DIRECTIONS[direction["name"]]
+                self.assertTrue(direction["transitions"])
+                self.assertEqual(direction["t_ms"], times)
+                for values in direction[part].values():
+                    self.assertEqual(len(values), len(times))
 
 
 if __name__ == "__main__":
