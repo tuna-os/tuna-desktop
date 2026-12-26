@@ -56,6 +56,7 @@ const XML: &str = r#"
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     /// Named by every answer; one for a request that is over does nothing.
+    /// A request whose reply is still in flight can still be cancelled.
     pub request: u64,
     pub title: String,
     pub message: String,
@@ -356,9 +357,12 @@ impl NetworkAgent {
         self.reply_values();
     }
 
-    /// The user refused, or the shell cannot show the request.
+    /// The user refused, or the shell cannot show the request. This also
+    /// cancels a reply that is still in flight; once it has been sent, or
+    /// for an older request, it does nothing.
     pub fn cancel(&self, request: u64) {
-        if self.is_current(request) {
+        let open = self.pending.borrow().is_some() || self.replying.borrow().is_some();
+        if self.generation.get() == request && open {
             self.dismiss();
         }
     }
@@ -879,6 +883,27 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(error(third).await, USER_CANCELED);
+        });
+    }
+
+    #[test]
+    fn a_cancel_while_the_reply_is_in_flight_still_cancels() {
+        served(|agent, surface, client| async move {
+            let reply = get_secrets(&client, ALLOW_INTERACTION);
+            let request = view(&surface, 1).await.request;
+            // No yield between the two: the reply has not been sent yet.
+            agent.submit(request, vec![Secret::new("typed-password".into())]);
+            agent.cancel(request);
+            assert_eq!(error(reply).await, USER_CANCELED);
+
+            // Once a reply has been sent, a cancel does nothing.
+            let reply = get_secrets(&client, ALLOW_INTERACTION);
+            let request = view(&surface, 2).await.request;
+            agent.submit(request, vec![Secret::new("typed-password".into())]);
+            assert_eq!(psk(reply.await.unwrap().unwrap()), "typed-password");
+            let closed = surface.closed.get();
+            agent.cancel(request);
+            assert_eq!(surface.closed.get(), closed);
         });
     }
 
