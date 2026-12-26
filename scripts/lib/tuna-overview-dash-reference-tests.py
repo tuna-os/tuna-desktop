@@ -42,7 +42,7 @@ def synthetic_capture():
 
     def direction(name, part, times, progress):
         properties = ("scale-x", "scale-y", "opacity") if part == "item" else ("opacity",)
-        return {
+        return ({"input": "pointer"} if part == "label" else {}) | {
             "name": name,
             "transitions": [{"part": part, "target": "Synthetic", "property": p, "duration_ms": 99,
                              "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0} for p in properties],
@@ -116,6 +116,8 @@ class OverviewDashReference(unittest.TestCase):
         self.assertEqual(add["neighbours"]["show-apps"][2], [240.0, 700.0, 80.0, 80.0])
         self.assertIsNone(directions["dash-remove"]["settled"]["item"])
         self.assertEqual(directions["label-show"]["label"]["opacity"][-1], 255)
+        self.assertEqual(directions["label-show"]["input"], "pointer")
+        self.assertNotIn("input", add)
 
         last = done.stdout.splitlines()[-1]
         self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
@@ -164,7 +166,9 @@ class OverviewDashReference(unittest.TestCase):
                 ("differs from settled", lambda d: d["directions"][0]["settled"]["item"].update(opacity=1)),
                 ("the label is still shown",
                  lambda d: d["directions"][3]["settled"]["label"].update(visible=True)),
-                ("missing settled", lambda d: d["directions"][0].pop("settled"))):
+                ("missing settled", lambda d: d["directions"][0].pop("settled")),
+                ("label-show: missing input", lambda d: d["directions"][2].pop("input")),
+                ("label-hide: unknown input 'guess'", lambda d: d["directions"][3].update(input="guess"))):
             with self.subTest(message):
                 capture = synthetic_capture()
                 change(capture)

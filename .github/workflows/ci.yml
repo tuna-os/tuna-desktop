@@ -2104,8 +2104,12 @@ jobs:
             every_way_a_dialog_closes_is_followed_by_busy_over_the_bus \
             three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus \
             closing_the_drive_closes_the_dialog_over_the_bus \
-            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 46 passed' "$RUNNER_TEMP/clouddrive/test.log" \
+            a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus \
+            after_a_yes_what_changed_on_the_server_is_changed_over_the_bus \
+            after_a_yes_what_cannot_be_read_is_offline_or_failed_over_the_bus \
+            after_a_yes_an_unchanged_request_ends_in_no_confirmation_over_the_bus \
+            after_a_yes_the_request_stays_unfinished_and_counts_as_confirmed_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 50 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
             && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
@@ -2126,6 +2130,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-RECHECK pass After a yes from a stand-in prompter, the service reads a WebDAV test server again and answers Changed for what differs, Offline or Failed for what it cannot read, and NoConfirmation otherwise, with only reading requests' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2615,12 +2620,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$log" \
+            && grep -q '^test result: ok. 11 passed' "$log" \
+            && grep -q '^test mount_goes_and_comes_with_the_account \.\.\. ok$' "$log" \
+            && grep -q '^test catalogue_lists_offline_after_a_restart \.\.\. ok$' "$log" \
+            && grep -q '^test inode_numbers_survive_a_restart_and_a_download \.\.\. ok$' "$log" \
+            && grep -q '^test lost_catalogue_keeps_local_files \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
             && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
-            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log"; then
+            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1

@@ -8,8 +8,9 @@ DIR is the output of `scripts/tuna-gnome-reference --overview-dash`
 target/gnome-reference-overview-dash). For each direction (an app's dash item
 added and removed, a dash label faded in and out) the reference keeps the
 transitions GNOME ran and, as one list per value with an entry per sample time,
-the item or label and the neighbouring items' rectangles. A capture that failed,
-lacks a direction, sample, frame or field, lacks a transition, where the sampled
+the item or label and the neighbouring items' rectangles, and for a label
+whether the pointer or GNOME's hover handling ("signal") drove it. A capture that failed,
+lacks a direction, sample, frame or field, has an unknown input, lacks a transition, where the sampled
 actor never fades, the icon size or the neighbours change within a direction, or
 a transition of the
 sampled actor is not finished by the last sample is rejected, so a partial
@@ -141,8 +142,14 @@ def distil_direction(direction, directory):
             fail(f"{name}: the label is still shown")
     elif not gone and (not near(last["rect"], settled[part]["rect"]) or last["opacity"] != settled[part]["opacity"]):
         fail(f"{name}: the last sample differs from settled")
+    # How the label was hovered; dash-add and dash-remove take no input.
+    source = {}
+    if part == "label":
+        source["input"] = text(name, direction, "input")
+        if source["input"] not in ("pointer", "signal"):
+            fail(f"{name}: unknown input {source['input']!r}")
     # One list per value instead of one record per sample, to fit a notice.
-    return {
+    return source | {
         "name": name, "transitions": transitions, "t_ms": times,
         "icon_size": samples[0]["icon_size"],
         part: {f: [s[part][f] for s in samples] for f in samples[0][part]},

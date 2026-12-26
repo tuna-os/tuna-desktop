@@ -6,7 +6,9 @@
 // The frozen-transition sampler of overview-drag.js, with a virtual pointer. In
 // the settled window picker, dash-add starts an app that is not a favorite and
 // dash-remove quits it; label-show moves the pointer onto the first favorite and
-// label-hide moves it away. The dash's drag placeholder is not sampled.
+// label-hide moves it away; where the pointer starts no fade, the item's hover
+// is set instead and the direction records input 'signal'. The dash's drag
+// placeholder is not sampled.
 //
 // Sources relied on, gnome-shell tag 51.0, js/ui/dash.js:
 //   Dash._redisplay: the dash lists the favorites, then the other running apps.
@@ -135,9 +137,12 @@ let pointer = null;
 async function move(x, y) {
     pointer ??= global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-    pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
-    await Scripting.sleep(20);
-    await paintTwice();
+    // A 1 px nudge first, so the target is a motion within the actor under it.
+    for (const at of [x - 1, x]) {
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), at, y);
+        await Scripting.sleep(20);
+        await paintTwice();
+    }
 }
 
 // ---- Records ---------------------------------------------------------------
@@ -181,13 +186,50 @@ async function screenshot(name) {
     return `${name}.png`;
 }
 
-async function waitFor(what, condition) {
-    for (let i = 0; i < 100; i++) {
-        if (condition())
-            return;
+async function poll(condition, tries) {
+    for (let i = 0; i < tries && !condition(); i++)
         await Scripting.sleep(50);
+    return condition();
+}
+
+async function waitFor(what, condition) {
+    if (!await poll(condition, 100))
+        throw new Error(`timed out waiting for ${what}`);
+}
+
+// What explains a hover that started no label fade.
+function diagnose(item) {
+    const [x, y] = global.get_pointer();
+    const {child, label} = item;
+    return {
+        pointer: [x, y],
+        picked: global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y)?.constructor.$gtype.name ?? null,
+        hover: child.hover,
+        track_hover: child.track_hover,
+        should_show_tooltip: child.shouldShowTooltip?.() ?? null,
+        label: {visible: label.visible, opacity: label.opacity},
+        animations_enabled: St.Settings.get().enable_animations,
+    };
+}
+
+// Move the pointer to `target`; where the label then does not fade, set the
+// item's hover as the pointer would, so that Dash._syncLabel runs.
+async function hover(name, item, target, hovering, result) {
+    const {label} = item;
+    // hideLabel keeps the label visible until its fade ends.
+    const started = () => label.visible && !!label.get_transition('opacity');
+    result.input = 'pointer';
+    await move(...target);
+    // 3 s: label-show first waits out GNOME's 300 ms hover timeout.
+    if (await poll(started, 60))
+        return label;
+    result.input = 'signal';
+    item.child.set_hover(hovering);
+    if (!await poll(started, 60)) {
+        result.diagnostics = diagnose(item);
+        throw new Error(`timed out waiting for ${name}: the label's fade; ${JSON.stringify(result.diagnostics)}`);
     }
-    throw new Error(`timed out waiting for ${what}`);
+    return label;
 }
 
 // ---- Fixture ---------------------------------------------------------------
@@ -205,11 +247,12 @@ function spawnClient() {
 
 // ---- Directions --------------------------------------------------------------
 // Fills `result` as it goes, so a failure leaves what was measured. `trigger`
-// returns the actor to sample once GNOME has issued its transitions.
+// returns the actor to sample once GNOME has issued its transitions; it may add
+// to `result`.
 async function sample({name, part, properties, times, trigger}, result) {
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
     armed = {held: [], eases: [], ms: 0};
-    const actor = await trigger();
+    const actor = await trigger(result);
     await Scripting.sleep(150); // companions GNOME issues a moment later
     armed.held = armed.held.filter(attached);
     const {held} = armed;
@@ -264,12 +307,6 @@ export async function run() {
         let added = null;
         let quit = null;
         let hovered = null;
-        // hideLabel keeps the label visible until its fade ends.
-        const fading = async label => {
-            await waitFor(`the label's fade`, () => label.visible &&
-                label.get_transition('opacity'));
-            return label;
-        };
         const directions = [
             {name: 'dash-add', part: 'item', properties: ['scale-x', 'scale-y', 'opacity'],
                 times: ITEM_TIMES, trigger: async () => {
@@ -287,18 +324,15 @@ export async function run() {
                     return added;
                 }},
             {name: 'label-show', part: 'label', properties: ['opacity'],
-                times: SHOW_TIMES, trigger: async () => {
+                times: SHOW_TIMES, trigger: async result => {
                     hovered = items()[0];
                     const [x, y] = hovered.get_transformed_position();
                     const [width, height] = hovered.get_transformed_size();
-                    await move(x + width / 2, y + height / 2);
-                    return fading(hovered.label);
+                    return hover('label-show', hovered, [x + width / 2, y + height / 2], true, result);
                 }},
             {name: 'label-hide', part: 'label', properties: ['opacity'],
-                times: HIDE_TIMES, trigger: async () => {
-                    await move(...AWAY);
-                    return fading(hovered.label);
-                }},
+                times: HIDE_TIMES, trigger: async result =>
+                    hover('label-hide', hovered, AWAY, false, result)},
         ];
         for (const direction of directions) {
             enter(direction.name);

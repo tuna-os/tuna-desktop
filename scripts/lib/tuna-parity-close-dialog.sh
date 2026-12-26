@@ -130,6 +130,7 @@ close_dialog_exit() {
         close_dialog_log 60 "$OUT/nested.log"
         close_dialog_log 40 "$OUT/window-Hung.log"
         close_dialog_log 40 "$OUT/keyring-client.log"
+        close_dialog_log 40 "$OUT/notify-client.log"
         echo "tuna-parity-capture: compositor state:"
         jq -c '{overview_open, focused_app_id, focused_rect,
             windows: [.windows[]? | {app_id, title, rect}],
