@@ -305,8 +305,9 @@
 #                    lock screen, details only with details-in-lock-screen;
 #                    other apps are absent from the accessible tree (#348)
 #   G-NOTIFY-LOCK-PIXELS a redacted source's pixels do not depend on its
-#                    text; details change them and taking them back
-#                    restores the frame
+#                    text; details change them, taking them back builds
+#                    the box anew with the critical fill, and a second
+#                    round restores that frame
 #   G-NOTIFY-LOCK-PUSH a list taller than the room under the clock raises
 #                    the clock, at most to a tenth of the height from the top
 #   G-NOTIFY-LOCK-LIVE arrivals and policy keys reach the locked screen at

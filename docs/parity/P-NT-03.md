@@ -136,6 +136,6 @@ Deviations seen in the frames, none accepted:
 - 27, 27b, 27c: Tuna's clock, date and "Click or press a key" sit 10 px lower, and its blurred wallpaper shows the hexagon shapes more distinctly.
 
 Fixed since, not yet re-captured:
-source boxes are 433px wide (G-NOTIFY-LOCK), and a box with details off keeps the fill it was built with as its count changes, as unlockDialog.js styles it only in `_showSource` (cargo test above, G-NOTIFY-LOCK-PIXELS).
+source boxes are 433px wide (G-NOTIFY-LOCK), and a box with details off keeps the fill it was built with as its count changes, including a box hidden because everything in it was seen or `show-in-lock-screen` was off, as unlockDialog.js styles it only in `_showSource` (cargo test above, G-NOTIFY-LOCK-PIXELS).
 
 The clock times differ only because the sides ran minutes apart, and the pointer parked in the bottom right corner of Tuna's frames is from the capture script.

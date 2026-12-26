@@ -6,7 +6,8 @@
 //! policy allows details (`details-in-lock-screen`, or only system-scoped
 //! notifications) lists each unseen one instead, its title in bold before
 //! its body. Which sources show and what they may reveal is decided by
-//! the store (`tuna_shell_host::notification_policy::lock_screen`); a
+//! the store (`tuna_shell_host::notification_policy::lock_screen`),
+//! which also passes on the hidden sources so their fill is remembered; a
 //! redacted [`LockEntry`] carries no title or body, so nothing here can
 //! draw or expose one. Above the sources sit the media players
 //! (`MediaMessage`s, [`MediaEntry`]), as GNOME's box lists them first.
@@ -25,6 +26,8 @@ pub struct LockEntry {
     /// Which source this is (`LockSource::key`): two may share a name and
     /// icon, and one's icon may change. Never drawn or made accessible.
     pub key: String,
+    /// Whether its box is drawn. A hidden one only keeps its fill.
+    pub visible: bool,
     /// The source's name (`source.title`).
     pub title: String,
     /// Its icon, serialized (`g_icon_to_string`); `None` for GNOME's
@@ -133,10 +136,11 @@ impl NotificationsBox {
         }
     }
 
-    /// Show `entries`, rebuilding only when they changed. With neither
-    /// sources nor players the box hides (`_updateVisibility`).
+    /// Show the visible `entries`, rebuilding only when they changed.
+    /// With neither sources nor players the box hides
+    /// (`_updateVisibility`).
     pub fn show(&self, entries: &[LockEntry]) {
-        let entries = keep_fill(&self.shown.borrow(), entries);
+        let entries: Vec<_> = entries.iter().filter(|e| e.visible).cloned().collect();
         if *self.shown.borrow() == entries {
             return;
         }
@@ -386,15 +390,17 @@ fn source_box(entry: &LockEntry) -> gtk::Box {
     row
 }
 
-/// `entries` with the `critical` fill GNOME would draw over the `shown`
-/// boxes. `_updateSourceBoxStyle` runs only when `_showSource` builds a
-/// box (a new source, details turned on or off, or any change while they
-/// show), so a redacted box keeps its fill as its count changes
-/// (`_countChanged`).
-fn keep_fill(shown: &[LockEntry], entries: &[LockEntry]) -> Vec<LockEntry> {
+/// `entries` with the `critical` fill GNOME would draw over the boxes it
+/// `built` before, hidden ones included. `_updateSourceBoxStyle` runs only
+/// when `_showSource` builds a box (a new source, details turned on or
+/// off, or any change while they show), so a redacted box keeps its fill
+/// as its count or visibility changes (`_countChanged`,
+/// `_visibleChanged`). GNOME has one set of boxes per lock, so the caller
+/// keeps `built` across monitors.
+pub fn keep_fill(built: &[LockEntry], entries: &[LockEntry]) -> Vec<LockEntry> {
     let mut entries = entries.to_vec();
     for entry in entries.iter_mut().filter(|entry| entry.details.is_none()) {
-        if let Some(old) = shown
+        if let Some(old) = built
             .iter()
             .find(|old| old.details.is_none() && old.key == entry.key)
         {
@@ -430,10 +436,10 @@ fn detail_markup(title: &str, body: &str) -> String {
 /// while it shows (`_countChanged`). A source is its key, not what its
 /// box draws. The caller checks `show-banners`.
 pub fn wakes_screen(before: &[LockEntry], after: &[LockEntry]) -> bool {
-    after.iter().any(|entry| {
+    after.iter().filter(|entry| entry.visible).any(|entry| {
         !before
             .iter()
-            .any(|old| old.key == entry.key && old.count == entry.count)
+            .any(|old| old.visible && old.key == entry.key && old.count == entry.count)
     })
 }
 
@@ -454,6 +460,7 @@ mod tests {
     fn a_new_or_recounted_source_wakes_the_screen_like_gnome() {
         let entry = |title: &str, count| LockEntry {
             key: title.into(),
+            visible: true,
             title: title.into(),
             icon: None,
             count,
@@ -492,12 +499,21 @@ mod tests {
             ..entry("Mail", 1)
         };
         assert!(!wakes_screen(&mail, &[new_icon]));
+        // A hidden box wakes nothing; one that shows again does.
+        let hidden = LockEntry {
+            visible: false,
+            ..entry("Mail", 1)
+        };
+        assert!(!wakes_screen(&[], std::slice::from_ref(&hidden)));
+        assert!(!wakes_screen(&mail, std::slice::from_ref(&hidden)));
+        assert!(wakes_screen(&[hidden], &mail));
     }
 
     #[test]
     fn a_redacted_box_keeps_the_fill_it_was_built_with_like_gnome() {
         let entry = |count, critical, details: bool| LockEntry {
             key: "mail".into(),
+            visible: true,
             title: "Mail".into(),
             icon: None,
             count,
@@ -530,6 +546,35 @@ mod tests {
             ..entry(2, true, false)
         };
         assert!(!critical(entry(1, false, false), new_icon));
+    }
+
+    #[test]
+    fn a_hidden_box_keeps_its_fill_until_it_shows_again_like_gnome() {
+        let entry = |count, critical| LockEntry {
+            key: "mail".into(),
+            visible: count > 0,
+            title: "Mail".into(),
+            icon: None,
+            count,
+            critical,
+            details: None,
+        };
+        // Everything seen at lock: the box is built hidden, unfilled, and
+        // a critical arrival only shows and recounts it.
+        let locked = keep_fill(&[], &[entry(0, false)]);
+        assert!(!keep_fill(&locked, &[entry(1, true)])[0].critical);
+        // A seen critical one at lock: the box is built filled and stays
+        // so once that one is dismissed or replaced.
+        let locked = keep_fill(&[], &[entry(0, true)]);
+        assert!(keep_fill(&locked, &[entry(1, false)])[0].critical);
+        // `show-in-lock-screen` off and on again only changes visibility.
+        let shown = keep_fill(&[], &[entry(1, false)]);
+        let off = LockEntry {
+            visible: false,
+            ..entry(2, true)
+        };
+        let hidden = keep_fill(&shown, &[off]);
+        assert!(!keep_fill(&hidden, &[entry(2, true)])[0].critical);
     }
 
     #[test]
