@@ -1,14 +1,12 @@
 //! What a share change led to (ADR 0020, *After sending* and *The link*).
-//! These are only decisions: nothing here asks or sends anything to a server,
-//! and nothing sends a share change yet.
-// Only the tests call this until share changes are sent.
-#![cfg_attr(not(test), expect(dead_code))]
+//! These are only decisions: nothing here asks or sends anything to a server
+//! (`share/send.rs` does).
 
 use std::fmt;
 
 use super::safe_web_url;
 use super::share::is_share_id;
-use crate::engine::{Access, Engine, ShareById, ShareKind, ShareState};
+use crate::engine::{Access, Engine, Sent, ShareById, ShareKind, ShareState};
 
 /// Nextcloud's right to share on.
 const SHARE_ON: u32 = 16;
@@ -68,18 +66,6 @@ impl Link {
     pub(crate) fn address(&self) -> &str {
         &self.0
     }
-}
-
-/// How sending the request ended.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Sent<A> {
-    /// The request never left, as the server could not be reached. A timeout
-    /// or a lost connection after it left is [`Sent::Unclear`].
-    NeverLeft,
-    Refused,
-    Accepted(A),
-    /// No clear answer.
-    Unclear,
 }
 
 /// What the answer to a `POST` names. A `PUT` or `DELETE` names nothing.

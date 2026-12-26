@@ -23,9 +23,11 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
+use crate::drive::ending;
 use crate::engine::{
-    Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, Recipient, RemoteItem,
-    Revision, SearchHit, Share, ShareById, ShareDetails, ShareKind, ShareState, Version,
+    Access, Engine, EngineError, ItemKind, ListedShare, Made, RecentFile, Recipient, RemoteItem,
+    Revision, SearchHit, Sent, Share, ShareById, ShareChange, ShareDetails, ShareKind, ShareState,
+    Version,
 };
 use crate::tree::Exactly;
 
@@ -302,6 +304,19 @@ fn is_complete_and_plain(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_ENCODING)
         .is_none_or(|encoding| encoding == "identity");
     delimited && plain
+}
+
+/// Whether a request cannot have reached the server, which is so only if there
+/// was no connection to send it on.
+fn never_left(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::ConnectProxyFailed(_)
+        | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
+        ureq::Error::Io(error) => error.kind() == io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
 }
 
 /// A request that got no answer, or not all of it.
@@ -735,6 +750,18 @@ impl WebDav {
         headers: &[(&str, &str)],
         body: impl AsSendBody,
     ) -> Result<Response<Body>, EngineError> {
+        let sent = self.run(deadline, method, address, headers, body);
+        sent.map_err(failure)
+    }
+
+    fn run(
+        &self,
+        deadline: Option<Instant>,
+        method: &str,
+        address: &str,
+        headers: &[(&str, &str)],
+        body: impl AsSendBody,
+    ) -> Result<Response<Body>, ureq::Error> {
         let mut request = Request::builder()
             .method(method)
             .uri(address)
@@ -742,7 +769,7 @@ impl WebDav {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let mut request = request.body(body).map_err(|error| failure(error.into()))?;
+        let mut request = request.body(body)?;
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             request = self
@@ -751,7 +778,7 @@ impl WebDav {
                 .timeout_global(Some(left))
                 .build();
         }
-        self.agent.run(request).map_err(failure)
+        self.agent.run(request)
     }
 
     fn propfind(
@@ -1106,6 +1133,102 @@ impl WebDav {
         ))
     }
 
+    /// The path of a file below the account's files, as the sharing API takes
+    /// it.
+    fn shared_path(&self, path: &str) -> Option<String> {
+        // Refuses a path that leaves the collection.
+        self.address(path, false)
+            .ok()
+            .filter(|_| !path.is_empty())?;
+        let entry = self.collection.iter().position(|n| n == b"remote.php")?;
+        let below = match &self.collection[entry + 1..] {
+            [dav, files, _, below @ ..] if dav == b"dav" && files == b"files" => below,
+            [webdav, below @ ..] if webdav == b"webdav" => below,
+            _ => return None,
+        };
+        let below = below.iter().map(|name| std::str::from_utf8(name).ok());
+        let names = below.chain(path.split('/').map(Some));
+        Some(names.collect::<Option<Vec<_>>>()?.join("/"))
+    }
+
+    /// One `POST`, `PUT` or `DELETE` of the sharing API, with no field but
+    /// those of `change`: in particular no expiry, password or attributes.
+    fn send_share(&self, change: ShareChange) -> Sent<Made> {
+        let permissions = |access| match access {
+            Access::View => "1",
+            Access::Edit => "3",
+        };
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        // Nothing is sent for what cannot be put into a request.
+        let Some(api) = self.sharing_api() else {
+            return Sent::NeverLeft;
+        };
+        let (method, address) = match change {
+            ShareChange::Add {
+                path,
+                kind,
+                recipient,
+                access,
+            } => {
+                let kind = match kind {
+                    ShareKind::Person => "0",
+                    ShareKind::Group => "1",
+                    ShareKind::PublicLink => "3",
+                    ShareKind::Other => return Sent::NeverLeft,
+                };
+                let Some(path) = self.shared_path(path) else {
+                    return Sent::NeverLeft;
+                };
+                form.append_pair("path", &path)
+                    .append_pair("shareType", kind);
+                if let Some(recipient) = recipient {
+                    form.append_pair("shareWith", recipient);
+                }
+                form.append_pair("permissions", permissions(access));
+                ("POST", format!("{api}/shares"))
+            }
+            ShareChange::Change { id, access } if is_digits(id) => {
+                form.append_pair("permissions", permissions(access));
+                ("PUT", format!("{api}/shares/{id}"))
+            }
+            ShareChange::Remove { id } if is_digits(id) => ("DELETE", format!("{api}/shares/{id}")),
+            _ => return Sent::NeverLeft,
+        };
+        let body = form.finish();
+        let mut headers = vec![("OCS-APIRequest", "true")];
+        let response = if body.is_empty() {
+            self.run(None, method, &address, &headers, ())
+        } else {
+            headers.push(("Content-Type", "application/x-www-form-urlencoded"));
+            self.run(None, method, &address, &headers, body.as_str())
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(error) if never_left(&error) => return Sent::NeverLeft,
+            Err(_) => return Sent::Unclear,
+        };
+        let status = response.status().as_u16();
+        // What cannot be read has no code, which only the status 429 survives.
+        let body = self.text(response).unwrap_or_default();
+        let document = Document::parse(&body).ok();
+        let answer = document.as_ref().and_then(ocs);
+        match ending(status, answer.map(|(code, _)| code)) {
+            Sent::NeverLeft => Sent::NeverLeft,
+            Sent::Refused => Sent::Refused,
+            Sent::Unclear => Sent::Unclear,
+            Sent::Accepted(()) => {
+                let text = |name| {
+                    let (_, data) = answer?;
+                    field(data, name)?.text().map(str::to_owned)
+                };
+                Sent::Accepted(Made {
+                    id: text("id"),
+                    token: text("token"),
+                })
+            }
+        }
+    }
+
     /// The ids of all the account's shares, asked with one `GET` without a
     /// path (ADR 0020).
     fn every_share_id(&self) -> Result<Option<Vec<String>>, EngineError> {
@@ -1393,6 +1516,10 @@ impl Engine for WebDav {
 
     fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
         self.every_share_id()
+    }
+
+    fn change_share(&self, change: ShareChange) -> Sent<Made> {
+        self.send_share(change)
     }
 
     fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
