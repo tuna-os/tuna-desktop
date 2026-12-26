@@ -243,19 +243,28 @@ passes; until it has passed them, they are no evidence.
   in use, and the idle proof still writes no state file. Each keeps its lines
   in its own directory (`idle-wakeups-hw-cursor/`,
   `scroll-parity-hw-cursor/`).
+- Added on 2026-12-26: `scripts/tuna-color-capture-proof --backend drm`
+  (`colour-native`) checks the flag when `TUNA_HW_CURSOR=1` is set, and the
+  job runs its HDR pass a second time with it
+  (`colour-hdr-hw-cursor/`). Each compositor lifecycle must have a
+  `tuna-input` thread and no refused plane call in its log, not a plane in
+  use, since the guest's vkms may have primary planes only. The proof
+  writes `hw-cursor.json` as its receipt. It adds no gate to
+  `D-CURSOR-PLANE-LANES`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
 
 Which lanes build a DRM backend, and so can read the flag at all:
 
-- With the flag, in these passes: `drm-smoke` and `hotplug`, as above. Other
+- With the flag, in these passes: `drm-smoke`, `hotplug` and `colour-native`,
+  as above. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
   `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours). The hotplug
   storm and the idle wakeup and scroll parity proofs run both ways. The
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
-- Without it: the rest of `scripts/tuna-drm-smoke`, the colour and
-  installed-VM lanes (`colour-native`, `marlin-vm`), and the performance samples
+- Without it: the rest of `scripts/tuna-drm-smoke`, the installed-VM lanes
+  (`marlin-vm`), the other colour-native passes, and the performance samples
   (`.github/workflows/performance-baseline.yml`) unless dispatched with
   `hw_cursor`.
 - The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on

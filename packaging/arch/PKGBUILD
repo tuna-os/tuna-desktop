@@ -79,6 +79,8 @@ optdepends=(
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
+    # Optional: only the cloud drive's placeholders (opt-in) need FUSE.
+    'fuse3: cloud drive placeholders (tuna-clouddrive --placeholders)'
     'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet) and cloud file actions (Open in Browser, Copy Link, Version History)'
 )
 options=('!lto' '!debug')
@@ -304,4 +306,8 @@ package() {
     install -Dm0644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm0644 "$root/docs/nested-session.md" \
         "$pkgdir/usr/share/doc/$pkgname/nested-session.md"
+    # The opt-in drop-in of the cloud drive's placeholders: documentation,
+    # which nothing installs into place.
+    install -Dm0644 "$root/share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf" \
+        "$pkgdir/usr/share/doc/$pkgname/examples/tuna-clouddrive/placeholders.conf"
 }

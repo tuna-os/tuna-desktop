@@ -245,6 +245,47 @@ class CiWiringTest(unittest.TestCase):
         self.assertNotIn("--assertions ledger-in/drm-smoke/dual-hw-cursor", ci)
 
 
+class ColourProofTest(unittest.TestCase):
+    """tuna-color-capture-proof's opt-in flag-on check, in colour-native."""
+
+    def session(self, threads, log):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        proc = Path(tmp.name, "proc")
+        for name in threads:
+            Path(proc, "7", "task", name).mkdir(parents=True)
+            Path(proc, "7", "task", name, "comm").write_text(name + "\n")
+        path = Path(tmp.name, "compositor.log")
+        path.write_text(log)
+        return proc, path
+
+    def receipt(self, environ, threads, log=""):
+        proc, path = self.session(threads, log)
+        return hw.colour_receipt(environ, 7, path, "original", proc=proc)
+
+    def test_without_the_flag_nothing_is_checked(self):
+        self.assertIsNone(self.receipt({}, ["tuna-compositor"], REFUSAL))
+
+    def test_the_thread_and_a_clean_log_pass_with_no_plane_in_use(self):
+        got = self.receipt({"TUNA_HW_CURSOR": "1"}, THREADS)
+        self.assertEqual((got["lifecycle"], got["problems"]), ("original", []))
+
+    def test_no_thread_or_a_refused_plane_call_is_a_problem(self):
+        got = self.receipt({"TUNA_HW_CURSOR": "1"}, ["tuna-compositor"], REFUSAL + "\n")
+        self.assertEqual(len(got["problems"]), 2, got)
+        self.assertIn("no tuna-input thread", got["problems"][0])
+
+    def test_the_proof_checks_each_lifecycle_and_the_job_runs_it_with_the_flag(self):
+        proof = (ROOT / "scripts/tuna-color-capture-proof").read_text()
+        self.assertIn("drm_hw_cursor.colour_receipt(", proof)
+        self.assertLess(proof.index("def verify_core():"), proof.index("    check_hw_cursor()\n"))
+        self.assertIn("'hw-cursor.json'", proof)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci[ci.index("\n  colour-native:\n"):ci.index("\n  hotplug:\n")]
+        self.assertRegex(job, r'artifacts "\$ARTIFACTS/colour-hdr" && TUNA_HW_CURSOR=1 python3 scripts/tuna-color-capture-proof '
+                              r'--backend drm --hdr .*--artifacts "\$ARTIFACTS/colour-hdr-hw-cursor" && TUNA_SDR_SCANOUT=1')
+
+
 class HotplugStormTest(unittest.TestCase):
     """The hotplug storm's second run, with the flag."""
 

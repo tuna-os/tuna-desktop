@@ -69,6 +69,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+import drm_hw_cursor  # noqa: E402
+
 # A software-rendered DRM session draws no animations unless forced (#1542).
 os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
 
@@ -323,8 +326,23 @@ def start_core(label):
          'startup reveal completion')
 
 
+def check_hw_cursor():
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): the session must have run on the
+    input thread, with no refused plane call; a receipt is kept either way."""
+    if args.backend != 'drm' or not drm_hw_cursor.flag_on(os.environ):
+        return
+    pid = drm_hw_cursor.descendant(core.pid, str(compositor)) or core.pid
+    receipt = drm_hw_cursor.colour_receipt(
+        os.environ, pid, art / ('compositor-' + current_lifecycle + '.log'), current_lifecycle)
+    receipts = report.setdefault('hw_cursor', [])
+    receipts[:] = [r for r in receipts if r['lifecycle'] != current_lifecycle] + [receipt]
+    (art / 'hw-cursor.json').write_text(json.dumps(receipts, indent=2) + '\n')
+    assert not receipt['problems'], 'TUNA_HW_CURSOR=1 did not reach the compositor: ' + '; '.join(receipt['problems'])
+
+
 def verify_core():
     assert core.poll() is None, 'original compositor exited'
+    check_hw_cursor()
     assert hashlib.sha256(Path('/proc', str(core.pid), 'exe').read_bytes()).hexdigest() == report['binaries'][str(compositor)]
     assert not select.select([consumer_descriptor], [], [], 0)[0], 'original supervised consumer exited'
     report['lifecycles'][current_lifecycle]['original_identities_verified'] = True
