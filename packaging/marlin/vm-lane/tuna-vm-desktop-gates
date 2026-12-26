@@ -232,6 +232,9 @@ NOTIFY_PANEL_ROLES = {"plain": None, "control": None}
 # V-NOTIFY-PERSIST: V-NOTIFY-APP's apps, and a record of the user's values
 # that V-RESTART's reboot keeps.
 NOTIFY_PERSIST_DIR = pathlib.Path("/var/lib")
+# Its lock-screen and sound keys, on top of each app's banner policy.
+NOTIFY_PERSIST_EXTRA = {"quiet": (("details-in-lock-screen", "true"), ("enable-sound-alerts", "false")),
+                        "forced": (("show-in-lock-screen", "false"),)}
 NOTIFY_APP_BODY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,191}")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
@@ -2040,7 +2043,7 @@ def notify_lock(action, key, *args, kind="lock"):
         # Listed, the names that must be nowhere would label the app grid.
         "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
         "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
-        "persist": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+        "persist": (NOTIFY_APP_ROLES, ("off", "forced"), NOTIFY_APP_BODY, "['reply', 'Reply']"),
         # Kept off the lock screen, so neither name must label the app grid.
         "panel": (NOTIFY_PANEL_ROLES, ("plain", "control"), NOTIFY_APP_BODY, "['reply', 'Reply']"),
     }[kind]
@@ -2077,8 +2080,9 @@ def notify_lock(action, key, *args, kind="lock"):
                 stream.write(f"[Desktop Entry]\nType=Application\nName={names[role]}\nExec=true\n{unlisted}")
             os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
         for role, policy in roles.items():
-            if policy is not None:
-                setting("set", paths[role], *policy)
+            extra = NOTIFY_PERSIST_EXTRA.get(role, ()) if kind == "persist" else ()
+            for change in (*((policy,) if policy else ()), *extra):
+                setting("set", paths[role], *change)
         for name in NOTIFY_LOCK_GLOBALS:
             setting("set", NOTIFY_SCHEMA, name, "true")
         return {"names": names}
@@ -2126,7 +2130,17 @@ def notify_lock(action, key, *args, kind="lock"):
             raise RuntimeError("the lock notification fixtures were not started")
         return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 "settings": {role: {name: setting("get", paths[role], name)
-                                    for name in ("enable", "show-banners", "force-expanded")} for role in roles}}
+                                    for name in ("enable", "show-banners", "force-expanded", "enable-sound-alerts",
+                                                 "show-in-lock-screen", "details-in-lock-screen")}
+                             for role in roles}}
+    # So the lock screen counts only what the gate files next.
+    if action == "clear" and kind == "persist" and not args:
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        sent = json.loads(saved.read_text())["sent"]
+        for ident in sent:
+            bus("CloseNotification", str(ident))
+        return {"closed": len(sent)}
     # V-NOTIFY-SETTINGS: stock Settings writes the keys; these only open it,
     # read it and what it stored, and close it.
     if action in ("settings", "tree", "close", "observe", "clear") and kind == "panel" and not args:
