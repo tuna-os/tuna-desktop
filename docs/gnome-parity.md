@@ -177,8 +177,12 @@ The comparison reports card and list geometry, expansion and which texts show.
 It fails on a missing side, on a lock-screen text that GNOME hides and on a
 listed excluded app; geometry and visual differences only go into the report.
 Tuna Desktop keeps a notification after its sender leaves, unlike GNOME, so its
-capture closes each banner with `CloseNotification`. The paired run has not
-been dispatched yet (#3278).
+capture closes each banner with `CloseNotification`.
+
+The pair was captured on 2026-12-26 in run
+[51894403467](https://github.com/tuna-os/tuna-desktop/actions/runs/51894403467)
+(#3278). The run passed, with banner and lock-screen differences, none of them
+accepted; [the P-NT-03 entry](parity/P-NT-03.md) lists them.
 
 ### Keyring dialog (P-SY-19)
 

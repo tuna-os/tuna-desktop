@@ -39,10 +39,14 @@ popover.tuna-shell-popover > contents {
   border-color: rgba(255, 255, 255, 0.5);
   box-shadow: 0 2px 4px 0 transparent;
 }
+/* Quick settings draws its border as an outline (style.css). */
+popover.tuna-qs > contents {
+  outline-color: rgba(255, 255, 255, 0.5);
+}
 /* The panel at 60% brightness under an open toggle menu. */
 popover.tuna-qs.qs-dimmed > contents {
   background-color: #101010;
-  border-color: rgba(153, 153, 153, 0.5);
+  outline-color: rgba(153, 153, 153, 0.5);
 }
 
 /* The keyboard focus, on any control in a menu: $accent_color, the accent

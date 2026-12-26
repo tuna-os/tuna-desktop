@@ -492,6 +492,35 @@ fn lost_catalogue_keeps_local_files() {
     }
 }
 
+#[test]
+fn mount_open_file_is_left_alone_until_closed() {
+    let remote = MockRemote::with(&[("a.txt", "one")]);
+    let fixture = fixture(remote);
+    let path = fixture.public.join("a.txt");
+    let open = || {
+        let path = path.clone();
+        bounded(move || fs::File::open(path).unwrap())
+    };
+    // The first open downloads, the second finds the file local.
+    let (first, second) = (open(), open());
+    fixture.remote.write("a.txt", "new");
+    for file in [first, second] {
+        fixture.drive.sync(&|_| {}).unwrap();
+        assert!(fixture.drive.free_up_space("a.txt", &|_| {}).is_err());
+        assert_eq!(
+            fs::read_to_string(fixture.content.join("a.txt")).unwrap(),
+            "one"
+        );
+        drop(file);
+    }
+    // The kernel releases a file a moment after it is closed.
+    wait_until("the update", || {
+        fixture.drive.sync(&|_| {}).unwrap();
+        fs::read_to_string(fixture.content.join("a.txt")).unwrap() == "new"
+    });
+    assert_eq!(read(path.clone()).unwrap(), "new");
+}
+
 /// One download in an hour: no test waits for the next one.
 fn one_download() -> Limit {
     Limit {

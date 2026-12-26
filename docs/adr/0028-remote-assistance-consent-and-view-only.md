@@ -1,11 +1,11 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3 are built. There is no app, so nothing calls `Allow` for
-  a person yet, and no frame is read or sent. The acceptance is an agent's ruling on the
-  maintainer's behalf on #1825, not an independent audit by a person. So is the
+- Status: Accepted. Delivery steps 1 to 3 and 4a are built. There is no app, so nothing calls
+  `Allow` for a person yet, and no screen content is read or sent. The acceptance is an agent's
+  ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
   [security review of step 3](#security-review-of-step-3). Step 2's path check does **not** see a
-  helper that migrates its path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
-  for step 4
+  helper that migrates its path ([Threats](#threats)): that limit is
+  [accepted for step 4](#ruling-on-the-path-check-limit-for-step-4) too
 - Date: 2026-12-25
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -122,6 +122,8 @@ Rules for (b):
 - On the wire: a four-byte length, then one encoded frame, at most 4 MiB. The viewer refuses a
   longer one, and frames over 7680×4320, before it allocates for them.
 - A slow link drops raw frames before encoding. At most one encoded frame waits to be sent.
+- Step 4a has no decoder, so it does not check the 7680×4320 limit. The step that adds the viewer's
+  decoder (step 6) must.
 - Nothing is written to disk. The viewer offers no recording, but it cannot stop a helper from
   recording their own screen.
 - **New dependencies**, to add in the step that uses them: the `gstreamer` and `gstreamer-app`
@@ -178,7 +180,27 @@ would be asked for (`no-lock-state`), and so does losing it after that.
 its own. Ending it closes the pending request and the portal session, then that connection: the
 portal drops what a client that left the bus asked for, so a late reply cannot leave a grant. A
 cancelled or failed request, the session's `Closed`, and the portal frontend leaving the bus end
-the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4 adds it with the frames.
+the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4b adds it with the encoder.
+
+### As built (step 4a)
+
+[`frames.rs`](../../crates/assisted/src/frames.rs): the frame stream alone, fed with bytes. The
+service sends no frame and no `viewing`.
+
+- A host's `Session` gives a `FrameSender`. Its source takes the one waiting place (`reserve`)
+  before it encodes, and drops the raw frame when there is none. One more frame may be in the
+  middle of being written.
+- Every endpoint's QUIC send window is 64 KiB, so a slow link holds up the writer. The default
+  would have buffered megabytes of frames. What this does to throughput on a real link is
+  *(to verify)*.
+- A receiver that stops reading holds up the host once its stream window is full. Frames up to
+  that window have then left the host and wait at the helper.
+- The helper's session allows the host's one unidirectional stream; no endpoint allows one before
+  that, and the host never does. The helper holds at most one received frame that was not taken,
+  and another being read. It gives out none after the session ends.
+- No frame is written before the path check has passed once.
+- On every ending the host's unsent frame data is discarded: it resets the stream before it says
+  goodbye or closes the connection, and a dropped `Session` closes the connection at once.
 
 ## Threats
 
@@ -220,7 +242,7 @@ selected.
 - **So** a paired, hostile helper (or whoever can rewrite its datagrams on the way) can have the
   host send the session's traffic off the local network for as long as the session lasts, up to 60
   minutes, and this check will not notice. So far that traffic is `alive` and QUIC's own frames.
-  From step 4 it would be the screen. A helper can also forward what it receives by any other
+  From step 4b it will be the screen. A helper can also forward what it receives by any other
   means, which no check here can stop.
 - **Also not covered:** replies to a datagram with a routed or spoofed source address, as in ADR
   0023; IPv6, which no test reaches; and probes of addresses on the local subnets.
@@ -233,6 +255,24 @@ new decision. Closing it needs iroh to report a
 migration or to let a server refuse it, or another way to hold the socket to the subnet; none was
 established here.
 
+### Ruling on the path check limit for step 4
+
+This is the new decision that the ruling above asks for. It was made on 2026-12-26 by Claude, the
+decider acting under the maintainer's delegation on #1825; it is not an independent audit by a
+person. The limit is **accepted for step 4 (4a and 4b)**, for attended, view-only use paired on the
+LAN, because:
+
+- Frames travel only inside the QUIC connection authenticated to the paired helper's endpoint, so
+  another address that gets the datagrams cannot read them.
+- A paired hostile helper already receives the screen and can forward it by other means.
+- Whoever can rewrite datagrams on the path can already copy or block them.
+
+**What remains:** encrypted screen traffic can leave the local network without the check noticing,
+for up to the session's lifetime. So "LAN only" is not a guarantee against a hostile paired peer,
+and no user-facing text may claim it is. The acceptance does not cover internet pairing, relays,
+unattended access or control (slice 3). The off-subnet check stays, and so does the test
+`a_migrated_path_is_not_seen_by_the_path_check`.
+
 ## Delivery steps: one pull request each
 
 | Step | Content | Tests | Gate and lane | Security review |
@@ -240,7 +280,8 @@ established here.
 | 1 | A live session in `crates/assisted`: the new ALPN, both sides keep the connection, control messages, silence limit and lifetime. Not wired into the service | Over loopback: both sides stay connected after pairing; each end reason reaches the other side; silence ends it within two seconds; an unknown or over-long message ends it; a second helper is refused | `G-ASSIST-SESSION`, `desktop-proofs` | Yes |
 | 2 (built) | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
 | 3 (built) | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
-| 4 | Encode and send frames to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the size and queue limits; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
+| 4a (built) | The frame stream, fed with bytes. No capture, encoder or new dependency | Over loopback: a frame arrives intact; an over-long one ends the session; a stalled receiver does not grow the queue; no frame arrives after an ending; control messages still pass | `G-ASSIST-FRAMES`, `desktop-proofs` | Yes |
+| 4b | The encoder, the portal node, sending to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
 | 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
@@ -284,9 +325,10 @@ Reviewed on 2026-12-26 by Claude, as the decider acting under the maintainer's d
 independent audit by a person. Scope read: [`portal.rs`](../../crates/assisted/src/portal.rs), the
 [`service.rs`](../../crates/assisted/src/service.rs) changes, and the workflow, container and
 proof-script changes. There is no finding that needs a code change before merge. The step 2
-path-migration limit is unchanged and still blocks step 4. This review does not cover step 4.
+path-migration limit is unchanged. It blocked step 4 until the
+[later ruling](#ruling-on-the-path-check-limit-for-step-4). This review does not cover step 4.
 
-Steps 1 to 3 send no frame. Each step also adds its rows to
+Steps 1 to 4a send no screen content. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
 
 ## Consequences

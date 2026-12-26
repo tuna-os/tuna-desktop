@@ -1,0 +1,1271 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "1cdd3aa1ee0a95dd2dbc72058a9634104af4dcf9d238092d137ce7b7f2405988",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "overview_dash_js_sha256": "75642bd663c29bd1c75088346bc3a99c60e7cc1426746d86332f072633bc6fd0",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/dash.js"
+ },
+ "directions": [
+  {
+   "name": "dash-add",
+   "transitions": [
+    {
+     "part": "other",
+     "target": "Gjs_ui_windowPreview_WindowPreview",
+     "property": "scale-x",
+     "mode": "EASE_OUT_CUBIC",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "other",
+     "target": "Gjs_ui_windowPreview_WindowPreview",
+     "property": "scale-y",
+     "mode": "EASE_OUT_CUBIC",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "scale-x",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "scale-y",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    125,
+    150,
+    200
+   ],
+   "icon_size": 64,
+   "item": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "rect": [
+     [
+      724,
+      744,
+      0,
+      0
+     ],
+     [
+      716.8438,
+      719.5,
+      15.3125,
+      49
+     ],
+     [
+      701.5,
+      702,
+      45,
+      84
+     ],
+     [
+      695.832,
+      695.875,
+      59.0859,
+      96.25
+     ],
+     [
+      689.3438,
+      691.5,
+      70.3125,
+      105
+     ],
+     [
+      684,
+      688,
+      80,
+      112
+     ]
+    ],
+    "opacity": [
+     0,
+     111,
+     191,
+     219,
+     239,
+     255
+    ],
+    "paint_opacity": [
+     0,
+     111,
+     191,
+     219,
+     239,
+     255
+    ],
+    "scale_x": [
+     0,
+     0.4375,
+     0.75,
+     0.8594,
+     0.9375,
+     1
+    ],
+    "scale_y": [
+     0,
+     0.4375,
+     0.75,
+     0.8594,
+     0.9375,
+     1
+    ]
+   },
+   "neighbours": {
+    "org.gnome.Nautilus.desktop": [
+     [
+      475,
+      688,
+      80,
+      112
+     ],
+     [
+      458,
+      688,
+      80,
+      112
+     ],
+     [
+      445,
+      688,
+      80,
+      112
+     ],
+     [
+      441,
+      688,
+      80,
+      112
+     ],
+     [
+      438,
+      688,
+      80,
+      112
+     ],
+     [
+      435,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.Calculator.desktop": [
+     [
+      555,
+      688,
+      80,
+      112
+     ],
+     [
+      538,
+      688,
+      80,
+      112
+     ],
+     [
+      525,
+      688,
+      80,
+      112
+     ],
+     [
+      522,
+      688,
+      80,
+      112
+     ],
+     [
+      518,
+      688,
+      80,
+      112
+     ],
+     [
+      515,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.TextEditor.desktop": [
+     [
+      635,
+      688,
+      80,
+      112
+     ],
+     [
+      618,
+      688,
+      80,
+      112
+     ],
+     [
+      605,
+      688,
+      80,
+      112
+     ],
+     [
+      602,
+      688,
+      80,
+      112
+     ],
+     [
+      598,
+      688,
+      80,
+      112
+     ],
+     [
+      595,
+      688,
+      80,
+      112
+     ]
+    ],
+    "separator": [
+     [
+      719,
+      706,
+      1,
+      64
+     ],
+     [
+      702,
+      706,
+      1,
+      64
+     ],
+     [
+      689,
+      706,
+      1,
+      64
+     ],
+     [
+      686,
+      706,
+      1,
+      64
+     ],
+     [
+      682,
+      706,
+      1,
+      64
+     ],
+     [
+      679,
+      706,
+      1,
+      64
+     ]
+    ],
+    "show-apps": [
+     [
+      724,
+      688,
+      80,
+      112
+     ],
+     [
+      742,
+      688,
+      80,
+      112
+     ],
+     [
+      754,
+      688,
+      80,
+      112
+     ],
+     [
+      758,
+      688,
+      80,
+      112
+     ],
+     [
+      762,
+      688,
+      80,
+      112
+     ],
+     [
+      764,
+      688,
+      80,
+      112
+     ]
+    ]
+   },
+   "settled": {
+    "icon_size": 64,
+    "item": {
+     "visible": true,
+     "rect": [
+      684,
+      688,
+      80,
+      112
+     ],
+     "opacity": 255,
+     "paint_opacity": 255,
+     "scale_x": 1,
+     "scale_y": 1
+    },
+    "neighbours": {
+     "org.gnome.Nautilus.desktop": [
+      435,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.Calculator.desktop": [
+      515,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.TextEditor.desktop": [
+      595,
+      688,
+      80,
+      112
+     ],
+     "separator": [
+      679,
+      706,
+      1,
+      64
+     ],
+     "show-apps": [
+      764,
+      688,
+      80,
+      112
+     ]
+    }
+   }
+  },
+  {
+   "name": "dash-remove",
+   "transitions": [
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "scale-x",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "scale-y",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "part": "item",
+     "target": "Gjs_ui_dash_DashItemContainer",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    125,
+    150,
+    200
+   ],
+   "icon_size": 64,
+   "item": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "rect": [
+     [
+      680,
+      688,
+      80,
+      112
+     ],
+     [
+      706.8438,
+      712.5,
+      25.3125,
+      63
+     ],
+     [
+      717.5,
+      730,
+      5,
+      28
+     ],
+     [
+      718.832,
+      736.125,
+      1.582,
+      15.75
+     ],
+     [
+      719.3438,
+      740.5,
+      0.3125,
+      7
+     ],
+     [
+      720,
+      744,
+      0,
+      0
+     ]
+    ],
+    "opacity": [
+     255,
+     143,
+     63,
+     35,
+     15,
+     0
+    ],
+    "paint_opacity": [
+     255,
+     143,
+     63,
+     35,
+     15,
+     0
+    ],
+    "scale_x": [
+     1,
+     0.5625,
+     0.25,
+     0.1406,
+     0.0625,
+     0
+    ],
+    "scale_y": [
+     1,
+     0.5625,
+     0.25,
+     0.1406,
+     0.0625,
+     0
+    ]
+   },
+   "neighbours": {
+    "org.gnome.Nautilus.desktop": [
+     [
+      440,
+      688,
+      80,
+      112
+     ],
+     [
+      457,
+      688,
+      80,
+      112
+     ],
+     [
+      470,
+      688,
+      80,
+      112
+     ],
+     [
+      474,
+      688,
+      80,
+      112
+     ],
+     [
+      477,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.Calculator.desktop": [
+     [
+      520,
+      688,
+      80,
+      112
+     ],
+     [
+      537,
+      688,
+      80,
+      112
+     ],
+     [
+      550,
+      688,
+      80,
+      112
+     ],
+     [
+      554,
+      688,
+      80,
+      112
+     ],
+     [
+      557,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.TextEditor.desktop": [
+     [
+      600,
+      688,
+      80,
+      112
+     ],
+     [
+      617,
+      688,
+      80,
+      112
+     ],
+     [
+      630,
+      688,
+      80,
+      112
+     ],
+     [
+      634,
+      688,
+      80,
+      112
+     ],
+     [
+      637,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ]
+    ],
+    "show-apps": [
+     [
+      760,
+      688,
+      80,
+      112
+     ],
+     [
+      742,
+      688,
+      80,
+      112
+     ],
+     [
+      730,
+      688,
+      80,
+      112
+     ],
+     [
+      725,
+      688,
+      80,
+      112
+     ],
+     [
+      722,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ]
+    ]
+   },
+   "settled": {
+    "icon_size": 64,
+    "item": null,
+    "neighbours": {
+     "org.gnome.Nautilus.desktop": [
+      480,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.Calculator.desktop": [
+      560,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.TextEditor.desktop": [
+      640,
+      688,
+      80,
+      112
+     ],
+     "show-apps": [
+      720,
+      688,
+      80,
+      112
+     ]
+    }
+   }
+  },
+  {
+   "input": "pointer",
+   "name": "label-show",
+   "transitions": [
+    {
+     "part": "label",
+     "target": "StLabel",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    25,
+    50,
+    75,
+    100,
+    125,
+    150
+   ],
+   "icon_size": 64,
+   "label": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "rect": [
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ]
+    ],
+    "opacity": [
+     0,
+     77,
+     141,
+     191,
+     226,
+     247,
+     255
+    ],
+    "paint_opacity": [
+     0,
+     77,
+     141,
+     191,
+     226,
+     247,
+     255
+    ]
+   },
+   "neighbours": {
+    "org.gnome.Nautilus.desktop": [
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.Calculator.desktop": [
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.TextEditor.desktop": [
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ]
+    ],
+    "show-apps": [
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ]
+    ]
+   },
+   "settled": {
+    "icon_size": 64,
+    "label": {
+     "visible": true,
+     "rect": [
+      490,
+      647,
+      60,
+      33
+     ],
+     "opacity": 255,
+     "paint_opacity": 255
+    },
+    "neighbours": {
+     "org.gnome.Nautilus.desktop": [
+      480,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.Calculator.desktop": [
+      560,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.TextEditor.desktop": [
+      640,
+      688,
+      80,
+      112
+     ],
+     "show-apps": [
+      720,
+      688,
+      80,
+      112
+     ]
+    }
+   }
+  },
+  {
+   "input": "pointer",
+   "name": "label-hide",
+   "transitions": [
+    {
+     "part": "label",
+     "target": "StLabel",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    25,
+    50,
+    75,
+    100
+   ],
+   "icon_size": 64,
+   "label": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "rect": [
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ],
+     [
+      490,
+      647,
+      60,
+      33
+     ]
+    ],
+    "opacity": [
+     255,
+     143,
+     63,
+     15,
+     0
+    ],
+    "paint_opacity": [
+     255,
+     143,
+     63,
+     15,
+     0
+    ]
+   },
+   "neighbours": {
+    "org.gnome.Nautilus.desktop": [
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ],
+     [
+      480,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.Calculator.desktop": [
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ],
+     [
+      560,
+      688,
+      80,
+      112
+     ]
+    ],
+    "org.gnome.TextEditor.desktop": [
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ],
+     [
+      640,
+      688,
+      80,
+      112
+     ]
+    ],
+    "show-apps": [
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ],
+     [
+      720,
+      688,
+      80,
+      112
+     ]
+    ]
+   },
+   "settled": {
+    "icon_size": 64,
+    "label": {
+     "visible": false,
+     "rect": [
+      490,
+      647,
+      60,
+      33
+     ],
+     "opacity": 0,
+     "paint_opacity": 0
+    },
+    "neighbours": {
+     "org.gnome.Nautilus.desktop": [
+      480,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.Calculator.desktop": [
+      560,
+      688,
+      80,
+      112
+     ],
+     "org.gnome.TextEditor.desktop": [
+      640,
+      688,
+      80,
+      112
+     ],
+     "show-apps": [
+      720,
+      688,
+      80,
+      112
+     ]
+    }
+   }
+  }
+ ]
+}

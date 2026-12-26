@@ -21,7 +21,7 @@ use tuna_assist::{
 use tuna_assisted::{
     pair, pair_session, Cause, FoundHost, HostError, HostEvent, HostList, IdentitySigner, Notice,
     PairingHost, RunError, Session, SessionEnd, SessionEvent, SignError, Subnet, Timing,
-    MAX_UNSTARTED, PAIRING_ALPN, SESSION_ALPN,
+    MAX_FRAME_LEN, MAX_UNSTARTED, PAIRING_ALPN, SESSION_ALPN,
 };
 
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -514,6 +514,32 @@ async fn both_sides_stay_connected_after_pairing_and_hear_each_other() {
     assert_eq!(next(&mut host).await, SessionEvent::Keyframe);
     assert!(!host.send(Notice::Keyframe));
     assert!(!helper.send(Notice::Viewing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_crosses_a_paired_session_intact() {
+    let (mut host, mut helper) = sessions(Timing::default(), Timing::default()).await;
+    assert!(helper.frame_sender().is_none());
+    assert!(host.take_frames().is_none());
+    let sender = host.frame_sender().unwrap();
+    let mut receiver = helper.take_frames().unwrap();
+    for size in [1, 64 * 1024, MAX_FRAME_LEN] {
+        let frame: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let slot = timeout(WAIT, async {
+            loop {
+                if let Some(slot) = sender.reserve() {
+                    return slot;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        assert!(slot.await.expect("a place").send(frame.clone()));
+        let got = timeout(WAIT, receiver.next()).await.expect("a frame");
+        assert!(got == Some(frame), "the frame of {size} bytes changed");
+    }
+    still_open(&mut host).await;
+    host.end();
+    assert_eq!(timeout(WAIT, receiver.next()).await.unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

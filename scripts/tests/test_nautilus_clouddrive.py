@@ -813,7 +813,8 @@ class SendTest(PluginTest):
         stand_in = "Tuna Cloud Drives: this item opens in a web browser.\n"
         for name, content in (("a.gdoc.tuna-web", stand_in),
                               (".goutputstream-ABC123", "half"),
-                              (".tuna-clouddrive-1-2.tmp", "half")):
+                              (".tuna-clouddrive-1-2.tmp", "half"),
+                              (".xdp-a.txt-Ab12Cd", "half")):
             with self.subTest(name):
                 body = self.send(self.file(f"home/{name}", content))
                 self.assertIn("1 file could not be copied", body)
@@ -824,8 +825,9 @@ class SendTest(PluginTest):
     def test_other_files_with_those_endings_are_copied(self):
         others = [self.file("home/notes.tuna-web", "mine"),
                   self.file("home/.tuna-clouddrive-notes", "mine"),
-                  self.file("home/x.tmp", "mine")]
-        self.assertIn("3 files were copied", self.send(*others))
+                  self.file("home/x.tmp", "mine"),
+                  self.file("home/.xdpfile", "mine")]
+        self.assertIn("4 files were copied", self.send(*others))
 
     def test_a_local_folder_or_pipe_takes_the_name(self):
         target = self.drive / "docs" / "s3cret.txt"
