@@ -6,9 +6,10 @@ Usage: tuna-overview-dash-reference [--capture DIR] [--out FILE] [--publish]
 DIR is the output of `scripts/tuna-gnome-reference --overview-dash`
 (overview-dash.json, its frames and image.txt; default
 target/gnome-reference-overview-dash). For each direction (an app's dash item
-added and removed, a dash label faded in and out) the reference keeps the
+added and removed, a dash label faded in and out, the drag placeholder shown and
+hidden) the reference keeps the
 transitions GNOME ran and, as one list per value with an entry per sample time,
-the item or label and the neighbouring items' rectangles, and for a label
+the item, placeholder or label and the neighbouring items' rectangles, and for a label
 whether the pointer or GNOME's hover handling ("signal") drove it. A capture that failed,
 lacks a direction, sample, frame or field, has an unknown input, lacks a transition, where the sampled
 actor never fades, the icon size or the neighbours change within a direction, or
@@ -41,7 +42,11 @@ DIRECTIONS = {
     "dash-remove": ("item", ITEM, ITEM_TIMES),
     "label-show": ("label", ("opacity",), [0, 25, 50, 75, 100, 125, 150]),
     "label-hide": ("label", ("opacity",), [0, 25, 50, 75, 100]),
+    "placeholder-show": ("placeholder", ITEM, ITEM_TIMES),
+    "placeholder-hide": ("placeholder", ITEM, ITEM_TIMES),
 }
+# Their sampled actor is destroyed once settled.
+DESTROYED = ("dash-remove", "placeholder-hide")
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview dash"
 
@@ -75,7 +80,7 @@ def rectangle(where, rect):
 def distil_actor(where, part, actor):
     if not isinstance(actor.get("visible"), bool):
         fail(f"{where}: missing visible")
-    names = ("opacity", "paint_opacity") + (("scale_x", "scale_y") if part == "item" else ())
+    names = ("opacity", "paint_opacity") + (("scale_x", "scale_y") if part != "label" else ())
     return {"visible": actor["visible"], "rect": rectangle(where, actor.get("rect"))} | {
         name: number(where, actor, name) for name in names}
 
@@ -134,7 +139,7 @@ def distil_direction(direction, directory):
 
     if not direction.get("settled"):
         fail(f"{name}: missing settled")
-    gone = name == "dash-remove"
+    gone = name in DESTROYED
     settled = distil_record(f"{name} settled", part, direction["settled"], directory, gone)
     last = samples[-1][part]
     if name == "label-hide":
@@ -142,7 +147,7 @@ def distil_direction(direction, directory):
             fail(f"{name}: the label is still shown")
     elif not gone and (not near(last["rect"], settled[part]["rect"]) or last["opacity"] != settled[part]["opacity"]):
         fail(f"{name}: the last sample differs from settled")
-    # How the label was hovered; dash-add and dash-remove take no input.
+    # How the label was hovered; only the label directions record it.
     source = {}
     if part == "label":
         source["input"] = text(name, direction, "input")

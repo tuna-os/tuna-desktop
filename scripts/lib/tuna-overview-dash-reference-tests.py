@@ -22,27 +22,31 @@ DIRECTIONS = {  # name: (part, sample times, progress at time t)
     "dash-remove": ("item", [0, 50, 100, 125, 150, 200], lambda t: 1 - t / 200),
     "label-show": ("label", [0, 25, 50, 75, 100, 125, 150], lambda t: t / 150),
     "label-hide": ("label", [0, 25, 50, 75, 100], lambda t: 1 - t / 100),
+    "placeholder-show": ("placeholder", [0, 50, 100, 125, 150, 200], lambda t: t / 200),
+    "placeholder-hide": ("placeholder", [0, 50, 100, 125, 150, 200], lambda t: 1 - t / 200),
 }
+# The directions of run 51888072513, taken before the placeholder was sampled.
+COMMITTED_DIRECTIONS = ["dash-add", "dash-remove", "label-show", "label-hide"]
 
 
 def synthetic_capture():
     """Made-up linear motion."""
     def measure(progress, part, visible=True):
         record = {"visible": visible, "opacity": 255 * progress, "paint_opacity": 255 * progress,
-                  "rect": [100.123456, 700.0, 80.0 * (progress if part == "item" else 1), 80.0]}
-        if part == "item":
+                  "rect": [100.123456, 700.0, 80.0 * (progress if part != "label" else 1), 80.0]}
+        if part != "label":
             record |= {"scale_x": progress, "scale_y": progress}
         return record
 
     def record(name, png, part, progress, settled=False):
         found = {"png": png, "icon_size": 64,
                  "neighbours": {"show-apps": [200.0 + 80 * progress, 700.0, 80.0, 80.0]}}
-        gone = settled and name == "dash-remove"
+        gone = settled and name in ("dash-remove", "placeholder-hide")
         found[part] = None if gone else measure(progress, part, not (settled and name == "label-hide"))
         return found
 
     def direction(name, part, times, progress):
-        properties = ("scale-x", "scale-y", "opacity") if part == "item" else ("opacity",)
+        properties = ("scale-x", "scale-y", "opacity") if part != "label" else ("opacity",)
         return ({"input": "pointer"} if part == "label" else {}) | {
             "name": name,
             "transitions": [{"part": part, "target": "Synthetic", "property": p, "duration_ms": 99,
@@ -118,6 +122,9 @@ class OverviewDashReference(unittest.TestCase):
         self.assertIsNone(directions["dash-remove"]["settled"]["item"])
         self.assertEqual(directions["label-show"]["label"]["opacity"][-1], 255)
         self.assertEqual(directions["label-show"]["input"], "pointer")
+        self.assertEqual(directions["placeholder-show"]["placeholder"]["scale_x"], add["item"]["scale_x"])
+        self.assertIsNone(directions["placeholder-hide"]["settled"]["placeholder"])
+        self.assertNotIn("input", directions["placeholder-show"])
         self.assertNotIn("input", add)
 
         last = done.stdout.splitlines()[-1]
@@ -169,7 +176,17 @@ class OverviewDashReference(unittest.TestCase):
                  lambda d: d["directions"][3]["settled"]["label"].update(visible=True)),
                 ("missing settled", lambda d: d["directions"][0].pop("settled")),
                 ("label-show: missing input", lambda d: d["directions"][2].pop("input")),
-                ("label-hide: unknown input 'guess'", lambda d: d["directions"][3].update(input="guess"))):
+                ("label-hide: unknown input 'guess'", lambda d: d["directions"][3].update(input="guess")),
+                ("directions are", lambda d: d["directions"].pop(4)),
+                ("missing placeholder", lambda d: d["directions"][4]["samples"][1].pop("placeholder")),
+                ("no scale-x transition of placeholder",
+                 lambda d: d["directions"][4]["transitions"].pop(0)),
+                # The dash's own window-drag fade is not the placeholder's transition.
+                ("no opacity transition of placeholder",
+                 lambda d: d["directions"][5]["transitions"][2].update(part="other", target="Dash")),
+                ("the removed item is still there",
+                 lambda d: d["directions"][5]["settled"].update(
+                     placeholder=d["directions"][5]["samples"][0]["placeholder"]))):
             with self.subTest(message):
                 capture = synthetic_capture()
                 change(capture)
@@ -191,7 +208,7 @@ class CommittedReference(unittest.TestCase):
         image = reference["gnome"]["image"]
         self.assertEqual(image[0], "image")
         self.assertTrue(image[1])
-        self.assertEqual([d["name"] for d in reference["directions"]], list(DIRECTIONS))
+        self.assertEqual([d["name"] for d in reference["directions"]], COMMITTED_DIRECTIONS)
         for direction in reference["directions"]:
             with self.subTest(direction["name"]):
                 part, times, _ = DIRECTIONS[direction["name"]]
