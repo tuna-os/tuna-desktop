@@ -2307,7 +2307,7 @@ impl NotifyUi {
 
     /// Redraw the calendar's list and its placeholder on change.
     fn refresh_list(self: &Rc<Self>) {
-        let Ok(center) = self.center.lock() else {
+        let Ok(mut center) = self.center.lock() else {
             return;
         };
         // Reconcile even when the visible view is unchanged. The center can
@@ -2347,6 +2347,7 @@ impl NotifyUi {
         self.sync_placeholder(now.history.len());
         if self.list.is_mapped() {
             self.build_history(&center, &groups, &before.history, &now.expanded);
+            self.settle_listed(&mut center);
         } else {
             self.history_stale.set(true);
         }
@@ -2655,7 +2656,7 @@ impl NotifyUi {
             return;
         }
         // Held by a refresh that is mapping the list: it syncs after.
-        let Ok(center) = self.center.try_lock() else {
+        let Ok(mut center) = self.center.try_lock() else {
             return;
         };
         let groups = history_groups(&center);
@@ -2668,6 +2669,39 @@ impl NotifyUi {
             )
         };
         self.build_history(&center, &groups, &listed, &expanded);
+        // A completion running after the menu closed lists nothing seen.
+        self.settle_listed(&mut center);
+    }
+
+    /// The date menu lists what is in `center`'s history, which GNOME counts
+    /// as seen (`acknowledged`): a notification listed in the open menu and
+    /// not used there never shows its banner once the menu closes, as
+    /// messageTray.js drops acknowledged ones from its queue. The banner
+    /// already on screen when the menu opened is kept, and returns as the
+    /// menu closes. Does nothing while the list is off screen, or locked,
+    /// when the lock screen counts the unseen.
+    fn settle_listed(&self, center: &mut NotificationCenter) {
+        if !self.list.is_mapped() || self.locked.get() {
+            return;
+        }
+        let unseen: Vec<u64> = center
+            .history()
+            .iter()
+            .filter(|n| !n.acknowledged())
+            .map(|n| n.id)
+            .collect();
+        // Writes only when something was unseen.
+        center.acknowledge(&unseen);
+        let showing = self.showing.get();
+        let waiting: Vec<u64> = center
+            .banners()
+            .iter()
+            .map(|n| n.id)
+            .filter(|id| Some(*id) != showing)
+            .collect();
+        for id in waiting {
+            let _ = center.dismiss(id);
+        }
     }
 
     /// Replace the history list's cards and groups. `listed` are the ids
@@ -5779,6 +5813,121 @@ mod gtk_action_lifecycle_tests {
         println!("NOTIFY-LIST-ACTIVATE pass a click, Enter or Space on a date-menu card and an action on a banner run once and take the notification away unless it is resident; actual GTK under Xvfb");
     }
 
+    /// What the open date menu lists is seen, as in GNOME: a notification
+    /// listed there and not used never shows its banner when the menu
+    /// closes, queued or arriving under the open menu, while the banner
+    /// already on screen when the menu opened returns.
+    fn prove_listed_notifications_are_seen(app: &gtk::Application) {
+        use tuna_shell_host::notifications::Incoming;
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        center.lock().unwrap().set_policy(Arc::new(OneApp));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(600)
+            .child(&ui.pane)
+            .build();
+        let list = ui.list.clone().upcast::<gtk::Widget>();
+        let plain = |title: &str| Incoming {
+            app: "Installed".to_owned(),
+            desktop_entry: "org.example.Installed".to_owned(),
+            title: title.to_owned(),
+            ..Default::default()
+        };
+        let state = |id: u64| {
+            let center = center.lock().unwrap();
+            (
+                center
+                    .history()
+                    .iter()
+                    .find(|n| n.id == id)
+                    .map(|n| n.acknowledged()),
+                center.banners().iter().any(|n| n.id == id),
+            )
+        };
+        let open_menu = || {
+            ui.set_banner_blocked(true);
+            window.present();
+            wait_for("the menu is open", || ui.pane.is_mapped());
+        };
+        let close_menu = || {
+            window.set_visible(false);
+            ui.set_banner_blocked(false);
+            settle(&ui);
+        };
+        let card = |title: &str| {
+            wait_for("the card is on screen", || {
+                card_titled(&list, title).is_some_and(|card| card.is_mapped())
+            });
+        };
+        let shown = Rc::new(Cell::new(0));
+        {
+            let shown = shown.clone();
+            ui.banner_window
+                .connect_show(move |_| shown.set(shown.get() + 1));
+        }
+
+        // Arriving under the open menu, never used there: seen, no banner.
+        open_menu();
+        let arrived = center.lock().unwrap().deliver(plain("Arrived"));
+        ui.refresh();
+        card("Arrived");
+        assert_eq!(state(arrived), (Some(true), false), "seen and not queued");
+        close_menu();
+        assert_eq!(shown.get(), 0, "no banner as the menu closes");
+        assert_eq!((ui.tray.get(), ui.showing.get()), (TrayState::Hidden, None));
+        ui.clear.emit_clicked();
+        settle(&ui);
+
+        // On screen when the menu opens, with another queued behind it:
+        // the queued one is seen and dropped, the shown one returns.
+        let on_screen = center.lock().unwrap().deliver(plain("On screen"));
+        ui.refresh();
+        settle(&ui);
+        assert_eq!(ui.showing.get(), Some(on_screen));
+        let queued = center.lock().unwrap().deliver(plain("Queued"));
+        ui.refresh();
+        assert_eq!(state(queued), (Some(false), true), "waits unseen");
+        open_menu();
+        card("Queued");
+        assert_eq!(state(queued), (Some(true), false), "seen, off the queue");
+        assert_eq!(state(on_screen), (Some(true), true), "the shown one waits");
+        assert_eq!(ui.showing.get(), Some(on_screen));
+        close_menu();
+        assert_eq!(ui.showing.get(), Some(on_screen), "it returns");
+        assert_eq!(ui.tray.get(), TrayState::Shown);
+        assert!(ui.banner_window.is_visible(), "its banner is on screen");
+        ui.remove(&[on_screen]);
+        settle(&ui);
+        assert_eq!(
+            (ui.tray.get(), ui.showing.get()),
+            (TrayState::Hidden, None),
+            "the queued one never drops in"
+        );
+        assert!(center.lock().unwrap().banners().is_empty());
+        ui.clear.emit_clicked();
+        settle(&ui);
+
+        // Queued before the menu opens, nothing on screen: the same.
+        ui.set_banner_blocked(true);
+        let early = center.lock().unwrap().deliver(plain("Early"));
+        ui.refresh();
+        assert_eq!(state(early), (Some(false), true), "waits unseen");
+        shown.set(0);
+        window.present();
+        wait_for("the menu is open", || ui.pane.is_mapped());
+        card("Early");
+        assert_eq!(state(early), (Some(true), false), "seen, off the queue");
+        close_menu();
+        assert_eq!(shown.get(), 0, "no banner as the menu closes");
+        assert_eq!((ui.tray.get(), ui.showing.get()), (TrayState::Hidden, None));
+
+        window.close();
+        ui.banner_window.close();
+        println!("NOTIFY-LIST-SEEN pass notifications listed in the open date menu are seen and leave the banner queue, a banner on screen as it opened returns; actual GTK under Xvfb");
+    }
+
     /// Opening an app from the date menu closes the menu, which lets the
     /// waiting banners in: the notification just used is seen, so it never
     /// drops in after that (messageTray.js drops acknowledged ones from its
@@ -6309,6 +6458,7 @@ mod gtk_action_lifecycle_tests {
         prove_list_cards_expand(&app);
         prove_activation(&app);
         prove_opening_an_app_settles_its_notifications(&app);
+        prove_listed_notifications_are_seen(&app);
         println!("G-NOTIFY-LOCAL-LIFECYCLE pass actual GTK clicked handlers and in-memory NotificationCenter; Xvfb source scope only");
     }
 }
