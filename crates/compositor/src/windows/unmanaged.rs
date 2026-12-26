@@ -63,6 +63,13 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::xwayland::{xwm::WmWindowType, X11Surface};
 
+/// An unmanaged window to draw: its surface, rectangle and clip.
+pub(crate) type UnmanagedDrawn = (
+    WlSurface,
+    Rectangle<i32, Logical>,
+    Option<Rectangle<i32, Logical>>,
+);
+
 /// One unmanaged window as the state file lists it: X11 window id,
 /// rectangle, owner, shown flag and type name.
 type X11UnmanagedEntry = (
@@ -280,13 +287,18 @@ impl WindowManager {
     /// reach.
     pub fn x11_unmanaged_entries(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
         self.x11_unmanaged_entries_without(&HashSet::new())
+            .into_iter()
+            .map(|(surface, rect, _)| (surface, rect))
+            .collect()
     }
 
-    /// [`Self::x11_unmanaged_entries`] less those of the windows in `excluded`.
+    /// [`Self::x11_unmanaged_entries`] less those of the windows in
+    /// `excluded`, each with the rectangle it is drawn in if its owner is
+    /// cut to one ([`Self::window_clip`]).
     pub(crate) fn x11_unmanaged_entries_without(
         &self,
         excluded: &HashSet<u64>,
-    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    ) -> Vec<UnmanagedDrawn> {
         if !self.x11_unmanaged_on_screen() {
             return Vec::new();
         }
@@ -298,12 +310,16 @@ impl WindowManager {
         self.x11_unmanaged
             .iter()
             .filter(|surface| surface.alive() && surface.is_override_redirect())
-            .filter(|surface| {
+            .filter_map(|surface| {
                 let owner = self.x11_unmanaged_owner(surface);
-                self.x11_unmanaged_shows(owner, &visible)
-                    && !owner.is_some_and(|id| excluded.contains(&id))
+                if !self.x11_unmanaged_shows(owner, &visible)
+                    || owner.is_some_and(|id| excluded.contains(&id))
+                {
+                    return None;
+                }
+                let clip = owner.and_then(|id| self.window_clip(id));
+                Some((surface.wl_surface()?, surface.geometry(), clip))
             })
-            .filter_map(|surface| Some((surface.wl_surface()?, surface.geometry())))
             .collect()
     }
 
@@ -322,9 +338,12 @@ impl WindowManager {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<i32, Logical>)> {
         let point = Point::<i32, Logical>::from((pos.x.floor() as i32, pos.y.floor() as i32));
-        self.x11_unmanaged_entries()
+        self.x11_unmanaged_entries_without(&HashSet::new())
             .into_iter()
             .rev()
+            // Not where it is cut off.
+            .filter(|(_, _, clip)| clip.is_none_or(|clip| clip.to_f64().contains(pos)))
+            .map(|(surface, rect, _)| (surface, rect))
             .find(|(surface, rect)| {
                 let local = point - rect.loc;
                 super::buffer_size(surface)

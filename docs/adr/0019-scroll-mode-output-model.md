@@ -351,7 +351,9 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      moved floating window resists, window placement, panel proximity,
      frame pacing, the work area a column maximizes into and the close
      dialog's monitor. The size-change snapshot, a closing window's ghost
-     and an X11 window's override-redirect menus are not clipped yet.
+     and an X11 window's override-redirect menus are clipped too (#3389),
+     and such a menu takes no input where it is cut off. A menu that no
+     window owns is not clipped.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening
@@ -443,6 +445,11 @@ Slice 2 is implemented:
 - `strip_columns_stay_off_the_neighbouring_output` in
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
+- `a_closing_strip_windows_ghost_stays_off_the_neighbouring_output` and
+  `a_strip_size_change_snapshot_is_cut_to_the_strips_output` in
+  `crates/compositor/src/runtime_surface_order_tests.rs`, and
+  `an_x11_strip_windows_menu_stays_off_the_neighbouring_output` in
+  `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Of slice 3, implemented are the view per strip, stored column ownership and
 a strip on every output:

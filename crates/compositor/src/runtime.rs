@@ -14159,7 +14159,7 @@ fn per_output_slide_distances(
 
 /// Output clip rectangle in `view`'s physical pixel coordinates while a
 /// per-monitor workspace slide is running (`workspaceAnimation.js:17-24,201-212`).
-fn slide_clip(
+pub(crate) fn slide_clip(
     rect: Option<Rectangle<i32, Logical>>,
     view: View,
 ) -> Option<Rectangle<i32, smithay::utils::Physical>> {
@@ -14460,9 +14460,10 @@ fn scene_elements(
                     }
                 }
                 snapshots.extend(
-                    crate::size_change::snapshot_element(renderer, snapshot, &frame, view).map(
-                        |element| (elements.len(), element, manager.modal_dim().multiplier(id)),
-                    ),
+                    crate::size_change::snapshot_element(renderer, snapshot, &frame, view, clip)
+                        .map(|element| {
+                            (elements.len(), element, manager.modal_dim().multiplier(id))
+                        }),
                 );
                 close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
@@ -14593,7 +14594,7 @@ fn scene_elements(
     for (surface, (x, y), layer) in crate::layer::layer_layout(state) {
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
-            for (surface, rect) in unmanaged.drain(..) {
+            for (surface, rect, clip) in unmanaged.drain(..) {
                 tree(
                     renderer,
                     &mut elements,
@@ -14601,7 +14602,7 @@ fn scene_elements(
                     rect.loc,
                     (1.0, 1.0),
                     1.0,
-                    None,
+                    slide_clip(clip, view),
                 );
             }
         }
@@ -14646,7 +14647,7 @@ fn scene_elements(
         }
     }
     #[cfg(feature = "xwayland")]
-    for (surface, rect) in unmanaged {
+    for (surface, rect, clip) in unmanaged {
         tree(
             renderer,
             &mut elements,
@@ -14654,7 +14655,7 @@ fn scene_elements(
             rect.loc,
             (1.0, 1.0),
             1.0,
-            None,
+            slide_clip(clip, view),
         );
     }
     // `elements` accumulates bottom-to-top (windows, then
@@ -16618,6 +16619,10 @@ mod power_save_frame_tests {
 #[cfg(test)]
 #[path = "runtime_surface_order_tests.rs"]
 mod surface_order_tests;
+
+#[cfg(all(test, feature = "xwayland"))]
+#[path = "runtime_x11_menu_clip_tests.rs"]
+mod x11_menu_clip_tests;
 
 /// Whether the input thread must move no cursor and leave it to the main
 /// loop: session lock, an active or eligible Wayland pointer constraint, or
