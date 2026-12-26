@@ -712,6 +712,54 @@ fn scrollbars(surface: &Surface, overlay: bool, failures: &mut Vec<String>) -> u
     checked
 }
 
+/// Where `widget` is in `top` as GTK 4.22 tells assistive technology: its
+/// place in each parent, summed, which leaves out every parent's padding
+/// and border (#3312). Older GTK adds them in, so `bounds()` would not show
+/// it there.
+fn reported(widget: &gtk::Widget, top: &gtk::Widget) -> (i32, i32) {
+    let mut at = widget.clone();
+    let (mut x, mut y) = (0, 0);
+    while at != *top {
+        let parent = at.parent().expect("inside the menu");
+        let place = at.compute_bounds(&parent).expect("allocated");
+        x += place.x().floor() as i32;
+        y += place.y().floor() as i32;
+        at = parent;
+    }
+    (x, y)
+}
+
+#[test]
+fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
+    if !admitted("TUNA_REQUIRE_QS_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.QsBoundsProof");
+    let surface = quick_settings(&app);
+    let buttons: Vec<gtk::Button> = all::<gtk::Button>(&surface.root)
+        .into_iter()
+        .filter(|b| b.is_mapped())
+        .collect();
+    assert!(buttons.len() >= 4, "{} buttons", buttons.len());
+    let off: Vec<String> = buttons
+        .iter()
+        .filter_map(|button| {
+            let drawn = button.compute_bounds(&surface.root).expect("allocated");
+            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+            let told = reported(button.upcast_ref(), &surface.root);
+            (told != drawn).then(|| {
+                format!(
+                    "{:?}: reported {told:?}, drawn {drawn:?}",
+                    button.css_classes()
+                )
+            })
+        })
+        .collect();
+    close(surface);
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("QS-BOUNDS pass every button of the quick-settings popover is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
 #[test]
 fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     if !admitted("TUNA_REQUIRE_SCROLLBARS") {

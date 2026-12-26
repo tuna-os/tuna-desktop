@@ -102,6 +102,8 @@ changed on one side and waiting for a sync is `syncing`.
   one rename. The core then checks the file that came out: anything that is
   not the last synced content becomes a conflict copy, even if it was saved
   during the download.
+- A file that is open through a mount is not replaced or removed, and nothing
+  is downloaded for it. A later sync does it, after the file is closed.
 - A download takes over the permission bits (read, write, execute) of the file
   it replaces, and is no more readable than that file while it is written. A
   new file or folder gets the usual permissions under the umask. Other
@@ -110,7 +112,8 @@ changed on one side and waiting for a sync is `syncing`.
 - An upload names the revision it replaces, and the engine refuses it if the
   remote has another.
 - `FreeUpSpace` needs the local content to equal the last synced content and
-  the remote to confirm that revision, so it does not work offline.
+  the remote to confirm that revision, so it does not work offline. It is
+  refused for a file that is open through a mount.
 - A missing local file becomes a placeholder. It does not delete the remote
   file. A renamed file is therefore a new file, and a placeholder at the old
   name; a pinned one is downloaded there again.
@@ -129,8 +132,9 @@ operation scans.
   mounted file system, and follows folders as deep as the remote listing does
   (128 levels).
 - It leaves out, without a report: symlinks, devices, pipes and sockets; the
-  core's own temporary files (`.tuna-clouddrive-*.tmp`); and names starting
-  with `.goutputstream-`, GLib's temporary files. Other hidden files are
+  core's own temporary files (`.tuna-clouddrive-*.tmp`); names starting
+  with `.goutputstream-`, GLib's temporary files; and regular files named
+  `.xdp-*`, the document portal's temporary files. Other hidden files are
   ordinary files.
 - It reports in `SyncReport::skipped`, and goes on after: a name that is not
   UTF-8, a folder that cannot be read, is too deep or is on another file
@@ -588,7 +592,8 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
   `GetState` knows a file or folder there, as what is only online has no local
   entry. If `GetState` fails otherwise, the file is not copied. What a drive
   never uploads is not copied either and counts as failed: a stand-in, and a
-  `.goutputstream-*` or `.tuna-clouddrive-*.tmp` file. Sources are only read.
+  `.goutputstream-*`, `.xdp-*` or `.tuna-clouddrive-*.tmp` file. Sources are
+  only read.
   Nothing is shared.
 - Limit: `GetState` knows what is only online from the listings since the service
   started. Before the first successful one, as when offline or paused since the
@@ -1530,7 +1535,7 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b and 3c are done, of the sub-slices 3a to 3g under
+   3a-2b, 3b, 3c and 3d-1 are done, of the sub-slices 3a to 3g under
    [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
    folders read-only, and only with `--placeholders`.
 4. Emblems and conflict notifications in Files.
@@ -1539,7 +1544,8 @@ open call, not a file on disk.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b and 3c are implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c and 3d-1 are
+implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a read-only mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1553,9 +1559,24 @@ that nobody has tried.
 The mount of 3a-2a differs from the design below in this. It is mounted
 read-only (`ro`), so the kernel refuses every change with `EROFS`, the `EPERM`
 cases of [Operations](#operations) too. It shows no extended attributes, and a
-download does not set the content file's time to the remote one. The core does
-not yet leave open files alone (3d). A process waiting for a download cannot
-interrupt it.
+download does not set the content file's time to the remote one. A process
+waiting for a download cannot interrupt it.
+
+As built in 3d-1:
+
+- The files open through a mount are counted per drive and path, until the
+  kernel releases them or the mount is gone. `Drive::open` outside a mount does
+  not count.
+- A sync leaves such a file as it is and reports no error: it shows as syncing
+  until a sync after it is closed. It fetches nothing for it. A local change is
+  still uploaded; if both sides changed, the conflict copy is made only once the
+  file is closed.
+- `FreeUpSpace` of it is `Failed`. `Pin` and `RestoreVersion` succeed, and the
+  local content follows later.
+- Nothing starts a sync when a file is closed: the next one that runs for
+  another reason updates it.
+- The scan and the file watch leave out files named `.xdp-*`, in real folders
+  too.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -1613,7 +1634,7 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
   not shown until the next listing.
 - It also keeps an inode number for each path, also for what the mount shows
   from the content folder only. A number is not reused, stays through a
-  download and a restart and, from 3d, follows a rename. The kernel builds a FUSE file handle
+  download and a restart and, from 3d-2, follows a rename. The kernel builds a FUSE file handle
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
@@ -1950,7 +1971,8 @@ work and a missing `/dev/fuse` fails the job.
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
-| 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
+| 3d-2 | Writes, truncate, replace, delete and rename of files and folders as above | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |

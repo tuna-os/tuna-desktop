@@ -43,6 +43,34 @@ pub(crate) fn keep_fully_visible(before: Rect, old: Rect, moved: Rect, new: Rect
     (result != moved).then_some(result)
 }
 
+/// The size half of Mutter 51's `constrain_fully_onscreen` on a monitor
+/// change, a move *and* resize (`meta_window_move_between_rects`): a window
+/// wholly inside `old` that no longer fits `new` shrinks into it, unless the
+/// client's minimum size `min` (zero: none) does not fit either.
+pub(crate) fn shrink_to_fit(
+    before: Rect,
+    old: Rect,
+    moved: Rect,
+    min: (i32, i32),
+    new: Rect,
+) -> Option<Rect> {
+    let (ax, ay, aw, ah) = new;
+    if !contains(old, before) || aw <= 0 || ah <= 0 || min.0 > aw || min.1 > ah {
+        return None;
+    }
+    let (x, y, w, h) = moved;
+    if w <= aw && h <= ah {
+        return None;
+    }
+    let (w, h) = (w.min(aw), h.min(ah));
+    Some((
+        x.clamp(ax, ax.saturating_add(aw - w)),
+        y.clamp(ay, ay.saturating_add(ah - h)),
+        w,
+        h,
+    ))
+}
+
 /// The height of title bar kept inside a workarea.
 const TITLE_BAR: i32 = 32;
 
@@ -65,9 +93,9 @@ fn title_bar_visible(area: Rect, window: Rect) -> bool {
 }
 
 /// [`keep_fully_visible`] for an output that stayed and changed its scale or
-/// mode. A window it does not cover, too large or only partly visible, still
-/// keeps a title bar that was visible before: never above `new`, and enough of
-/// it inside to drag. A too tall window that was horizontally inside `old`
+/// mode, after [`shrink_to_fit`]. A window it does not cover, too large or
+/// only partly visible, still keeps a title bar that was visible before: never
+/// above `new`, and enough of it inside to drag. A too tall window that was horizontally inside `old`
 /// and fits `new`'s width also stays horizontally inside.
 pub(crate) fn keep_visible_on_same_output(
     before: Rect,
@@ -99,7 +127,8 @@ pub(crate) fn keep_visible_on_same_output(
 }
 
 /// Move only when the old title bar was visible on the same named output.
-/// Never resize a client, migrate a removed output, or undo a user move.
+/// This pass never resizes a client, migrates a removed output, or undoes a
+/// user move.
 pub(crate) fn reposition(window: Rect, old: Rect, new: Rect) -> Option<Rect> {
     if old == new {
         return None;

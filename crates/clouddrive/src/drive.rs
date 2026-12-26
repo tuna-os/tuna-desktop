@@ -31,7 +31,9 @@ use crate::engine::{
 };
 use crate::mount::shown_kind;
 use crate::store::{Base, Entries, Entry, Store};
-use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
+use crate::tree::{
+    stand_in_digest, Digest, Exactly, Hashing, Held, Installed, RelPath, Removal, Tree, MAX_DEPTH,
+};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
@@ -130,6 +132,7 @@ fn clear_link_name(share: &mut Share) {
     }
 }
 
+mod outcome;
 mod share;
 
 pub(crate) use share::Asked;
@@ -143,6 +146,8 @@ pub enum DriveError {
     NotFound,
     /// The local content is not confirmed to be on the remote.
     Unsynced,
+    /// The mount has the file open, so it may not be removed.
+    Open,
     /// The local file may be another account's
     /// ([`Drive::local_files_held`]) and is not what the remote has.
     Held,
@@ -181,6 +186,7 @@ impl fmt::Display for DriveError {
             Self::InvalidPath => f.write_str("not a path in a cloud drive"),
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
+            Self::Open => f.write_str("the file is open, so close it first"),
             Self::Held => f.write_str("the local file may belong to another account"),
             Self::Limited => f.write_str("too many downloads at once, so try again later"),
             Self::HeldChanged => f.write_str("these are not the held files"),
@@ -1037,7 +1043,10 @@ impl Drive {
                 let wanted = listing.web_only.contains(&item) && !taken(&path);
                 if !wanted
                     && self.is_stand_in(&path)
-                    && matches!(self.remove(&path, &stand_in_digest(), sink), Ok(true))
+                    && matches!(
+                        self.remove(&path, &stand_in_digest(), sink),
+                        Ok(Removal::Removed)
+                    )
                 {
                     let parents: Vec<_> = path.parents().collect();
                     // Innermost first, up to the first one that stays.
@@ -1090,7 +1099,8 @@ impl Drive {
     }
 
     /// Unpins a file and drops its local content, once the remote confirms
-    /// that it has exactly this content.
+    /// that it has exactly this content. Refused while a mount has the file
+    /// open.
     pub fn free_up_space(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
@@ -1102,6 +1112,9 @@ impl Drive {
             return Err(DriveError::WebOnly);
         }
         if let Some(local) = self.tree.digest(path)? {
+            if self.tree.is_open(path) {
+                return Err(DriveError::Open);
+            }
             let synced = match lock(&self.records).get(path).and_then(|r| r.base.as_ref()) {
                 Some(base) if base.digest == local => base.revision.clone(),
                 _ => return Err(DriveError::Unsynced),
@@ -1113,9 +1126,15 @@ impl Drive {
                     return Err(refused.err().unwrap_or(DriveError::Unsynced));
                 }
             }
-            if !self.remove(path, &local, sink)? {
+            let refused = match self.remove(path, &local, sink)? {
+                Removal::Removed => None,
+                // Opened since it was looked at.
+                Removal::Open => Some(DriveError::Open),
+                Removal::Kept | Removal::KeptBoth(_) => Some(DriveError::Unsynced),
+            };
+            if let Some(refused) = refused {
                 self.report(path, sink);
-                return Err(DriveError::Unsynced);
+                return Err(refused);
             }
         }
         {
@@ -1145,19 +1164,41 @@ impl Drive {
     ) -> Result<File, DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
+        self.saving(&mut store, || self.open_path(&path, sink, admit))
+    }
+
+    /// [`Self::open_within`] for a mount: the file is also held open, from
+    /// before the operation ends, so that no later one replaces it.
+    pub(crate) fn open_held(
+        &self,
+        path: &RelPath,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<(File, Held), DriveError> {
+        let mut store = lock(&self.operation);
         self.saving(&mut store, || {
-            if let Some(file) = self.tree.read(&path)? {
-                return Ok(file);
-            }
-            // Once, also if the remote changes and it is looked at again.
-            let admitted = Cell::new(false);
-            let once = || {
-                admitted.set(admitted.get() || admit());
-                admitted.get()
-            };
-            self.sync_item_within(&path, true, sink, &once)?;
-            self.tree.read(&path)?.ok_or(DriveError::NotFound)
+            let held = self.tree.hold_open(path);
+            Ok((self.open_path(path, sink, admit)?, held))
         })
+    }
+
+    fn open_path(
+        &self,
+        path: &RelPath,
+        sink: Sink,
+        admit: &dyn Fn() -> bool,
+    ) -> Result<File, DriveError> {
+        if let Some(file) = self.tree.read(path)? {
+            return Ok(file);
+        }
+        // Once, also if the remote changes and it is looked at again.
+        let admitted = Cell::new(false);
+        let once = || {
+            admitted.set(admitted.get() || admit());
+            admitted.get()
+        };
+        self.sync_item_within(path, true, sink, &once)?;
+        self.tree.read(path)?.ok_or(DriveError::NotFound)
     }
 
     /// Runs an operation, then saves once what it changed, also if it
@@ -1418,7 +1459,7 @@ impl Drive {
                 return Ok(());
             }
             // The remote has a file of this name, which takes its place.
-            if !self.remove(path, &content, sink)? {
+            if self.remove(path, &content, sink)? != Removal::Removed {
                 return Ok(());
             }
             local = None;
@@ -1453,10 +1494,11 @@ impl Drive {
             }
             (Some(local), remote) if self.holds(path) => self.match_held(path, local, remote),
             (Some(digest), None) if clean => {
-                if self.remove(path, &digest, sink)? {
+                if self.remove(path, &digest, sink)? == Removal::Removed {
                     lock(&self.records).remove(path);
                 } else {
-                    // Saved meanwhile: the next sync uploads it.
+                    // Saved meanwhile: the next sync uploads it. Or open,
+                    // and left for a later one.
                     self.agree(path, None, None);
                 }
                 Ok(())
@@ -1469,6 +1511,12 @@ impl Drive {
                 } else {
                     self.upload(path, Some(revision), sink)
                 }
+            }
+            // An open file is not replaced, so nothing is fetched for it. A
+            // later sync finds the base as it was.
+            (Some(_), Some(revision)) if self.tree.is_open(path) => {
+                self.agree(path, None, Some(revision));
+                Ok(())
             }
             // The remote changed. `download` keeps a local version that is
             // not the base as a conflict copy.
@@ -1551,11 +1599,20 @@ impl Drive {
         let mut content = Hashing::new(&temporary.file);
         let revision = self.contact(self.engine.fetch(path.as_str(), &mut content))?;
         let digest = content.digest();
-        let copy = self
-            .tree
-            .install(temporary, &digest, path, replaces.as_ref(), &|copy| {
-                self.knows(copy)
-            })?;
+        let installed =
+            self.tree
+                .install(temporary, &digest, path, replaces.as_ref(), &|copy| {
+                    self.knows(copy)
+                })?;
+        let copy = match installed {
+            Installed::Done => None,
+            Installed::KeptBoth(copy) => Some(copy),
+            // Opened during the transfer: the base stays for a later sync.
+            Installed::Open => {
+                self.agree(path, None, Some(revision));
+                return Ok(());
+            }
+        };
         // The base must not outlive the content: after a power failure the old
         // content would look like a local edit of the new revision.
         let durable = self.tree.sync_folder(path);
@@ -1568,14 +1625,13 @@ impl Drive {
         Ok(durable?)
     }
 
-    /// Drops the local file if its content is `content`, and says whether
-    /// nothing is left at `path`.
-    fn remove(&self, path: &RelPath, content: &Digest, sink: Sink) -> Result<bool, DriveError> {
+    /// Drops the local file if its content is `content` and it is not open.
+    fn remove(&self, path: &RelPath, content: &Digest, sink: Sink) -> Result<Removal, DriveError> {
         let removal = self.tree.remove(path, content, &|copy| self.knows(copy))?;
         if let Removal::KeptBoth(copy) = &removal {
             self.conflict(path, copy, true, sink);
         }
-        Ok(removal == Removal::Removed)
+        Ok(removal)
     }
 
     /// Records a conflict copy, a new local file, and tells about it. The

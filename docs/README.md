@@ -209,6 +209,8 @@ How one feature matches GNOME 51 and how it is proved. New notes go in
   effects.
 - [xwayland-on-demand.md](xwayland-on-demand.md) — XWayland socket
   activation.
+- [testing/accessible-bounds.md](testing/accessible-bounds.md) — padded
+  containers whose controls GTK 4.22 reports off their drawn positions.
 - [testing/bluefin-atspi-scope.md](testing/bluefin-atspi-scope.md) —
   pinned Project Bluefin AT-SPI scenario inventory and dispositions (not a
   pass result).
@@ -358,7 +360,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
-  behalf; only the session channel and the service that holds it are built.
+  behalf; steps 1 to 3 and 4a are built, and no frame is read from the screen or
+  sent by the service.
 
 Design proposals, not yet decisions:
 

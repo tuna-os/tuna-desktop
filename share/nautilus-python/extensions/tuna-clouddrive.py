@@ -329,7 +329,7 @@ def in_background(fn, *args):
 def never_uploaded(source):
     """Whether a drive would not upload a copy of the file source."""
     name = os.path.basename(source)
-    if name.startswith(".goutputstream-") or (
+    if name.startswith((".goutputstream-", ".xdp-")) or (
             name.startswith(".tuna-clouddrive-") and name.endswith(".tmp")):
         return True
     if not name.endswith(STAND_IN_SUFFIX):

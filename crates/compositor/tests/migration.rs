@@ -700,12 +700,45 @@ fn tall_window() -> Fixture {
     f
 }
 
+/// Run 51881180048, `01586-guest-desktop-state.json`: Logs, 1200x600, was
+/// centred at (-88, 32) on the 1024x640 output, its category list off
+/// screen. Mutter's monitors-changed move also resizes, so a window that was
+/// wholly visible shrinks to the workarea, and gets its width back after.
+#[test]
+fn scaled_output_shrinks_a_window_too_wide_for_it_and_restores_it() {
+    let mut f = two_windows_dual();
+    assert!(f.manager.resize_window(f.id_a, 1200, 600));
+    let geo = f.manager.geometry(f.id_a).unwrap();
+    assert!(f
+        .manager
+        .move_window(f.id_a, 40 - geo.loc.x, 116 - geo.loc.y));
+    assert!(f.manager.move_window(f.id_b, 1280, 0));
+    scale_left(&mut f, 1024, 640);
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((alpha.loc.x, alpha.loc.y), (0, 32));
+    assert_eq!((alpha.size.w, alpha.size.h), (1024, 600));
+    scale_left(&mut f, 1280, 800);
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((alpha.size.w, alpha.size.h), (1200, 600));
+    assert_eq!(alpha.loc.x, 40);
+}
+
+/// Alpha's client declares a minimum size.
+fn set_min_size(f: &mut Fixture, width: i32, height: i32) {
+    let toplevel = f._client_a.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(width, height);
+    f._client_a.surface.as_ref().unwrap().commit();
+    sync_client(&mut f.comp, &f._conn_a, &mut f._queue_a, &mut f._client_a);
+}
+
 /// Run 51628235206, `01292-guest-desktop-state.json`: an 800x720 window
 /// at (240, 56) on a 1280x800 output scaled to 1024x640 was centred at
-/// (112, -28), its header bar above the output.
+/// (112, -28), its header bar above the output. A client that cannot shrink
+/// into the workarea keeps its size and its title bar.
 #[test]
 fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
     let mut f = tall_window();
+    set_min_size(&mut f, 800, 720);
     scale_left(&mut f, 1024, 640);
     let alpha = f.manager.geometry(f.id_a).unwrap();
     assert_eq!((alpha.loc.x, alpha.loc.y), (112, 32));
@@ -717,6 +750,7 @@ fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
 #[test]
 fn a_second_scale_change_keeps_the_title_bar_on_screen() {
     let mut f = tall_window();
+    set_min_size(&mut f, 800, 720);
     scale_left(&mut f, 1024, 640);
     scale_left(&mut f, 853, 533);
     let alpha = f.manager.geometry(f.id_a).unwrap();
