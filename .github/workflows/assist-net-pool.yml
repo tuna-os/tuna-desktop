@@ -44,8 +44,8 @@ jobs:
               sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
             fi
           done
-      # tuna-assisted links no system library.
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends build-essential pkg-config
+      # tuna-assisted's encoder links GStreamer.
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Verify attended-help pairing on an isolated network
         timeout-minutes: 15
         env:

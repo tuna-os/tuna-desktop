@@ -26,6 +26,8 @@ sudo apt-get install -y \
   libxkbcommon-dev pkg-config libgtk-4-dev libpipewire-0.3-dev \
   libfontconfig1-dev librsvg2-common libadwaita-1-dev libgweather-4-dev \
   libpam-wrapper libpam0g-dev libclang-dev zstd \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin \
   python3-yaml gsettings-desktop-schemas \
   meson ninja-build libwayland-dev wayland-protocols

@@ -811,6 +811,74 @@ fn actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn() {
 }
 
 #[test]
+fn actual_gtk_dialog_controls_are_reported_where_they_are_drawn() {
+    if !admitted("TUNA_REQUIRE_DIALOG_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.DialogBoundsProof");
+    let builders: [&dyn Fn() -> Surface; 18] = [
+        &|| run_command(&app),
+        &|| end_session(&app, 2),
+        &|| uninstall(&app),
+        &|| polkit_prompt(&app),
+        &|| keyring_prompt(&app),
+        &|| network_prompt(&app),
+        &|| mount_password(&app),
+        &|| mount_processes(&app, 3),
+        &|| close_prompt(&app),
+        &|| audio_devices(&app),
+        &|| clipboard_access(&app),
+        &|| windows_access(&app),
+        &|| location_access(&app),
+        &|| shortcut_access(&app),
+        &|| display_change_prompt(&app),
+        &|| keyboard_aid(&app),
+        &|| remove_folder(&app, 3),
+        &|| welcome_prompt(&app),
+    ];
+    let mut off = Vec::new();
+    let (mut buttons, mut entries, mut checks) = (0, 0, 0);
+    for build in builders {
+        let surface = build();
+        let mut controls = 0;
+        for widget in all::<gtk::Widget>(&surface.root) {
+            if widget.is::<gtk::Button>() {
+                buttons += usize::from(widget.is_mapped());
+            } else if widget.is::<gtk::Entry>() || widget.is::<gtk::PasswordEntry>() {
+                entries += usize::from(widget.is_mapped());
+            } else if widget.is::<gtk::CheckButton>() {
+                checks += usize::from(widget.is_mapped());
+            } else {
+                continue;
+            }
+            if !widget.is_mapped() {
+                continue;
+            }
+            controls += 1;
+            let drawn = widget.compute_bounds(&surface.root).expect("allocated");
+            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+            let told = reported(&widget, &surface.root);
+            if told != drawn {
+                off.push(format!(
+                    "{}: {} {:?}: reported {told:?}, drawn {drawn:?}",
+                    surface.name,
+                    widget.type_(),
+                    widget.css_classes()
+                ));
+            }
+        }
+        assert!(controls > 0, "{}: no controls", surface.name);
+        close(surface);
+    }
+    assert!(
+        buttons > 0 && entries > 0 && checks > 0,
+        "{buttons} buttons, {entries} entries, {checks} check buttons"
+    );
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("DIALOG-BOUNDS pass every button, entry and check button of the Run a Command, end-session, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, remove folder and welcome dialogs is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
+#[test]
 fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     if !admitted("TUNA_REQUIRE_SCROLLBARS") {
         return;
