@@ -30475,3 +30475,51 @@ fn a_strip_window_dropped_on_another_output_joins_its_strip() {
         assert_eq!(output_columns(&f, "secondary"), [[a]]);
     }
 }
+
+/// ADR 0019 slice 6: a drop on another output takes the floating rectangle
+/// along, so floating the window and putting it back keep it there.
+#[test]
+fn a_strip_window_dropped_on_another_output_floats_there() {
+    const BTN_RIGHT: u32 = BTN_LEFT + 1;
+    let over: Point<f64, Logical> = (1800.0, 400.0).into();
+    for only_on_primary in [true, false] {
+        // A column, a window of a shared column, and a floating window
+        // right-clicked into the strip during the move.
+        for case in ["column", "shared column", "floating"] {
+            let mut f = two_output_strips();
+            set_only_on_primary(&mut f, only_on_primary);
+            f.manager.reconcile(&mut f.comp.state);
+            let a = match case {
+                "shared column" => f.id_b,
+                _ => f.id_a,
+            };
+            if case == "shared column" {
+                join_left_column(&mut f, a);
+            }
+            if case == "floating" {
+                assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+                f.manager.reconcile(&mut f.comp.state);
+            }
+            start_strip_drag(&mut f, a);
+            strip_drag_to(&mut f, over);
+            if case == "floating" {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 12);
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_RIGHT, false, 12);
+            }
+            strip_drag_drop(&mut f);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(output_columns(&f, "secondary"), [[a]], "{case}");
+
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+            f.manager.reconcile(&mut f.comp.state);
+            let floating = f.manager.geometry(a).unwrap();
+            assert!(floating.loc.x >= 1280, "{case}: {floating:?}");
+
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(output_columns(&f, "secondary"), [[a]], "{case}");
+        }
+    }
+}

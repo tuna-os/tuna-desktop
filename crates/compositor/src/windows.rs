@@ -7301,12 +7301,11 @@ impl WindowManager {
         // takes that column's, in `write_strip_columns`.)
         let rehomed = new_column && (floated || moved || columns != before);
         if moved {
-            // Into the destination strip first, for the rewrite to find it
-            // there. A column it joins overrides this home.
+            // The floating rectangle goes along, and the home with it; a
+            // column it joins overrides that. Into the destination strip
+            // before the rewrite, for it to find the window there.
+            self.move_to_output(state, owner.id, &to.output);
             self.append_to_strip(&[owner.id], &to);
-            if let Some(window) = self.windows.get_mut(&owner.id) {
-                window.preferred_output = Some(to.output.clone());
-            }
         }
         let written = self.write_strip_columns(&to, columns);
         if let Some(window) = self.windows.get_mut(&owner.id).filter(|_| rehomed) {

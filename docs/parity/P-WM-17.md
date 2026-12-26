@@ -65,6 +65,7 @@
 - cargo:a_launcher_hands_focus_back_without_moving_the_focused_output
 - proof:H-SCROLL-FOCUSED-OUTPUT
 - cargo:a_strip_window_dropped_on_another_output_joins_its_strip
+- cargo:a_strip_window_dropped_on_another_output_floats_there
 - cargo:a_strip_move_over_another_output_scrolls_that_strip_at_its_edges
 - proof:H-SCROLL-DRAG
 - cargo:strip_popups_are_constrained_to_the_strips_output
