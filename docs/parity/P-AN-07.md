@@ -33,6 +33,10 @@
 - cargo:the_app_grid_swap_starts_from_an_unfinished_morph
 - cargo:a_window_still_scaling_in_keeps_a_real_size_through_the_app_grid_swap
 - cargo:a_window_closing_on_the_way_to_the_grid_does_not_move_the_others
+- cargo:a_window_off_the_screen_is_cut_by_the_workspace_box_through_the_app_grid_swap
+- cargo:an_interrupted_app_grid_swap_keeps_what_it_cut_hidden_at_first
+- cargo:closing_during_the_app_grid_swap_returns_whole_windows_to_the_desktop
+- cargo:a_dragged_preview_is_not_clipped_during_the_app_grid_swap
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
@@ -180,7 +184,10 @@ A swipe holds the grid on the same travel.
 
 The window previews inside the card during the picker/app-grid swap are captured on GNOME 51.2 with a 640x360 and a 360x560 window (directions `app-grid-show-windows` and `app-grid-hide-windows`, `gnome-reference-capture.yml` run 51927462332).
 `the_app_grid_swap_previews_match_the_gnome_51_capture` holds each preview's rectangle and opacity (255 throughout) at every sampled time, both ways; its values are written into the test.
-Tuna now derives the active card's previews as gnome-shell 51.0 does, instead of blending them straight between the rests (up to 85 px off): every frame the windows are spread anew in the workspace box (`workspace.js` `_getWindowSlots`), and each preview lies `(1 - q)^2` of the way from its window's place on the workspace to its slot, `q` being the way to the grid (`workspacesView.js` `_updateWorkspacesState`); it is clipped to that box, with the 24.2 px GNOME leaves below it for the icon shrinking to none.
+Tuna now derives the active card's previews as gnome-shell 51.0 does, instead of blending them straight between the rests (up to 85 px off): every frame the windows are spread anew in the workspace box (`workspace.js` `_getWindowSlots`), and each preview lies `(1 - q)^2` of the way from its window's place on the workspace to its slot, `q` being the way to the grid (`workspacesView.js` `_updateWorkspacesState`).
+It is clipped to that box, with the 24.2 px GNOME leaves below it for the icon shrinking to none, so a window hanging off the screen is cut where its path leaves the box.
+The box is widened only for what a hovered or still-moving end frame carries a preview further past it than the path, and that room fades out with the difference; a dragged preview is not clipped.
+Turned back or replaced part way toward the picker, the clip opens out to the screen instead of dropping in one frame, and so it does when the overview closes mid-swap.
 Before, a preview going to the grid was clipped to the grid's small card from the first frame.
 x and y are within 1.01 px (the worst is y, 1.0017 px: GNOME floors the box a pixel apart between frames), width and height within 1 px of the expected size.
 The settled picker rests differ: GNOME 51.2 fits 32 px between previews (6 px CSS spacing and half a 42 px close button grown by 5 px, inferred from the captured rests and samples), Tuna 30.2 px.
