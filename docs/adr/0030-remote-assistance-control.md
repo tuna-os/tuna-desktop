@@ -1,7 +1,9 @@
 # ADR 0030: Control for remote assistance
 
-- Status: Proposed. Nothing in it is built. It needs the maintainer's acceptance, and each delivery
-  step that handles input needs a security review of its code before it merges
+- Status: Accepted (delivery step 1 built once this PR merges), for LAN-only, attended use. The
+  acceptance is an agent's ruling on the maintainer's behalf on #1825, not an independent audit by a
+  person. So is the [security review of step 1](#security-review-of-step-1). Steps 2a to 4 are not
+  built, and each step that handles input needs a security review of its code before it merges
 - Date: 2026-12-26
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -194,7 +196,7 @@ second cap.
 | Input flood, stuck keys | The rate and held-key bounds, the release on every ending, and the compositor's empty held seat. |
 | The pointer leaves the shared monitor | The service confines it. The compositor does not, for a session without a linked stream. Step 3's tests cover the clamp. |
 | A key or button that is dangerous in itself (Ctrl+Alt+Delete, a system shortcut, power) | The first version passes every key but the power keys and the media keys the table leaves out. Shortcuts of the compositor still work: the person who allowed control sees what happens. *(to verify)* that remote input does not trigger the compositor's session shortcuts differently from physical input. |
-| The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included, just as physical input does. Nothing in `runtime.rs`, `polkit.rs` or `consent_window.rs` refuses it. This slice does not change that, and the person who allowed control is there to watch, as attended help is defined. Open question 2 asks whether to change it. |
+| The helper types a password or confirms a polkit prompt | Remote input reaches unlocked shell prompts, polkit and consent windows included, just as physical input does. Nothing in `runtime.rs`, `polkit.rs` or `consent_window.rs` refuses it. This slice does not change that, and the person who allowed control is there to watch, as attended help is defined. [Answer 2](#answers) records it as an accepted limit. |
 | The person cannot tell that control is on | The persistent line in the host's app, and **Stop control**. The desktop's Stop Screen Sharing button is already shown for the view, so it does not tell control apart. |
 | A same-user process on the host asks for input | Not new. The service opens its RemoteDesktop session as an ordinary portal client with its own bus connection, as in ADR 0028 for the screen, and meets the portal's dialog. |
 
@@ -225,21 +227,85 @@ when an agent cannot (#1825).
 ## Consequences
 
 - The host's service gains the authority to type and click as the person. That is why the grant is
-  in a second consent, on its own, and why every step has a security review that is not an agent
-  ruling alone, if the maintainer asks for one.
+  in a second consent, on its own, and why every step has a security review. It is an agent's, not an
+  independent audit, unless the maintainer asks for one.
 - The RemoteDesktop portal and libei are new dependencies of the service. The input path is only
   as good as the compositor's: a gap there is a gap here.
 - Helpers on other desktops can view but not yet control: the control messages are ours.
 - Slice 4 must repeat the threat table for the internet, where the path is not the LAN.
 - gnome-remote-desktop and Settings' Desktop Sharing are not touched.
 
-## Open questions for the maintainer
+## Answers
 
-1. Is the second consent, which defaults to view-only, enough, or should control also need the
-   person to be present at an unlocked screen *(it already ends on lock)*?
-2. Remote input reaches unlocked shell prompts (polkit, consent windows) as physical input does.
-   Is that acceptable for attended help, or should a later step make those prompts refuse remote
-   input, which needs a change in the compositor and the shell and a gate of its own?
-3. May the first version pass every key but the power keys, or should it block compositor and
-   system shortcuts too?
-4. Does a security review by an agent, as for ADR 0028, suffice for the steps?
+An agent acting on the maintainer's behalf on #1825 answered the four questions the proposal left.
+This is not an independent audit by a person.
+
+1. The second consent is enough, because control already ends on lock.
+2. For attended help, remote input may reach unlocked shell prompts (polkit and consent windows) in
+   this slice. This is a recorded, accepted limit. Making those prompts refuse remote input is a
+   possible later step with its own gate, and is not part of slices 3 or 4.
+3. The first version passes every key except the power keys and the media keys that the table leaves
+   out.
+4. An agent security review, recorded in this ADR as for ADR 0028, is enough for each step. It is not
+   an independent audit.
+
+## As built: step 1
+
+The wire half of decision 3 is in [`input.rs`](../../crates/assisted/src/input.rs) and
+[`session.rs`](../../crates/assisted/src/session.rs), gate `G-ASSIST-CONTROL-WIRE`. It is not wired
+into the service and reaches no portal, libei or compositor: a host's input goes to an `InputSink`
+that the caller sets, and a helper opens its stream with `Session::open_input`.
+
+- **Control messages.** `control-request` and `control-stop` from the helper, `control-granted`,
+  `control-refused` and `control-ended` from the host. The state (off, waiting, on) is in the
+  session, so a duplicate request, an answer to nothing, or a message in the wrong direction ends it
+  as a protocol error. `Session::send` refuses what the state does not allow. A `control-stop` while
+  control is not on is ignored, which includes one while a request waits: the helper's `send` does
+  not offer it then.
+- **The input stream.** Each message is a two-byte length of at most 16, then a tag and fields:
+  `key` and `button` (evdev code, press or release), `motion` (two 16-bit fractions), `scroll` (two
+  signed steps, none beyond 16). The key table is the keyboard's keys (evdev 1 to 83, 86 to 88, 96 to
+  100, 102 to 111, 119, 125 to 127 and 183 to 194): no power, sleep, wake or suspend key, and no
+  media key. The buttons are 0x110 to 0x114. A code outside the table, a release of nothing held, a
+  press over 64 held keys and a scroll step over 16 are dropped and counted (`input_dropped`). An
+  over-long, unknown or malformed message ends the session.
+- **Bounds.** At most 200 messages in a window of one second are passed and the excess is dropped,
+  without telling the helper. A window that stays full for 2 seconds ends control, not the view:
+  `control-ended` is sent and the service is told (`ControlOverrun`). The 20 a second cap of the
+  control stream is unchanged.
+- **Release.** Every ending of control, and of the session whatever its cause, releases the held
+  buttons and keys to the sink, before the connection is closed. So does an input stream that
+  finishes or breaks while control is on.
+
+### Finding: quinn takes a raised stream limit after the connection is up (resolved)
+
+The host's endpoint allows no unidirectional stream. At each `control-granted` the session raises the
+limit by one with `Connection::set_max_concurrent_uni_streams`, as the helper's session already does
+for frames. `no_input_stream_opens_without_a_grant_and_one_opened_after_the_end_ends_it` shows that a
+peer's `open_uni` waits while there is no grant, and completes after one. The limit cannot be lowered,
+so the credit of an ended grant stays. The host therefore also checks what it accepts: a stream
+accepted while control is off, a second one for the same grant, or a stream beside the one being read
+ends the session. One consequence is accepted: a helper that opens its stream at the same instant as
+the host's `control-ended` may be refused as a protocol error, so the helper's app (step 4) opens the
+stream only after `control-granted`, and not again after `control-ended`.
+
+## Security review of step 1
+
+The review of this step is an agent's, as for ADR 0028, and not an independent audit. It must check:
+
+- Nothing in `crates/assisted` opens a RemoteDesktop portal session, libei or any other input path:
+  the only consumer of a message is the `InputSink` a caller sets.
+- No input stream is accepted without a grant: the limit is raised only in `Control::grant`, once per
+  grant, and the host accepts one stream per grant, only while control is on.
+- `control-granted` cannot be sent unless a request waits, and a request cannot be made while one
+  waits or control is on, from either side.
+- A message is refused from its length when it is over 16 bytes, before anything is allocated for it,
+  and a malformed one ends the session.
+- The key and button tables hold no power, sleep, wake, suspend or media key, and a code outside them
+  never reaches the sink.
+- The bounds hold under a flood: 200 messages a second, 64 held keys, and the end of control after 2
+  seconds with the view kept.
+- Every ending of control and of the session releases what is held, with no input applied after it,
+  input in flight included. The sink is called with a lock held, so it must not block.
+- The 20 a second cap of the control stream and the existing messages are unchanged.
+- Each new test fails without the code it covers.

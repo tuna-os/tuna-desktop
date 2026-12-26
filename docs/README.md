@@ -365,7 +365,8 @@ format. Architecture decisions are recorded there, not in other documents.
   The granted screen is sent to the paired helper, whose app shows it.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Proposed; nothing is built.
+  Accepted on the maintainer's behalf, not an independent audit; only step 1
+  (the control and input messages in `crates/assisted`) is built.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
