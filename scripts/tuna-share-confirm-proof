@@ -149,9 +149,10 @@ run_case() {
         [ "$(date +%s)" -le "$end" ] || fail "$name: no output lit within 60 s"
         sleep 0.5
     done
-    timeout 240 "$INSTALL/tuna-clouddrive" --exact "$3" --ignored --nocapture \
+    TUNA_REQUIRE_SHARE_CONFIRM=1 \
+        timeout 240 "$INSTALL/tuna-clouddrive" --exact "$3" --nocapture \
         >"$ARTIFACTS/$name-service.log" 2>&1 || fail "$name: $3 failed"
-    grep -q 'test result: ok. 1 passed' "$ARTIFACTS/$name-service.log" ||
+    grep -q "share confirm proof ran: $3" "$ARTIFACTS/$name-service.log" ||
         fail "$name: $3 did not run"
     stop_session
     kill "$SESSION_BUS_PID" 2>/dev/null || true

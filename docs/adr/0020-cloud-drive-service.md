@@ -2512,7 +2512,10 @@ fix below was made with it.
 
 **Verdict: passed with the fix below, for the service's share code.** This does
 not turn sending on: the shipped service has no switch. The service and the
-shell's prompter have still not been tested together.
+shell's prompter have still not been tested together. Since this review,
+`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`
+([#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)) tests them
+together with the compositor.
 
 #### Covered
 
@@ -2527,7 +2530,8 @@ shell's prompter have still not been tested together.
 **Not covered:** the shell and the compositor (their tests are only named
 below); the service with the shell's prompter; a session on real hardware; a new
 run against a real Nextcloud; a real Flatpak sandbox; the Files plugin; zbus,
-`ureq` (beyond the above), TLS and the XML parser.
+`ureq` (beyond the above), TLS and the XML parser. The service with the shell's
+prompter has been tested since this review (above).
 
 No other way was found to send a request without a yes from the checked
 prompter's own reply, to send it twice, or to remove a share that is not new.

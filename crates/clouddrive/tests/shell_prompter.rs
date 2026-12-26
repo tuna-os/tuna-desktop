@@ -6,6 +6,8 @@
 //! unchanged, and the keys that answer the dialog are those of a uinput
 //! keyboard. Only the server, Online Accounts and logind are stand-ins, and
 //! sending is turned on in process: the shipped service has no switch for it.
+//! Without `TUNA_REQUIRE_SHARE_CONFIRM=1`, which that script sets, both tests
+//! skip.
 
 mod support;
 
@@ -195,9 +197,26 @@ where
     reply.unwrap().body().deserialize().unwrap()
 }
 
+/// Whether the session that the test needs is there.
+fn required(test: &str) -> bool {
+    let required = std::env::var("TUNA_REQUIRE_SHARE_CONFIRM").as_deref() == Ok("1");
+    if !required {
+        eprintln!("skipping {test}: needs TUNA_REQUIRE_SHARE_CONFIRM=1");
+    }
+    required
+}
+
+/// The line the proof script looks for: a skipped test passes too.
+fn ran(test: &str) {
+    println!("share confirm proof ran: {test}");
+}
+
 #[test]
-#[ignore = "run by scripts/tuna-share-confirm-proof"]
 fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does() {
+    let test = "host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does";
+    if !required(test) {
+        return;
+    }
     let mut keyboard = Keyboard::open();
     let service = Service::start();
     // A debug build drawn in software starts slowly.
@@ -220,6 +239,8 @@ fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does()
     // Cancel has the focus, and Return presses it.
     let asked = service.ask();
     shown(1);
+    // A prompter that shows no dialog answers no at once.
+    assert!(!asked.is_finished(), "no dialog is open");
     keyboard.tap("enter");
     refused(asked, "Declined");
     assert_eq!(service.changes(), [""; 0]);
@@ -228,6 +249,7 @@ fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does()
     // Tab moves to the confirming button.
     let asked = service.ask();
     shown(2);
+    assert!(!asked.is_finished(), "no dialog is open");
     keyboard.tap("tab");
     assert_eq!(service.changes(), [""; 0]);
     keyboard.tap("enter");
@@ -262,6 +284,7 @@ fn host_input_on_the_confirming_button_sends_one_request_and_nothing_else_does()
     keyboard.tap("enter");
     sleep(SETTLE);
     assert_eq!(service.changes(), sent);
+    ran(test);
 }
 
 /// A prompter that says yes to everything, which the compositor's shell did not
@@ -278,8 +301,11 @@ impl Yes {
 
 /// Run in a session whose compositor supervises no shell.
 #[test]
-#[ignore = "run by scripts/tuna-share-confirm-proof"]
 fn a_missing_or_unchecked_prompter_sends_nothing() {
+    let test = "a_missing_or_unchecked_prompter_sends_nothing";
+    if !required(test) {
+        return;
+    }
     let service = Service::start();
     assert!(!owned(&service.client, PROMPTER));
     refused(service.ask(), "NoConfirmation");
@@ -292,4 +318,5 @@ fn a_missing_or_unchecked_prompter_sends_nothing() {
 
     assert_eq!(asked.load(Ordering::SeqCst), 0);
     assert_eq!(service.changes(), [""; 0]);
+    ran(test);
 }
