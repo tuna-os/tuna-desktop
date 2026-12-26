@@ -1305,6 +1305,17 @@ class Selection(unittest.TestCase):
                       "scripts/lib/playwright-requirements.txt"):
             self.assertEqual(pr(proof), ["desktop-proofs"])
 
+    def test_cloud_drive_flatpak_proof_runs_in_desktop_proofs(self):
+        # ADR 0020 3g-1: G-CLOUDDRIVE-MOUNT-FLATPAK, and its helpers.
+        for path in ("scripts/tuna-clouddrive-flatpak-proof", "scripts/lib/clouddrive_flatpak.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["desktop-proofs"])
+        # Its stand-ins are the cloud drive crate's examples.
+        for path in ("crates/clouddrive/examples/flatpak-proof-app.rs",
+                     "crates/clouddrive/examples/flatpak-proof-server.rs"):
+            with self.subTest(path=path):
+                self.assertIn("desktop-proofs", pr(path))
+
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
                      "scripts/lib/deb-clean-install-tests.py",
@@ -2639,6 +2650,22 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("accounts-flatpak", [s.get("with", {}).get("name") for s in ledger])
         self.assertTrue(any("--assertions ledger-in/accounts-flatpak/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
+    def test_the_cloud_drive_flatpak_proof_reaches_the_ledger(self):
+        # ADR 0020 3g-1: the mounted drive in an installed Flatpak, in the
+        # job that has the nested session's packages.
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-clouddrive-flatpak-proof" in str(s.get("run", "")))
+        self.assertIn("--example flatpak-proof-app", step["run"])
+        self.assertIn("--example flatpak-proof-server", step["run"])
+        deps = next(s for s in job["steps"] if s.get("id") == "clouddrive-flatpak-deps")
+        self.assertIn("fuse3", deps["run"])
+        self.assertIn("/dev/fuse", deps["run"])
+        self.assertIn("clouddrive-flatpak", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("clouddrive-flatpak", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/clouddrive-flatpak/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
 
     def test_python_packages_are_installed_by_hash(self):

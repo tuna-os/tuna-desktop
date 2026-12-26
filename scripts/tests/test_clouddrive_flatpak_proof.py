@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""The plain helpers of scripts/tuna-clouddrive-flatpak-proof."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.dont_write_bytecode = True
+import clouddrive_flatpak as proof  # noqa: E402
+
+LDD = """\tlinux-vdso.so.1 (0x00007ffd)
+\tlibgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007f01)
+\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f02)
+\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)
+"""
+
+MOUNTINFO = (
+    "36 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
+    "40 36 0:35 / /home/a/Nextcloud rw,nosuid shared:2 - fuse tuna-clouddrive rw,user_id=1000\n"
+    "41 36 0:36 / /run/user/1000/doc rw shared:3 - fuse.portal portal rw\n"
+    "42 36 0:37 / /home/a/Cloud\\040Drive rw shared:4 - fuse tuna-clouddrive rw\n"
+)
+
+
+class Parsing(unittest.TestCase):
+    def test_a_runtime_holds_each_library_and_the_loader_once(self):
+        self.assertEqual(proof.libraries(LDD), [
+            "/lib/x86_64-linux-gnu/libc.so.6", "/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "/lib64/ld-linux-x86-64.so.2"])
+
+    def test_only_a_fuse_mount_at_the_exact_place_is_the_drive(self):
+        self.assertTrue(proof.is_mounted(MOUNTINFO, "/home/a/Nextcloud"))
+        self.assertTrue(proof.is_mounted(MOUNTINFO, "/home/a/Cloud Drive"))
+        self.assertFalse(proof.is_mounted(MOUNTINFO, "/home/a"))
+        self.assertFalse(proof.is_mounted(MOUNTINFO, "/home/a/Nextcloud/sub"))
+        self.assertFalse(proof.is_mounted(MOUNTINFO, "/"))
+        self.assertEqual(proof.mount_points(MOUNTINFO, "fuse.portal"), ["/run/user/1000/doc"])
+
+    def test_an_answer_is_the_last_line_and_an_object(self):
+        self.assertEqual(proof.last_json_line('warning\n{"response": 0}\n\n'), {"response": 0})
+        for text in ("", "\n", "[1]", "not json"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                proof.last_json_line(text)
+
+
+class Paths(unittest.TestCase):
+    def test_a_document_path_is_below_the_portal_and_not_the_drive(self):
+        drive = "/home/a/Nextcloud"
+        self.assertTrue(proof.is_document_path("/run/user/1000/doc/1a2b3c/report.txt", drive))
+        self.assertFalse(proof.is_document_path("/home/a/Nextcloud/report.txt", drive))
+        self.assertFalse(proof.is_document_path("/home/a/Nextcloud/doc/report.txt", drive))
+        self.assertFalse(proof.is_document_path("/tmp/report.txt", drive))
+        # Its own name is no folder of the portal.
+        self.assertFalse(proof.is_document_path("/tmp/doc", drive))
+
+    def test_a_file_is_found_by_its_name_at_any_depth(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("a/report.txt", "b/c/report.txt", "b/report.txt.part", "offline"):
+                path = Path(root, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x")
+            self.assertEqual(sorted(Path(f).relative_to(root).as_posix()
+                                    for f in proof.files_named(root, "report.txt")),
+                             ["a/report.txt", "b/c/report.txt"])
+            self.assertEqual(proof.files_named(root, "offline.txt"), [])
+
+    def test_only_the_portals_temporary_files_are_left_out(self):
+        names = ["report.txt", ".xdp-report.txt-AB12CD", "PUT /cloud/.xdp-new.txt-X",
+                 "PUT /cloud/saved.txt", "xdp-visible.txt"]
+        self.assertEqual(proof.temporaries(names), [".xdp-report.txt-AB12CD",
+                                                    "PUT /cloud/.xdp-new.txt-X"])
+
+
+if __name__ == "__main__":
+    unittest.main()

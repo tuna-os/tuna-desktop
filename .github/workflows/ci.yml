@@ -622,6 +622,8 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # The cloud drive's Nautilus plugin on a stand-in bus (#1979).
       - run: /usr/bin/python3 scripts/tests/test_nautilus_clouddrive.py
+      # The plain helpers of the cloud drive's installed-Flatpak proof (ADR 0020, 3g-1).
+      - run: python3 scripts/tests/test_clouddrive_flatpak_proof.py
       # The native-desktop driver's readiness verdict and late child
       # retirement under a fake guest and clock (#1013).
       - run: python3 scripts/tests/test_vm_native_desktop.py
@@ -1926,6 +1928,37 @@ jobs:
         with:
           name: accounts-flatpak
           path: ${{ runner.temp }}/accounts-flatpak/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # The cloud drive's mounted folder (ADR 0020, 3g-1, #1977) used by an
+      # installed Flatpak without filesystem access, in the same kind of
+      # nested session: the real file chooser and document portals, FUSE, and
+      # the built service against a WebDAV test server that is also the
+      # stand-in for Online Accounts. Needs /dev/fuse, so a runner without
+      # it fails here and says so.
+      - name: Install fuse3 for the cloud drive Flatpak proof
+        id: clouddrive-flatpak-deps
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        run: |
+          scripts/ci-apt-get install -y --no-install-recommends fuse3
+          test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
+          command -v fusermount3
+      - name: Cloud drive files in an installed Flatpak, through the file chooser and document portals
+        if: ${{ !cancelled() && steps.clouddrive-flatpak-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames
+          cargo build --locked -p tuna-clouddrive --bin tuna-clouddrive \
+            --example flatpak-proof-server --example flatpak-proof-app
+          /usr/bin/python3 scripts/tuna-clouddrive-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/clouddrive-flatpak"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive-flatpak
+          path: ${{ runner.temp }}/clouddrive-flatpak/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -6556,6 +6589,10 @@ jobs:
           path: ledger-in/accounts-flatpak
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: clouddrive-flatpak
+          path: ledger-in/clouddrive-flatpak
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: identity
           path: ledger-in/identity
       - uses: actions/download-artifact@v8.0.2
@@ -6661,6 +6698,7 @@ jobs:
             --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
+            --assertions ledger-in/clouddrive-flatpak/assertions.txt \
             --assertions ledger-in/identity/assertions.txt \
             --assertions ledger-in/identity-deb/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \

@@ -985,6 +985,11 @@ OWNED = [
     ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
     ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("scripts/tuna-accounts-flatpak-proof", ["desktop-proofs"]),
+    # The cloud drive's mounted folder, used by an installed Flatpak through
+    # the file chooser and document portals (G-CLOUDDRIVE-MOUNT-FLATPAK, ADR
+    # 0020 3g-1); its stand-ins are in crates/clouddrive/examples/.
+    ("scripts/tuna-clouddrive-flatpak-proof", ["desktop-proofs"]),
+    ("scripts/lib/clouddrive_flatpak.py", ["desktop-proofs"]),
     # The pinned Playwright whose Chromium that proof opens.
     ("scripts/lib/playwright-requirements.txt", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
