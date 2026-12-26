@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -53,6 +54,10 @@ pub struct Folder {
     root: String,
     /// Of a drive whose root is a mount, for as long as the drive is open.
     mounted: Mutex<Option<Mounted>>,
+    /// Whether that mount's session still runs, which is also so after the
+    /// mount was dropped: a busy one is unmounted lazily and goes on serving
+    /// what is open in it.
+    mount_alive: Option<Arc<AtomicBool>>,
     drive: Arc<Drive>,
     /// That of the account, if the drive is of one.
     location: Option<location::Location>,
@@ -73,6 +78,7 @@ impl Folder {
         Self {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
+            mount_alive: mounted.as_ref().map(Mounted::alive),
             mounted: Mutex::new(mounted),
             drive,
             location: None,
@@ -241,6 +247,13 @@ pub(crate) struct Served {
 }
 
 impl Served {
+    /// Whether the mount of the folder, if it had one, is still in use: files
+    /// open in it are served from the folder, wherever that is now.
+    fn mount_is_active(&self) -> bool {
+        let alive = self.folder.mount_alive.as_ref();
+        alive.is_some_and(|alive| alive.load(Ordering::Acquire))
+    }
+
     fn new(folder: Folder) -> Arc<Self> {
         Arc::new(Self {
             folder,
@@ -644,6 +657,12 @@ impl Service {
     /// mount point, and its files are elsewhere.
     pub(crate) fn refuse_removal(&self, root: String) {
         lock(&self.shared.mounted).insert(root);
+    }
+
+    /// `RemoveFolder` of the folder at `root` may work again: it was moved back
+    /// to a real folder. An old mount of it that is still in use holds it back.
+    pub(crate) fn allow_removal(&self, root: &str) {
+        lock(&self.shared.mounted).remove(root);
     }
 
     /// The account `id` is back: its folder may not be removed any more. Waits

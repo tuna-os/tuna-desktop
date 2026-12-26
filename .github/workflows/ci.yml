@@ -2918,7 +2918,7 @@ jobs:
           path: ${{ runner.temp }}/scroll-proof-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a, 3d-2a and 3d-2b-1) makes
+  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a, 3d-2a, 3d-2b-1 and 3e-2b) makes
   # real FUSE mounts, so it runs on a hosted runner, not in the container
   # fleet. Part of the desktop-proofs lane.
   clouddrive-mount:
@@ -2947,7 +2947,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 32 passed' "$log" \
+            && grep -q '^test result: ok. 36 passed' "$log" \
             && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
@@ -2973,6 +2973,10 @@ jobs:
             && grep -q '^test a_dead_mount_is_replaced \.\.\. ok$' "$log" \
             && grep -q '^test a_live_mount_is_not_detached \.\.\. ok$' "$log" \
             && grep -q '^test sigterm_unmounts_the_folder \.\.\. ok$' "$log" \
+            && grep -q '^test entering_and_leaving_keep_every_file \.\.\. ok$' "$log" \
+            && grep -q '^test removal_of_a_mounted_folder_lists_unsynced_files \.\.\. ok$' "$log" \
+            && grep -q '^test a_busy_mount_is_detached_and_loses_nothing \.\.\. ok$' "$log" \
+            && grep -q '^test removal_waits_for_the_old_mount \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --lib only_a_dead_mount_of_this_file_system_is_detached >> "$log" 2>&1 \
             && grep -q '^test mount::tests::only_a_dead_mount_of_this_file_system_is_detached \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
@@ -2980,6 +2984,13 @@ jobs:
             && grep -q '^test a_mounted_folder_that_is_not_as_recorded_opens_no_drive \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_is_moved_back_by_a_service_without_the_option \.\.\. ok$' "$log" \
             && grep -q '^test a_mounted_folder_that_was_moved_back_can_be_removed \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow an_account_without_a_drive_is_moved_back >> "$log" 2>&1 \
+            && grep -q '^test an_account_without_a_drive_is_moved_back \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test follow an_account_whose_password_fails_later_is_moved_back >> "$log" 2>&1 \
+            && grep -q '^test an_account_whose_password_fails_later_is_moved_back \.\.\. ok$' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow an_existing_folder >> "$log" 2>&1 \
+            && grep -q '^test an_existing_folder_is_not_mounted_under_the_option \.\.\. ok$' "$log" \
+            && grep -q '^test an_existing_folder_that_cannot_be_mounted_stays_a_real_one \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts a_crash_at_each_step_of_a_move_loses_nothing >> "$log" 2>&1 \
             && grep -q '^test a_crash_at_each_step_of_a_move_loses_nothing \.\.\. ok$' "$log" \
             && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts files_in_the_mount_point_stop_the_move >> "$log" 2>&1 \
@@ -2992,8 +3003,8 @@ jobs:
             && timeout 600 cargo test --locked -p tuna-clouddrive --test sync portal_temporary_files_are_not_uploaded >> "$log" 2>&1 \
             && grep -q '^test portal_temporary_files_are_not_uploaded \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, a mounted folder is unmounted when its account is switched off and mounted again when it is back, a new folder that cannot be mounted stays a real writable one, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step is finished at the next start, also with the option; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, an existing real folder is entered by one rename that keeps every file and is moved back by one, a mounted folder is moved back to a real one with its files when its account is switched off and mounted again when it is back, also while a file is open in it, a new or existing folder that cannot be mounted stays a real writable one, a folder moved back lists its unsynced files and can be removed once no program has its old mount open, a busy mount is detached lazily and an open file keeps writing into the moved folder, and a mounted folder that cannot be mounted or moved back cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-MOVE pass A service without --placeholders moves a mounted drive folder back by one rename, with every file in it, uploading and deleting nothing, and serves it as a real folder that can be removed; a move stopped after any step, of leaving or of entering, is finished at the next start, also with the option; with --placeholders the folder of an account that has no drive is moved back when Online Accounts is listed, or when its try to open a drive ends later without one, unless it waits for a password; and a mount point with files in it, or a folder that is not as recorded, moves nothing and opens no drive' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-STOP pass SIGTERM ends the service successfully with its mounted drive folder unmounted, also while a file is open, and its content folder intact; after the service was killed, the next start detaches its dead mount and mounts the folder again, or without --placeholders moves it back with every file; a live mount and another file system are not detached' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
