@@ -1143,8 +1143,9 @@ def _forecast_reading(desktop):
         value["services"] = _forecast_probe(desktop, {key: value[key] for key in ("station", "latitude", "longitude")})
         failed.append(value)
     messages = dict.fromkeys(message for row in failed for message in row["provider_messages"])
+    reasons = dict.fromkeys(row["reason"] for row in failed)
     require(False, f"{_weather_cause([row['services'] for row in failed])}; libgweather failed {len(failed)} times "
-                   f"({failed[-1]['reason']}): " + (" | ".join(messages)[:400] or "no message"))
+                   f"({'; '.join(reasons)[:400]}): " + (" | ".join(messages)[:400] or "no message"))
 
 
 def _forecast_after_retry(desktop, actor):
@@ -1156,18 +1157,31 @@ def _forecast_after_retry(desktop, actor):
     return actor, value
 
 
+def _city_view_loading(observation):
+    """gnome-weather 50.0 names the city only on the loaded page. Until every
+    provider request has finished, the city view holds a spinner under its
+    Hourly/Daily header, so a stalled service leaves no city name on screen."""
+    return {"Hourly", "Daily"} <= set(words(observation).split("\n")) and not _weather_values(observation)
+
+
 def _weather_wait(desktop, label, actor, place, ready):
     """Wait for Weather to show live data for `place`. An expiry with the
-    place on screen but not its data also says whether the services answer."""
+    place on screen but not its data, or with the city view still loading,
+    also says whether the services answer."""
     try:
         return desktop.await_state(label, lambda: desktop.observe(label, actor), ready, timeout=30)
     except TimeoutError as expired:
         observation = getattr(expired, "last_observation", None)
-        # Without the place on screen, what failed is not the weather data.
-        if _stops_the_leg(desktop, expired) or observation is None or place not in words(observation):
+        if _stops_the_leg(desktop, expired) or observation is None:
+            raise
+        loading = _city_view_loading(observation)
+        # A loaded page or another screen without the place: what failed is
+        # not the weather data.
+        if not loading and place not in words(observation):
             raise
         cause = _weather_cause([_forecast_probe(desktop, FORECAST_PLACES[place])])
-        expired.args = (f"{expired}; {cause}",)
+        state = "Weather's city view was still loading; " if loading else ""
+        expired.args = (f"{expired}; {state}{cause}",)
         raise
 
 
@@ -1237,7 +1251,8 @@ def _weather(desktop, settings):
                                  lambda row: bool(_rows_holding(row, "New York", "United States")), timeout=30)
     city = unique(result, lambda n: n in _rows_holding(result, "New York", "United States"), "real indexed New York city")
     desktop.click_path(actor, city["path"])
-    content(desktop, actor, "weather-real-provider-content", "New York", timeout=30)
+    _weather_wait(desktop, "weather-real-provider-content", actor, "New York",
+                  lambda row: "New York" in " ".join(words(row).split()))
     actor, evidence["provider"] = _forecast_after_retry(desktop, actor)
     provider = evidence["provider"]
     require("New York" in provider["location"], "actual saved weather location differs from chosen city")

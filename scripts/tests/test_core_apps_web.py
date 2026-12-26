@@ -1101,6 +1101,10 @@ class ForecastRetry(unittest.TestCase):
         message = self.failure([self.UNAVAILABLE] * 3, [stalled] * 3)
         self.assertRegex(message, '^weather-cause-unknown: .*probe stalled.*Failed to get METAR data')
 
+    def test_every_attempts_reason_is_in_the_failure(self):
+        message = self.failure([RuntimeError('city not persisted'), self.UNAVAILABLE, self.UNAVAILABLE])
+        self.assertRegex(message, 'city not persisted.*invalid-or-network-error')
+
     def test_a_read_that_raises_is_retried_and_probed(self):
         value, calls = self.read([TimeoutError('read stalled'), self.GOOD])
         self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
@@ -1135,7 +1139,12 @@ class WeatherWait(unittest.TestCase):
 
     SHOWN = {'nodes': [DIALOG, node('New York', 'label', [0, 1])]}
 
-    def wait(self, observation, metar, uncertain=None, error=None):
+    # gnome-weather 50.0 while GWeather has not emitted `updated`: the header's
+    # Hourly/Daily switcher and a spinner, with no city name anywhere.
+    LOADING = {'nodes': [DIALOG, node('Hourly', 'toggle button', [0, 1]), node('Daily', 'toggle button', [0, 2]),
+                         node('', 'animation', [0, 3])]}
+
+    def wait(self, observation, metar, uncertain=None, error=None, place='New York'):
         from core_apps_web import _weather_wait
         up = ForecastRetry.UP
         asked = []
@@ -1153,7 +1162,7 @@ class WeatherWait(unittest.TestCase):
                 return {'metar': metar, 'met.no': up}
         with self.assertRaises(TimeoutError) as caught:
             _weather_wait(Desktop(), 'weather-dated-actual-forecast', {'id': 'org.gnome.Weather'},
-                          'New York', lambda row: False)
+                          place, lambda row: False)
         self.assertIs(caught.exception.last_observation, observation)
         return str(caught.exception), asked
 
@@ -1163,6 +1172,17 @@ class WeatherWait(unittest.TestCase):
             message, asked = self.wait(self.SHOWN, metar)
             self.assertIn('deadline expired: weather-dated-actual-forecast; ' + prefix, message)
             self.assertEqual(asked, ['KNYC'])
+
+    def test_a_city_view_still_loading_is_attributed(self):
+        for place, station in (('Paris', 'LFPB'), ('New York', 'KNYC')):
+            message, asked = self.wait(self.LOADING, ForecastRetry.DOWN, place=place)
+            self.assertIn("Weather's city view was still loading; external-weather-outage: ", message)
+            self.assertEqual(asked, [station])
+
+    def test_a_loaded_page_without_the_place_is_not_blamed_on_the_weather(self):
+        loaded = {'nodes': self.LOADING['nodes'] + [node('Berlin', 'label', [0, 4]), node('7°', 'label', [0, 5])]}
+        message, asked = self.wait(loaded, ForecastRetry.DOWN)
+        self.assertEqual(asked, [])
 
     def test_a_missing_place_or_a_stopped_leg_is_not_blamed_on_the_weather(self):
         from vm_native_desktop import LegBudgetExhausted
@@ -1176,8 +1196,8 @@ class WeatherWait(unittest.TestCase):
     def test_every_live_data_wait_in_the_journey_is_attributed(self):
         source = (ROOT / 'scripts/lib/core_apps_web.py').read_text()
         journey = source[source.index('def _weather(desktop'):source.index('def _elapsed(')]
-        self.assertEqual(journey.count('_weather_wait('), 3)
-        self.assertNotRegex(journey, r'await_state\("weather-(actual-location|dated|content)')
+        self.assertEqual(journey.count('_weather_wait('), 4)
+        self.assertNotRegex(journey, r'(await_state\(|content\(desktop, actor, )"weather-(actual-location|dated|content|real-provider)')
 
 
 class ForecastServices(unittest.TestCase):
