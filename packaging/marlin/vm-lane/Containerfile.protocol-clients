@@ -17,3 +17,8 @@ RUN sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     done
 LABEL org.opencontainers.image.title="marlin-tuna-protocol-clients-fixture" \
       org.opencontainers.image.description="CI-only Wayland protocol clients for the installed session on a virtual GPU; no physical-GPU or signed-release claim"
+# The Tuna session of this leg runs with the off-main-loop hardware cursor
+# (#1931, ADR 0015): tuna-vm-app-integration's `app-hw-cursor` requires a
+# tuna-input thread in the compositor and no refused plane call. The other
+# legs build no such layer and run without the flag. Revert by deleting this.
+RUN printf 'TUNA_HW_CURSOR=1\n' >> /usr/share/tuna-vm/environment.conf

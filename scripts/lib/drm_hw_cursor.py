@@ -100,6 +100,24 @@ def colour_receipt(environ, pid, log, label, proc="/proc"):
     return {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD, "problems": found}
 
 
+def guest_receipt(sample, label):
+    """The flag-on check of marlin-vm's integration leg (#1931), as a receipt
+    for its artifacts; None unless the guest's session has the flag. `sample`
+    is what the guest probe `app-hw-cursor` read: the session's TUNA_HW_CURSOR
+    (or None), the PID of its one tuna-compositor (or None), that process's
+    thread names, and the journal's lines about the cursor plane. No plane
+    need be in use: the guest's virtual GPU may offer none."""
+    if not flag_on({FLAG: sample.get("flag")}):
+        return None
+    pid = sample.get("pid")
+    if pid is None:
+        found = ["the session has no single tuna-compositor process"]
+    else:
+        found = thread_problems(sample.get("threads") or [])
+    found += refusals(sample.get("log") or "")
+    return {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD, "problems": found}
+
+
 def descendant(pid, argv0, proc="/proc"):
     """PID, or the first process below it, running as `argv0`; None if there
     is none. A session started through sudo is not the process spawned."""
