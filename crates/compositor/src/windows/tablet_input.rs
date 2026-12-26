@@ -218,8 +218,9 @@ impl WindowManager {
                 let target = self.tablet_target(state, pos, lock);
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
                 if let Some(target) = target {
+                    let at = self.surface_location(Some(&target.0), pos);
                     focus.handle.proximity_in(
-                        pos,
+                        at,
                         target.clone(),
                         &tablet,
                         SERIAL_COUNTER.next_serial(),
@@ -228,7 +229,7 @@ impl WindowManager {
                     // The first frame's axes follow in a motion frame.
                     focus.queue_axes(&axes);
                     focus.handle.motion(
-                        pos,
+                        at,
                         Some(target),
                         &tablet,
                         SERIAL_COUNTER.next_serial(),
@@ -253,13 +254,14 @@ impl WindowManager {
                     None => self.tablet_target(state, pos, lock),
                 };
                 Self::tablet_cursor(state, &tool, pos, target.is_some());
+                let at = self.surface_location(target.as_ref().map(|(surface, _)| surface), pos);
                 let Some(focus) = self.tablet.tools.get(&tool) else {
                     return;
                 };
                 focus.queue_axes(&axes);
                 focus
                     .handle
-                    .motion(pos, target, &tablet, SERIAL_COUNTER.next_serial(), time);
+                    .motion(at, target, &tablet, SERIAL_COUNTER.next_serial(), time);
             }
             TabletEvent::Tip {
                 tool,

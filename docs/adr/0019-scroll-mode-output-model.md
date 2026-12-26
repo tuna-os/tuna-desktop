@@ -353,7 +353,11 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      ghost are clipped too (#3389). So are an X11 window's
      override-redirect menus: the dropdown menu, popup menu, menu and
      combo types, whose `WM_TRANSIENT_FOR` chain leads to the window. They
-     take no input where they are cut off. No other override-redirect
+     take no input where they are cut off. The X server still has the menu
+     there, so while the pointer, a finger or a pen is on that part,
+     Xwayland is told a point outside every override-redirect window: a
+     press there, on an X11 window or under the menu's pointer grab, closes
+     the menu like any click outside it. No other override-redirect
      window is clipped (drag icons, notifications, tooltips, untyped ones),
      nor a menu tied to the window only by its process.
 3. **A strip on every output.**
@@ -455,8 +459,13 @@ Slice 2 is implemented:
   `crates/compositor/src/runtime_surface_order_tests.rs`, and
   `an_x11_strip_windows_menu_stays_off_the_neighbouring_output`,
   `an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped`
-  and `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip` in
-  `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
+  `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip`,
+  `a_grabbed_menu_gets_a_press_on_its_cut_off_part_as_one_outside`,
+  `a_drag_released_on_a_menus_cut_off_part_does_not_release_inside_it`,
+  `a_press_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`
+  and `a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`
+  in `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Slice 3 is implemented (the view per strip, stored column ownership, a strip
 on every output and its edge previews):

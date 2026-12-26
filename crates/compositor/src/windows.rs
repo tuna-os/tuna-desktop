@@ -2436,11 +2436,7 @@ impl WindowManager {
 
     /// Output containing the pointer, falling back to `new_window_output`.
     fn pointer_output(&self, state: &State) -> Option<Rectangle<i32, Logical>> {
-        let pos = self
-            .pointer
-            .as_ref()
-            .map(|p| p.current_location())
-            .unwrap_or(self.pointer_pos);
+        let pos = state.pointer_location().unwrap_or(self.pointer_pos);
         state
             .outputs
             .iter()
@@ -8650,6 +8646,50 @@ impl WindowManager {
         layer.map(|(surface, origin, _)| (surface, origin.into(), Chrome::Layer))
     }
 
+    /// Where the client of `surface` is told a pointer, finger or pen at
+    /// `pos` is: `pos`, but for Xwayland on the cut-off part of an X11
+    /// menu (`x11_position`).
+    fn surface_location(
+        &self,
+        surface: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        #[cfg(feature = "xwayland")]
+        if surface
+            .and_then(|surface| surface.client())
+            .is_some_and(|client| {
+                client
+                    .get_data::<smithay::xwayland::XWaylandClientData>()
+                    .is_some()
+            })
+        {
+            return self.x11_position(pos);
+        }
+        #[cfg(not(feature = "xwayland"))]
+        let _ = surface;
+        pos
+    }
+
+    /// [`Self::surface_location`] for a pointer motion towards `target`: a
+    /// held button keeps the motion with the surface it began on. The
+    /// compositor keeps the real position (`State::pointer_location`).
+    fn pointer_location(
+        &self,
+        state: &mut State,
+        target: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let held = self
+            .pointer
+            .as_ref()
+            .filter(|_| !state.client_dnd_pointer())
+            .and_then(|pointer| pointer.grab_start_data())
+            .and_then(|start| start.focus);
+        let location = self.surface_location(held.as_ref().map(|(s, _)| s).or(target), pos);
+        state.pointer_reported_away = (location != pos).then_some((location, pos));
+        location
+    }
+
     /// Pointer motion: track the position, focus the window under the
     /// cursor, and deliver the motion event to it. Focusing on motion
     /// (not only on click) keeps pointer focus off the shell round-trip.
@@ -8695,11 +8735,13 @@ impl WindowManager {
         self.pointer_local = heard.as_ref().map(|(_, origin)| pos - *origin);
         if let Some(pointer) = self.pointer.clone() {
             let before = pointer.current_focus();
+            let location =
+                self.pointer_location(state, target.as_ref().map(|(surface, _)| surface), pos);
             pointer.motion(
                 state,
                 target,
                 &MotionEvent {
-                    location: pos,
+                    location,
                     serial: SERIAL_COUNTER.next_serial(),
                     time,
                 },
@@ -8920,12 +8962,14 @@ impl WindowManager {
             if let Some(touch) = self.touch.clone() {
                 let pos = self.touch_point_for(slot).unwrap_or(start);
                 let target = self.touch_target(state, pos);
+                let location =
+                    self.surface_location(target.as_ref().map(|(surface, _)| surface), pos);
                 touch.motion(
                     state,
                     target,
                     &smithay::input::touch::MotionEvent {
                         slot,
-                        location: pos,
+                        location,
                         time,
                     },
                 );
@@ -8944,11 +8988,16 @@ impl WindowManager {
                         != target.as_ref().map(|(surface, _)| surface)
                 {
                     self.pointer_local = local;
+                    let location = self.pointer_location(
+                        state,
+                        target.as_ref().map(|(surface, _)| surface),
+                        pos,
+                    );
                     pointer.motion(
                         state,
                         target,
                         &MotionEvent {
-                            location: pos,
+                            location,
                             serial: SERIAL_COUNTER.next_serial(),
                             time,
                         },
@@ -9852,12 +9901,13 @@ impl WindowManager {
                 state.touch_presses.remove(&slot);
             }
         }
+        let location = self.surface_location(focus.as_ref().map(|(surface, _)| surface), pos);
         touch.down(
             state,
             focus,
             &smithay::input::touch::DownEvent {
                 slot: Some(slot).into(),
-                location: pos,
+                location,
                 serial,
                 time,
             },
@@ -9899,17 +9949,25 @@ impl WindowManager {
             // A window attached to that drag follows first.
             self.toplevel_drag_motion(state);
             let under = self.touch_target(state, pos);
-            state.held_focus = state
+            let held = state
                 .touch_presses
                 .get(&slot)
-                .map(|press| press.surface.clone())
-                .and_then(|surface| self.held_focus(state, &surface, pos));
+                .map(|press| press.surface.clone());
+            state.held_focus = held
+                .as_ref()
+                .and_then(|surface| self.held_focus(state, surface, pos));
+            // A drag's target is what lies under the finger.
+            let heard = match state.client_dnd_touch() {
+                Some(_) => under.as_ref().map(|(surface, _)| surface),
+                None => held.as_ref(),
+            };
+            let location = self.surface_location(heard, pos);
             touch.motion(
                 state,
                 under,
                 &smithay::input::touch::MotionEvent {
                     slot: Some(slot).into(),
-                    location: pos,
+                    location,
                     time,
                 },
             );

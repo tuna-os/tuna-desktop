@@ -52,6 +52,11 @@
 //! holds the pointer grab, with the position it really has; the X server
 //! then delivers it by the grab's own rules. Presses on the shell's own
 //! surfaces stay the shell's.
+//!
+//! A menu cut to its owner's strip output (ADR 0019) is still whole to
+//! the X server. While the pointer, a finger or a pen is on the cut-off
+//! part, Xwayland is told a point outside every unmanaged window instead
+//! ([`WindowManager::x11_position`]).
 
 use super::WindowManager;
 use crate::State;
@@ -95,6 +100,18 @@ type X11UnmanagedEntry = (
     bool,
     &'static str,
 );
+
+/// Whether an unmanaged window's `surface`, at `rect`, takes input at
+/// `point`: its buffer is there and its input region covers it.
+fn takes_input(
+    surface: &WlSurface,
+    rect: Rectangle<i32, Logical>,
+    point: Point<i32, Logical>,
+) -> bool {
+    let local = point - rect.loc;
+    super::buffer_size(surface).is_some_and(|size| Rectangle::from_size(size).contains(local))
+        && crate::layer::accepts_input(surface, (local.x, local.y))
+}
 
 /// How many `WM_TRANSIENT_FOR` links are followed to find an owner: a
 /// submenu of a submenu of a menu of a window, with room to spare. A
@@ -379,14 +396,45 @@ impl WindowManager {
             .rev()
             // Not where it is cut off.
             .filter(|(_, _, clip)| clip.is_none_or(|clip| clip.to_f64().contains(pos)))
-            .map(|(surface, rect, _)| (surface, rect))
-            .find(|(surface, rect)| {
-                let local = point - rect.loc;
-                super::buffer_size(surface)
-                    .is_some_and(|size| Rectangle::from_size(size).contains(local))
-                    && crate::layer::accepts_input(surface, (local.x, local.y))
-            })
-            .map(|(surface, rect)| (surface, rect.loc))
+            .find(|(surface, rect, _)| takes_input(surface, *rect, point))
+            .map(|(surface, rect, _)| (surface, rect.loc))
+    }
+
+    /// Where Xwayland is told the pointer, a finger or a pen at `pos` is.
+    /// The X server picks a window by the root position alone, so on the
+    /// cut-off part of a menu (the topmost unmanaged window there, as it
+    /// stacks them) it would give the event to the menu nobody sees. There
+    /// it hears a point outside every unmanaged window instead: a press is
+    /// one outside the menu, which closes it.
+    pub(super) fn x11_position(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        let point = Point::<i32, Logical>::from((pos.x.floor() as i32, pos.y.floor() as i32));
+        let cut_off = self
+            .x11_unmanaged_entries_without(&HashSet::new())
+            .into_iter()
+            .rev()
+            .find(|(surface, rect, _)| takes_input(surface, *rect, point))
+            .and_then(|(_, _, clip)| clip)
+            .is_some_and(|clip| !clip.to_f64().contains(pos));
+        if !cut_off {
+            return pos;
+        }
+        let taken: Vec<_> = self
+            .x11_unmanaged
+            .iter()
+            .map(X11Surface::geometry)
+            .collect();
+        // The X root's corner is under the shell's top bar; past the edges
+        // of the windows should one be there too.
+        std::iter::once(Point::from((0, 0)))
+            .chain(taken.iter().flat_map(|rect| {
+                [
+                    Point::from((0, rect.loc.y + rect.size.h)),
+                    Point::from((rect.loc.x + rect.size.w, 0)),
+                ]
+            }))
+            .find(|at| !taken.iter().any(|rect| rect.contains(*at)))
+            .unwrap_or_default()
+            .to_f64()
     }
 
     /// Give a press at the pointer to the X server when it belongs to an
@@ -396,7 +444,8 @@ impl WindowManager {
     /// surface, a popup or an X11 window, which the X server hears of
     /// anyway) while an unmanaged window shows and a client holds the
     /// grab. The pointer enters the topmost unmanaged window's surface
-    /// at the position it really has, outside the surface: Xwayland
+    /// at the position it really has, outside the surface (or, on the
+    /// cut-off part of a menu, at [`Self::x11_position`]): Xwayland
     /// turns it into the root position and the X server delivers the
     /// press by the grab's own rules. Smithay's implicit grab then sends
     /// the release the same way. The press is the grab's alone, as on an
@@ -430,11 +479,12 @@ impl WindowManager {
                 return false;
             }
         }
+        let location = self.pointer_location(state, Some(&surface), pos);
         pointer.motion(
             state,
             Some((surface, rect.loc.to_f64())),
             &MotionEvent {
-                location: pos,
+                location,
                 serial: SERIAL_COUNTER.next_serial(),
                 time,
             },
