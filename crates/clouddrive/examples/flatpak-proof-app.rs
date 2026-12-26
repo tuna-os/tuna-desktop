@@ -6,13 +6,26 @@
 //!        flatpak-proof-app choose-save NAME CONTENT
 //!        flatpak-proof-app read PATH
 //!        flatpak-proof-app write PATH CONTENT
+//!        flatpak-proof-app serve
 //!
 //! Prints one line of JSON and exits 0, also when the portal or a file fails:
 //! the proof reads the failure from the line. `write` and the save of
 //! `choose-save` replace the content, as an app that saves in place does.
+//!
+//! `serve` stays running: it prints `{"ready": true}`, and then answers each
+//! line of standard input, a JSON object, with one line. `{"command": "read",
+//! "path": PATH}` and `{"command": "write", "path": PATH, "content": TEXT}`
+//! answer as the commands above do; `{"command": "quit"}` ends it. A file that
+//! is not answered within `SERVE_LIMIT` is answered with `{"timeout": true}`
+//! and the next line is taken, so that a read that hangs is told from one that
+//! fails. An app that is already running is how the proof shows what a sandbox
+//! sees of a mount that was made after it started.
 
 use std::collections::HashMap;
+use std::io::BufRead;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use futures_lite::StreamExt;
 use serde_json::{json, Value as Json};
@@ -24,6 +37,8 @@ const PORTAL: &str = "/org/freedesktop/portal/desktop";
 const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const TOKEN: &str = "flatpak_proof";
+/// The longest that `serve` waits for a file operation.
+const SERVE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Where this sandbox has a document that the portal named by its path on the
 /// host: the portal's folder is at the same place in each, but the host's
@@ -99,6 +114,44 @@ fn answer(chosen: zbus::Result<(u32, Vec<String>)>) -> Json {
     }
 }
 
+/// The answer to one line of `serve`'s standard input, or `None` for the end.
+/// The line is a JSON object; a line that is not gets an object with `error`.
+fn command(line: &str) -> Option<Json> {
+    let Ok(Json::Object(request)) = serde_json::from_str::<Json>(line) else {
+        return Some(json!({ "error": "not a JSON object" }));
+    };
+    let text = |name: &str| request.get(name).and_then(Json::as_str);
+    Some(match (text("command"), text("path")) {
+        (Some("quit"), _) => return None,
+        (Some("read"), Some(path)) => read(path),
+        (Some("write"), Some(path)) => write(path, text("content").unwrap_or_default()),
+        _ => json!({ "error": "no such command" }),
+    })
+}
+
+/// [`command`] on a thread of its own, so that a hang is an answer.
+fn command_within_limit(line: String) -> Option<Json> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(command(&line));
+    });
+    match receiver.recv_timeout(SERVE_LIMIT) {
+        Ok(answer) => answer,
+        Err(_) => Some(json!({ "timeout": true, "error": "no answer within the limit" })),
+    }
+}
+
+fn serve() {
+    println!("{}", json!({ "ready": true }));
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        match command_within_limit(line) {
+            Some(answer) => println!("{answer}"),
+            None => break,
+        }
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -113,6 +166,10 @@ fn main() {
             }
             line
         }
+        ["serve"] => {
+            serve();
+            return;
+        }
         ["read", path] => read(path),
         ["write", path, content] => write(path, content),
         _ => {
@@ -121,4 +178,36 @@ fn main() {
         }
     };
     println!("{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_reads_and_writes_many_times_and_quits() {
+        let dir = std::env::temp_dir().join(format!("flatpak-proof-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt").display().to_string();
+        let ask = |request: Json| command(&request.to_string());
+        let written = ask(json!({ "command": "write", "path": file, "content": "one" }));
+        assert_eq!(written.unwrap()["written"], file.as_str());
+        for _ in 0..2 {
+            let read = ask(json!({ "command": "read", "path": file }));
+            assert_eq!(read.unwrap()["content"], "one");
+        }
+        assert!(ask(json!({ "command": "quit" })).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn serve_answers_a_failure_and_a_bad_line_with_an_object() {
+        let missing = command(r#"{"command": "read", "path": "/nonexistent/none.txt"}"#).unwrap();
+        assert!(missing["error"].is_string());
+        assert_eq!(missing["errno"], 2);
+        for line in ["", "nonsense", "[1]", "{}", r#"{"command": "read"}"#] {
+            let answer = command(line).unwrap();
+            assert!(answer["error"].is_string(), "{line}: {answer}");
+        }
+    }
 }

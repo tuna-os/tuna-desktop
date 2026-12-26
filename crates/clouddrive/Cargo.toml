@@ -24,6 +24,11 @@ required-features = ["nextcloud-tests"]
 name = "flatpak-proof-server"
 test = true
 
+# Its unit tests hold the lines that its `serve` mode answers.
+[[example]]
+name = "flatpak-proof-app"
+test = true
+
 [dependencies]
 # The 130 seconds that a confirmation may take.
 async-io = "2"

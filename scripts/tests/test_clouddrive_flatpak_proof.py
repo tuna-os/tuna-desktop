@@ -102,5 +102,53 @@ class Offline(unittest.TestCase):
                 self.assertEqual(proof.offline_pick(picked), "unproven")
 
 
+class Reads(unittest.TestCase):
+    """What an app that reads a file answered: the live gate sorts the answers
+    of an app that was already running, and of one that waits for a download."""
+
+    def test_the_expected_content_is_a_read(self):
+        self.assertEqual(proof.read_outcome({"content": "kept"}, "kept"), "read")
+
+    def test_other_content_is_wrong_and_not_a_failure(self):
+        self.assertEqual(proof.read_outcome({"content": ""}, "kept"), "wrong")
+
+    def test_an_error_is_a_clean_failure(self):
+        for answer in ({"error": "Transport endpoint is not connected", "errno": 107},
+                       {"error": "No such file or directory"}):
+            with self.subTest(answer=answer):
+                self.assertEqual(proof.read_outcome(answer, "kept"), "failed")
+
+    def test_no_answer_and_a_timeout_are_a_stall_and_not_a_failure(self):
+        self.assertEqual(proof.read_outcome(None, "kept"), "stalled")
+        self.assertEqual(proof.read_outcome({"timeout": True, "error": "no answer"}, "kept"),
+                         "stalled")
+
+    def test_anything_else_proves_nothing(self):
+        for answer in ({}, {"written": "/a"}, {"response": 0}):
+            with self.subTest(answer=answer):
+                self.assertEqual(proof.read_outcome(answer, "kept"), "unproven")
+
+
+class Waiting(unittest.TestCase):
+    def test_the_servers_count_of_waiting_downloads(self):
+        self.assertEqual(proof.waiting({"waiting": 2}), 2)
+        self.assertEqual(proof.waiting({"waiting": 0}), 0)
+
+    def test_an_answer_without_a_count_is_an_error(self):
+        for answer in ({}, {"waiting": "1"}, {"waiting": -1}, {"waiting": True}):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                proof.waiting(answer)
+
+
+class Assertions(unittest.TestCase):
+    def test_each_gate_has_a_line_that_the_ledger_reads(self):
+        text = proof.assertions_text({"G-A": ("pass", "one"), "G-B": ("fail", "two words")})
+        self.assertEqual(text, "G-A pass one\nG-B fail two words\n")
+
+    def test_a_verdict_is_pass_or_fail(self):
+        with self.assertRaises(ValueError):
+            proof.assertions_text({"G-A": ("maybe", "one")})
+
+
 if __name__ == "__main__":
     unittest.main()
