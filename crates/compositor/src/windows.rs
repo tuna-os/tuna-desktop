@@ -11137,7 +11137,7 @@ impl WindowManager {
         direction: tuna_shell_control::Direction,
     ) -> bool {
         if self.strip_rules(id) {
-            return false;
+            return self.move_column_to_monitor(state, id, direction);
         }
         let outputs = state.output_slices();
         let Some(window) = self.windows.get(&id) else {
@@ -11160,6 +11160,16 @@ impl WindowManager {
         };
         let layout = window.layout;
         self.move_to_output(state, id, &name);
+        // A floating window of scroll mode has its home there too.
+        if self.mode == SessionMode::Scroll {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.strip_output.clone_from(&name);
+            }
+            if self.model.focused() == Some(id) {
+                self.focus_output_of(id);
+                self.sync_focused_output(state);
+            }
+        }
         match layout {
             WindowLayout::Floating => {
                 self.configure(id, self.model.focused() == Some(id));
@@ -11167,6 +11177,80 @@ impl WindowManager {
             }
             layout => self.apply_layout(state, id, layout),
         }
+    }
+
+    /// Scroll mode's move-to-monitor (ADR 0019 slice 7): the whole column
+    /// of `id` goes to the neighbour's visible strip, right of the column
+    /// focused last there, and that output is its home. Focus follows a
+    /// column that had it. False, with nothing changed, without an output
+    /// that way.
+    fn move_column_to_monitor(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        direction: tuna_shell_control::Direction,
+    ) -> bool {
+        let anchor = self.strip_anchor(id);
+        // A dialog over a floating window goes with it.
+        if self.strip_floated(anchor) == Some(true) {
+            return self.move_to_monitor(state, anchor, direction);
+        }
+        let from = self.strip_key_of(anchor);
+        let outputs = &self.strip_output_rects;
+        let Some(name) = outputs
+            .iter()
+            .find(|(output, _)| *output == from.output)
+            .and_then(|(_, current)| monitor_neighbor(*current, outputs, direction))
+        else {
+            return false;
+        };
+        let Some(workspace) = self.model.window(anchor).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let mut columns = self.strip_columns_on(&from);
+        let Some((index, _)) = Self::strip_locate(&columns, anchor) else {
+            return false;
+        };
+        let (column, members) = columns.swap_remove(index);
+        self.cancel_strip_pointer(state);
+        let follows = self
+            .strip_focused()
+            .filter(|focused| members.contains(&self.strip_anchor(*focused)));
+        let to = self.key_for(&name, workspace);
+        let mut arranged = self.strip_columns_on(&to);
+        let slot = self
+            .focus_history
+            .iter()
+            .find_map(|id| Self::strip_locate(&arranged, self.strip_anchor(*id)))
+            .map_or(arranged.len(), |(last, _)| last + 1);
+        arranged.insert(slot, (column, members.clone()));
+        for &member in &members {
+            self.move_to_output(state, member, &name);
+            if let Some(window) = self.windows.get_mut(&member) {
+                window.strip_output.clone_from(&name);
+            }
+        }
+        if !self.write_strip_columns(&to, arranged) {
+            return false;
+        }
+        self.follow_sticky_strips();
+        if let Some(focused) = follows {
+            self.apply_focus(state, Some(focused));
+            self.focus_output_of(focused);
+            self.sync_focused_output(state);
+        }
+        for &member in &members {
+            if let Some(layout) = self.window_layout(member) {
+                self.apply_layout(state, member, layout);
+            }
+        }
+        self.refit_strip_view(state, &from);
+        match follows {
+            Some(focused) => self.follow_strip_column(state, focused),
+            None => self.refit_strip_view(state, &to),
+        }
+        self.relayout_strip(state);
+        true
     }
 
     /// Mutter's `handle_move_to_corner_*`, `handle_move_to_side_*` and
@@ -18897,6 +18981,12 @@ impl WindowManager {
             }
             A::MoveColumn(step) => {
                 self.move_focused_in_strip(state, step);
+            }
+            // niri `move-column-to-monitor-*`.
+            A::MoveColumnToMonitor(direction) => {
+                if let Some(id) = self.strip_focused() {
+                    self.move_to_monitor(state, id, direction);
+                }
             }
             // niri `move-column-to-first` / `move-column-to-last`.
             A::MoveColumnEnd(step) => {

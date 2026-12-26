@@ -4021,3 +4021,388 @@ fn the_service_process_sends_no_share_change_over_the_bus() {
     // The service that it serves does not send.
     assert!(!Confirmation::default().send_share_changes);
 }
+
+/// What the server is made to do, the request and its refusal.
+type Refusal<'a> = (&'a dyn Fn(&DavServer), Ask, &'a str);
+
+#[test]
+fn a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus() {
+    let yes = Yes::new();
+    let path = yes.session.path("docs/a.txt");
+    let edit =
+        |server: &DavServer, from: &str, to: &str| server.edit_shares("docs/a.txt", from, to);
+    let links = |server: &DavServer| {
+        server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
+        edit(server, "for 7", "same\u{200b}");
+        edit(server, "for 8", "same\u{200c}");
+    };
+    let cases: &[Refusal] = &[
+        (&|_| {}, ("RequestShareRemoval", &["7/.."]), "NotFound"),
+        (&|_| {}, ("RequestShareRemoval", &["8"]), "NotFound"),
+        (
+            &|s| edit(s, "<file_source>4711", "<file_source>4712"),
+            REMOVE,
+            "NotFound",
+        ),
+        (
+            &|s| s.set_shares("docs/a.txt", &[(4, 1, "Far")]),
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| s.set_shares("docs/a.txt", &[(6, 1, "Far")]),
+            CHANGE,
+            "UnsupportedShare",
+        ),
+        // Neither made by the account nor of a file it owns.
+        (
+            &|s| edit(s, ">alice-id<", ">carol<"),
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| edit(s, ">alice-id<", ">carol<"),
+            CHANGE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| edit(s, "<can_delete>1</can_delete>", ""),
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| edit(s, "<can_edit>1</can_edit>", "<can_edit>0</can_edit>"),
+            CHANGE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| {
+                s.set_shares("docs/a.txt", &[(0, 1, "Alice")]);
+                edit(s, ">s3cret-id<", ">alice-id<");
+            },
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (
+            &|s| edit(s, ">s3cret-id<", ">s3\u{2028}id<"),
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (&|s| edit(s, ">Staff<", ">a&#10;b<"), REMOVE, "Failed"),
+        (&links, REMOVE, "UnsupportedShare"),
+        (
+            &|s| {
+                s.answer(|request| {
+                    let asked = request.method == "PROPFIND" && request.target == DAV_ROOT;
+                    asked.then(|| dav_status("403 Forbidden"))
+                });
+            },
+            REMOVE,
+            "UnsupportedShare",
+        ),
+        (
+            &|_| {},
+            ("RequestShare", &["person", "bo", "view"]),
+            "UnsupportedShare",
+        ),
+        (
+            &|_| {},
+            ("RequestShare", &["group", "bob", "view"]),
+            "UnsupportedShare",
+        ),
+        (
+            &|_| {},
+            ("RequestShare", &["person", "b\u{200b}ob", "view"]),
+            "UnsupportedShare",
+        ),
+        (
+            &|s| s.set_sharees(&[(0, "bob", "B\u{2028}b", true)]),
+            NEW_PERSON,
+            "Failed",
+        ),
+        (&|s| s.set_folder("docs/a.txt"), NEW_LINK, "NotFound"),
+    ];
+    for (arrange, ask, error) in cases {
+        yes.reset();
+        arrange(&yes.server);
+        refused_as(request(&yes.session.client, &path, *ask), error);
+    }
+    yes.reset();
+    let folder = yes.session.path("docs");
+    refused_as(request(&yes.session.client, &folder, NEW_LINK), "NotFound");
+    yes.session.pin("docs/a.txt").unwrap();
+    std::fs::write(&path, "mine").unwrap();
+    for ask in [NEW_PERSON, CHANGE, REMOVE] {
+        refused_as(request(&yes.session.client, &path, ask), "UnsyncedChanges");
+    }
+    assert_eq!(yes.shell.shown(), 0);
+    assert!(yes.server.changes().is_empty());
+}
+
+#[test]
+fn a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus() {
+    // The sign-in name is `alice`, the user id `alice-id`.
+    let yes = Yes::new();
+    for other in ["<uid_owner>", "<uid_file_owner>"] {
+        for (ask, sent) in [(CHANGE, PUTS), (REMOVE, DELETES)] {
+            yes.reset();
+            yes.server.edit_shares(
+                "docs/a.txt",
+                &format!("{other}alice-id"),
+                &format!("{other}carol"),
+            );
+            yes.leads_to(ask, None, &[sent], false);
+        }
+    }
+}
+
+#[test]
+fn without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus() {
+    let (server, mut session) = sharing_session();
+    let clock = Clock::new();
+    let shell = Shell::start(&session.bus.address);
+    for role in [Role::Compositor, Role::Prompter] {
+        let mut confirmation = clock.confirmation(Some(role), NO_TIMEOUT);
+        confirmation.send_share_changes = true;
+        session.confirm_with(confirmation);
+        shell.answer(Answer::Yes);
+        refused_as(session.ask(), "NoConfirmation");
+    }
+    // The checks of the installed service.
+    session.confirm_with(Confirmation {
+        send_share_changes: true,
+        ..Confirmation::default()
+    });
+    refused_as(session.ask(), "NoConfirmation");
+    let mut confirmation = clock.confirmation(None, NO_TIMEOUT);
+    confirmation.send_share_changes = true;
+    session.confirm_with(confirmation);
+    shell.declare(false);
+    refused_as(session.ask(), "NoConfirmation");
+    shell.declare(true);
+    assert_eq!(shell.shown(), 0);
+    shell.forget_answers();
+
+    // A yes from another connection, then the prompter's no.
+    shell.answer(Answer::Forged);
+    refused_as(session.ask(), "Declined");
+    clock.advance(QUIET);
+    assert!(server.changes().is_empty());
+
+    // A signal from another connection while the dialog is open.
+    shell.answer(Answer::Later);
+    let body = (session.path("docs/a.txt"), "person", "bob", "view");
+    let client = &session.client;
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| call::<_, ()>(client, "RequestShare", &body));
+        wait_until("the dialog", || shell.shown() == 2);
+        let other = zbus::block_on(connect(&session.bus.address).build()).unwrap();
+        for member in ["Confirmed", "Response"] {
+            zbus::block_on(other.emit_signal(
+                None::<()>,
+                "/org/tuna/Shell/SharePrompter",
+                "org.tuna.Shell.SharePrompter1",
+                member,
+                &true,
+            ))
+            .unwrap();
+        }
+        give_it_time();
+        assert!(!asked.is_finished());
+        assert!(server.changes().is_empty());
+        shell.say_yes();
+        asked.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus() {
+    let mut yes = Yes::new();
+    let busy_for_ten_seconds = |yes: &Yes| {
+        let (shown, sent) = (yes.shell.shown(), yes.server.changes().len());
+        assert_eq!(yes.session.ask(), Err(busy()));
+        yes.clock.advance(QUIET - Duration::from_millis(1));
+        assert_eq!(yes.session.ask(), Err(busy()));
+        assert_eq!(
+            (yes.shell.shown(), yes.server.changes().len()),
+            (shown, sent)
+        );
+    };
+    // Sent, then three without a yes: the pause of ten minutes.
+    for _ in 0..2 {
+        yes.reset();
+        yes.leads_to(NEW_PERSON, None, &[POSTS], false);
+        busy_for_ten_seconds(&yes);
+    }
+    for (answer, error) in [
+        (Answer::No, "Declined"),
+        (Answer::Fail, "NoConfirmation"),
+        (Answer::Text, "NoConfirmation"),
+    ] {
+        yes.clock.advance(QUIET);
+        yes.shell.answer(answer);
+        refused_as(yes.session.ask(), error);
+        busy_for_ten_seconds(&yes);
+    }
+    yes.clock.advance(PAUSE - QUIET);
+    assert_eq!(yes.session.ask(), Err(busy()));
+    yes.clock.advance(QUIET);
+
+    // No answer in time, and the caller leaving.
+    let mut confirmation = yes.clock.confirmation(None, Duration::from_millis(300));
+    confirmation.send_share_changes = true;
+    yes.session.confirm_with(confirmation);
+    let sent = yes.server.changes().len();
+    yes.shell.answer(Answer::Never);
+    refused_as(yes.session.ask(), "Declined");
+    busy_for_ten_seconds(&yes);
+    let mut confirmation = yes.clock.confirmation(None, NO_TIMEOUT);
+    confirmation.send_share_changes = true;
+    yes.session.confirm_with(confirmation);
+    yes.shell.answer(Answer::Never);
+    let shown = yes.shell.shown();
+    let other = yes.session.ask_from_another();
+    wait_until("the dialog", || yes.shell.shown() > shown);
+    let reads = yes.clock.reads();
+    zbus::block_on(other.close()).unwrap();
+    wait_until("the dialog to close", || yes.clock.reads() > reads);
+    busy_for_ten_seconds(&yes);
+    assert_eq!(yes.server.changes().len(), sent);
+}
+
+#[test]
+fn a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus() {
+    let yes = Yes::new();
+    let (arrival, release) = hold(&yes.server, is_post, |_| None);
+    yes.shell.answer(Answer::Yes);
+    let (client, path) = (&yes.session.client, yes.session.path("docs/a.txt"));
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| request(client, &path, NEW_PERSON));
+        arrival.recv_timeout(Duration::from_secs(20)).unwrap();
+        yes.server.set_file_id("4712");
+        release.send(()).unwrap();
+        refused_as(asked.join().unwrap(), "Failed");
+    });
+    assert_eq!(yes.sent_since(0), [POSTS, "DELETE /8"]);
+}
+
+#[test]
+fn a_restarted_service_does_not_send_a_request_again_over_the_bus() {
+    let mut yes = Yes::new();
+    yes.answer_nth(1, is_change, Vec::new());
+    yes.leads_to(NEW_PERSON, Some("CheckShare"), &[POSTS], true);
+    yes.server.answer_normally();
+    let mut confirmation = yes.clock.confirmation(None, NO_TIMEOUT);
+    confirmation.send_share_changes = true;
+    yes.session.confirm_with(confirmation);
+    give_it_time();
+    assert_eq!(yes.sent_since(0), [POSTS]);
+    assert_eq!(yes.shell.shown(), 1);
+}
+
+/// Whether any file below `folder` holds one of `secrets`.
+fn holds(folder: &Path, secrets: &[&str]) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return holds(&path, secrets);
+        }
+        let content =
+            String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+        secrets.iter().any(|secret| content.contains(secret))
+    })
+}
+
+const LINK_TOKEN: &str = "NewLinkToken1";
+const RECIPIENT_NAME: &str = "Robert Recipient";
+
+/// Every message on the bus is watched, and the test runs once more as a
+/// process of its own, so that all that it writes can be read.
+#[test]
+fn no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus() {
+    const CHILD: &str = "TUNA_SHARE_OUTPUT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let written = [output.stdout, output.stderr].concat();
+        let written = String::from_utf8_lossy(&written);
+        assert!(output.status.success(), "{written}");
+        assert!(written.contains("1 passed"), "{written}");
+        for secret in [LINK_TOKEN, RECIPIENT_NAME, "s3cret"] {
+            assert!(!written.contains(secret), "{written}");
+        }
+        return;
+    }
+
+    let yes = Yes::new();
+    let monitor = zbus::block_on(connect(&yes.session.bus.address).build()).unwrap();
+    let mut seen = zbus::MessageStream::from(&monitor);
+    zbus::block_on(async {
+        let proxy = zbus::fdo::MonitoringProxy::new(&monitor).await.unwrap();
+        proxy.become_monitor(&[], 0).await.unwrap();
+    });
+    let (done, watched) = mpsc::channel();
+    std::thread::spawn(move || {
+        zbus::block_on(async {
+            let mut holding = Vec::new();
+            while let Some(Ok(message)) = seen.next().await {
+                let header = message.header();
+                let member = header.member().map(|member| member.to_string());
+                if member.as_deref() == Some("GetStatus") {
+                    break;
+                }
+                for secret in [LINK_TOKEN, RECIPIENT_NAME] {
+                    let data: &[u8] = message.data();
+                    if data.windows(secret.len()).any(|w| w == secret.as_bytes()) {
+                        holding.push((member.clone(), secret));
+                    }
+                }
+            }
+            done.send(holding).unwrap();
+        });
+    });
+
+    let named = || {
+        yes.reset();
+        yes.server.set_sharees(&[(0, "bob", RECIPIENT_NAME, true)]);
+    };
+    named();
+    yes.ask(NEW_PERSON).unwrap();
+    // The request sent is what the dialog showed.
+    let shown = dialog(yes.shell.confirms().last().unwrap());
+    for pair in pairs(&[
+        ("operation", "share"),
+        ("recipient-kind", "person"),
+        ("recipient-id", "bob"),
+        ("recipient-name", RECIPIENT_NAME),
+        ("new-access", "view"),
+        ("path", "docs/a.txt"),
+    ]) {
+        assert!(shown.contains(&pair), "{pair:?}");
+    }
+    assert_eq!(yes.sent_since(0), [POSTS]);
+    named();
+    yes.ask(NEW_LINK).unwrap();
+    named();
+    yes.server
+        .make_otherwise("<permissions>1<", "<permissions>3<");
+    refused_as(yes.ask(NEW_PERSON), "Failed");
+
+    let status: (String, u32) = call(&yes.session.client, "GetStatus", &()).unwrap();
+    assert!(!status.0.is_empty());
+    let holding = watched.recv_timeout(Duration::from_secs(20)).unwrap();
+    let expected = [
+        (Some("Confirm".to_owned()), RECIPIENT_NAME),
+        (Some("ShowLink".to_owned()), LINK_TOKEN),
+        (Some("Confirm".to_owned()), RECIPIENT_NAME),
+    ];
+    assert_eq!(holding, expected);
+    assert!(!holds(
+        yes.session.dir.path(),
+        &[LINK_TOKEN, RECIPIENT_NAME]
+    ));
+}

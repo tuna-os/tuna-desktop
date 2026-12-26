@@ -62,6 +62,9 @@ back. After every step it gates on the compositor state
              (ADR 0019 slice 5)
   H-SCROLL-DRAG  in scroll mode a Super+drag from A to B moves the column,
              and it returns to B after a replug (ADR 0019 slice 6)
+  H-SCROLL-MOVE-MONITOR  in scroll mode Super+Shift+Ctrl+Right moves the
+             focused column from A to B, and Left moves it back
+             (ADR 0019 slice 7)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -1395,6 +1398,66 @@ def run(args):
                     clients["A"] = (home, clients["A"][1])
             return f"a Super+drag moved client A's column to {B}, where it returned after a replug"
 
+        @ends_with_a_alone
+        def scroll_move_monitor():
+            """H-SCROLL-MOVE-MONITOR: Super+Shift+Ctrl+Right moves client
+            A's column to B's strip, and Left brings it back with the focus.
+            A primary; A alone before and after."""
+            label = "scroll move monitor"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+
+            def arranged():
+                return outputs().get(B, {}).get("rect", [None])[0] == wa
+
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B], (f"{B} at x={wa}", arranged))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            moved = window("A")["id"]
+
+            def columns(name):
+                return [column for strip in state().get("strips", []) if strip["output"] == name
+                        for column in strip["columns"]]
+
+            def chord_to(key, to):
+                send(f"chord KEY_LEFTMETA KEY_LEFTCTRL KEY_LEFTSHIFT {key}")
+                wait_for(f"H-SCROLL-MOVE-MONITOR: client A's column on {to}",
+                         lambda: [moved] in columns(to))
+                time.sleep(1)
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-MOVE-MONITOR: scroll mode", lambda: state().get("session_mode") == "scroll")
+                time.sleep(1)
+                x, y, w, h = window("A")["rect"]
+
+                def over_a():
+                    pos = state().get("pointer_position")
+                    if not pos:
+                        return False
+                    dx, dy = x + w / 2 - pos[0], y + h / 2 - pos[1]
+                    if abs(dx) < 20 and abs(dy) < 20:
+                        return True
+                    send(f"move {max(-60, min(60, int(dx / 3)))} {max(-60, min(60, int(dy / 3)))}")
+                    return False
+
+                wait_for("H-SCROLL-MOVE-MONITOR: the pointer on client A", over_a, 30)
+                send("press")
+                send("release")
+                time.sleep(1)
+                chord_to("KEY_RIGHT", B)
+                chord_to("KEY_LEFT", A)
+            except RuntimeError as error:
+                raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-MOVE-MONITOR: scroll mode off", lambda: state().get("session_mode") == "gnome")
+                # A failure may leave A's home on B; later checks follow it.
+                home = state().get("window_outputs", {}).get(str(moved))
+                if home:
+                    clients["A"] = (home, clients["A"][1])
+            return f"Super+Shift+Ctrl+Right moved client A's column to {B}, and Left brought it back"
+
         def tablet_cycle():
             """H-TABLET-CYCLE, with A, B and C connected before and after."""
             def names(order):
@@ -1506,6 +1569,10 @@ def run(args):
             assertions["H-SCROLL-DRAG"] = [True, scroll_drag()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-DRAG"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-MOVE-MONITOR"] = [True, scroll_move_monitor()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-MOVE-MONITOR"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug
