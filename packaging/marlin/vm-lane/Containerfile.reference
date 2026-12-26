@@ -55,6 +55,9 @@ RUN case "$REFERENCE_SESSION" in gnome|tuna) ;; *) exit 1 ;; esac \
     && mkdir -p /usr/lib/environment.d \
     && echo TUNA_FORCE_ANIMATIONS=1 \
        > /usr/lib/environment.d/90-tuna-vm-reference.conf \
+    && if [ "$REFERENCE_SESSION" = tuna ]; then \
+         echo TUNA_HW_CURSOR=1 > /usr/lib/environment.d/91-tuna-vm-hw-cursor.conf; \
+       fi \
     && systemctl mask serial-getty@ttyS0.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
     && rm /tmp/tuna.pkg.tar.zst /tmp/tuna-package-info

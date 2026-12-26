@@ -6139,6 +6139,18 @@ def native_reference_lane(args):
         prefs = collect_a11y_prefs(qmp, agent, out, read_ppm=read_ppm, profile=profile, provenance=provenance)
         log(f"accessibility preferences member {'complete' if prefs['complete'] else 'INCOMPLETE'}: "
             f"{prefs['error'] or 'a11y-prefs/member.json'}")
+        if profile == "tuna":
+            import drm_hw_cursor
+            sample = agent.run("gnome-reference", "hw-cursor",
+                               json.dumps({"profile": profile, "budget_s": 20}), timeout=25)
+            receipt = drm_hw_cursor.guest_receipt(sample, "native-tuna-reference")
+            if receipt is not None:
+                with open(os.path.join(out, "hw-cursor.json"), "w") as stream:
+                    json.dump(receipt, stream, indent=2)
+                    stream.write("\n")
+            if receipt is None or receipt["problems"]:
+                detail = "; ".join(receipt["problems"]) if receipt is not None else repr(sample)
+                raise RuntimeError(f"TUNA_HW_CURSOR=1 did not reach the compositor: {detail}")
         qmp.cmd("quit")
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         record("V-NATIVE-REFERENCE", False, str(error))
