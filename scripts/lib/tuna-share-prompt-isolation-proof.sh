@@ -21,7 +21,7 @@
 #               reaches its caller as Declined. Both executable checks apply
 #               to these two unchanged; a stand-in named tuna-compositor
 #               (tuna-share-identity-stub.py) declares the shell's connection.
-#               Sending is off, and nothing confirms here (see above).
+#               Nothing confirms here (see above), so nothing is sent.
 #
 # tuna-share-prompt-drm-proof sources it too, for the service's helpers: it
 # names its own gate in SP_GATE and replaces sp_shot. It drives its keyboard
@@ -363,6 +363,17 @@ sp_declined() {
         fail "$gate" "$1 did not give the caller Declined: $(cat "$SP_REPLY")"
 }
 
+# sp_changes_are FILE SEEN LINE...: the lines of FILE after its first SEEN are
+# exactly these, in this order, and no others. FILE is the changes of the
+# server (share-prompt-server.rs): one "METHOD TARGET BODY" per change. A file
+# that does not exist yet has none.
+sp_changes_are() {
+    local file="$1" seen="$2" new
+    shift 2
+    new="$(tail -n +"$((seen + 1))" "$file" 2>/dev/null || true)"
+    [ "$new" = "$(printf '%s\n' "$@")" ]
+}
+
 # sp_button NAME share|cancel: the screen point "X,Y" of that button.
 sp_button() {
     local points
@@ -387,6 +398,7 @@ share_prompt_service_gate() {
         sp_install_root "${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-clouddrive" tuna-clouddrive ||
         fail "$gate" "could not install the root-owned service and compositor (needs root or sudo)"
     : >"$log"
+    : >"$log.changes"
     : >"$ARTIFACTS/share-prompt-service.log"
     "${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/examples/share-prompt-server" "$log" \
         >"$ARTIFACTS/share-prompt-server.log" 2>&1 &
@@ -466,6 +478,7 @@ This share ends.' \
         fail "$gate" "the server log has no read of the shares, so it shows nothing"
     ! grep -E '^(POST|PUT|DELETE) ' "$log" ||
         fail "$gate" "the service sent a change to the server"
+    [ ! -s "$log.changes" ] || fail "$gate" "the server was asked to change a share"
 
     sp_service_stop
     kill "$SP_IDENTITY_PID" "$SP_SERVER_PID" "$SP_XEV_PID" 2>/dev/null || true
@@ -473,5 +486,5 @@ This share ends.' \
     SP_IDENTITY_PID=""
     SP_SERVER_PID=""
     SP_XEV_PID=""
-    pass "$gate" "(nested session, stand-in compositor and server) the built tuna-clouddrive beside a copy of the shell, both passing the unchanged executable checks, opens the real dialog for RequestShare for a person and for a public link, RequestShareChange and RequestShareRemoval, showing the file and the recipient or 'Anyone with the link' from the server; Escape and Cancel give the caller Declined, XTEST Return, space and a click on the confirming button leave the request unanswered, and the server receives no POST, PUT or DELETE. Not shown: that any input confirms; sending is off"
+    pass "$gate" "(nested session, stand-in compositor and server) the built tuna-clouddrive beside a copy of the shell, both passing the unchanged executable checks, opens the real dialog for RequestShare for a person and for a public link, RequestShareChange and RequestShareRemoval, showing the file and the recipient or 'Anyone with the link' from the server; Escape and Cancel give the caller Declined, XTEST Return, space and a click on the confirming button leave the request unanswered, and the server receives no POST, PUT or DELETE. Not shown: that any input confirms here (the gate in a DRM session does)"
 }

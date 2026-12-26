@@ -17,7 +17,8 @@ IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-HOVER-PANEL-REFERENCE ", "OVERVIEW-HOVER-PANEL-RAW "
 TITLE = "GNOME 51 overview hover"
 TIMES = [0, 50, 100, 150, 200, 250]
-NAMES = ["hover-enter", "hover-leave", "hover-enter-portrait", "hover-leave-portrait"]
+NAMES = ["hover-enter", "hover-leave", "hover-enter-portrait", "hover-leave-portrait",
+         "hover-enter-square", "hover-leave-square"]
 
 
 def synthetic_capture():
@@ -47,7 +48,9 @@ def synthetic_capture():
     return {"gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800",
             "directions": [direction("hover-enter", 0, 255), direction("hover-leave", 255, 0),
                            direction("hover-enter-portrait", 0, 255, 200, 300),
-                           direction("hover-leave-portrait", 255, 0, 200, 300)]}
+                           direction("hover-leave-portrait", 255, 0, 200, 300),
+                           direction("hover-enter-square", 0, 255, 250, 250),
+                           direction("hover-leave-square", 255, 0, 250, 250)]}
 
 
 class OverviewHoverPanelReference(unittest.TestCase):
@@ -104,7 +107,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
         self.assertRegex(gnome["overview_hover_panel_js_sha256"], "^[0-9a-f]{64}$")
         self.assertEqual([d["name"] for d in reference["directions"]], NAMES)
         self.assertEqual([d["preview_size"] for d in reference["directions"]],
-                         [[300, 200], [300, 200], [200, 300], [200, 300]])
+                         [[300, 200], [300, 200], [200, 300], [200, 300], [250, 250], [250, 250]])
         enter, leave = reference["directions"][:2]
         self.assertEqual(enter["transitions"], synthetic_capture()["directions"][0]["transitions"])
         self.assertEqual(enter["t_ms"], TIMES)
@@ -126,7 +129,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
         capture["directions"][1]["input"] = "signal"
         done, reference = self.distil(capture)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([d["input"] for d in reference["directions"]], ["pointer", "signal", "pointer", "pointer"])
+        self.assertEqual([d["input"] for d in reference["directions"]], ["pointer", "signal", "pointer", "pointer", "pointer", "pointer"])
 
     def test_without_publish_only_the_file_is_written(self):
         done, reference = self.distil(synthetic_capture(), actions=True)
@@ -146,6 +149,7 @@ class OverviewHoverPanelReference(unittest.TestCase):
         for message, change in (
                 ("directions are", lambda d: d.pop()),
                 ("directions are", lambda d: d.pop(2)),
+                ("directions are", lambda d: d.__delitem__(slice(4, None))),
                 ("directions are", lambda d: d.__delitem__(slice(2, None))),
                 ("hover-enter-portrait: the resting window is not taller than wide",
                  lambda d: landscape(d[2]["samples"])),
@@ -153,6 +157,10 @@ class OverviewHoverPanelReference(unittest.TestCase):
                  lambda d: landscape([d[3]["settled"]])),
                 ("hover-leave-portrait: the resting window is not taller than wide",
                  lambda d: d[3]["settled"]["window"].update(rect=[100, 200, 300, 300])),
+                ("hover-enter-square: the resting window is not square",
+                 lambda d: d[4]["samples"][0]["window"].update(rect=[100, 200, 250, 300])),
+                ("hover-leave-square: the resting window is not square",
+                 lambda d: d[5]["settled"]["window"].update(rect=[100, 200, 300, 250])),
                 ("hover-enter-portrait: settled with the overlay hidden",
                  lambda d: d[2]["settled"]["title"].update(visible=False)),
                 ("hover-leave-portrait: settled with the overlay shown",

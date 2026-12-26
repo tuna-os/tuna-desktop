@@ -289,6 +289,12 @@ pub(crate) struct OutputEntry {
 pub struct State {
     /// Surface commits/destruction invalidate the pointer's scene pick.
     pub(crate) pointer_scene_dirty: bool,
+    /// The last pointer position sent to the seat in place of the real
+    /// one, and the real one.
+    pub(crate) pointer_reported_away: Option<(
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
     /// Surface commits applied so far, whatever applied them: a client
     /// request, or a refresh cycle releasing a held-back one.
     pub(crate) commit_count: u64,
@@ -789,6 +795,8 @@ pub(crate) struct TouchPress {
     pub surface: wl_surface::WlSurface,
     /// Where it touched down, in global logical coordinates.
     pub location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    /// Where its client was last told the finger is.
+    pub told: smithay::utils::Point<f64, smithay::utils::Logical>,
 }
 
 impl XdgShellHandler for State {
@@ -1708,6 +1716,7 @@ impl State {
             window_origins: std::collections::HashMap::new(),
             strip_popup_parents: std::collections::HashSet::new(),
             pointer_scene_dirty: true,
+            pointer_reported_away: None,
             commit_count: 0,
             shell_turn: Default::default(),
             initial_outputs: std::collections::HashMap::new(),
@@ -1911,9 +1920,21 @@ impl State {
             .or_else(|| self.pointer_focus_output())
     }
 
+    /// Where the seat's pointer is. The seat itself holds another point
+    /// while Xwayland is told one (`pointer_reported_away`).
+    pub(crate) fn pointer_location(
+        &self,
+    ) -> Option<smithay::utils::Point<f64, smithay::utils::Logical>> {
+        let seat = self.seat.get_pointer()?.current_location();
+        Some(match self.pointer_reported_away {
+            Some((told, real)) if told == seat => real,
+            _ => seat,
+        })
+    }
+
     /// The output of the pointer, else keyboard focus, else the primary.
     pub(crate) fn pointer_focus_output(&self) -> Option<&OutputEntry> {
-        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let pointer = self.pointer_location();
         let focused = self
             .keyboard_focus_root()
             .and_then(|s| self.window_origins.get(&s).copied());

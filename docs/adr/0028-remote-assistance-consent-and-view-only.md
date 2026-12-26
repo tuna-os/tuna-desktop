@@ -1,10 +1,11 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a and 6b are built: the
+- Status: Accepted. Delivery steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a, 6b and 6c are built: the
   [host app](#as-built-step-5a) calls `Allow` on the person's press, and since
   [step 5b](#as-built-step-5b) the packages install it, hidden from the app grid. After `Allow`
-  and the portal grant, the service sends the screen to the paired helper, view only. There is no
-  viewer: the helper's service discards the frames. The acceptance is an agent's
+  and the portal grant, the service sends the screen to the paired helper, view only. The
+  helper's app, since [step 6c](#as-built-step-6c), shows them; the service itself still discards
+  frames that nobody asked for. The acceptance is an agent's
   ruling on the maintainer's behalf on #1825, not an independent audit by a person. So is the
   [security review of step 3](#security-review-of-step-3). Step 2's path check does **not** see a
   helper that migrates its path ([Threats](#threats)): that limit is
@@ -248,6 +249,14 @@ captured the screen, and the service sent no frame and no `viewing`.
   `a69c700f3`: the screen was granted and the helper had a frame, but no picture that passed (the
   monitor's size, with the magenta window) came before the wait ended (#3394). The cause is not
   known. The gate now reports the frames and what was decoded of them, and keeps the last picture.
+  [Run 51964054803](https://github.com/tuna-os/tuna-desktop/actions/runs/51964054803) then showed the
+  cause: `viewing True`, 638 frames, the last 0.01 s old, the last picture 1280x800 with 18/1000
+  magenta. The stream was fine. The stage script started `Portal Proof` and `Assist View`, both
+  640x420, and the compositor cascades a second window 50 px down and right of the first, so
+  `Portal Proof` covered all of `Assist View` but a strip (`picture-indicator.ppm` shows it). The
+  stage script now starts `Assist View` alone, which fills about 260/1000 of the monitor against
+  the 50/1000 the gate needs. This is not yet confirmed by a full run: `G-ASSIST-VIEW` has not
+  passed until `package-proofs` does on `main` (#3394).
 
 ## Threats
 
@@ -334,7 +343,7 @@ unattended access or control (slice 3). The off-subnet check stays, and so does 
 | 5b (built) | The app installed by the packages, with its `.desktop` file | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6a (built) | `OpenFrames` on `org.tunaos.Assist1`: the helper's caller takes the received frames on a pipe. Nothing decodes them | Private bus: frames arrive intact from the first; only the browsing caller, once; a stalled reader delays no ending; every ending closes the pipe | `G-ASSIST-FRAMES-HANDOFF`, `desktop-proofs` | Yes |
 | 6b (built) | A bounded VP8 decoder that enforces 7680×4320 and 4 MiB | Good frames decode; bad and over-size ones are refused | `G-ASSIST-DECODE`, `desktop-proofs` | Yes, the frame parser |
-| 6c | The helper's UI and viewer in `crates/assist-app`; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes |
+| 6c (built) | The helper's UI and viewer in `crates/assist-app`; removes `NoDisplay=true` from the app's desktop file | Journey to a decoded picture; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes |
 
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
 At step 2
@@ -426,9 +435,10 @@ changes.
 ## As built (step 5b)
 
 The Arch package, the Fedora RPM and the `.deb` install `/usr/bin/tuna-assist-app` and
-`org.tunaos.AssistApp.desktop`. The desktop file has `NoDisplay=true`: there is no viewer yet, so
-the app must not appear in the app grid. **Step 6c removes that line** (and the requirement for it in
-[`check-assist-install`](../../scripts/check-assist-install)).
+`org.tunaos.AssistApp.desktop`. The desktop file had `NoDisplay=true`: there was no viewer yet, so
+the app must not appear in the app grid. Step 6c removed that line and the requirement for it in
+[`check-assist-install`](../../scripts/check-assist-install), which now fails on a desktop file that
+hides the app.
 
 The helper decides when the prompt appears, so View only is insensitive until one second after the
 prompt is first drawn: a click aimed at what was on the screen before does not allow. Refuse stays
@@ -437,7 +447,7 @@ active and focused throughout.
 `G-ASSIST-HOST-APP` ([proof](../../scripts/tuna-assist-host-app-proof), `gtk-shell`) starts the
 built app on X11 and drives it through AT-SPI by its accessible names, with a verified and an
 unverified helper. The service is a stand-in `org.tunaos.Assist1`, so the journey does not prove the
-app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394).
+app against the real `tuna-assisted`. `G-ASSIST-VIEW` has not passed (#3394); its last failure was a window covering the picture, fixed in the stage script and not yet re-run.
 
 ## As built (step 6a)
 
@@ -474,7 +484,36 @@ picture until 6c.
   read under way returns.
 
 `G-ASSIST-DECODE` tests this with frames `vp8enc` makes of test pictures. The frame parser needs a
-security review before it merges.
+security review before it merges. On 2026-12-26 Claude reviewed that frame parser under the
+maintainer's delegation, and found nothing that needed a code change.
+
+## As built (step 6c)
+
+The helper's side of [`crates/assist-app`](../../crates/assist-app). The Start and Over screens
+have a "Help someone" button beside "Invite a helper"; the host flow, its widget names, the delay on
+View only and the gates `G-ASSIST-HOST-APP` and `G-ASSIST-HOST-APP-LOGIC` are as before.
+
+- One connection calls `StartBrowsing` (the service's owner is taken from its reply), `OpenFrames`
+  and then `ListHosts`, and follows `HostsChanged`. The hosts are listed by label. A contested host
+  has a warning. No host is chosen for the person, and Connect needs a chosen host and a code.
+- The code is a `Zeroizing` string that no `Debug` output or log shows. `Pair` is called only after
+  `OpenFrames`. `SessionEnded` with the side `helper` is watched before and after `Pair`: a session
+  that ended before `Pair` returned is never shown.
+- After `Pair` the host is shown as in step 5, and `Decoder::start` reads the pipe. Each picture is
+  made into a `gdk::MemoryTexture` (`R8g8b8a8`) in a `gtk4::Picture` with `ContentFit::Contain`,
+  and the main thread does not wait on the decoder. The picture's accessible description says
+  whether there is one.
+- End, Cancel, a refused frame, the end of the pipe and a lost service clear the picture, drop the
+  decoder and say in plain words what happened. A search the app started is stopped with
+  `StopBrowsing`.
+- The desktop file no longer has `NoDisplay=true`.
+
+`G-ASSIST-VIEWER-LOGIC` (`desktop-proofs`) tests the state logic, the client against a stand-in
+service that sends `vp8enc` frames over a real pipe, and the widgets under X11. `G-ASSIST-VIEWER`
+(`gtk-shell`) drives the built app through AT-SPI against such a stand-in: the contested warning, a
+picture, and no picture after the session ends. Both use a stand-in service, so neither proves the
+app against the real `tuna-assisted`. The code that handles the pipe, the frames and the code of
+the pairing needs a security review before it merges.
 
 ## Consequences
 

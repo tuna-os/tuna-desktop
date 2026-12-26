@@ -122,7 +122,9 @@ pub async fn follow_with_trash(
 }
 
 /// [`follow`], with placeholders, as
-/// [`open_with_placeholders`](super::open_with_placeholders) has them.
+/// [`open_with_placeholders`](super::open_with_placeholders) has them. A folder
+/// whose drive is closed, and one whose account has no drive, is moved back to
+/// a real folder, so that it can be removed.
 pub async fn follow_with_placeholders(
     connection: &Connection,
     home: &Path,
@@ -130,9 +132,22 @@ pub async fn follow_with_placeholders(
     settle: Duration,
     data: &Path,
 ) -> zbus::Result<Following> {
+    let trash = Arc::new(gio_trash);
+    follow_with_placeholders_and_trash(connection, home, state, settle, data, trash).await
+}
+
+/// [`follow_with_placeholders`], with another Trash for `RemoveFolder`.
+pub async fn follow_with_placeholders_and_trash(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    data: &Path,
+    trash: Trash,
+) -> zbus::Result<Following> {
     leave(home, state, data, false);
     let data = Some(data.to_owned());
-    start(connection, home, state, settle, Arc::new(gio_trash), data).await
+    start(connection, home, state, settle, trash, data).await
 }
 
 async fn start(
@@ -281,6 +296,9 @@ struct Slot {
     gone: bool,
     /// The last listing was not acted upon yet: one try for each.
     due: bool,
+    /// A try to open a drive ended without one, on a turn that is not the
+    /// one of the listing, and the folder is not yet looked at. Taken once.
+    unused: bool,
     asking: Option<Asking>,
     open: Option<Open>,
     /// Whether the last drive is gone, which may be after it was closed. `None`
@@ -347,18 +365,76 @@ impl Follower {
             self.due = None;
             self.listing = Some(Box::pin(list_again(self.connection.clone())));
         }
+        let mut listed_accounts = false;
         if let Some(listing) = &mut self.listing {
             if let Poll::Ready(listed) = listing.as_mut().poll(cx) {
                 self.listing = None;
                 // Otherwise nothing is known, and nothing changes.
                 if let Ok(Some(accounts)) = listed {
                     self.want(accounts);
+                    listed_accounts = true;
                 }
             }
         }
         let mut slots = std::mem::take(&mut self.slots);
         slots.retain(|id, slot| self.advance_slot(id, slot, cx));
         self.slots = slots;
+        // A try may end on a later turn than its listing: the password comes
+        // from Online Accounts when it comes, and the old drive may be closing.
+        let ended: Vec<String> = self
+            .slots
+            .iter_mut()
+            .filter_map(|(id, slot)| std::mem::take(&mut slot.unused).then(|| id.clone()))
+            .collect();
+        if listed_accounts || !ended.is_empty() {
+            self.move_back_unused(listed_accounts, &ended);
+        }
+    }
+
+    /// Moves the folder of the account `id` back to a real one, if it is
+    /// entered, and lets `RemoveFolder` remove it then, or else keeps that
+    /// refused. With a busy mount, which is unmounted lazily, the files open in
+    /// it stay served from the moved folder, so nothing is lost; `RemoveFolder`
+    /// waits for the end of that mount. The caller holds the names lock.
+    fn move_back(&self, names: &mut Names, id: &str, data: &Path) {
+        let Some(root) = names.root_of(id) else {
+            return;
+        };
+        if names.move_back(id, data).is_ok() {
+            self.service.allow_removal(&root);
+        } else {
+            super::not_mounted();
+            self.service.refuse_removal(root);
+        }
+    }
+
+    /// Moves back each entered folder whose account has no drive, is not asking
+    /// for a password and has no try to open one due. One that waits for the
+    /// keyring to be unlocked stays. All of them are looked at for a listing
+    /// that Online Accounts gave (`listed`), else only the `ended` ones, whose
+    /// try to open a drive has just ended without one.
+    fn move_back_unused(&self, listed: bool, ended: &[String]) {
+        let Some(data) = self.data.as_deref() else {
+            return;
+        };
+        let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(mut names) = Names::read(&self.home, &self.state) else {
+            return;
+        };
+        let unused = |id: &&String| {
+            let slot = self.slots.get(*id);
+            slot.is_none_or(|slot| slot.open.is_none() && slot.asking.is_none() && !slot.due)
+        };
+        let ids: Vec<String> = names
+            .layouts
+            .keys()
+            .filter(|id| listed || ended.contains(*id))
+            .filter(unused)
+            .cloned()
+            .collect();
+        for id in ids {
+            self.move_back(&mut names, &id, data);
+        }
     }
 
     fn want(&mut self, accounts: Vec<Account>) {
@@ -387,6 +463,14 @@ impl Follower {
         let is_wanted = |of: &String| Some(of) == identity.as_ref();
         if let Some(open) = slot.open.take_if(|open| !is_wanted(&open.identity)) {
             self.service.remove(&open.served);
+            // Before anything counts or removes the files: they are in the
+            // place of the folder when it is done.
+            if let Some(data) = self.data.as_deref() {
+                let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Ok(mut names) = Names::read(&self.home, &self.state) {
+                    self.move_back(&mut names, id, data);
+                }
+            }
             if slot.gone {
                 let take = self.take(id);
                 self.service.offer_removal(id, open.served.clone(), take);
@@ -402,11 +486,13 @@ impl Follower {
         let Some(account) = &slot.wanted else {
             return slot.released.is_some();
         };
+        let mut tried = false;
         while slot.released.is_none() {
             if slot.asking.is_none() {
                 if !std::mem::take(&mut slot.due) {
                     break;
                 }
+                tried = true;
                 slot.asking = self.ask(account);
             }
             let Some(asking) = &mut slot.asking else {
@@ -416,11 +502,19 @@ impl Follower {
                 break;
             };
             slot.asking = None;
+            tried = true;
             if let Some((open, released)) = self.open(account, password) {
                 slot.open = Some(open);
                 slot.released = Some(released);
             }
         }
+        // Once, for the try that ended: with a drive, or one that is waited for,
+        // the folder stays as it is.
+        slot.unused = tried
+            && slot.open.is_none()
+            && slot.asking.is_none()
+            && slot.released.is_none()
+            && !slot.due;
         true
     }
 
@@ -457,9 +551,18 @@ impl Follower {
     ) -> Option<(Open, Arc<AtomicBool>)> {
         let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names = Names::read(&self.home, &self.state).ok()?;
-        let folder = open_drive(account, password, &mut names, self.data.as_deref()).ok()?;
+        let folder = open_drive(account, password, &mut names, self.data.as_deref());
+        // Also if it failed: a folder that could not be moved back stays one.
         for root in names.mounted_roots() {
             self.service.refuse_removal(root);
+        }
+        let folder = folder.ok()?;
+        // A folder that stays a real one may be removed once it is closed.
+        if let Some(root) = names
+            .root_of(&account.id)
+            .filter(|_| !names.layouts.contains_key(&account.id))
+        {
+            self.service.allow_removal(&root);
         }
         let released = Arc::<AtomicBool>::default();
         let (tell, alarm) = (released.clone(), self.alarm.clone());

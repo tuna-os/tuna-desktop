@@ -108,16 +108,20 @@ impl CandidatePopup {
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.add_css_class("candidate-popup-content");
+        // Holds the popup's padding as its margin (style.css).
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        inner.add_css_class("candidate-popup-inner");
+        content.append(&inner);
         let preedit = gtk::Label::new(None);
         preedit.add_css_class("candidate-popup-text");
         preedit.set_xalign(0.0);
         preedit.set_visible(false);
-        content.append(&preedit);
+        inner.append(&preedit);
         let aux = gtk::Label::new(None);
         aux.add_css_class("candidate-popup-text");
         aux.set_xalign(0.0);
         aux.set_visible(false);
-        content.append(&aux);
+        inner.append(&aux);
 
         let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         area.add_css_class("candidate-area");
@@ -156,7 +160,7 @@ impl CandidatePopup {
         buttons.set_visible(false);
         area.append(&buttons);
         area.set_visible(false);
-        content.append(&area);
+        inner.append(&area);
         window.set_child(Some(&content));
 
         let ui = Rc::new(Self {
@@ -697,6 +701,27 @@ pub fn start(app: &gtk::Application, properties: Rc<crate::ibus_property_menu::P
     std::mem::forget(ui);
 }
 
+/// The candidate popup with a page of three and its page buttons, for the
+/// accessible bounds test.
+#[cfg(test)]
+pub(crate) fn bounds_preview(
+    app: &gtk::Application,
+    vertical: bool,
+) -> (gtk::Window, Box<dyn std::any::Any>) {
+    let properties = crate::ibus_property_menu::PropertyMenu::new(Rc::new(|| false));
+    let ui = CandidatePopup::new(app, properties);
+    ui.set_table(&Page {
+        indexes: ["1", "2", "3"].map(str::to_owned).to_vec(),
+        candidates: ["a", "b", "c"].map(str::to_owned).to_vec(),
+        cursor: Some(0),
+        vertical,
+        buttons: Some((true, true)),
+    });
+    ui.state.borrow_mut().table_visible = true;
+    ui.update_visibility();
+    (ui.window.clone(), Box::new(ui))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,8 +802,10 @@ mod tests {
     #[test]
     fn the_popup_is_styled_like_gnome_51s() {
         let content = " .candidate-popup-content";
-        assert_eq!(css(content, "padding"), "6px");
-        assert_eq!(css(content, "border"), "1px solid #424247");
+        // GNOME's 6px padding inside a 1px border.
+        assert_eq!(css(" .candidate-popup-inner", "margin"), "7px");
+        assert_eq!(css(content, "outline"), "1px solid #424247");
+        assert_eq!(css(content, "outline-offset"), "-1px");
         assert_eq!(css(content, "border-radius"), "12px");
         assert_eq!(css(content, "background-color"), "#36363a");
         assert_eq!(css(content, "color"), "#ffffff");

@@ -62,6 +62,29 @@ class Points(unittest.TestCase):
         self.assertEqual(out.stdout.split(), ["751,464", "529,464"])
 
 
+class Changes(unittest.TestCase):
+    def run_helper(self, lines, seen, *expected):
+        with tempfile.TemporaryDirectory() as tmp:
+            changes = Path(tmp) / "requests.changes"
+            if lines is not None:
+                changes.write_text("".join(f"{line}\n" for line in lines))
+            return subprocess.run(
+                ["sh", "-c", '. "$1"; shift; sp_changes_are "$@"', "sh",
+                 str(ROOT / "scripts/lib/tuna-share-prompt-isolation-proof.sh"),
+                 str(changes), str(seen), *expected]).returncode == 0
+
+    def test_only_the_expected_changes_after_the_seen_ones_pass(self):
+        post = "POST /shares path=a&shareType=0&shareWith=b&permissions=1"
+        self.assertTrue(self.run_helper(None, 0))
+        self.assertTrue(self.run_helper([post], 1))
+        self.assertTrue(self.run_helper([post], 0, post))
+        self.assertTrue(self.run_helper([post, "DELETE /shares/8"], 1, "DELETE /shares/8"))
+        self.assertFalse(self.run_helper([post], 0))
+        self.assertFalse(self.run_helper([post, post], 0, post))
+        self.assertFalse(self.run_helper([post + "&expireDate="], 0, post))
+        self.assertFalse(self.run_helper([post], 0, post, "DELETE /shares/8"))
+
+
 class Gate(unittest.TestCase):
     def test_the_helpers_fail_the_gate_that_uses_them(self):
         # The DRM proof sources them: a failure must name its own gate.
@@ -80,7 +103,8 @@ class Gate(unittest.TestCase):
 class DrmCleanup(unittest.TestCase):
     def test_cleanup_returns_with_the_service_and_a_call_running(self):
         # #3088: the keyboard exits at the end of its fifo, so nothing started
-        # after `exec 7>` may hold that open while cleanup waits for it.
+        # after `exec 7>` may hold that open while cleanup waits for it. The
+        # call is made by sp_request, whose `7>&-` this test covers.
         script = (ROOT / "scripts/tuna-share-prompt-drm-proof").read_text()
         functions = "".join(re.findall(r"^(?:stop|cleanup)\(\) \{\n.*?^\}\n", script, re.M | re.S))
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,14 +112,21 @@ class DrmCleanup(unittest.TestCase):
             service.parent.mkdir()
             service.write_text("#!/bin/sh\nexec sleep 30\n")
             service.chmod(0o755)
+            (Path(tmp) / "service/home/Nextcloud").mkdir(parents=True)
+            # The accessibility client: finds a dialog at once.
+            finder = Path(tmp) / "find"
+            finder.write_text("#!/bin/sh\necho '{\"texts\": [\"t\"]}' >\"$4\"\n")
+            finder.chmod(0o755)
             run = '''. "$1"; eval "$2"; ARTIFACTS="$3"; SP_DIR="$3/service"
                 SEATD_PID=; SYSTEM_SEATD=; COMP_PID=; AT_SPI_PID=; STUBS_PID=
                 SYSTEM_BUS_PID=; SESSION_BUS_PID=; RUNTIME=
+                fail() { echo "$1: $2" >&2; exit 1; }
+                PY="$3/find"; ROOT=.; AT_SPI_BUS_ADDRESS=unix:path=x; sp_shot() { :; }
                 mkfifo "$3/fifo"; cat "$3/fifo" >/dev/null & KEYBOARD_PID=$!
                 exec 7>"$3/fifo"; KEYBOARD_OPEN=1
                 sp_service_call() { case "$1" in GetState) echo "'synced'" ;; *) sleep 30 ;; esac; }
                 sp_service_start
-                sp_service_call Request & SP_CALL_PID=$!
+                sp_request t Share t Request
                 cleanup'''
             # A new session, so a hang can be killed with all its children.
             process = subprocess.Popen(

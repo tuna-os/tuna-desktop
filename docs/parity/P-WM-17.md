@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** the remaining strip clipping gaps are tracked in #3389.
+**Owner:** the strip clipping gaps of #3389 are closed.
 
 **Tests:**
 
@@ -23,6 +23,28 @@
 - proof:H-SCROLL-ORIGIN
 - cargo:strip_columns_stay_off_the_neighbouring_output
 - proof:H-SCROLL-CLIP
+- cargo:a_closing_strip_windows_ghost_stays_off_the_neighbouring_output
+- cargo:a_strip_size_change_snapshot_is_cut_to_the_strips_output
+- cargo:an_x11_strip_windows_menu_stays_off_the_neighbouring_output
+- cargo:an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped
+- cargo:an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip
+- cargo:a_grabbed_menu_gets_a_press_on_its_cut_off_part_as_one_outside
+- cargo:a_drag_released_on_a_menus_cut_off_part_does_not_release_inside_it
+- cargo:a_press_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu
+- cargo:a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu
+- cargo:a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu
+- cargo:a_wheel_turn_after_a_menu_opens_under_a_still_pointer_does_not_reach_it
+- cargo:a_menu_closing_under_a_still_pointer_gives_x11_the_real_position_again
+- cargo:a_button_held_while_a_menu_opens_under_it_is_not_released_inside_it
+- cargo:a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it
+- cargo:a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it
+- cargo:a_pen_held_still_while_a_menu_opens_with_x11_windows_everywhere_does_not_tip_into_x11
+- cargo:a_pen_tip_at_a_new_position_without_motion_is_told_to_xwayland_there
+- cargo:a_pen_held_still_while_a_menu_opens_over_a_window_tips_into_the_menu
+- cargo:a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner
+- cargo:a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere
+- cargo:a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output
+- cargo:a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_on_outputs_of_unequal_height
 - cargo:each_output_keeps_its_own_strip_and_offset
 - cargo:a_secondary_strip_is_on_every_workspace_by_default
 - cargo:layout_events_see_secondary_columns_by_default
@@ -116,4 +138,4 @@ The desktop proof runs the workspace-view regression.
 Each strip also has its own drawn position and animation, so a switch does not slide one workspace's view in from another's, and a strip left mid-animation settles (part of `docs/adr/0019-scroll-mode-output-model.md` slice 3).
 Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
 A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
-A strip is laid out where its output is, the primary's wherever the primary is, with its edge preview (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on their owner's output, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output. Every output has a strip and view of its own, the focused output's being the active one: that of the window last focused, or the one last pressed on, where new windows open (slice 5; H-SCROLL-FOCUSED-OUTPUT). With `workspaces-only-on-primary` on, the default, a secondary output's strip is shown on every workspace; with it off, each workspace has its own. An unplugged output's columns are appended to the primary's, each on its workspace for a disconnected primary. A change of primary moves no column between outputs; only the views are keyed anew. A window of a secondary strip shown on every workspace cannot be moved to another one (part of slice 3; H-SCROLL-OUTPUTS). A client drag scrolls the strip of the output the pointer is on. Edge previews show at the left and right edges of every output, for the strip visible there, and a click or dwell focuses that column and its output (H-SCROLL-EDGE-SECONDARY). A replugged output takes back the columns whose home it is, in their current order, and its kept views, clamped to their strips; its views are kept by name while a window has its home there (slice 4; H-SCROLL-REPLUG). A window moved by pointer or finger shows the insert hint of the strip under it, scrolls that strip at its edges and drops into it, which makes that output its home; Escape or an output change puts it back (slice 6; H-SCROLL-DRAG). Super+Shift+Ctrl+arrows move the focused column whole to the neighbouring output, which becomes its home, and focus follows (slice 7; H-SCROLL-MOVE-MONITOR). Super+Shift+arrows focus the neighbouring output on an axis that has one, and move as before on an axis without (slice 8; H-SCROLL-FOCUS-MONITOR). A client's toplevel drag of a strip window shows the insert hint, scrolls at the edges and drops on another output the same way, and a cancelled one puts the window back (H-SCROLL-TOPLEVEL-DRAG).
+A strip is laid out where its output is, the primary's wherever the primary is, with its edge preview (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on their owner's output, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. So are a closing window's ghost, the size-change snapshot and an X11 window's override-redirect menus (by type, and transient for the window); drag icons, notifications, tooltips and menus tied to a window only by its process are not. On a menu's cut-off part Xwayland is told a point outside every X11 window, so a press there closes a menu that holds the pointer grab, as any click outside it does; with no such point left, it reaches no X11 window. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output. Every output has a strip and view of its own, the focused output's being the active one: that of the window last focused, or the one last pressed on, where new windows open (slice 5; H-SCROLL-FOCUSED-OUTPUT). With `workspaces-only-on-primary` on, the default, a secondary output's strip is shown on every workspace; with it off, each workspace has its own. An unplugged output's columns are appended to the primary's, each on its workspace for a disconnected primary. A change of primary moves no column between outputs; only the views are keyed anew. A window of a secondary strip shown on every workspace cannot be moved to another one (part of slice 3; H-SCROLL-OUTPUTS). A client drag scrolls the strip of the output the pointer is on. Edge previews show at the left and right edges of every output, for the strip visible there, and a click or dwell focuses that column and its output (H-SCROLL-EDGE-SECONDARY). A replugged output takes back the columns whose home it is, in their current order, and its kept views, clamped to their strips; its views are kept by name while a window has its home there (slice 4; H-SCROLL-REPLUG). A window moved by pointer or finger shows the insert hint of the strip under it, scrolls that strip at its edges and drops into it, which makes that output its home; Escape or an output change puts it back (slice 6; H-SCROLL-DRAG). Super+Shift+Ctrl+arrows move the focused column whole to the neighbouring output, which becomes its home, and focus follows (slice 7; H-SCROLL-MOVE-MONITOR). Super+Shift+arrows focus the neighbouring output on an axis that has one, and move as before on an axis without (slice 8; H-SCROLL-FOCUS-MONITOR). A client's toplevel drag of a strip window shows the insert hint, scrolls at the edges and drops on another output the same way, and a cancelled one puts the window back (H-SCROLL-TOPLEVEL-DRAG).

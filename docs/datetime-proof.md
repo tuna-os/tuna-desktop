@@ -103,6 +103,15 @@ authorization or agent whitelist. Maps/Weather reuse the same typed fixture
 operations; the stage creates no private service bus, and its only provider
 substitute is the automatic-timezone reverse-geocode stub (#1355 below).
 
+GeoClue exits cleanly after 60 s without clients. In the Core `web` leg the
+fixture is prepared before the web applications and observed by the
+automatic-timezone stage minutes later, by which time the daemon is gone
+(run 51950852837: no owner on the system bus at the stage's first
+observation). `fixture-observe` therefore starts the packaged unit again over
+the unchanged owned inputs and records it as `reactivated_after_idle_exit`. A
+crash, a signal exit, a never-run unit or a changed input still fails
+(#3290).
+
 The normal image, not this fixture, must admit the real `tuna-shell` agent.
 The packaged `tuna-geoclue-agent-policy` image-construction helper checks the
 native package database's original vendor-config checksum, retains its complete

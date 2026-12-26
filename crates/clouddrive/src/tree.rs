@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustix::fs::{
-    chmod, chownat, fchmod, fstat, fsync, linkat, mkdirat, open, openat, readlinkat, renameat_with,
-    statat, symlinkat, unlinkat, utimensat, AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags,
-    Stat, Timestamps, Uid,
+    chmod, chownat, fchmod, fstat, fstatvfs, fsync, linkat, mkdirat, open, openat, readlinkat,
+    renameat_with, statat, symlinkat, unlinkat, utimensat, AtFlags, Dir, FileType, Gid, Mode,
+    OFlags, RenameFlags, Stat, StatVfs, Timestamps, Uid,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -470,6 +470,18 @@ impl Tree {
             }
         }
         Ok(())
+    }
+
+    /// The attributes of the root folder, through the descriptor that was
+    /// opened: they hold after the folder was moved to another path.
+    pub(crate) fn root_stat(&self) -> io::Result<Stat> {
+        Ok(fstat(&self.root)?)
+    }
+
+    /// The space of the file system of the root, through its descriptor, as
+    /// [`root_stat`](Self::root_stat).
+    pub(crate) fn root_space(&self) -> io::Result<StatVfs> {
+        Ok(fstatvfs(&self.root)?)
     }
 
     /// Whether the folder at `path` is still the root that was opened.

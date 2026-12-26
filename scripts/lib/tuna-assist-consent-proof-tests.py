@@ -125,5 +125,15 @@ class PictureReport(unittest.TestCase):
         self.assertTrue(driver.process.stdin.closed)
 
 
+class StageScript(unittest.TestCase):
+    def test_the_picture_window_is_the_only_one_so_that_nothing_covers_it(self):
+        """A second window would cascade over it and leave 18/1000 magenta (#3394)."""
+        script = Path(__file__).parents[2] / "tests/portal-reference/assist-consent-run.sh"
+        launched = [line for line in script.read_text().splitlines()
+                    if "tuna-test-window.py" in line and not line.startswith("#")]
+        self.assertEqual(len(launched), 1, launched)
+        self.assertIn("'Assist View' '#ff00ff'", launched[0])
+
+
 if __name__ == "__main__":
     unittest.main()

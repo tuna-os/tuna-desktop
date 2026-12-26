@@ -2,8 +2,10 @@
 //! ([`open`]), or followed while the service runs ([`follow`]).
 //!
 //! With placeholders, a newly made folder is a mount point, and its files are
-//! in a content folder below the data folder (ADR 0020, sub-slice 3a-2b).
-//! Without them, [`leave_placeholders`] moves such a folder back.
+//! in a content folder below the data folder (ADR 0020, sub-slice 3a-2b). An
+//! existing real folder is entered by moving it there (3e-2b). Without them,
+//! [`leave_placeholders`] moves such a folder back, and a service that follows
+//! the accounts does so for each one that has no drive.
 //!
 //! What GOA says is untrusted. The password, address and user name of an
 //! account, and GOA's error texts, are in no error, reason or `Debug` output.
@@ -36,7 +38,10 @@ use crate::tree::RelPath;
 use crate::webdav::{checked_address, WebDav};
 
 mod follow;
-pub use follow::{follow, follow_with_placeholders, follow_with_trash, Following, Trash, SETTLE};
+pub use follow::{
+    follow, follow_with_placeholders, follow_with_placeholders_and_trash, follow_with_trash,
+    Following, Trash, SETTLE,
+};
 
 const BUS_NAME: &str = "org.gnome.OnlineAccounts";
 const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
@@ -182,10 +187,10 @@ pub fn leave_placeholders(home: &Path, state: &Path, data: &Path) {
     leave(home, state, data, true);
 }
 
-/// Detaches the dead mounts at the folders recorded as `mounted` or `leaving`,
-/// which a service that was killed left. Then moves back the folders recorded
-/// as `leaving`, which a start that stopped half way left, and with `all` also
-/// the `mounted` ones. Does nothing with a damaged names file: opening the
+/// Detaches the dead mounts at the folders recorded as `mounted`, `entering` or
+/// `leaving`, which a service that was killed left. Then moves back the folders
+/// recorded as `leaving` or `entering`, which a start that stopped half way
+/// left, and with `all` also the `mounted` ones. Does nothing with a damaged names file: opening the
 /// drives reports it.
 fn leave(home: &Path, state: &Path, data: &Path, all: bool) {
     let Ok(mut names) = Names::read(home, state) else {
@@ -197,7 +202,7 @@ fn leave(home: &Path, state: &Path, data: &Path, all: bool) {
     }
     let layouts = names.layouts.iter();
     let ids: Vec<String> = layouts
-        .filter(|(_, record)| all || record.layout == Layout::Leaving)
+        .filter(|(_, record)| all || record.layout != Layout::Mounted)
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {
@@ -394,10 +399,17 @@ fn open_drive(
             let (mounted, drive) = mounted.map_err(|_| not_mounted())?;
             (drive, Some(mounted))
         }
-        (_, Some(data)) if made => match names.mount_new(id, &root, data, open)? {
+        (None, Some(data)) if made => match names.mount_new(id, &root, data, open)? {
             Some((drive, mounted)) => (drive, Some(mounted)),
             None => {
                 eprintln!("tuna-clouddrive: cannot mount a new folder, it stays a real one");
+                (open(&root).map_err(|_| Reason::Local)?, None)
+            }
+        },
+        (None, Some(data)) => match names.enter(id, &root, data, open)? {
+            Some((drive, mounted)) => (drive, Some(mounted)),
+            None => {
+                eprintln!("tuna-clouddrive: cannot mount an existing folder, it stays a real one");
                 (open(&root).map_err(|_| Reason::Local)?, None)
             }
         },
@@ -513,6 +525,8 @@ struct Contents<F, L> {
 #[serde(rename_all = "lowercase")]
 enum Layout {
     Folder,
+    /// Being moved from a real folder to the content folder, and mounted.
+    Entering,
     Mounted,
     /// Being moved from the content folder back to a real one.
     Leaving,
@@ -560,8 +574,13 @@ impl Names {
 
     /// The roots that are mount points, or are not moved back yet.
     fn mounted_roots(&self) -> impl Iterator<Item = String> + '_ {
-        let names = self.layouts.keys().filter_map(|id| self.folders.get(id));
-        names.map(|name| self.home.join(name).to_string_lossy().into_owned())
+        self.layouts.keys().filter_map(|id| self.root_of(id))
+    }
+
+    /// The public root of the account `id`, if it has a folder.
+    fn root_of(&self, id: &str) -> Option<String> {
+        let name = self.folders.get(id)?;
+        Some(self.home.join(name).to_string_lossy().into_owned())
     }
 
     /// Fails if the folder of the account is a mount point that cannot be
@@ -621,10 +640,91 @@ impl Names {
         Ok(None)
     }
 
+    /// Enters the real folder at `root` of the account `id`: moves it to the
+    /// content folder by one rename, makes an empty mount point in its place and
+    /// mounts the drive there. The record says `entering` on disk before
+    /// anything moves, and the recorded inode tells how far a start that
+    /// stopped got. `None` if it cannot be entered, and then nothing is moved:
+    /// the folder stays a real one. If the mount fails after the move, the
+    /// folder is moved back, so the user keeps every file; an error then means
+    /// that this failed too, and the record stays.
+    fn enter(
+        &mut self,
+        id: &str,
+        root: &Path,
+        data: &Path,
+        open: impl Fn(&Path) -> io::Result<Arc<Drive>>,
+    ) -> Result<Option<(Arc<Drive>, Mounted)>, Reason> {
+        let content = content_path(data, id);
+        let Ok(inode) = (|| {
+            let account = data.join(id);
+            for folder in [data, &account] {
+                prepare_state(folder)?;
+            }
+            // Another content folder is never replaced or taken for this one.
+            match content.symlink_metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            }
+            let (found, apart) = (root.symlink_metadata()?, account.metadata()?);
+            // The folder is moved by a rename, and moved back by one.
+            if !found.is_dir() || found.dev() != apart.dev() {
+                return Err(io::Error::from(io::ErrorKind::Unsupported));
+            }
+            Ok(found.ino())
+        })() else {
+            return Ok(None);
+        };
+        let entering = Record {
+            layout: Layout::Entering,
+            inode,
+        };
+        self.layouts.insert(id.to_owned(), entering);
+        if self.save().is_err() {
+            // What is on disk, if anything, is undone at the next start.
+            self.layouts.remove(id);
+            return Ok(None);
+        }
+        if renameat_with(CWD, root, CWD, &content, RenameFlags::NOREPLACE).is_err() {
+            self.layouts.remove(id);
+            self.save().map_err(|_| Reason::Local)?;
+            return Ok(None);
+        }
+        let entered = (|| {
+            std::fs::create_dir(root)?;
+            // Both renames are on disk before the record says more.
+            for folder in [Some(self.home.as_path()), content.parent()]
+                .into_iter()
+                .flatten()
+            {
+                File::open(folder)?.sync_all()?;
+            }
+            let drive = open(&content.canonicalize()?)?;
+            Ok::<_, io::Error>((drive.clone(), mount_at(drive)?))
+        })();
+        let mounted = Record {
+            layout: Layout::Mounted,
+            inode,
+        };
+        self.layouts.insert(id.to_owned(), mounted);
+        // On an error here the mount is dropped, which unmounts it.
+        let entered = entered.and_then(|entered| self.save().map(|()| entered));
+        if let Ok(entered) = entered {
+            return Ok(Some(entered));
+        }
+        eprintln!("tuna-clouddrive: cannot mount an existing folder, it is moved back");
+        self.layouts.insert(id.to_owned(), entering);
+        self.move_back(id, data).map_err(|_| not_mounted())?;
+        Ok(None)
+    }
+
     /// Moves the content folder of the account `id` to the place of its mount
     /// point by one rename, and records a real folder. The record says
     /// `leaving` on disk before anything moves, and the recorded inode tells
-    /// how far an earlier try got. On an error nothing more is changed.
+    /// how far an earlier try got. Also for `entering`, which stopped before the
+    /// rename (the real folder is still there), or after it, when the mount
+    /// point is missing, empty or a dead mount. On an error nothing more is
+    /// changed.
     fn move_back(&mut self, id: &str, data: &Path) -> io::Result<()> {
         let (Some(name), Some(&record)) = (self.folders.get(id), self.layouts.get(id)) else {
             return Ok(());
@@ -638,6 +738,7 @@ impl Names {
             Err(error) => Err(error),
         };
         let leaving = record.layout == Layout::Leaving;
+        let entering = record.layout == Layout::Entering;
         if is_recorded(&content)? {
             let mount_point = match root.symlink_metadata() {
                 Ok(found) if found.dev() == device => {
@@ -645,8 +746,10 @@ impl Names {
                     true
                 }
                 Ok(_) => return Err(io::ErrorKind::ResourceBusy.into()),
-                // Removed by an earlier try.
-                Err(error) if leaving && error.kind() == io::ErrorKind::NotFound => false,
+                // Removed by an earlier try, or not made yet.
+                Err(error) if (leaving || entering) && error.kind() == io::ErrorKind::NotFound => {
+                    false
+                }
                 Err(error) => return Err(error),
             };
             let layout = Layout::Leaving;
@@ -661,8 +764,19 @@ impl Names {
                 std::fs::remove_dir(&root)?;
             }
             renameat_with(CWD, &content, CWD, &root, RenameFlags::NOREPLACE)?;
-        } else if !(leaving && is_recorded(&root)?) {
-            return Err(io::ErrorKind::NotFound.into());
+        } else {
+            // `leaving`: the rename was made. `entering`: it was not, and
+            // nothing is at the place of the content folder.
+            let nothing_there = || {
+                matches!(
+                    content.symlink_metadata(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound
+                )
+            };
+            let moved = (leaving || entering) && is_recorded(&root)?;
+            if !moved || (entering && !nothing_there()) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
         }
         // The rename is on disk before the record says that it was made.
         for folder in [Some(self.home.as_path()), content.parent()]
@@ -804,5 +918,91 @@ mod tests {
         }
         names.forget("a").unwrap();
         assert!(!store.exists() && !catalogue_file(&store).exists());
+    }
+
+    /// A home with account `a`'s real folder, which has `kept.txt`.
+    fn real_folder() -> (tempfile::TempDir, Names, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (home, state, data) = (base.join("home"), base.join("state"), base.join("data"));
+        for folder in [&home, &state] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let mut names = Names::read(&home, &state).unwrap();
+        let root = names.make_folder("a").unwrap();
+        let root = home.join(root);
+        std::fs::write(root.join("kept.txt"), "kept").unwrap();
+        (dir, names, root, data)
+    }
+
+    fn stored(names: &Names) -> Vec<u8> {
+        store::read(&names.state.join(NAMES_FILE)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_folder_whose_mount_fails_after_the_move_is_moved_back() {
+        let (_dir, mut names, root, data) = real_folder();
+        let before = stored(&names);
+        let inode = root.metadata().unwrap().ino();
+        let failing = |_: &Path| Err(io::Error::other("no drive"));
+        let entered = names.enter("a", &root, &data, failing);
+        assert!(matches!(entered, Ok(None)));
+        assert_eq!(root.metadata().unwrap().ino(), inode);
+        assert_eq!(
+            std::fs::read_to_string(root.join("kept.txt")).unwrap(),
+            "kept"
+        );
+        assert!(!content_path(&data, "a").exists());
+        assert!(names.layouts.is_empty());
+        assert_eq!(stored(&names), before);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_entered_is_not_moved() {
+        for spoil in ["content", "link", "data"] {
+            let (dir, mut names, root, data) = real_folder();
+            let before = stored(&names);
+            let inode = root.metadata().unwrap().ino();
+            match spoil {
+                "content" => std::fs::create_dir_all(content_path(&data, "a")).unwrap(),
+                "data" => std::fs::write(&data, "").unwrap(),
+                _ => {
+                    let moved = dir.path().join("moved");
+                    std::fs::rename(&root, &moved).unwrap();
+                    std::os::unix::fs::symlink(&moved, &root).unwrap();
+                }
+            }
+            let open = |_: &Path| -> io::Result<Arc<Drive>> { panic!("opened") };
+            let entered = names.enter("a", &root, &data, open);
+            assert!(matches!(entered, Ok(None)), "{spoil}");
+            assert!(names.layouts.is_empty(), "{spoil}");
+            assert_eq!(stored(&names), before, "{spoil}");
+            if spoil != "link" {
+                assert_eq!(root.metadata().unwrap().ino(), inode, "{spoil}");
+                assert!(root.join("kept.txt").exists(), "{spoil}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entering_folder_that_cannot_be_moved_back_stays_recorded() {
+        let (_dir, mut names, root, data) = real_folder();
+        // Something is in the mount point, so it is never taken for empty.
+        let failing = |_: &Path| {
+            std::fs::write(root.join("new.txt"), "new")?;
+            Err(io::Error::other("no drive"))
+        };
+        let entered = names.enter("a", &root, &data, failing);
+        assert!(matches!(entered, Err(Reason::NotMounted)));
+        assert!(names.layouts.contains_key("a"));
+        let kept = std::fs::read_to_string(content_path(&data, "a").join("kept.txt"));
+        assert_eq!(kept.unwrap(), "kept");
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "new"
+        );
+        assert!(String::from_utf8(stored(&names))
+            .unwrap()
+            .contains(r#""layout":"entering""#));
     }
 }
