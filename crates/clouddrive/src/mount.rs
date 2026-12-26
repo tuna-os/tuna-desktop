@@ -30,7 +30,7 @@ use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Num
 use crate::drive::{Drive, DriveError};
 use crate::engine::EngineError;
 use crate::guard::Guard;
-use crate::tree::{is_temporary, RelPath, MAX_DEPTH};
+use crate::tree::{is_temporary, Held, RelPath, MAX_DEPTH};
 
 /// The kernel asks again each time: a download may change a file's size.
 const TTL: Duration = Duration::ZERO;
@@ -114,8 +114,10 @@ pub fn mount_guarded(drive: Arc<Drive>, guard: Arc<Guard>) -> io::Result<Mounted
                 }
                 let listed = drive.listed(&path).and_then(|entry| entry.size);
                 let admit = || guard.admit(listed.unwrap_or(0));
-                match drive.open_within(path.as_str(), &|_| {}, &admit) {
-                    Ok(file) => reply.opened(handles.file(file), FopenFlags::empty()),
+                match drive.open_held(&path, &|_| {}, &admit) {
+                    Ok((file, held)) => {
+                        reply.opened(handles.file(file, Some(held)), FopenFlags::empty())
+                    }
                     Err(error) => reply.error(errno(&error)),
                 }
             }
@@ -399,18 +401,21 @@ impl View {
     }
 
     /// The content file at `inode`, or the path to download it from.
-    fn open(&self, inode: u64) -> Result<Result<File, RelPath>, Errno> {
+    fn open(&self, inode: u64) -> Result<Result<Opened, RelPath>, Errno> {
         let path = self.path(inode)?.ok_or(Errno::EISDIR)?;
+        // Before looking, so that the file is not replaced or removed between
+        // that and the reads. Dropped again if nothing local is opened.
+        let held = self.drive.tree().hold_open(&path);
         match self.item(&path)? {
             Item::Local(_) => match self.drive.tree().read(&path) {
-                Ok(Some(file)) => Ok(Ok(file)),
+                Ok(Some(file)) => Ok(Ok((file, Some(held)))),
                 Ok(None) => Err(Errno::ENOENT),
                 Err(error) => Err(io_errno(&error)),
             },
             Item::Listed(entry) if entry.kind == CatalogueKind::File => Ok(Err(path)),
             Item::Listed(_) => Err(Errno::EISDIR),
             Item::NoMedia => match File::open("/dev/null") {
-                Ok(empty) => Ok(Ok(empty)),
+                Ok(empty) => Ok(Ok((empty, None))),
                 Err(error) => Err(io_errno(&error)),
             },
         }
@@ -418,12 +423,14 @@ impl View {
 }
 
 type Entries = Arc<Vec<(u64, FileType, String)>>;
+/// An open file, with what keeps the core from replacing or removing it.
+type Opened = (File, Option<Held>);
 
 /// What the kernel has open.
 #[derive(Default)]
 struct Handles {
     last: AtomicU64,
-    files: Mutex<HashMap<u64, Arc<File>>>,
+    files: Mutex<HashMap<u64, Arc<Opened>>>,
     folders: Mutex<HashMap<u64, Entries>>,
 }
 
@@ -432,9 +439,10 @@ impl Handles {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    fn file(&self, file: File) -> FileHandle {
+    /// Kept until the file is released, or the mount is gone.
+    fn file(&self, file: File, held: Option<Held>) -> FileHandle {
         let handle = self.next();
-        lock(&self.files).insert(handle, Arc::new(file));
+        lock(&self.files).insert(handle, Arc::new((file, held)));
         FileHandle(handle)
     }
 }
@@ -504,7 +512,9 @@ impl Filesystem for DriveFs {
             return reply.error(Errno::EROFS);
         }
         match self.view.open(ino.0) {
-            Ok(Ok(file)) => reply.opened(self.handles.file(file), FopenFlags::empty()),
+            Ok(Ok((file, held))) => {
+                reply.opened(self.handles.file(file, held), FopenFlags::empty())
+            }
             // Asked here, while the process waits for the answer.
             Ok(Err(_)) if self.guard.refuses(req.pid()) => reply.error(Errno::EPERM),
             // The worker ends only after this is dropped, and a reply that is
@@ -526,7 +536,7 @@ impl Filesystem for DriveFs {
         reply: ReplyData,
     ) {
         let file = lock(&self.handles.files).get(&fh.0).cloned();
-        match file.map(|file| read_at(&file, offset, size)) {
+        match file.map(|opened| read_at(&opened.0, offset, size)) {
             Some(Ok(content)) => reply.data(&content),
             Some(Err(error)) => reply.error(io_errno(&error)),
             None => reply.error(Errno::EBADF),
@@ -731,8 +741,8 @@ mod tests {
         let shown = fixture.stat(".nomedia").unwrap();
         assert_eq!((shown.size, shown.perm), (0, 0o400));
         let mut content = Vec::new();
-        let file = fixture.view.open(shown.ino.0).ok().unwrap();
-        file.unwrap().read_to_end(&mut content).unwrap();
+        let opened = fixture.view.open(shown.ino.0).ok().unwrap();
+        opened.unwrap().0.read_to_end(&mut content).unwrap();
         assert!(content.is_empty());
         // Only at the root.
         let docs = fixture.stat("docs").unwrap().ino.0;
@@ -809,9 +819,73 @@ mod tests {
 
         fs::write(fixture.content.join("a.txt"), "here").unwrap();
         let mut content = String::new();
-        let mut file = fixture.view.open(inode).ok().unwrap().unwrap();
+        let mut file = fixture.view.open(inode).ok().unwrap().unwrap().0;
         file.read_to_string(&mut content).unwrap();
         assert_eq!(content, "here");
+    }
+
+    #[test]
+    fn sync_leaves_an_open_file_alone() {
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
+        let drive = &fixture.view.drive;
+        let read = |name: &str| fs::read_to_string(fixture.content.join(name)).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            drive.pin(name, &|_| {}).unwrap();
+        }
+        let open = |name| {
+            let inode = fixture.stat(name).unwrap().ino.0;
+            fixture.view.open(inode).ok().unwrap().ok().unwrap()
+        };
+        // Two handles of one file, and one of each other.
+        let first = open("a.txt");
+        let second = open("a.txt");
+        let others = (open("b.txt"), open("c.txt"));
+        fixture.remote.write("a.txt", "new");
+        fixture.remote.remove("b.txt");
+        // Changed on both sides: a conflict copy would replace it.
+        fs::write(fixture.content.join("c.txt"), "mine").unwrap();
+        fixture.remote.write("c.txt", "theirs");
+        drop(first);
+
+        for _ in 0..2 {
+            let report = drive.sync(&|_| {}).unwrap();
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+        }
+        assert_eq!(read("a.txt"), "one");
+        assert_eq!(read("b.txt"), "two");
+        assert_eq!(read("c.txt"), "mine");
+        assert_eq!(fs::read_dir(&fixture.content).unwrap().count(), 3);
+        assert_eq!(drive.state("a.txt").unwrap(), ItemState::Syncing);
+        assert!(drive.free_up_space("a.txt", &|_| {}).is_err());
+        let refused = drive.free_up_space("b.txt", &|_| {});
+        assert!(matches!(refused, Err(DriveError::Open)), "{refused:?}");
+        assert_eq!(read("a.txt"), "one");
+        // Pinning it again is not an error either.
+        drive.pin("a.txt", &|_| {}).unwrap();
+        assert_eq!(read("a.txt"), "one");
+
+        drop((second, others));
+        assert!(drive.sync(&|_| {}).unwrap().failed.is_empty());
+        assert_eq!(read("a.txt"), "new");
+        assert!(!fixture.content.join("b.txt").exists());
+        assert_eq!(read("c.txt"), "theirs");
+        assert_eq!(read("c (conflicted copy).txt"), "mine");
+        assert_eq!(drive.state("a.txt").unwrap(), ItemState::Synced);
+        drive.free_up_space("a.txt", &|_| {}).unwrap();
+        assert!(!fixture.content.join("a.txt").exists());
+
+        // An open that downloads first holds the file too, and one outside
+        // the mount does not.
+        let path = RelPath::new("a.txt").unwrap();
+        let opened = drive.open_held(&path, &|_| {}, &|| true).unwrap();
+        assert!(drive.free_up_space("a.txt", &|_| {}).is_err());
+        drop(opened);
+        let _outside = drive.open("a.txt", &|_| {}).unwrap();
+        drive.free_up_space("a.txt", &|_| {}).unwrap();
+        // One that fails holds nothing.
+        fixture.remote.set_offline(true);
+        assert!(drive.open_held(&path, &|_| {}, &|| true).is_err());
+        assert!(!drive.tree().is_open(&path));
     }
 
     #[test]
