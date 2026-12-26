@@ -433,8 +433,8 @@ all of this for one person on the session bus. Its user unit is
   the text of an error. No logger is installed.
 - *Password.* A call to GOA may take 5 minutes, so that the user can unlock the
   keyring. The unit allows no core dump, as the process has app passwords in memory.
-- *End.* The process ends successfully when the session bus goes away. `SIGTERM`
-  has its default action. Both can stop a transfer part way, which the sync core
+- *End.* The process ends successfully when the session bus goes away, or on
+  `SIGTERM`, and unmounts its folders first (3e-2a). Both can stop a transfer part way, which the sync core
   survives like a crash: it may leave a `.tuna-clouddrive-*.tmp` file in the drive,
   which is not deleted automatically.
 - Tested as a child process on a private bus with the stand-in for GOA and the
@@ -792,10 +792,14 @@ tested together on the DRM backend on vkms
 (`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`,
 [#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)): a uinput
 keyboard's press on the confirming button sends one request, and Cancel, a
-locked session, a missing prompter and an unchecked one send nothing. That
+locked session, a missing prompter and an unchecked one send nothing. A yes is also tested with the service as shipped, whose sending is off
+(`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): Tab and Return from a uinput keyboard confirm
+`RequestShare` for a person and `RequestShareRemoval` of a public link, the
+caller gets `NoConfirmation` (not the `Declined` that Escape gives) and the
+server receives no change. That
 service is a test build with sending on; the server, Online Accounts and logind
 are stand-ins. `ShowLink` and `Warn` are still untested between the service and
-the shell. **Sending is implemented and off.** Only a test can turn it on, in
+the shell, as they are only called with sending on. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
 code has had its [security review](#review-of-the-services-share-code), which
@@ -1561,9 +1565,9 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are done,
-   of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
-   The service mounts new drive folders only with `--placeholders`. 3e-2, the
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1 and 3e-2a are
+   done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts new drive folders only with `--placeholders`. 3e-2b, the
    rest of entering and leaving, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
@@ -1572,7 +1576,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b and 3e-1 are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1 and 3e-2a are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1695,9 +1699,7 @@ As built in 3d-2b-2b, which lifts the refusal of `link` and `symlink`:
   refuses the whole file, as an unknown version does.
 - Only a start leaves the `mounted` state: without the option (3e-1, below),
   every `mounted` folder is moved back. With it, none is.
-- Nothing unmounts when the process ends, and no dead mount is detached. After
-  the service stops or crashes, the account has no drive until
-  `fusermount3 -u` of its folder, or a reboot.
+- Unmounting at the end and detaching a dead mount came with 3e-2a, below.
 - A failure is told on stderr only. There is no notification.
 - A new folder whose content folder is not empty, left from before, stays a
   real folder.
@@ -1708,13 +1710,27 @@ As built in 3e-1, *Leaving* at start:
   also of accounts that are disabled or removed, before any drive is opened and
   without asking Online Accounts. A start with the option only finishes
   `leaving` ones, and does not enter them again.
-- Nothing is unmounted. A mount point that is on another file system than the
-  home folder, as a live or dead mount is, is left alone, and so is the record.
+- A mount point that is on another file system than the home folder, as a live
+  mount is, or a dead one that could not be detached (3e-2a), is left alone, and
+  so is the record.
 - A `mounted` record whose mount point is missing is left alone too: only a
   `leaving` one can have had it removed by the service.
 - A move that fails is tried again at the next start, not at the next listing of
   the accounts.
 - The moved folder keeps the content folder's mode, 0700.
+
+As built in 3e-2a, *stopping and crashing*:
+
+- On `SIGTERM`, and when the session bus goes away, the service ends following
+  the accounts, waits for a folder that is being opened, and unmounts every
+  folder, lazily if it is busy. Then it exits successfully. A busy mount can
+  delay that by up to 5 seconds (read in `fuser`'s source). A `SIGTERM` that
+  comes during the start is acted on after it.
+- A start, with or without the option, first looks in `/proc/self/mountinfo` at
+  the public root of each `mounted` or `leaving` account. It runs
+  `fusermount3 -u -z` only if the topmost mount there has the type
+  `fuse.tuna-clouddrive` and listing it fails with "Transport endpoint is not
+  connected". If detaching fails, the record stays and the account has no drive.
 
 ### Mechanism
 
@@ -1979,8 +1995,8 @@ before each step. A move runs with no operation of the drive under way.
   is 0700 only while mounting, as `fusermount3` requires write access; the
   service changes it back through a descriptor opened before the mount
   (*unverified*).
-- **Stopped** (logout, `systemctl stop`): the service handles `SIGTERM`, which it
-  does not today, and unmounts, lazily if the mount is busy. The person sees an
+- **Stopped** (logout, `systemctl stop`): the service handles `SIGTERM` and
+  unmounts, lazily if the mount is busy. The person sees an
   empty folder that cannot be written. The files are safe in the content folder
   and on the server, and return when the service runs. Turning the option off
   and starting the service moves them back.
@@ -2104,16 +2120,17 @@ work and a missing `/dev/fuse` fails the job.
 | 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_special_files_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-2b (done) | Links, as above | `mount_makes_symlinks_that_are_not_synced`, `mount_hard_links_local_files`, `mount_refuses_links_over_remote_files` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e-1 (done) | Leaving at start without the option, and recovery of a move that stopped | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_crash_at_each_step_of_a_move_loses_nothing` (leaving only), `files_in_the_mount_point_stop_the_move` | `G-CLOUDDRIVE-MOUNT-MOVE` |
-| 3e-2 | Entering, leaving while the service runs, lazy unmounts, recovery of entering, stale mounts, `SIGTERM`, disabled accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3e-2a (done) | Unmounting on `SIGTERM`, and detaching the service's own dead mount at start | `a_dead_mount_is_replaced`, `a_live_mount_is_not_detached`, `only_a_dead_mount_of_this_file_system_is_detached`, `sigterm_unmounts_the_folder`, `the_service_process_ends_successfully_on_sigterm` | `G-CLOUDDRIVE-MOUNT-STOP` |
+| 3e-2b | Entering existing folders, recovery of entering, leaving while the service runs, lazy unmounts at run time, disabled or removed accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
-Until 3e-2, no existing folder is entered, and only a start without the option
+Until 3e-2b, no existing folder is entered, and only a start without the option
 moves a `mounted` one back. If that move or the mount fails, the service opens no
 drive for it and says so. `RemoveFolder` of it is `Failed`. With the option, the
 files of a disabled account's drive stay in the content folder, out of view,
 until the account is back. A
-dead mount after a crash is left for the person to detach, and its account is
+dead mount that cannot be detached is left for the person, and its account is
 skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
 and is a real one. Making placeholders the default is not part of these, and
 needs 3g first.
@@ -2574,7 +2591,7 @@ fix below was made with it.
 not turn sending on: the shipped service has no switch. At that commit the
 service and the shell's prompter had not been tested together; since then
 `G-CLOUDDRIVE-SHARE-PROMPT-SERVICE` does so as far as a no, and
-`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`
+`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM` and `G-CLOUDDRIVE-SHARE-PROMPT-DRM`
 ([#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)) tests them
 together with the compositor, a yes included.
 

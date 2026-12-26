@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{self, Seek, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -1083,4 +1084,170 @@ fn a_thumbnailer_open_downloads_nothing() {
     assert_eq!(read(path.clone()).unwrap(), "one");
     assert_eq!(cat(path).stdout, b"one");
     assert_eq!(told.load(Ordering::Relaxed), 0);
+}
+
+/// The home and data of a person, for the built service, with one account.
+struct Person {
+    bus: Bus,
+    server: DavServer,
+    _goa: Goa,
+    client: zbus::Connection,
+    home: PathBuf,
+    state: PathBuf,
+    data: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Person {
+    fn new() -> Self {
+        let bus = Bus::start();
+        let server = DavServer::with(&[("a.txt", "one"), ("b.txt", "two")]);
+        let goa = Goa::start(&bus.address, &[Account::nextcloud("a", &server)]);
+        let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::create_dir(base.join("home")).unwrap();
+        Self {
+            bus,
+            server,
+            _goa: goa,
+            client,
+            home: base.join("home"),
+            state: base.join("state/tuna-clouddrive"),
+            data: base.join("data/tuna-clouddrive"),
+            _dir: dir,
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.home.join("Nextcloud")
+    }
+
+    fn start(&self, arguments: &[&str]) -> Process {
+        let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+            .args(arguments)
+            .env("HOME", &self.home)
+            .env("XDG_STATE_HOME", self.state.parent().unwrap())
+            .env("XDG_DATA_HOME", self.data.parent().unwrap())
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus.address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        Process(child, self.root())
+    }
+
+    fn folders(&self) -> usize {
+        let folders: Result<Vec<(String, String)>, _> = call(&self.client, "ListFolders", &());
+        folders.map_or(0, |folders| folders.len())
+    }
+
+    fn readable(&self, name: &str, content: &str) -> bool {
+        let path = self.root().join(name);
+        bounded(move || fs::read_to_string(path).ok()).as_deref() == Some(content)
+    }
+
+    /// Mounts the folder, downloads a file and writes another.
+    fn mounted(&self) -> Process {
+        let process = self.start(&["--placeholders"]);
+        wait_until("mounted", || self.readable("a.txt", "one"));
+        let local = self.root().join("local.txt");
+        bounded(move || fs::write(local, "mine")).unwrap();
+        process
+    }
+
+    /// Kills the service, which leaves its mount dead.
+    fn killed(&self) -> Process {
+        let mut process = self.mounted();
+        process.0.kill().unwrap();
+        process.0.wait().unwrap();
+        wait_until("no service", || self.folders() == 0);
+        let root = self.root();
+        let error = bounded(move || fs::read_dir(root).map(drop)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected, "{error}");
+        process
+    }
+
+    /// The content folder has what was read and written through the mount.
+    fn content_is_intact(&self, folder: &Path) {
+        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "one");
+        assert_eq!(
+            fs::read_to_string(folder.join("local.txt")).unwrap(),
+            "mine"
+        );
+    }
+}
+
+/// The service as a child process. Its drop kills it and detaches what is
+/// mounted at the folder, so that a failed test leaves no mount.
+struct Process(Child, PathBuf);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = Command::new("fusermount3")
+            .args(["-u", "-z", "--"])
+            .arg(&self.1)
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[test]
+fn a_dead_mount_is_replaced() {
+    // With the option it is mounted again.
+    let person = Person::new();
+    let _dead = person.killed();
+    let _second = person.start(&["--placeholders"]);
+    wait_until("mounted again", || person.readable("b.txt", "two"));
+    assert!(person.readable("a.txt", "one"));
+    assert!(person.readable("local.txt", "mine"));
+    person.content_is_intact(&person.data.join("a/files"));
+
+    // Without it, the folder is moved back with every file.
+    let person = Person::new();
+    let _dead = person.killed();
+    let _second = person.start(&[]);
+    wait_until("a real folder", || person.folders() == 1);
+    person.content_is_intact(&person.root());
+    assert!(!person.data.join("a/files").exists());
+    let names = fs::read_to_string(person.state.join("folders.json")).unwrap();
+    assert!(!names.contains("mounted"), "{names}");
+    assert_eq!(person.server.read("a.txt").as_deref(), Some("one"));
+}
+
+#[test]
+fn a_live_mount_is_not_detached() {
+    let person = Person::new();
+    let _service = person.mounted();
+    accounts::leave_placeholders(&person.home, &person.state, &person.data);
+    assert!(person.readable("a.txt", "one"));
+    person.content_is_intact(&person.data.join("a/files"));
+    let names = fs::read_to_string(person.state.join("folders.json")).unwrap();
+    assert!(names.contains(r#""layout":"mounted""#), "{names}");
+}
+
+#[test]
+fn sigterm_unmounts_the_folder() {
+    let person = Person::new();
+    let mut service = person.mounted();
+    // Held open, so the mount is busy and is detached lazily.
+    let path = person.root().join("a.txt");
+    let held = bounded(move || fs::File::open(path)).unwrap();
+    let child = rustix::process::Pid::from_child(&service.0);
+    rustix::process::kill_process(child, rustix::process::Signal::TERM).unwrap();
+    let mut status = None;
+    wait_until("the end of the process", || {
+        status = service.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(status.unwrap().success(), "{status:?}");
+    // The empty, closed mount point, not a dead mount.
+    let root = person.root();
+    assert!(tree(&root).is_empty());
+    let mode = fs::symlink_metadata(&root).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o500);
+    person.content_is_intact(&person.data.join("a/files"));
+    drop(held);
 }

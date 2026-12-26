@@ -113,10 +113,14 @@ Stack trace of thread 47210:            ← main thread, waiting on the rasteriz
 
 GTK's dma-buf use and llvmpipe's threading stay unchanged, since changing
 either would change the rendering path of every app under test. The
-`native-core-apps` media leg records one Snapshot crash per leg, and only if
-it has this exact signature: SIGSEGV, rip in an anonymous `r-x` mapping, the
+`native-core-apps` media leg records a Snapshot crash only if it has this
+exact signature: SIGSEGV, rip in an anonymous `r-x` mapping, the
 fault inside a camera buffer plane in the hole its `munmap` left, the main
 thread in `gdk_texture_downloader_download_into` inside libgallium. It then
-starts Snapshot again for the step that crashed
-(`scripts/lib/core_apps_media.py` `_llvmpipe_crash`, guest `camera-crash`).
-A second crash, or any crash that does not match, fails the leg.
+starts Snapshot again once for the launch or streaming step that crashed
+(`scripts/lib/core_apps_media.py` `_llvmpipe_crash`, `_snapshot_start`,
+`_snapshot_restart`, guest `camera-crash`). The crash is intermittent and
+can hit several steps of one leg, so the leg takes at most
+`MAX_LLVMPIPE_CRASHES` (4) of them, each core counted once by PID. A step
+that crashes again after its relaunch, a crash past the cap, or any crash
+that does not match fails the leg.
