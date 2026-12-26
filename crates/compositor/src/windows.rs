@@ -15459,6 +15459,19 @@ impl WindowManager {
         // The selection appears on the focused column, never springs in.
         self.selection = None;
         self.taken.clear();
+        // The output each column and floating window stands on, read before
+        // leaving scroll mode forgets it.
+        let strip_owners: Vec<(u64, String)> = self
+            .windows
+            .keys()
+            .filter(|id| {
+                !scroll
+                    && self.mode == SessionMode::Scroll
+                    && !self.is_launcher(**id)
+                    && !self.scroll_attached(**id)
+            })
+            .map(|id| (*id, self.strip_owner(*id).to_owned()))
+            .collect();
         self.mode = if scroll {
             SessionMode::Scroll
         } else {
@@ -15520,6 +15533,7 @@ impl WindowManager {
                     self.restore_window(id);
                 }
             }
+            self.move_to_strip_owners(state, strip_owners);
             let work = Self::work_area(state);
             for id in self.scroll_dialogs_by_depth() {
                 let Some(window) = self.windows.get_mut(&id) else {
@@ -15551,6 +15565,29 @@ impl WindowManager {
             if scroll { "scroll" } else { "gnome" }
         );
         true
+    }
+
+    /// Move the floating or restore rectangle of each window that lies on
+    /// another connected output than the one its column stood on there
+    /// (ADR 0019). Its home stays, connected or not.
+    fn move_to_strip_owners(&mut self, state: &State, owners: Vec<(u64, String)>) {
+        let outputs = state.output_slices();
+        for (id, owner) in owners {
+            let Some(window) = self.windows.get(&id) else {
+                continue;
+            };
+            let elsewhere = Self::output_of(floating_rect(window), &outputs)
+                .is_some_and(|(name, _)| *name != owner);
+            if !elsewhere || !outputs.iter().any(|(name, _)| *name == owner) {
+                continue;
+            }
+            let home = window.preferred_output.clone();
+            self.move_to_output(state, id, &owner);
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.preferred_output = home;
+            }
+            self.configure(id, self.model.focused() == Some(id));
+        }
     }
 
     /// Put the stacking order saved when scroll mode was left back, so

@@ -120,7 +120,9 @@ becomes "moves its columns".
   A column has one home. Its windows can be moved to different monitors
   outside scroll mode, so entering it gives the whole column the home of its
   first window, connected or not (the output the column lands on, if that
-  window has none).
+  window has none). On leaving scroll mode, every window of a column is on
+  the output the column stands on: a floating or restore rectangle on
+  another connected output is moved there, and the home does not change.
 - **A strip is identified by a key**, `StripKey { output, workspace }`. The
   workspace is `None` for a secondary output while
   `workspaces-only-on-primary` is on: that output has one strip, shown on

@@ -29197,6 +29197,108 @@ fn a_column_entering_scroll_mode_takes_its_first_windows_home() {
     }
 }
 
+/// Two windows stacked in one column, scroll mode left, one of them (by its
+/// place in the column) moved to `secondary`, with `secondary` then
+/// unplugged if asked.
+fn mixed_column(only_on_primary: bool, moved: usize) -> (ThreeFixture, Vec<u64>) {
+    let mut f = two_output_windows();
+    set_only_on_primary(&mut f, only_on_primary);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let first = output_columns(&f, "tuna-0")[0][0];
+    assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let column = output_columns(&f, "tuna-0")[0].clone();
+    assert_eq!(column.len(), 2);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    move_right(&mut f, column[moved]);
+    (f, column)
+}
+
+fn scroll_round_trip(f: &mut ThreeFixture) {
+    for scroll in [true, false] {
+        assert!(f.manager.set_scroll(&mut f.comp.state, scroll));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+}
+
+fn destroy_window(f: &mut ThreeFixture, id: u64) {
+    let (conn, queue, client) = if id == f.id_a {
+        (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+    } else if id == f.id_b {
+        (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+    } else {
+        (&f.conn_c, &mut f.queue_c, &mut f.client_c)
+    };
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_client(&mut f.comp, conn, queue, client);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// ADR 0019: leaving scroll mode puts every window of a column on the output
+/// the column stands on, so a later monitor change moves none of them.
+#[test]
+fn a_column_leaving_scroll_mode_is_on_one_output() {
+    for only_on_primary in [false, true] {
+        for moved in [0, 1] {
+            let case = format!("{only_on_primary} moved {moved}");
+            let (mut f, _) = mixed_column(only_on_primary, moved);
+            scroll_round_trip(&mut f);
+            let before = rects3(&f);
+            strip_hotplug(&mut f, |state| {
+                state.add_output("tertiary", None, 1024, 768);
+                state.set_output_location("tertiary", (2304, 0));
+            });
+            assert_eq!(rects3(&f), before, "{case}");
+        }
+    }
+}
+
+/// ADR 0019: a column that lost its first window after leaving scroll mode
+/// stays on its output through an unplug and replug of the primary.
+#[test]
+fn a_column_left_by_its_first_window_stays_on_its_output() {
+    let sorted = |f: &ThreeFixture| {
+        let mut strips = f.manager.strips_summary().as_array().unwrap().clone();
+        strips.sort_by_key(|s| (s["output"].to_string(), s["workspace"].as_u64()));
+        strips
+    };
+    for only_on_primary in [false, true] {
+        for moved in [0, 1] {
+            let case = format!("{only_on_primary} moved {moved}");
+            let (mut f, column) = mixed_column(only_on_primary, moved);
+            scroll_round_trip(&mut f);
+            destroy_window(&mut f, column[0]);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            strip_hotplug(&mut f, |_| {});
+            let before = sorted(&f);
+            strip_hotplug(&mut f, |state| assert!(state.remove_output("tuna-0")));
+            strip_hotplug(&mut f, |state| {
+                state.add_output("tuna-0", None, 1280, 800);
+                state.set_output_location("tuna-0", (0, 0));
+                assert!(state.set_primary("tuna-0"));
+            });
+            assert_eq!(sorted(&f), before, "{case}");
+        }
+    }
+}
+
+/// ADR 0019: a column whose home is disconnected is left whole on one output
+/// and keeps that home.
+#[test]
+fn a_column_leaving_scroll_mode_keeps_its_disconnected_home() {
+    for only_on_primary in [false, true] {
+        let (mut f, column) = mixed_column(only_on_primary, 0);
+        strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+        scroll_round_trip(&mut f);
+        for id in &column {
+            assert_eq!(f.manager.preferred_output(*id), Some("secondary"));
+            assert!(f.manager.geometry(*id).unwrap().loc.x < 1280);
+        }
+    }
+}
+
 /// A disconnected output's views are kept only while a window has its home
 /// there.
 #[test]
