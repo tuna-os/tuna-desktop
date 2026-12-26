@@ -518,12 +518,25 @@ class ExplicitSyncLegTest(unittest.TestCase):
         got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: ["tuna-compositor"]},
                          "noise\n" + REFUSAL + "\n", "noise\n")
         self.assertEqual((got["display"]["pid"], got["display"]["threads"], got["display"]["log"]), (7, THREADS, REFUSAL))
-        self.assertEqual(hw.guest_receipt(got["display"], "native-explicit-sync-display")["problems"], [REFUSAL])
         self.assertEqual((got["proof"]["pid"], got["proof"]["log"]), (8, ""))
         self.assertEqual(len(hw.guest_receipt(got["proof"], "native-explicit-sync-proof")["problems"]), 1)
         got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, "noise\n", REFUSAL + "\n")
         self.assertEqual(hw.guest_receipt(got["display"], "native-explicit-sync-display")["problems"], [])
         self.assertEqual(hw.guest_receipt(got["proof"], "native-explicit-sync-proof")["problems"], [REFUSAL])
+
+    def test_std_vga_has_no_cursor_plane_so_its_refusal_is_recorded_not_failed(self):
+        # The display compositor of this leg runs on bochs-drm; the proof one
+        # on virtio-gpu, whose plane must not be refused.
+        got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, REFUSAL + "\n", "")
+        display = hw.guest_receipt(got["display"], "native-explicit-sync-display", refusals_expected=True)
+        self.assertEqual((display["problems"], display["refused"]), ([], [REFUSAL]))
+        # It still needs the thread and a compositor process.
+        bare = dict(got["display"], threads=["tuna-compositor"])
+        self.assertEqual(len(hw.guest_receipt(bare, "x", refusals_expected=True)["problems"]), 1)
+        self.assertEqual(len(hw.guest_receipt(dict(bare, pid=None), "x", refusals_expected=True)["problems"]), 1)
+        # The other legs' receipts keep their keys and still fail on a refusal.
+        strict = hw.guest_receipt(got["display"], "native-explicit-sync-display")
+        self.assertEqual((strict["problems"], "refused" in strict), ([REFUSAL], False))
 
     def test_an_empty_grep_is_a_healthy_boot_and_a_failed_journalctl_is_not(self):
         got = self.probe({7: self.ON, 8: self.ON}, {7: THREADS, 8: THREADS}, "noise\n", "")
@@ -546,7 +559,7 @@ class ExplicitSyncLegTest(unittest.TestCase):
         helper = self.HELPER.read_text()
         self.assertIn("'hw-cursor': {'nonce'}", helper)
         host = (ROOT / "scripts/lib/explicit_sync_vm.py").read_text()
-        self.assertIn("drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display')", host)
+        self.assertIn("'native-explicit-sync-display', refusals_expected=True)", host)
         self.assertIn("drm_hw_cursor.guest_receipt(sample['proof'], 'native-explicit-sync-proof')", host)
         self.assertIn("'hw-cursor.json'", host)
         self.assertIn("'--grep', 'cursor plane '", helper)

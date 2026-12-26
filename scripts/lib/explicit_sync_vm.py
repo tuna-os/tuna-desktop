@@ -333,8 +333,11 @@ def run(qmp, agent_factory, out, image, inventory, vm):
         if not latest.get('complete') or set(latest['cases']) != set(CASES):
             raise RuntimeError('actual native timeline/dmabuf acceptance incomplete')
         # Without the flag the guest answers with it alone and nothing is checked.
+        # The display compositor runs on std VGA (bochs-drm), which has no
+        # cursor plane: its refused plane call is the fallback working, so only
+        # the virtio-gpu proof compositor must log none.
         sample = invoke('hw-cursor', bounded=False, timeout=HW_CURSOR_BUDGET)
-        display = drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display')
+        display = drm_hw_cursor.guest_receipt(sample['display'], 'native-explicit-sync-display', refusals_expected=True)
         proof = drm_hw_cursor.guest_receipt(sample['proof'], 'native-explicit-sync-proof')
         if display is not None or proof is not None:
             found = [] if display is None else list(display['problems'])

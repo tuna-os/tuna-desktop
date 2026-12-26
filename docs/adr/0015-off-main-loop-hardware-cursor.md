@@ -289,7 +289,10 @@ passes; until it has passed them, they are no evidence.
   compositor, the flag from its environment, its `tuna-input` thread and its
   cursor plane lines: the boot journal's for the display compositor, the proof
   compositor's own log for the second. With the flag, the leg fails unless both
-  have the thread and logged no refused plane call, and
+  have the thread, and the proof compositor, on virtio-gpu, logged no refused
+  plane call. The display compositor runs on std VGA (`bochs-drm`), which has
+  no cursor plane, so its refused plane call is the composited cursor taking
+  over: the receipt lists it under `refused` and does not fail on it.
   `explicit-sync/hw-cursor.json` is the receipt. It does not require a cursor
   plane in use. Without the flag the leg is unchanged. It adds no gate to
   `D-CURSOR-PLANE-LANES`.
