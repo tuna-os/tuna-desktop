@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustix::fs::{
-    chmod, chownat, fchmod, fstat, fsync, mkdirat, open, openat, readlinkat, renameat_with, statat,
-    unlinkat, utimensat, AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Stat, Timestamps,
-    Uid,
+    chmod, chownat, fchmod, fstat, fsync, linkat, mkdirat, open, openat, readlinkat, renameat_with,
+    statat, symlinkat, unlinkat, utimensat, AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags,
+    Stat, Timestamps, Uid,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -263,10 +263,13 @@ pub enum Installed {
     Open,
 }
 
-/// The path of each [`Held`], by its number.
-type OpenFiles = Arc<Mutex<HashMap<u64, RelPath>>>;
+/// The device and inode of a file, the same under each of its names.
+type FileId = (u64, u64);
+/// The path of each [`Held`] and the file there, if one was, by its number.
+type OpenFiles = Arc<Mutex<HashMap<u64, (RelPath, Option<FileId>)>>>;
 
-/// Keeps a path from being replaced or removed until dropped. It follows a
+/// Keeps a path from being replaced or removed until dropped, and with it
+/// every other name of the file there. It follows a
 /// [rename](Tree::rename) of it or of a folder it is in.
 #[derive(Debug)]
 pub struct Held {
@@ -345,7 +348,7 @@ impl Tree {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        open.insert(number, path.clone());
+        open.insert(number, (path.clone(), self.file_id(path)));
         Held {
             open: self.open.clone(),
             number,
@@ -354,14 +357,53 @@ impl Tree {
 
     pub fn is_open(&self, path: &RelPath) -> bool {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        open.values().any(|held| held == path)
+        self.held_in(&open, path)
+    }
+
+    fn file_id(&self, path: &RelPath) -> Option<FileId> {
+        let stat = self.stat(path).ok().flatten()?;
+        Some((stat.st_dev, stat.st_ino))
+    }
+
+    /// Whether `path`, or the file that is there by another name, is held.
+    fn held_in(&self, open: &HashMap<u64, (RelPath, Option<FileId>)>, path: &RelPath) -> bool {
+        if open.is_empty() {
+            return false;
+        }
+        let id = self.file_id(path);
+        open.values()
+            .any(|(held, file)| held == path || (id.is_some() && *file == id))
     }
 
     /// Runs `step`, one rename, unless `path` is held open. None is added
     /// until it is done.
     fn unless_open<R>(&self, path: &RelPath, step: impl FnOnce() -> R) -> Option<R> {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        (!open.values().any(|held| held == path)).then(step)
+        (!self.held_in(&open, path)).then(step)
+    }
+
+    /// A new symlink at `path` to `target`, which may be anything. Fails if
+    /// something is there. Its folder must be there.
+    pub(crate) fn symlink(&self, path: &RelPath, target: &Path) -> io::Result<()> {
+        let folder = self.folder(path, false)?;
+        Ok(symlinkat(target, &folder, path.split().1)?)
+    }
+
+    /// Another name, `to`, for the file or symlink at `from`, not for where a
+    /// symlink points. Fails if something is at `to`, whose folder must be
+    /// there.
+    pub(crate) fn hard_link(&self, from: &RelPath, to: &RelPath) -> io::Result<()> {
+        let (old, new) = (self.folder(from, false)?, self.folder(to, false)?);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        linkat(&old, from.split().1, &new, to.split().1, AtFlags::empty())?;
+        // What was held before its file was made now has one to go by.
+        let id = self.file_id(to);
+        for (held, file) in open.values_mut() {
+            if held == from && file.is_none() {
+                *file = id;
+            }
+        }
+        Ok(())
     }
 
     /// Removes a file or symlink, not a folder.
@@ -422,7 +464,7 @@ impl Tree {
         };
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         renameat_with(&old, from.split().1, &new, to.split().1, flags)?;
-        for held in open.values_mut() {
+        for (held, _) in open.values_mut() {
             if let Some(moved) = held.moved(from, to) {
                 *held = moved;
             }

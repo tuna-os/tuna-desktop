@@ -16,6 +16,8 @@ SCRIPT = ROOT / 'scripts/check-assist-install'
 UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
 ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
 BINARY = 'usr/bin/tuna-assisted'
+APP = 'usr/bin/tuna-assist-app'
+DESKTOP = 'usr/share/applications/org.tunaos.AssistApp.desktop'
 LINE = 'attended-help service: installed, not enabled'
 
 
@@ -25,13 +27,16 @@ class CheckAssistInstall(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         for path, source in ((UNIT, 'share/systemd/user/tuna-assisted.service'),
-                             (ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service')):
+                             (ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service'),
+                             (DESKTOP, 'share/applications/org.tunaos.AssistApp.desktop')):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / source, self.root / path)
             (self.root / path).chmod(0o644)
         (self.root / BINARY).parent.mkdir(parents=True)
         (self.root / BINARY).write_text('#!/bin/sh\n')
         (self.root / BINARY).chmod(0o755)
+        (self.root / APP).write_text('#!/bin/sh\n')
+        (self.root / APP).chmod(0o755)
 
     def check(self, owner=None):
         owner = os.getuid() if owner is None else owner
@@ -63,6 +68,26 @@ class CheckAssistInstall(unittest.TestCase):
         self.add('usr/libexec/real')
         (self.root / BINARY).symlink_to(self.root / 'usr/libexec/real')
         self.refused('not a regular file')
+
+    def test_the_host_app_must_be_installed_as_the_services_binary_is(self):
+        self.add('usr/libexec/real')
+        (self.root / APP).chmod(0o775)
+        self.refused('tuna-assist-app has mode')
+        (self.root / APP).unlink()
+        self.refused('tuna-assist-app is missing')
+        (self.root / APP).symlink_to(self.root / 'usr/libexec/real')
+        self.refused('tuna-assist-app is not a regular file')
+
+    def test_the_host_apps_desktop_file_runs_it_and_stays_hidden(self):
+        saved = (self.root / DESKTOP).read_text()
+        for old, new in (('Exec=tuna-assist-app', 'Exec=sh'), ('NoDisplay=true', ''),
+                         ('NoDisplay=true', 'NoDisplay=false'), ('Type=Application', 'Type=Link')):
+            with self.subTest(new=new):
+                self.assertIn(old, saved)
+                (self.root / DESKTOP).write_text(saved.replace(old, new))
+                self.refused('org.tunaos.AssistApp.desktop must set')
+        (self.root / DESKTOP).unlink()
+        self.refused('org.tunaos.AssistApp.desktop is missing')
 
     def test_activation_and_unit_must_name_the_installed_binary(self):
         for path, old, new in ((ACTIVATION, 'Exec=/usr/bin/tuna-assisted', 'Exec=/usr/libexec/w'),
