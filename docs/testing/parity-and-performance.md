@@ -235,8 +235,10 @@ capture mode exists, but no reference has been taken or compared yet.
 favorite, and moves a virtual pointer onto a favorite and off it, sampling the
 dash item or its label, and the neighbouring items, the same way.
 `scripts/tuna-overview-dash-reference` distils it, and the
-`gnome-reference-capture` workflow runs both with mode `overview-dash`. The
-capture mode exists, but it has never been run against GNOME.
+`gnome-reference-capture` workflow runs both with mode `overview-dash`. Where
+pointer motion starts no label fade, the sampler sets the item's hover and
+records `input: signal`. It ran once (run 51881967495) and failed at
+`label-show`; the dash is still unmeasured.
 
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
