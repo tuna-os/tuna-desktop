@@ -1248,9 +1248,10 @@ fn a_mounted_folder_that_cannot_be_mounted_again_is_told_once() {
     let told = notifications.recv_timeout(Duration::from_secs(10)).unwrap();
     let (summary, body) = ("Cloud drive folder not opened", "“Nextcloud” could not be mounted for online-only files, so the drive is not opened. Nothing in it was changed.");
     assert_eq!(told, format!("Cloud Drives|{summary}|{body}"));
-    // The drive is not opened, and the files are where they were.
+    // The drive is not opened, and the folder is moved back with its files.
     machine.wait_for_folders(&[]);
-    let kept = data.join("tuna-clouddrive/a/files/kept.txt");
+    let kept = machine.home.join("Nextcloud/kept.txt");
+    wait_until("moved back", || kept.exists());
     assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept");
     goa.switch_files("a", false);
     goa.switch_files("a", true);
