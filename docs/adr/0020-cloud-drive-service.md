@@ -1544,17 +1544,17 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1 and 3d-2a are done, of the sub-slices 3a to 3g under
-   [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
-   folders only with `--placeholders`. 3d-2b is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a and 3d-2b-1 are done, of the sub-slices 3a to 3g
+   under [Placeholders on disk](#placeholders-on-disk). The service mounts new
+   drive folders only with `--placeholders`. 3d-2b-2 is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1 and 3d-2a are
-implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a and
+3d-2b-1 are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1609,6 +1609,22 @@ As built in 3d-2a:
   (*unverified*). A temporary or lock file of another name that an app makes
   stays, and is uploaded.
 - Setting an extended attribute is not supported.
+
+As built in 3d-2b-1, which lifts some of the refusals of 3d-2a:
+
+- Local files and symbolic links can be removed and renamed, also over an
+  online-only file, which is not downloaded. `unlink` and `rename` of an
+  online-only file, `rmdir`, `rename` of a folder, `link`, `symlink` and
+  `mknod` are `EPERM`; that includes folders that only this device has.
+  `RENAME_EXCHANGE` is `EINVAL`.
+- `.goutputstream-*` and `.xdp-*` files can be made. The scan and the file
+  watch still leave them out, so one that stays is not uploaded.
+- A name is marked hidden if the listing has it or the drive has a record of
+  it. The mark is kept in the catalogue's file with the revision it hides.
+- A file that is replaced or removed while open stays readable and writable
+  through its handle, and `ftruncate` works on it. Its name stays held until it
+  is closed, so a sync does not update what took its place before then.
+- Stand-ins are treated as other local files.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -1666,7 +1682,7 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
   not shown until the next listing.
 - It also keeps an inode number for each path, also for what the mount shows
   from the content folder only. A number is not reused, stays through a
-  download and a restart and, from 3d-2b, follows a rename. The kernel builds a FUSE file handle
+  download and a restart and, from 3d-2b-1, follows a rename. The kernel builds a FUSE file handle
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
@@ -2004,8 +2020,9 @@ work and a missing `/dev/fuse` fails the job.
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
-| 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both`, `mount_delete_and_rename_are_refused` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b | Replace, delete, rename and links of files and folders as above, with the hidden marks, server folders and stand-ins | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename`, `mount_refuses_folder_link_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2 | Delete and rename of folders, the server folders, links, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `stand_ins_act_as_in_a_real_folder` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |

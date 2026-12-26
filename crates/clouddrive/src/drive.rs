@@ -584,6 +584,30 @@ impl Drive {
         lock(&self.catalogue).children(folder)
     }
 
+    /// Notes that a mount removed the file at `path`, or renamed it away. If
+    /// the remote may have it, the catalogue no longer shows it (see
+    /// [`Catalogue::hide`]). The caller [saves](Self::save_numbers).
+    pub(crate) fn removed(&self, path: &RelPath) {
+        let (known, revision) = match lock(&self.records).get(path) {
+            Some(record) => {
+                let base = record.base.as_ref().map(|base| &base.revision);
+                let revision = record.remote.as_ref().or(base);
+                (true, revision.map(|r| r.as_str().to_owned()))
+            }
+            None => (false, None),
+        };
+        let mut catalogue = lock(&self.catalogue);
+        if known || catalogue.get(path).is_some() {
+            catalogue.hide(path, revision);
+        }
+        catalogue.renumber(path);
+    }
+
+    /// Shows the name at `path` again: something is there.
+    pub(crate) fn unhide(&self, path: &RelPath) {
+        lock(&self.catalogue).unhide(path);
+    }
+
     pub(crate) fn numbers(&self) -> Vec<(RelPath, Numbered)> {
         lock(&self.catalogue).numbers()
     }
@@ -1091,6 +1115,8 @@ impl Drive {
             self.sync_item(&path, true, sink)?;
             // No record: the remote deleted it.
             before = Some(set(true).ok_or(DriveError::NotFound)?);
+            self.unhide(&path);
+            self.save_numbers();
             Ok(())
         });
         if let (Err(_), Some(before)) = (&result, before) {
@@ -1319,6 +1345,7 @@ impl Drive {
                     kind,
                     size: item.size,
                     modified: item.modified,
+                    revision: None,
                 };
                 match item.kind {
                     ItemKind::Folder => {
@@ -1326,6 +1353,7 @@ impl Drive {
                             kind: CatalogueKind::Folder,
                             size: None,
                             modified: None,
+                            revision: None,
                         };
                         listing.catalogued.insert(path.clone(), folder);
                         listing.folders.insert(path.clone());
@@ -1341,7 +1369,10 @@ impl Drive {
                     ItemKind::File(revision) => {
                         // A folder of the same name stays one.
                         if !listing.folders.contains(&path) {
-                            let file = listed(CatalogueKind::File);
+                            let file = Listed {
+                                revision: Some(revision.as_str().to_owned()),
+                                ..listed(CatalogueKind::File)
+                            };
                             listing.catalogued.insert(path.clone(), file);
                         }
                         {
@@ -1614,6 +1645,8 @@ impl Drive {
                 return Ok(());
             }
         };
+        self.unhide(path);
+        self.save_numbers();
         // The base must not outlive the content: after a power failure the old
         // content would look like a local edit of the new revision.
         let durable = self.tree.sync_folder(path);

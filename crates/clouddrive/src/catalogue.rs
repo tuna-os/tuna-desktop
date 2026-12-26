@@ -82,6 +82,9 @@ pub(crate) struct Listed {
     pub kind: CatalogueKind,
     pub size: Option<u64>,
     pub modified: Option<i64>,
+    /// Of a file. Not kept, but compared with what a
+    /// [hidden mark](Catalogue::hide) hides.
+    pub revision: Option<String>,
 }
 
 /// What a mount shows at a path.
@@ -115,7 +118,7 @@ pub(crate) struct Numbered {
 /// The whole file. `I` and `N` are lists, or what writes them.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Contents<S, I, N> {
+struct Contents<S, I, N, H> {
     version: u32,
     identity: S,
     root: S,
@@ -123,6 +126,9 @@ struct Contents<S, I, N> {
     next_inode: u64,
     items: I,
     numbers: N,
+    /// The [hidden marks](Catalogue::hide).
+    #[serde(default)]
+    hidden: H,
 }
 
 /// Where a catalogue is kept, and whose it is.
@@ -138,6 +144,9 @@ pub(crate) struct Catalogue {
     entries: BTreeMap<RelPath, CatalogueEntry>,
     /// The numbers given out that `entries` does not tell.
     numbers: BTreeMap<RelPath, Numbered>,
+    /// The listed files that a mount does not show, each with the revision
+    /// that was hidden, if it was known.
+    hidden: BTreeMap<RelPath, Option<String>>,
     /// `None` keeps it in memory only.
     kept: Option<Kept>,
     /// The file may lack something of this.
@@ -177,7 +186,12 @@ impl Catalogue {
     /// Takes what `bytes` holds and returns its high-water mark; `None`, and
     /// nothing taken, unless every part is valid and this drive's.
     fn load(&mut self, bytes: &[u8], kept: &Kept) -> Option<u64> {
-        type Read = Contents<String, Vec<CatalogueEntry>, Vec<(RelPath, Numbered)>>;
+        type Read = Contents<
+            String,
+            Vec<CatalogueEntry>,
+            Vec<(RelPath, Numbered)>,
+            Vec<(RelPath, Option<String>)>,
+        >;
         let contents: Read = serde_json::from_slice(bytes).ok()?;
         let next = contents.next_inode;
         if contents.version != VERSION
@@ -203,6 +217,7 @@ impl Catalogue {
             }
         }
         (self.entries, self.numbers) = (entries, numbers);
+        self.hidden = contents.hidden.into_iter().collect();
         Some(next)
     }
 
@@ -219,6 +234,7 @@ impl Catalogue {
             next_inode: NEXT_INODE.load(Ordering::Relaxed),
             items: self.entries.values().collect::<Vec<_>>(),
             numbers: self.numbers.iter().collect::<Vec<_>>(),
+            hidden: self.hidden.iter().collect::<Vec<_>>(),
         };
         let saved = serde_json::to_vec(&contents)
             .map_err(io::Error::from)
@@ -241,6 +257,21 @@ impl Catalogue {
         // Items that are no longer at their path: of another kind, or gone.
         let mut replaced = Vec::new();
         let mut changed = false;
+        // A mark stays while the listing has the revision it hid.
+        let marks = self.hidden.clone();
+        self.hidden.retain(|path, hidden| {
+            let file = listed
+                .get(path)
+                .filter(|item| item.kind == CatalogueKind::File);
+            let Some(item) = file else {
+                return false;
+            };
+            if hidden.is_none() {
+                hidden.clone_from(&item.revision);
+            }
+            *hidden == item.revision
+        });
+        changed |= marks != self.hidden;
         for (path, item) in listed {
             let old = before.remove(&path);
             let same = old.as_ref().filter(|old| old.kind == item.kind);
@@ -309,8 +340,36 @@ impl Catalogue {
         };
     }
 
+    /// The item a mount shows at `path`: none that is hidden.
     pub fn get(&self, path: &RelPath) -> Option<CatalogueEntry> {
-        self.entries.get(path).cloned()
+        let entry = self.entries.get(path)?;
+        (!self.is_hidden(path, entry)).then(|| entry.clone())
+    }
+
+    fn is_hidden(&self, path: &RelPath, entry: &CatalogueEntry) -> bool {
+        entry.kind == CatalogueKind::File && self.hidden.contains_key(path)
+    }
+
+    /// Takes the file at `path`, which was removed or renamed here and is
+    /// still on the remote, out of what a mount shows, until a listing has
+    /// another `revision` of it or [`unhide`](Self::unhide).
+    pub fn hide(&mut self, path: &RelPath, revision: Option<String>) {
+        self.hidden.insert(path.clone(), revision);
+        self.changed = true;
+    }
+
+    pub fn unhide(&mut self, path: &RelPath) {
+        self.changed |= self.hidden.remove(path).is_some();
+    }
+
+    /// Takes the number of `path` from it: what is there next is another
+    /// item. A listed item there gets a new one.
+    pub fn renumber(&mut self, path: &RelPath) {
+        if let Some(entry) = self.entries.get_mut(path) {
+            entry.inode = new_inode();
+            self.changed = true;
+        }
+        self.changed |= self.numbers.remove(path).is_some();
     }
 
     /// The items directly in `folder` (`None` for the root), by name.
@@ -323,6 +382,7 @@ impl Catalogue {
             .range::<RelPath, _>((after, Bound::Unbounded))
             .skip_while(|(path, _)| !below(path))
             .take_while(|(path, _)| below(path))
+            .filter(|(path, entry)| !self.is_hidden(path, entry))
             .filter_map(|(path, entry)| {
                 let name = path.as_str().strip_prefix(&prefix)?;
                 (!name.contains('/')).then(|| (name.to_owned(), entry.clone()))
@@ -360,6 +420,7 @@ mod tests {
                 kind: CatalogueKind::File,
                 size: None,
                 modified: None,
+                revision: None,
             };
             (RelPath::new(path).unwrap(), item)
         });
@@ -393,6 +454,7 @@ mod tests {
             kind: CatalogueKind::File,
             size: Some(3),
             modified: None,
+            revision: None,
         };
         let path = RelPath::new("a").unwrap();
         catalogue.update([(path.clone(), item)].into(), |_| Ok(None));

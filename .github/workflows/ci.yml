@@ -2693,7 +2693,7 @@ jobs:
           path: ${{ runner.temp }}/scroll-proof-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a and 3d-2a) makes
+  # The mount of a drive (#1977, ADR 0020, sub-slices 3a-2a, 3d-2a and 3d-2b-1) makes
   # real FUSE mounts, so it runs on a hosted runner, not in the container
   # fleet. Part of the desktop-proofs lane.
   clouddrive-mount:
@@ -2722,11 +2722,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 18 passed' "$log" \
+            && grep -q '^test result: ok. 22 passed' "$log" \
             && grep -q '^test mount_write_uploads \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_of_an_online_only_file_offline_changes_nothing \.\.\. ok$' "$log" \
             && grep -q '^test mount_write_conflict_keeps_both \.\.\. ok$' "$log" \
-            && grep -q '^test mount_delete_and_rename_are_refused \.\.\. ok$' "$log" \
+            && grep -q '^test mount_refuses_folder_link_and_online_only_changes \.\.\. ok$' "$log" \
+            && grep -q '^test mount_replace_of_an_online_only_file_keeps_both \.\.\. ok$' "$log" \
+            && grep -q '^test mount_delete_and_rename_change_nothing_remote \.\.\. ok$' "$log" \
+            && grep -q '^test a_new_file_at_a_freed_name_takes_its_base \.\.\. ok$' "$log" \
+            && grep -q '^test mount_open_file_is_left_alone_after_a_rename \.\.\. ok$' "$log" \
             && grep -q '^test opens_beyond_the_download_limit_fail \.\.\. ok$' "$log" \
             && grep -q '^test pin_is_not_limited \.\.\. ok$' "$log" \
             && grep -q '^test a_thumbnailer_open_downloads_nothing \.\.\. ok$' "$log" \
@@ -2748,7 +2752,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-CATALOGUE pass A mounted drive keeps its catalogue in a private file beside its store: online-only items list and stat offline after a restart, inode numbers stay across a restart and a download, and a missing, damaged or unknown-version catalogue costs no local file' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-LIMIT pass Opens through a mounted drive start no more downloads than the limit and then fail with EAGAIN, telling once, while local files, Pin and opens outside the mount are not limited; a program named by a .thumbnailer file is refused a download; and the empty .nomedia file of the mount is never uploaded' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT-OPEN pass A file that is open through a mounted drive is neither replaced nor removed by a sync, which reports no error for it and updates it after it is closed, and Free up space is refused for it; the temporary files of the document portal (.xdp-*) are never uploaded or deleted' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; and removing, renaming, linking and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT-WRITE pass Files of a mounted drive can be written and truncated and new files and folders made, and a sync uploads them; writing to an online-only file downloads it first and offline fails leaving nothing; a file changed on both sides keeps both versions; local files can be removed and renamed, also by saving through a temporary file renamed over the target, which downloads nothing for an online-only target and keeps both versions; nothing is removed or renamed on the server, the old name stays hidden until the file changes there, a new file at it replaces the unchanged remote file, and an open file is left alone under its new name; and removing or renaming folders or online-only files, exchanging names, linking and making special files are refused' >> "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
