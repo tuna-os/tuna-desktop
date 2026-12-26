@@ -85,7 +85,7 @@ def wayland_basename(value):
     return value
 
 def payload(operation, value):
-    if operation not in ('admit', 'prepare', 'observe', 'file', 'stop', 'overview') or not isinstance(value, dict):
+    if operation not in ('admit', 'prepare', 'observe', 'file', 'stop', 'overview', 'hw-cursor') or not isinstance(value, dict):
         raise ValueError('fixed operation and JSON object required')
     allowed = {'budget_s', 'nonce', 'name', 'offset', 'limit'} if operation == 'file' else {'profile', 'budget_s'}
     if operation in ('prepare', 'observe', 'stop', 'overview'):
@@ -94,7 +94,7 @@ def payload(operation, value):
         raise ValueError('unexpected operation arguments')
     if operation != 'file' and value.get('profile') not in ('gnome', 'tuna'):
         raise ValueError('profile must be gnome or tuna')
-    if operation != 'admit' and (not isinstance(value.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', value['nonce'])):
+    if operation not in ('admit', 'hw-cursor') and (not isinstance(value.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', value['nonce'])):
         raise ValueError('fresh lowercase 32hex nonce required')
     if operation == 'file':
         if not allowed_receipt(value.get('name')):
@@ -1985,6 +1985,40 @@ def overview_state(args, deadline, cache):
             'observed_monotonic_ns': time.monotonic_ns(), 'clock_domain': CLOCK}
 
 
+def hw_cursor_state(args, deadline):
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): read the flag from the UID-1000
+    tuna-compositor environment and, when enabled, its threads and cursor plane
+    journal lines for scripts/lib/drm_hw_cursor.py to judge."""
+    if args['profile'] != 'tuna':
+        return {'flag': None}
+    candidates = process_candidates(('/usr/bin/tuna-compositor',), UID, deadline)
+    if len(candidates) != 1:
+        raise RuntimeError(f'expected one UID-{UID} /usr/bin/tuna-compositor process, got {len(candidates)}')
+    pid = candidates[0]['pid']
+    raw = (Path('/proc') / str(pid) / 'environ').read_bytes()
+    environment = dict(part.split(b'=', 1) for part in raw.split(b'\0') if b'=' in part)
+    flag = environment.get(b'TUNA_HW_CURSOR', b'').decode(errors='replace') or None
+    if flag != '1':
+        return {'flag': flag}
+    threads = set()
+    for comm in (Path('/proc') / str(pid) / 'task').glob('*/comm'):
+        try:
+            threads.add(comm.read_text().strip())
+        except OSError:
+            pass  # The thread ended while being read.
+    deadline.remaining()
+    journal = subprocess.run(['journalctl', '--boot', '--no-pager', '--output=cat', '--grep', 'cursor plane '],
+                             capture_output=True, text=True, errors='replace', timeout=10)
+    if journal.returncode == 1 and not journal.stdout:
+        stdout = ''
+    elif journal.returncode != 0:
+        raise RuntimeError('journalctl failed: ' + journal.stderr[-200:])
+    else:
+        stdout = journal.stdout
+    lines = [line[:400] for line in stdout.splitlines() if ': cursor plane ' in line]
+    return {'flag': flag, 'pid': pid, 'threads': sorted(threads), 'log': '\n'.join(lines[-50:])}
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == '_observe':
         value = json.loads(sys.stdin.buffer.read(65537))
@@ -2032,6 +2066,8 @@ def main():
                 time.sleep(0.5)
         elif operation == 'overview':
             result = overview_state(args, deadline, cache)
+        elif operation == 'hw-cursor':
+            result = hw_cursor_state(args, deadline)
         else:
             directory = ROOT / args['nonce']
             if operation == 'prepare':
