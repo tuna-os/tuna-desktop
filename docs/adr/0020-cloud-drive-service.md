@@ -765,7 +765,10 @@ itself. A sandboxed app must not be given this bus name.
 text below. Of it, these are implemented: `ListShareIds`, `FindRecipients`, the
 three `Request…` members up to the person's answer, with the rules that refuse
 without a dialog and the service's busy and pause rules, the service's checks of
-the compositor and the prompter and its calls of them, the compositor's
+the compositor and the prompter and its calls of them, the reads after a yes
+(the file, the share and a new recipient again, and the list of all the
+account's shares before what would be a `POST`, with `Changed`, `Offline` and
+`Failed`), the compositor's
 `org.tuna.Shell.Identity`, the shell's logic
 (`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
@@ -774,18 +777,19 @@ their dialog, `ShowLink` with the link offer and `Warn` with the warning
 warning are on screen one at a time, in that order of precedence. Nothing in the
 service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
 have not been tested together: each is tested with stand-ins. **Sending is not
-implemented**: a yes is also `NoConfirmation`, and the service sends only reading
-requests. Also missing in the service are the checks after a yes and after
-sending, and public links. Limits of the dialog as it is: the accept path is
-tested only with stand-ins, not in a nested shell; a press is dated by its
-event's time, which the compositor's DRM backend takes from `CLOCK_MONOTONIC`,
-so input stamped otherwise, as by the on-screen keyboard or a nested compositor,
-confirms nothing; there is no test yet for the second [condition](#conditions)
-(accessibility through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on
-the smallest screen is refused rather than scrolled; and being covered by a
-surface that does not take the keyboard focus does not restart the delay. Code
-that creates, changes or removes a share needs its own security review, and must
-meet the review's
+implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
+service sends only reading requests. The list of the account's shares is read but
+not yet used. Also missing in the service are the checks after sending and public
+links. Limits of the dialog as it is: the accept path is tested only with
+stand-ins, not in a nested shell; a press is dated by its event's time, which the
+compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
+otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
+there is no test yet for the second [condition](#conditions) (accessibility
+through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest
+screen is refused rather than scrolled; and being covered by a surface that does
+not take the keyboard focus does not restart the delay. Code that creates,
+changes or removes a share needs its own security review, and must meet the
+review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a

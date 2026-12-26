@@ -45,6 +45,8 @@ pub(crate) struct Asked {
     recipient: Option<(String, String)>,
     new_access: Option<Access>,
     share: Option<ShareDetails>,
+    /// The server's id of the file.
+    file: Option<String>,
 }
 
 fn wire(access: Access) -> &'static str {
@@ -103,6 +105,25 @@ impl Asked {
         }
         Ok(Some(values))
     }
+
+    /// The request that this was asked for.
+    fn request(&self) -> Result<ShareRequest<'_>, DriveError> {
+        Ok(match (&self.share, self.new_access) {
+            (Some(share), Some(access)) => ShareRequest::Change {
+                id: &share.listed.id,
+                access,
+            },
+            (Some(share), None) => ShareRequest::Remove {
+                id: &share.listed.id,
+            },
+            (None, Some(access)) => ShareRequest::Add {
+                kind: self.kind,
+                recipient: self.recipient.as_ref().map_or("", |(_, id)| id),
+                access,
+            },
+            (None, None) => return Err(DriveError::InvalidRequest),
+        })
+    }
 }
 
 /// `text` as it would be shown to a person.
@@ -135,6 +156,57 @@ impl Drive {
         &self,
         path: &str,
         request: ShareRequest,
+    ) -> Result<Asked, DriveError> {
+        self.check_request(path, request, false)
+    }
+
+    /// The reads after a yes and before sending (ADR 0020, *After a yes*):
+    /// applies the rules again and compares with `asked`, the dialog of the
+    /// drive of this name. Before what would be a `POST`, gives the ids of all
+    /// the account's shares. Only reads, as [`Self::check_share_request`].
+    pub(crate) fn recheck_share_request(
+        &self,
+        asked: &Asked,
+        drive: &str,
+    ) -> Result<Option<Vec<String>>, DriveError> {
+        let request = asked.request()?;
+        let now = match self.check_request(asked.path.as_str(), request, true) {
+            Ok(now) => now,
+            // The file, share or recipient is gone or no longer as it was.
+            Err(
+                DriveError::NotFound
+                | DriveError::NoShare
+                | DriveError::UnsupportedShare
+                | DriveError::Unsynced,
+            ) => return Err(DriveError::ShareChanged),
+            Err(DriveError::NoSharing) => return Err(no_sharing()),
+            Err(error) => return Err(error),
+        };
+        let (Some(file), Some(file_now)) = (&asked.file, &now.file) else {
+            return Err(EngineError::Other("the server gives no id of the file".into()).into());
+        };
+        if file != file_now || asked.values(drive)? != now.values(drive)? {
+            return Err(DriveError::ShareChanged);
+        }
+        if !matches!(request, ShareRequest::Add { .. }) {
+            return Ok(None);
+        }
+        let ids = self
+            .contact(self.engine.account_share_ids())
+            // A 404 of the whole list says nothing about the file.
+            .map_err(unread)?
+            .ok_or_else(no_sharing)?;
+        if !ids.iter().all(|id| is_share_id(id)) {
+            return Err(unusable());
+        }
+        Ok(Some(ids))
+    }
+
+    fn check_request(
+        &self,
+        path: &str,
+        request: ShareRequest,
+        after_yes: bool,
     ) -> Result<Asked, DriveError> {
         parse(path)?;
         // Before anything is asked of the server.
@@ -178,6 +250,7 @@ impl Drive {
             recipient: None,
             new_access,
             share: None,
+            file: file.clone(),
         };
         match request {
             ShareRequest::Add {
@@ -201,7 +274,9 @@ impl Drive {
             }
             ShareRequest::Change { id, access } => {
                 let share =
-                    self.check_listed(&shares, file.as_deref(), id, |share| share.can_edit)?;
+                    self.check_listed(&shares, file.as_deref(), id, after_yes, |share| {
+                        share.can_edit
+                    })?;
                 Ok(existing(
                     asked("change", share.listed.share.kind, Some(access)),
                     share,
@@ -209,7 +284,9 @@ impl Drive {
             }
             ShareRequest::Remove { id } => {
                 let share =
-                    self.check_listed(&shares, file.as_deref(), id, |share| share.can_delete)?;
+                    self.check_listed(&shares, file.as_deref(), id, after_yes, |share| {
+                        share.can_delete
+                    })?;
                 Ok(existing(
                     asked("remove", share.listed.share.kind, None),
                     share,
@@ -224,6 +301,7 @@ impl Drive {
         shares: &'s [ShareDetails],
         file: Option<&str>,
         id: &str,
+        after_yes: bool,
         allowed: fn(&ShareDetails) -> bool,
     ) -> Result<&'s ShareDetails, DriveError> {
         let share = shares.iter().find(|share| share.listed.id == id);
@@ -237,10 +315,15 @@ impl Drive {
         if !matches!(share.share_type, 0 | 1 | 3) || !allowed(share) {
             return Err(DriveError::UnsupportedShare);
         }
-        // Whatever keeps it from being learned.
-        let user = self.contact(self.engine.user_id());
-        let Ok(Some(user)) = user else {
-            return Err(DriveError::UnsupportedShare);
+        let user = match self.contact(self.engine.user_id()) {
+            Ok(Some(user)) => user,
+            // After a yes, what cannot be read is not a change.
+            Err(error) if after_yes => return Err(unread(error)),
+            Ok(None) if after_yes => {
+                return Err(EngineError::Other("the user id cannot be learned".into()).into())
+            }
+            // Whatever keeps it from being learned.
+            _ => return Err(DriveError::UnsupportedShare),
         };
         let owners = [&share.owner, &share.file_owner];
         if !owners
@@ -292,6 +375,20 @@ impl Drive {
         }
         Ok(path)
     }
+}
+
+/// A failed read of what is not the file, so that its "not found" does not
+/// pass for a file that is gone.
+fn unread(error: EngineError) -> DriveError {
+    match error {
+        EngineError::NotFound => EngineError::Other("the server cannot be read".into()).into(),
+        error => error.into(),
+    }
+}
+
+/// After a yes, sharing that is gone is a read that failed.
+fn no_sharing() -> DriveError {
+    EngineError::Other("the server no longer offers sharing".into()).into()
 }
 
 /// `asked` about a share that the server has, one of a person or group by the
@@ -352,6 +449,7 @@ mod tests {
             recipient: None,
             new_access: Some(Access::View),
             share: None,
+            file: None,
         };
         let long = "x".repeat(MAX_SHARE_NAME + 1);
         for path in ["a\nb", "a\u{2028}/b", &long] {

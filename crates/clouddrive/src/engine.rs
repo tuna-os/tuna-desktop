@@ -256,6 +256,13 @@ pub trait Engine: Send + Sync {
         Ok(None)
     }
 
+    /// The ids of all the shares of the account, of any file or folder, or
+    /// `None` if the service offers no sharing. Untrusted: the drive checks
+    /// them. Read-only.
+    fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
+        Ok(None)
+    }
+
     /// The service's own id of a file, or `None` if it has none.
     fn file_id(&self, _path: &str) -> Result<Option<String>, EngineError> {
         Ok(None)
