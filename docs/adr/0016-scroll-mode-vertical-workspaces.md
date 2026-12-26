@@ -109,8 +109,6 @@ renumbers the rest:
   trailing empty one up, therefore does nothing. A column can move down onto
   the trailing workspace, which gains a new empty one after it, unless it is
   all that the last occupied workspace holds: that move does nothing either.
-  (Not implemented for the column: today it moves, and compaction then
-  removes the workspace it left.)
   "Occupied" is as `reconcile_dynamic_workspaces` counts it, so a workspace
   where an application is starting is occupied, and a window shown on all
   workspaces occupies none.
