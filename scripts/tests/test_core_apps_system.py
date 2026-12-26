@@ -1,4 +1,5 @@
 """Helper-validator controls only; no application or native CI qualification."""
+import base64
 import copy
 import importlib.util
 import json
@@ -994,6 +995,55 @@ class DisksControls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "entry could not be cleared"):
             self.write_again(desktop)
         self.assertEqual((state["typed"], state["text"], state["clicks"]), ([], "tcsel", 2))
+
+
+class BaobabContextMenu(unittest.TestCase):
+    """Run 51925733203: `menu` is KEY_MENU, which XKB reads as XF86MenuKB, so
+    Baobab's `Menu` shortcut never opened its row menu. `compose` is the
+    keyboard's Menu key (KEY_COMPOSE, keysym Menu)."""
+
+    class Copied(Exception):
+        pass
+
+    def test_copy_path_opens_the_row_menu_with_the_menu_keysym_and_waits_for_it(self):
+        scanned = {"path": "/tmp/owned/scanned", "recursive_allocated_bytes": 6300000}
+        fixture = {"scanned": scanned, "unscanned": {"path": "/tmp/owned/other"}}
+        state = {"reads_since_open": None, "clicked": []}
+
+        def node(path, role, name, **extra):
+            return {"path": path, "role": role, "name": name, "showing": True, "sensitive": True, **extra}
+
+        def tree(actor):
+            nodes = [node([0], "tree table", ""), node([0, 0], "table row", "nested", focused=True, selected=True),
+                     node([1], "label", "scanned 6.3 MB")]
+            if state["reads_since_open"] is not None:
+                # The popover maps after the key: absent from the first read.
+                if state["reads_since_open"]:
+                    nodes.append(node([2], "menu item", "Copy Path to Clipboard"))
+                state["reads_since_open"] += 1
+            return {"nodes": nodes}
+
+        def keys(*chord):
+            if chord == ("compose",):
+                state["reads_since_open"] = 0
+            elif chord == ("ctrl", "o"):
+                raise self.Copied
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(3):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        desktop = SimpleNamespace(
+            guest=lambda domain, operation: fixture, start=lambda *a: {"id": "org.gnome.baobab"},
+            open_file=lambda *a, **k: {}, tree=tree, keys=keys, await_state=await_state,
+            observe=lambda *a: {}, click_path=lambda actor, path: state["clicked"].append(path),
+            clipboard=lambda: {"base64": base64.b64encode(b"/tmp/owned/scanned/nested").decode()})
+        with self.assertRaises(self.Copied):
+            core_apps_system._baobab(desktop)
+        self.assertEqual(state["clicked"], [[2]])
 
 
 class SearchBarReopenControls(unittest.TestCase):
