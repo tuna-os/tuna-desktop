@@ -23,7 +23,8 @@ margins to it (`close_dialog.rs`).
 and toggle menu items, the dialogs' buttons, entries and check buttons, and
 the buttons, entries, search entries, list rows and message cards of the date
 menu, clipboard history, layout tour, shortcuts overlay, notification banner,
-tray, dwell, app and window menus and lock screen to their drawn positions. `GREETER-BOUNDS`
+tray, dwell, app and window menus, lock screen, parental controls shield,
+screenshot UI and dock previews to their drawn positions. `GREETER-BOUNDS`
 (`crates/greeter/src/bounds_tests.rs`) does the same for the login screen's
 buttons, entries, check buttons and user rows, the entry's text and the peek
 icon.
@@ -62,6 +63,11 @@ switches, scales and check buttons that the surface showed under test.
 | Shortcuts overlay modifiers | `.tuna-shortcuts-modifiers` (18, 0) | (-18, 0) | Fixed |
 | Shortcuts overlay categories | `.tuna-shortcuts-sidebar` (6, 6) | (-6, -6) | Fixed |
 | Shortcuts overlay results | `.tuna-shortcuts-results` (18, 12) | (-18, -12) | Fixed |
+| Screenshot UI: mode, capture and pointer buttons | `.screenshot-ui-panel` (19, 19) | (-19, -19) | Fixed |
+| Screenshot UI: photo and video switch | `.screenshot-ui-panel` (19, 19), `.screenshot-ui-shot-cast-container` (3, 3) | (-22, -22) | Fixed |
+| Screenshot UI: close button | none | (0, 0) | Already correct |
+| Dock previews: windows and close buttons | popover contents (7, 7) | (-7, -7) | Fixed |
+| Lock screen: parental controls shield | none | (0, 0) | Already correct |
 
 Login screen surfaces, GTK 4.22.5, text scale 1. The greeter's High Contrast
 style gives the same offsets.
@@ -86,14 +92,15 @@ row's 9px padding; they are not controls and are not measured.
 The shortcuts overlay's footer (the tour buttons, hidden under test) uses the
 same margins but is not measured.
 
+The screenshot UI's window selector is recorded, not measured: its buttons are
+built only from pictures of windows, which a live compositor captures.
+
 ## Not measured yet
 
 These have padding or a border around controls in their stylesheets:
 
-- Shell: dock and dash, app grid and folder dialog, dock previews, window
-  switcher, screenshot UI, IBus candidate popup and on-screen keyboard
-  popovers.
-- Lock screen (`window.tuna-lock`): the parental controls shield and the
-  on-screen keyboard.
+- Shell: dock and dash, app grid and folder dialog, window switcher, IBus
+  candidate popup and on-screen keyboard popovers.
+- Lock screen (`window.tuna-lock`): the on-screen keyboard.
 - Login screen: the on-screen keyboard's popovers, the prompt's choice list
   and web login steps, and the timed-out conflict toast.

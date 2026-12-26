@@ -2728,6 +2728,8 @@ pub(crate) mod auth_transport_ui_tests {
         WebLogin,
         /// The clock page with a media player.
         Media,
+        /// The parental controls shield in the prompt's place.
+        Shield,
     }
 
     /// A lock screen showing `part`, for the accessible bounds test.
@@ -2800,6 +2802,11 @@ pub(crate) mod auth_transport_ui_tests {
                 };
                 ui.set_media(Rc::new(move || vec![player.clone()]), Rc::new(|_, _| {}));
                 ui.refresh_media();
+            }
+            Preview::Shield => {
+                lift(&ui, &calls, None);
+                let input = ui.screens.borrow()[0].input.clone();
+                input.shield.set_shown(true);
             }
         }
         (ui, window)
