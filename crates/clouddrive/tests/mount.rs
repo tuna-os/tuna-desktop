@@ -57,6 +57,47 @@ fn fixture(remote: Arc<MockRemote>) -> Fixture {
     }
 }
 
+impl Fixture {
+    /// Drops the mount and the drive, then opens and mounts them again
+    /// without a listing, as a new start of the service does.
+    fn restart(self, between: impl FnOnce(&Path)) -> Self {
+        let Fixture {
+            mounted,
+            drive,
+            remote,
+            public,
+            content,
+            _dir,
+        } = self;
+        drop(mounted);
+        // The thread for downloads may hold the drive a moment longer.
+        let started = std::time::Instant::now();
+        while Arc::strong_count(&drive) > 1 {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(drive);
+        let base = public.parent().unwrap().to_owned();
+        between(&base);
+        let store = base.join("store.json");
+        let drive = Drive::with_content_folder(&public, &content, remote.clone(), &store, "mock");
+        let drive = Arc::new(drive.unwrap());
+        let mounted = mount(drive.clone()).unwrap();
+        Fixture {
+            mounted: Some(mounted),
+            drive,
+            remote,
+            public,
+            content,
+            _dir,
+        }
+    }
+}
+
+fn inode(path: PathBuf) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&stat(path).unwrap())
+}
+
 /// Runs an access through the mount, failing rather than hanging.
 fn bounded<R: Send + 'static>(access: impl FnOnce() -> R + Send + 'static) -> R {
     let (done, result) = mpsc::channel();
@@ -268,5 +309,91 @@ fn mount_of_a_new_account_folder_survives_a_restart() {
         drop(opened);
         assert!(tree(&root).is_empty(), "{start}");
         assert_eq!(mode(&root), 0o500, "{start}");
+    }
+}
+
+#[test]
+fn catalogue_lists_offline_after_a_restart() {
+    let remote = MockRemote::with(&[("a.txt", "one"), ("docs/b.txt", "three")]);
+    let fixture = fixture(remote);
+    fixture.remote.set_offline(true);
+    let fixture = fixture.restart(|base| {
+        let file = base.join("store.json.catalogue");
+        let mode = fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    });
+    let public = fixture.public.clone();
+    assert_eq!(names(public.clone()), ["a.txt", "docs"]);
+    assert_eq!(names(public.join("docs")), ["b.txt"]);
+    let file = stat(public.join("docs/b.txt")).unwrap();
+    assert_eq!(file.len(), 5);
+    let since = file.modified().unwrap();
+    let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(since.as_secs(), 1_700_000_002);
+    let error = read(public.join("docs/b.txt")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ENETUNREACH), "{error}");
+    assert!(tree(&fixture.content).is_empty());
+}
+
+#[test]
+fn inode_numbers_survive_a_restart_and_a_download() {
+    let remote = MockRemote::with(&[("a.txt", "one"), ("docs/b.txt", "two"), ("gone", "x")]);
+    let fixture = fixture(remote);
+    // Local ones, which no listing has.
+    fs::create_dir(fixture.content.join("mine")).unwrap();
+    fs::write(fixture.content.join("mine/new"), "local").unwrap();
+    std::os::unix::fs::symlink("a.txt", fixture.content.join("link")).unwrap();
+    let paths = ["a.txt", "docs", "docs/b.txt", "gone", "mine", "mine/new"];
+    let numbers = |public: &Path| {
+        let mut numbers: Vec<_> = paths.map(|path| inode(public.join(path))).into();
+        let link = public.join("link");
+        let link = bounded(move || fs::symlink_metadata(link).unwrap());
+        numbers.push(std::os::unix::fs::MetadataExt::ino(&link));
+        numbers
+    };
+    assert_eq!(read(fixture.public.join("gone")).unwrap(), "x");
+    let before = numbers(&fixture.public);
+    // Downloaded, then no longer listed: it keeps its number.
+    fixture.remote.remove("gone");
+    fixture.drive.refresh(&|_| {}).unwrap();
+
+    let fixture = fixture.restart(|_| {});
+    assert_eq!(numbers(&fixture.public), before);
+    assert_eq!(read(fixture.public.join("a.txt")).unwrap(), "one");
+    assert_eq!(numbers(&fixture.public), before);
+
+    let fixture = fixture.restart(|_| {});
+    fixture.drive.refresh(&|_| {}).unwrap();
+    assert_eq!(numbers(&fixture.public), before);
+    fixture.remote.write("later", "new");
+    fixture.drive.refresh(&|_| {}).unwrap();
+    assert!(!before.contains(&inode(fixture.public.join("later"))));
+}
+
+#[test]
+fn lost_catalogue_keeps_local_files() {
+    let remote = MockRemote::with(&[("kept.txt", "one"), ("online.txt", "two")]);
+    let mut fixture = fixture(remote);
+    fixture.drive.pin("kept.txt", &|_| {}).unwrap();
+    let kept = inode(fixture.public.join("kept.txt"));
+    let online = inode(fixture.public.join("online.txt"));
+    let unknown = r#"{"version":99}"#;
+    for damage in [None, Some("{"), Some(unknown)] {
+        fixture = fixture.restart(|base| {
+            let file = base.join("store.json.catalogue");
+            match damage {
+                Some(damage) => fs::write(file, damage).unwrap(),
+                None => fs::remove_file(file).unwrap(),
+            }
+        });
+        assert_eq!(names(fixture.public.clone()), ["kept.txt"]);
+        assert_eq!(read(fixture.public.join("kept.txt")).unwrap(), "one");
+        let number = inode(fixture.public.join("kept.txt"));
+        assert!(number > kept && number > online);
+        fixture.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(names(fixture.public.clone()), ["kept.txt", "online.txt"]);
+        assert!(inode(fixture.public.join("online.txt")) > online);
+        let content = tree(&fixture.content);
+        assert_eq!(content, [fixture.content.join("kept.txt")]);
     }
 }

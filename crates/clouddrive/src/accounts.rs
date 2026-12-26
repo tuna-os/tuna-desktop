@@ -24,6 +24,7 @@ use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 use zeroize::Zeroizing;
 
+use crate::catalogue::catalogue_file;
 use crate::drive::Drive;
 use crate::engine::Engine;
 use crate::mount::{mount, Mounted};
@@ -635,13 +636,16 @@ impl Names {
         Ok(name)
     }
 
-    /// Drops the store of the account's drive and forgets its folder, so that
-    /// the account gets a new one. In this order: a kept name without a folder
+    /// Drops the store and catalogue of the account's drive and forgets its
+    /// folder, so that the account gets a new one. In this order: a kept name without a folder
     /// opens nothing, but a kept store would be trusted for a new folder.
     fn forget(&mut self, id: &str) -> io::Result<()> {
-        match std::fs::remove_file(self.state.join(store_name(id))) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let store = self.state.join(store_name(id));
+        for file in [catalogue_file(&store), store] {
+            match std::fs::remove_file(file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
         self.folders.remove(id);
         self.mounted.remove(id);
@@ -695,4 +699,21 @@ fn parse(bytes: &[u8]) -> Option<Stored> {
         .map(|(id, record)| (id, record.inode))
         .collect();
     valid.then_some(Stored { folders, mounted })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forgotten_account_leaves_no_store_or_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names::read(dir.path(), dir.path()).unwrap();
+        let store = dir.path().join(store_name("a"));
+        for file in [&store, &catalogue_file(&store)] {
+            std::fs::write(file, "{}").unwrap();
+        }
+        names.forget("a").unwrap();
+        assert!(!store.exists() && !catalogue_file(&store).exists());
+    }
 }

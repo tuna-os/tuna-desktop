@@ -24,7 +24,7 @@ use fuser::{
 };
 use rustix::fs::Stat;
 
-use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind};
+use crate::catalogue::{new_inode, CatalogueEntry, CatalogueKind, NumberKind, Numbered};
 use crate::drive::{Drive, DriveError};
 use crate::engine::EngineError;
 use crate::tree::{is_temporary, RelPath, MAX_DEPTH};
@@ -124,12 +124,13 @@ fn io_errno(error: &io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::EIO, Errno::from_i32)
 }
 
-/// The inode number given to a path, kept while mounted.
-struct Numbered {
-    inode: u64,
-    kind: FileType,
-    /// The catalogue's, not one of our own.
-    listed: bool,
+fn number_kind(kind: FileType) -> NumberKind {
+    match kind {
+        FileType::Directory => NumberKind::Folder,
+        FileType::Symlink => NumberKind::Symlink,
+        // Nothing else is shown.
+        _ => NumberKind::File,
+    }
 }
 
 #[derive(Default)]
@@ -205,9 +206,14 @@ fn attr(inode: u64, kind: FileType, size: u64, modified: SystemTime, perm: u16) 
 
 impl View {
     fn new(drive: Arc<Drive>) -> Self {
+        let mut numbers = Numbers::default();
+        for (path, numbered) in drive.numbers() {
+            numbers.by_inode.insert(numbered.inode, path.clone());
+            numbers.by_path.insert(path, numbered);
+        }
         Self {
             drive,
-            numbers: Mutex::default(),
+            numbers: Mutex::new(numbers),
         }
     }
 
@@ -244,32 +250,35 @@ impl View {
         }
     }
 
-    /// The same number for as long as the path has the same kind of item. One
-    /// that the catalogue lost and then got again is new.
+    /// The same number for as long as the path has the same kind of item,
+    /// also after a restart. One that the catalogue lost and then got again
+    /// is new. The caller [saves](Drive::save_numbers) before it replies.
     fn number(&self, path: &RelPath, kind: FileType) -> u64 {
+        let kind = number_kind(kind);
         let listed = self
             .drive
             .listed(path)
-            .filter(|entry| Item::Listed(entry.clone()).kind() == Some(kind))
+            .filter(|entry| NumberKind::from(entry.kind) == kind)
             .map(|entry| entry.inode);
         let mut numbers = lock(&self.numbers);
-        if let Some(known) = numbers.by_path.get(path) {
+        let known = numbers.by_path.get(path).copied().filter(|known| {
             let renewed = known.listed && listed.is_some_and(|inode| inode != known.inode);
-            if known.kind == kind && !renewed {
-                return known.inode;
-            }
-        }
-        // Not one that this path had as another kind.
-        let listed = listed.filter(|inode| !numbers.by_inode.contains_key(inode));
-        let numbered = Numbered {
-            inode: listed.unwrap_or_else(new_inode),
-            kind,
-            listed: listed.is_some(),
-        };
-        let inode = numbered.inode;
-        numbers.by_inode.insert(inode, path.clone());
-        numbers.by_path.insert(path.clone(), numbered);
-        inode
+            known.kind == kind && !renewed
+        });
+        let numbered = known.unwrap_or_else(|| {
+            // Not one that this path had as another kind.
+            let listed = listed.filter(|inode| !numbers.by_inode.contains_key(inode));
+            let numbered = Numbered {
+                inode: listed.unwrap_or_else(new_inode),
+                kind,
+                listed: listed.is_some(),
+            };
+            numbers.by_inode.insert(numbered.inode, path.clone());
+            numbers.by_path.insert(path.clone(), numbered);
+            numbered
+        });
+        self.drive.number(path, numbered);
+        numbered.inode
     }
 
     fn attributes(&self, path: &RelPath) -> Result<FileAttr, Errno> {
@@ -290,7 +299,9 @@ impl View {
                 (size, time(entry.modified.unwrap_or(0), 0), perm)
             }
         };
-        Ok(attr(self.number(path, kind), kind, size, modified, perm))
+        let inode = self.number(path, kind);
+        self.drive.save_numbers();
+        Ok(attr(inode, kind, size, modified, perm))
     }
 
     fn inode_attributes(&self, inode: u64) -> Result<FileAttr, Errno> {
@@ -340,6 +351,8 @@ impl View {
                 entries.push((self.number(&path, kind), kind, name));
             }
         }
+        // Once for the whole folder.
+        self.drive.save_numbers();
         Ok(entries)
     }
 
@@ -569,6 +582,20 @@ mod tests {
     }
 
     impl Fixture {
+        /// A new drive and view on the same folders, as after a restart.
+        fn restart(&mut self) {
+            let base = self.content.parent().unwrap();
+            let store = base.join("store.json");
+            let drive = Drive::with_content_folder(
+                &base.join("public"),
+                &self.content,
+                self.remote.clone(),
+                &store,
+                "mock",
+            );
+            self.view = View::new(Arc::new(drive.unwrap()));
+        }
+
         fn stat(&self, path: &str) -> Result<FileAttr, i32> {
             let attributes = self.view.attributes(&RelPath::new(path).unwrap());
             attributes.map_err(|error| error.code())
@@ -691,5 +718,44 @@ mod tests {
         refused(Drive::with_content_folder(
             &public, &apart, remote, &store, "mock",
         ));
+    }
+    #[test]
+    fn the_listing_and_the_numbers_are_kept_across_a_restart() {
+        let mut fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two"), ("gone", "x")]);
+        fs::create_dir(fixture.content.join("mine")).unwrap();
+        fs::write(fixture.content.join("mine/new"), "local").unwrap();
+        std::os::unix::fs::symlink("a.txt", fixture.content.join("link")).unwrap();
+        fixture.view.drive.open("gone", &|_| {}).unwrap();
+        let paths = [
+            "a.txt",
+            "docs",
+            "docs/b.txt",
+            "gone",
+            "link",
+            "mine",
+            "mine/new",
+        ];
+        let numbers = |fixture: &Fixture| paths.map(|path| fixture.stat(path).unwrap().ino.0);
+        let before = numbers(&fixture);
+        // Downloaded, then no longer listed.
+        fixture.remote.remove("gone");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+
+        fixture.remote.set_offline(true);
+        fixture.restart();
+        assert_eq!(
+            fixture.names(ROOT),
+            ["a.txt", "docs", "gone", "link", "mine"]
+        );
+        assert_eq!(numbers(&fixture), before);
+        assert_eq!(fixture.stat("docs/b.txt").unwrap().size, 3);
+
+        fixture.remote.set_offline(false);
+        fixture.restart();
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert_eq!(numbers(&fixture), before);
+        fixture.remote.write("later", "new");
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert!(!before.contains(&fixture.stat("later").unwrap().ino.0));
     }
 }

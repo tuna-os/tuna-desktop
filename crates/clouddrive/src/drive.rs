@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::catalogue::{Catalogue, Listed};
+use crate::catalogue::{catalogue_file, Catalogue, Listed, Numbered};
 pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
@@ -438,7 +438,9 @@ impl Drive {
 
     /// As [`with_store`](Self::with_store), with the files in `content`, an
     /// existing folder, instead of in `root`. The store names `root` and must
-    /// be outside both.
+    /// be outside both. If they differ, as for a mount, the
+    /// [catalogue](Self::catalogue) is kept in a file beside the store, and is
+    /// there at once.
     pub fn with_content_folder(
         root: &Path,
         content: &Path,
@@ -466,6 +468,10 @@ impl Drive {
         });
         drive.records = Mutex::new(records.collect());
         drive.operation = Mutex::new(Some(opened.store));
+        if drive.content != drive.root {
+            let file = catalogue_file(store_file);
+            drive.catalogue = Mutex::new(Catalogue::open(&file, identity, &drive.root));
+        }
         drive.rejected_store = opened.rejected;
         drive.held = AtomicBool::new(opened.held);
         Ok(drive)
@@ -560,6 +566,19 @@ impl Drive {
 
     pub(crate) fn listed_in(&self, folder: Option<&RelPath>) -> Vec<(String, CatalogueEntry)> {
         lock(&self.catalogue).children(folder)
+    }
+
+    pub(crate) fn numbers(&self) -> Vec<(RelPath, Numbered)> {
+        lock(&self.catalogue).numbers()
+    }
+
+    pub(crate) fn number(&self, path: &RelPath, numbered: Numbered) {
+        lock(&self.catalogue).number(path, numbered);
+    }
+
+    /// To be called before a number is shown to anyone.
+    pub(crate) fn save_numbers(&self) {
+        lock(&self.catalogue).save();
     }
 
     /// For a search, which must not keep the drive, and with it its folder,
@@ -1191,7 +1210,13 @@ impl Drive {
         let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
         self.listing_failed.store(failed, Ordering::Relaxed);
         let mut listing = result?;
-        lock(&self.catalogue).update(std::mem::take(&mut listing.catalogued));
+        {
+            let mut catalogue = lock(&self.catalogue);
+            let local = |path: &RelPath| !matches!(self.tree.stat(path), Ok(None));
+            catalogue.update(std::mem::take(&mut listing.catalogued), local);
+            // Under the lock: the new numbers are saved before they are seen.
+            catalogue.save();
+        }
         lock(&self.remote_folders).clone_from(&listing.folders);
         self.place_stand_ins(&listing, sink);
         Ok(listing)
