@@ -82,9 +82,9 @@
 # target/gnome-reference-overview-drag);
 # scripts/tuna-overview-drag-reference turns them into
 # tests/gnome-reference/overview-drag-reference.json.
-# --overview-dash runs overview-dash.js: an app's dash item added and removed and
-# a dash label faded in and out in the window picker, sampled at fixed animation
-# times into DIR/overview-dash.json and frames (default DIR
+# --overview-dash runs overview-dash.js: an app's dash item added and removed, a
+# dash label faded in and out and the dash's drag placeholder shown and hidden in
+# the window picker, at fixed animation times into DIR/overview-dash.json (default DIR
 # target/gnome-reference-overview-dash);
 # scripts/tuna-overview-dash-reference turns them into
 # tests/gnome-reference/overview-dash-reference.json.

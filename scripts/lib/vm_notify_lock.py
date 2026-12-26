@@ -18,7 +18,9 @@ with no input:
   the shell's accessible tree, showing or not, and no banner shows;
 - replacing a `private` notification with a very different one leaves the
   source list's pixels alone. Turning `private`'s details on shows them and
-  changes those pixels (the control); turning them off takes both back.
+  changes those pixels (the control); turning them off takes the text back
+  and builds the box anew, with the critical fill it did not have (GNOME
+  styles a box only as it builds it), and a second round restores that frame.
 """
 import hashlib
 import itertools
@@ -51,7 +53,7 @@ FRAME = "Lock Screen"
 PAD = (64, 10, 24, 10)
 CLOCK = re.compile(r"\d{1,2}\W\d{2}(\W.*)?")
 FULL_TREES = ("redacted", "replaced", "redacted-again")
-FRAMES = ("redacted", "replaced", "detailed", "redacted-again")
+FRAMES = ("redacted", "replaced", "detailed", "redacted-again", "redacted-third")
 
 
 def texts(tag):
@@ -190,7 +192,9 @@ def pixel_problems(frames):
         found.append("the redacted source's pixels changed with its text")
     if digest["detailed"] == digest["replaced"]:
         found.append("allowing the private app's details changed no pixel, so the comparison proves nothing")
-    if digest["redacted-again"] != digest["replaced"]:
+    if digest["redacted-again"] == digest["replaced"]:
+        found.append("the redacted box built again after the details did not take the critical fill")
+    if digest["redacted-third"] != digest["redacted-again"]:
         found.append("taking the details back did not restore the redacted pixels")
     return found
 
@@ -222,9 +226,10 @@ def problems(report):
             tree = report["trees"].get(stage)
             found += [f"{stage}: the shell's accessible tree was never read"] if tree is None \
                 else tree_problems(stage, tree, names, sent)
-        control = report["trees"].get("detailed")
-        if control is None or not detailed_shown(control["nodes"], sent):
-            found.append("details-in-lock-screen on did not show the private app's titles and bodies")
+        for stage in ("detailed", "detailed-again"):
+            control = report["trees"].get(stage)
+            if control is None or not detailed_shown(control["nodes"], sent):
+                found.append(f"{stage}: details-in-lock-screen on did not show the private app's titles and bodies")
         found += pixel_problems(report["frames"])
         region = next((frame["region"] for frame in report["frames"].values()), None)
         for node in listed((report["trees"].get("redacted") or {"nodes": []})["nodes"]):
@@ -356,6 +361,11 @@ def run(qmp, agent, evidence, record, password_unlock, frame):
             shows(redacted)
             whole("redacted-again")
             grab("redacted-again", region)
+            fixture("details", "true")
+            report["trees"]["detailed-again"] = shows(lambda nodes: detailed_shown(nodes, sent))
+            fixture("details", "false")
+            shows(redacted)
+            grab("redacted-third", region)
     except (OSError, RuntimeError, ValueError, KeyError) as caught:
         report["error"] = f"{type(caught).__name__}: {caught}"
     finally:
@@ -378,8 +388,9 @@ def run(qmp, agent, evidence, record, password_unlock, frame):
                "default app with its count of 2 (one critical) and shows text only for the app with "
                "details-in-lock-screen; its text, and the apps with show-in-lock-screen or enable off, are nowhere in "
                f"the shell's accessible tree ({len(report['trees']['redacted']['nodes'])} nodes, showing or not) and no "
-               "banner shows; replacing the redacted text changes no pixel of the source list, allowing details does "
-               "and taking them back restores it (lifecycle/notify-lock.json, lifecycle/notify-lock-*.png)")
+               "banner shows; replacing the redacted text changes no pixel of the source list, allowing details does, "
+               "taking them back rebuilds the box with its critical fill and a second round restores that frame "
+               "(lifecycle/notify-lock.json, lifecycle/notify-lock-*.png)")
 
     # Whatever the verdict, the tour goes on from an unlocked, lit session.
     state = observe("recover")
