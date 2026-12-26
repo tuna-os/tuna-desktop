@@ -8,7 +8,7 @@ Checks an installed system (or the tree at --root): /usr/bin/tuna-assisted is
 a regular file of root that group and others cannot write, the D-Bus
 activation file and the systemd user unit name it, and nothing enables or
 starts it. The host app (ADR 0028 step 5b) is installed the same way, with a
-desktop file that runs it and keeps it out of the app grid. --activate (installed system only; needs dbus-run-session and
+desktop file that runs it and shows it in the app grid. --activate (installed system only; needs dbus-run-session and
 gdbus) then calls org.tunaos.Assist1 on a private session bus, and requires
 that the installed binary owns it and holds no UDP socket, so nothing is
 announced without a request.
@@ -76,8 +76,11 @@ def check_binary(binary, owner):
 def check_files(root, owner):
     for binary in (BINARY, APP):
         check_binary(root / binary, owner)
-    # No viewer exists yet: NoDisplay goes with ADR 0028 step 6c.
-    require(root / DESKTOP, {'Type': 'Application', 'Exec': 'tuna-assist-app', 'NoDisplay': 'true'})
+    require(root / DESKTOP, {'Type': 'Application', 'Exec': 'tuna-assist-app'})
+    # The helper's viewer exists (ADR 0028 step 6c): the app is in the grid.
+    if any(line.strip().startswith(('NoDisplay=', 'Hidden=', 'OnlyShowIn=', 'NotShowIn='))
+           for line in text_of(root / DESKTOP).splitlines()):
+        fail(f'{root / DESKTOP} must not hide the app from the app grid')
     require(root / ACTIVATION, {'Name': BUS_NAME, 'Exec': f'/{BINARY}', 'SystemdService': f'{NAME}.service'})
     require(root / UNIT, {'Type': 'dbus', 'BusName': BUS_NAME, 'ExecStart': f'/{BINARY}'})
     if re.search(r'^\s*\[Install\]', text_of(root / UNIT), re.M):

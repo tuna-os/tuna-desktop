@@ -20,15 +20,21 @@ pub struct Field {
 }
 impl Field {
     pub fn valid(&self, value: &str) -> bool {
-        if self.key.as_deref() == Some("pin") {
-            return (4..=8).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit());
-        }
-        self.key.is_none()
-            || self
-                .validator
-                .as_ref()
-                .map_or(!value.is_empty(), |v| v.valid(value))
+        takes(
+            self.key.is_some(),
+            self.key.as_deref() == Some("pin"),
+            self.validator.as_ref(),
+            value,
+        )
     }
+}
+/// Whether `value` can answer a field: a mobile PIN is 4 to 8 digits, a field the user cannot
+/// edit takes anything, and the rest follow their validator, or else must not be empty.
+pub fn takes(editable: bool, pin: bool, validator: Option<&WifiSecret>, value: &str) -> bool {
+    if pin {
+        return (4..=8).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_digit());
+    }
+    !editable || validator.map_or(!value.is_empty(), |v| v.valid(value))
 }
 pub fn section(connection: &glib::Variant, name: &str) -> Option<glib::VariantDict> {
     connection.iter().find_map(|e| {

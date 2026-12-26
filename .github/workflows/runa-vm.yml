@@ -11,7 +11,7 @@ on:
       - 'runa/src/auth.rs'
       - 'runa/src/shield.rs'
       - 'runa/src/prompt*.rs'
-      - 'runa/src/agents/**'
+      - 'crates/shell-agents/**'
       - 'runa/Cargo.toml'
       - 'rust-toolchain.toml'
       - '.github/workflows/runa-vm.yml'
