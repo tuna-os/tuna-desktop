@@ -85,6 +85,7 @@ battery false
 export TUNA_SYSTEM_STATUS_ROOT=$dir/status
 agent start --bin-dir "$dir/bin" >/dev/null
 check "the bar has its buttons" shows 'button "Activities"'
+home=$(agent run printenv HOME)
 
 # manifest NAME PROGRAM CAPABILITIES [MORE]
 manifest() {
@@ -99,7 +100,7 @@ port() {
     printf '#!/bin/sh\nexport %s\nexec "%s"\n' "$*" "$exts/$program" >"$dir/$program"
     chmod +x "$dir/$program"
     sed -e "s|^exec = .*|exec = \"$dir/$program\"|" \
-        -e "s|^fs-read = \[|&\"$dir\", \"$exts\"|" \
+        -e "s|^fs-read = \[|&\"$dir\", \"$exts\", \"$home\", |" \
         "$root/share/tuna/extensions/$id.toml" >"$manifests/$id.toml"
 }
 
@@ -182,32 +183,35 @@ battery false
 enable "[]"
 agent key Escape >/dev/null
 
-# Power Status
-port PowerStatus tuna-ext-power-status "TUNA_POWER_STATUS_ROOT='$dir/status'"
-mkdir -p "$dir/status/proc" "$dir/status/run/ostree"
-echo "3600.00 3600.00" >"$dir/status/proc/uptime"
+# Power Status: the shell tells it of the restart, and it shows a button or marks the power button
+port PowerStatus tuna-ext-power-status "GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR='$dir/schemas'"
+mark_power() {
+    agent run gsettings --schemadir "$dir/schemas" set org.tuna.extensions.power-status power-button "$1" >/dev/null
+}
+mkdir -p "$dir/status/run/ostree"
 touch "$dir/status/run/ostree/staged-deployment"
 enable "['org.tuna.extensions.PowerStatus']"
 check "an update that waits has a button in the bar" shows "Restart to finish updating"
-agent click menu:System >/dev/null
-check "the power button is marked for it" describes '"Power Off Menu"' "marked by Power Status"
-check "in yellow" toned warning 600
-agent key Escape >/dev/null
+check "in yellow" describes '"Restart to finish updating"' warning
 agent click "Restart to finish updating" >/dev/null
 check "its menu offers a restart" shows "Restart…"
 shot power-status
 agent click "Restart…" >/dev/null
 check "which asks first" shows 'button "Cancel"'
 agent key Escape >/dev/null
-enable "[]"
-check "it goes when it is switched off" hides "Restart to finish updating"
-touch -d "8 days ago" "$dir/status/run/ostree/staged-deployment"
-enable "['org.tuna.extensions.PowerStatus']"
-check "after a week it says so" shows "Restart recommended: update waiting 8 days"
+mark_power true
+check "the power button is marked in its place, if so set" hides "Restart to finish updating"
 agent click menu:System >/dev/null
-check "in red" toned error 600
+check "and says whose mark it is" describes '"Power Off Menu"' "marked by Power Status"
+check "in yellow too" toned warning 600
+touch -d "8 days ago" "$dir/status/run/ostree/staged-deployment"
+check "after a week it is red" toned error 600
 agent key Escape >/dev/null
+mark_power false
+check "and so is the button, which says why" \
+    describes '"Restart recommended: update waiting 8 days"' error
 enable "[]"
+check "it goes when it is switched off" hides "Restart recommended"
 
 # The agents' quota
 port AgentQuota tuna-ext-agent-quota "GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR='$dir/schemas'"
