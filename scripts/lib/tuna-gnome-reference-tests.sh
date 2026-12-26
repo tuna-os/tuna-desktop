@@ -1385,12 +1385,23 @@ globalThis.global = {stage: Object.assign(new Widget(),
 globalThis.print = () => {};
 globalThis.printerr = console.error;
 
+// FAULT=banner-leaves: the banner goes while its frame is taken.
+// FAULT=no-second-mail: the second locked mail notification is never listed,
+// and reading the clients and taking the failure's frame fail too.
+const fault = process.env.FAULT;
+const errors = [];
+if (fault)
+    globalThis.printerr = line => errors.push(line);
+
 function arrive({client, app, urgency}) {
+    if (fault === 'no-second-mail' && locked && app === 'mail' && urgency === 'critical')
+        return;
     const title = `Tuna Capture ${app === 'mail' ? 'Mail' : 'Chat'}`;
     let source = sources.find(s => s.title === title);
     // GNOME puts a new source above the ones already listed.
     if (!source)
-        sources.unshift(source = {title, notifications: []});
+        sources.unshift(source = {title, notifications: [], policy: {showInLockScreen: true},
+            get unseenCount() { return this.notifications.length; }});
     const notification = {client, summary: `${app} ${urgency} summary`};
     source.notifications.push(notification);
     if (!locked) {
@@ -1434,8 +1445,13 @@ const GLib = {
 };
 const Shell = {Screenshot: class {
     static async composite_to_stream() {}
-    async screenshot() {}
+    async screenshot() {
+        if (fault === 'banner-leaves')
+            tray._banner = null;
+    }
     async screenshot_stage_to_content() {
+        if (fault === 'no-second-mail')
+            throw new Error('no frame');
         return [{get_texture: () => ({get_width: () => 1, get_height: () => 1})}];
     }
 }};
@@ -1452,14 +1468,30 @@ const Scripting = {
 };
 const Main = {
     overview: {visible: false, hide() {}},
-    screenShield: {lock() { locked = true; }},
+    screenShield: {lock() { locked = true; }, get locked() { return locked; }},
     messageTray: tray,
 };
 
 const script = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*$/gm, '').replace(/^export /gm, '');
-await new Function('Gio', 'GLib', 'Shell', 'St', 'Main', 'Scripting', `${script}\nreturn run();`)(
-    Gio, GLib, Shell, {Widget, Label}, Main, Scripting);
+const outcome = await new Function('Gio', 'GLib', 'Shell', 'St', 'Main', 'Scripting',
+    `${script}\nreturn run();`)(Gio, GLib, Shell, {Widget, Label}, Main, Scripting)
+    .then(() => null, error => error);
+if (fault) {
+    const report = errors.join('\n');
+    const wanted = fault === 'banner-leaves'
+        ? ['the mail normal banner left while 26-notify-collapsed was taken']
+        : ['the mail critical notification was not listed',
+            'GREF lock sources: [{"title":"Tuna Capture Mail","notifications":1',
+            'GREF lock clients alive: unreadable', 'GREF lock shield locked: true',
+            'GREF lock notification box visible: null', 'GREF lock failure frame: no frame'];
+    const missing = wanted.filter(line => !report.includes(line));
+    if (!outcome?.message.includes(wanted[0]) || missing.length)
+        throw new Error(`${fault}: ${outcome?.message}; not reported: ${missing}\n${report}`);
+    process.exit(0);
+}
+if (outcome)
+    throw outcome;
 
 const mail = ['Tuna Capture Mail', 'mail normal summary', 'mail critical summary'];
 const expected = {
@@ -1473,6 +1505,9 @@ for (const [state, want] of Object.entries(expected)) {
 }
 JS
 node "$TMP/notify-order.mjs" "$ROOT/tests/gnome-reference/notifications.js"
+for fault in banner-leaves no-second-mail; do
+    FAULT="$fault" node "$TMP/notify-order.mjs" "$ROOT/tests/gnome-reference/notifications.js"
+done
 # Its two app identities, installed before GNOME Shell starts.
 python3 -I "$ROOT/scripts/lib/tuna-notify-capture-client.py" apps "$TMP/notify-apps"
 grep -Fxq 'Name=Tuna Capture Mail' "$TMP/notify-apps/tuna-capture-mail.desktop"

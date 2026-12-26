@@ -89,12 +89,15 @@ One boot cannot drive 28 applications inside the VM job's 60 minutes. Run
 86 s and 173 s for Fonts, Calculator and Image Viewer: about 136 s per
 application with gaps, so 28 need about 63 minutes of the 48 that remain. The
 consumer therefore runs as parallel boots of the same image, split by domain
-(`scripts/lib/core_apps_legs.py`, `LEGS`):
+(`scripts/lib/core_apps_legs.py`, `LEGS`). The data domain alone is split
+again, into `data` and `calendar`; each boot prepares its own fixture and
+runs only its own applications' journeys:
 
 | Leg | Domains | Applications | Expected job time |
 |---|---|---|---|
 | `basic` | basic | Fonts, Calculator, Image Viewer, Document Viewer, Settings | about 23 min |
-| `data` | data | Files, Text Editor, Console, Calendar, Contacts | about 23 min |
+| `data` | data | Files, Text Editor, Console, Contacts | see below |
+| `calendar` | data | Calendar | see below |
 | `media` | media | Audio Player, Music, Video Player, Camera, Document Scanner | about 23 min |
 | `system` | system | Connections, Software, Disks, System Monitor, Logs, Disk Usage Analyzer | about 26 min |
 | `web` | web, autotz | Web, Characters, Maps, Weather, Clocks, Tour, Help, then automatic timezone | about 31 min |
@@ -106,6 +109,13 @@ applications have been timed, and a leg's setup now loads an archive instead
 of building, so these are estimates until a full run. `web` and `autotz` stay
 in one boot because they share one GeoClue static source and its restoration.
 The job limit is unchanged.
+
+The data domain's journeys are far longer than that estimate. Run
+51881180048 spent its 2400 s leg budget with Files at 425 s, Text Editor at
+338 s, Console at 407 s and Calendar unfinished at 1223 s, before Contacts
+started; 1216 s of it was accessibility `tree` calls (573 of them, about 3 s
+each for Calendar). `data` and `calendar` have not been timed as separate
+legs yet.
 
 Each leg is `--profile core-apps --core-leg <leg> --require-kvm --boots 1
 --strip-image …`, without a tour, published-image mode, fresh-account journey
@@ -195,8 +205,8 @@ to the image job and the legs (`core_apps_legs.py join`). It passes only when
 - the timezone domain is qualified by its leg and claimed by no other.
 
 Only then does its `assertions.txt` record `V-CORE-APPS`,
-`V-CORE-APPS-BASIC`, `-DATA`, `-MEDIA`, `-SYSTEM`, `-WEB` and
-`V-CORE-APPS-AUTOTZ` as pass; on any failure all seven are written as fail,
+`V-CORE-APPS-BASIC`, `-DATA`, `-CALENDAR`, `-MEDIA`, `-SYSTEM`, `-WEB` and
+`V-CORE-APPS-AUTOTZ` as pass; on any failure all eight are written as fail,
 with each leg's own state in the description and in `join.json`. An absent,
 skipped, cancelled or failed leg therefore fails the join. `ci-gate`
 (`core-apps-gate` on a `core_apps_only` dispatch) fails

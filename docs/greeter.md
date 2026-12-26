@@ -561,6 +561,12 @@ What the greeter itself reads, on the system bus unless noted:
   shows `banner-message-text`, or with `banner-message-source` `file` the
   contents of `banner-message-path` (re-read when it changes); the logo is
   `logo` at its natural size at the bottom centre.
+- **Accessible bounds:** the bottom button group is spaced by a 32px
+  margin, not GNOME's padding. GTK 4.22 leaves a parent's CSS padding out
+  of the accessible bounds of its children (`gtk_widget_accessible_get_bounds`
+  is the widget's bounds in its parent, and AT-SPI adds these up), so screen
+  readers and pointer tools would look 32px up and left of the buttons
+  (G-GREETER-A11Y-MENU checks the reported right edge).
 - **Strings** are gnome-shell's msgids through gettext in gnome-shell's
   own domain (`i18n.rs`), so GNOME's catalogs translate them; the catalog
   dir is the first `XDG_DATA_DIRS` entry with a `gnome-shell.mo`.
