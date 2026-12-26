@@ -1,0 +1,20 @@
+[package]
+name = "tuna-assist-app"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The host's app for attended remote help: invite, the consent prompt and end, over org.tunaos.Assist1 (ADR 0028 step 5, #1825)"
+
+[dependencies]
+async-channel = "2"
+futures-lite = "2"
+# v4_10: `accessible::Property`, for the stable accessible names.
+gtk4 = { workspace = true, features = ["v4_10"] }
+libadwaita.workspace = true
+# Its default runtime, as in tuna-assisted.
+zbus.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+async-io = "2"
+serde = "1"

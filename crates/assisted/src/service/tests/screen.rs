@@ -466,6 +466,13 @@ async fn viewed(session: &mut Session) {
     assert_eq!(event, SessionEvent::Viewing);
 }
 
+/// Allowed, and the grant has been taken: no request is left to close.
+async fn answered(desktop: &Desktop) -> (Client, Session) {
+    let (caller, mut session) = granted(desktop).await;
+    viewed(&mut session).await;
+    (caller, session)
+}
+
 /// Allowed, granted, and a frame has arrived.
 async fn viewing(desktop: &Desktop) -> (Client, Session, FrameReceiver) {
     let (caller, mut session) = granted(desktop).await;
@@ -535,26 +542,26 @@ async fn withdrawn(desktop: &Desktop) {
 async fn every_ending_closes_the_portal_session() {
     // This side's End, which returns once it is closed.
     let desktop = Desktop::start().await;
-    let (caller, _session) = granted(&desktop).await;
+    let (caller, _session) = answered(&desktop).await;
     caller.end().await.unwrap();
     assert_eq!(desktop.portal.closed(), ["session"]);
     withdrawn(&desktop).await;
 
     // The peer's.
     let desktop = Desktop::start().await;
-    let (_caller, session) = granted(&desktop).await;
+    let (_caller, session) = answered(&desktop).await;
     session.end();
     withdrawn(&desktop).await;
 
     // The caller leaving the bus.
     let desktop = Desktop::start().await;
-    let (caller, _session) = granted(&desktop).await;
+    let (caller, _session) = answered(&desktop).await;
     caller.connection.close().await.unwrap();
     withdrawn(&desktop).await;
 
     // The service stopping.
     let desktop = Desktop::start().await;
-    let (_caller, _session) = granted(&desktop).await;
+    let (_caller, _session) = answered(&desktop).await;
     desktop.served.clone().close().await.unwrap();
     withdrawn(&desktop).await;
 
@@ -564,7 +571,7 @@ async fn every_ending_closes_the_portal_session() {
         ..Timing::default()
     };
     let desktop = Desktop::timed(vec![loopback()], ANSWER, timing).await;
-    let (_caller, _session) = granted(&desktop).await;
+    let (_caller, _session) = answered(&desktop).await;
     withdrawn(&desktop).await;
 }
 

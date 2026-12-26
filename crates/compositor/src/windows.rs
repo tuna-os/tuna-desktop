@@ -11253,6 +11253,43 @@ impl WindowManager {
         true
     }
 
+    /// niri `focus-monitor-*` (ADR 0019 slice 8): the focused output
+    /// becomes the neighbour that way, and the column last focused in its
+    /// strip gets the keyboard, or no window on an empty one. False, with
+    /// nothing changed, without another output on that axis; with one only
+    /// the other way, true and nothing changes.
+    fn focus_monitor(
+        &mut self,
+        state: &mut State,
+        direction: tuna_shell_control::Direction,
+    ) -> bool {
+        use tuna_shell_control::Direction as D;
+        let back = match direction {
+            D::Left => D::Right,
+            D::Right => D::Left,
+            D::Up => D::Down,
+            D::Down => D::Up,
+        };
+        let outputs = &self.strip_output_rects;
+        let focused = self.focused_output();
+        let Some(&(_, current)) = outputs.iter().find(|(name, _)| name == focused) else {
+            return false;
+        };
+        let Some(name) = monitor_neighbor(current, outputs, direction) else {
+            return monitor_neighbor(current, outputs, back).is_some();
+        };
+        self.commit_strip_preview(state);
+        self.cancel_strip_pointer(state);
+        let target = self.strip_last_focused(&self.key_for(&name, self.model.active_workspace()));
+        self.apply_focus(state, target);
+        self.focus_output_named(state, name);
+        if let Some(id) = target {
+            self.follow_strip_column(state, id);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
     /// Mutter's `handle_move_to_corner_*`, `handle_move_to_side_*` and
     /// `handle_move_to_center`: move a floating window's frame to that
     /// place in its monitor's work area, keeping its size.
@@ -12854,7 +12891,13 @@ impl WindowManager {
         {
             return Some(focused);
         }
-        let columns = self.strip_columns_on(&self.active_strip_key());
+        self.strip_last_focused(&self.active_strip_key())
+    }
+
+    /// The window of the strip `key` focused last, else of its last column,
+    /// passing over minimized ones.
+    fn strip_last_focused(&self, key: &StripKey) -> Option<u64> {
+        let columns = self.strip_columns_on(key);
         let hidden = self.hidden_by_minimize();
         let last = columns.iter().rev();
         // A dialog counts for its parent's column, and stays itself.
@@ -18918,12 +18961,19 @@ impl WindowManager {
     /// modifiers, which the shell's grabs match too: they follow a keymap
     /// that swaps Alt and Super.
     fn strip_action_for_keycode(&self, state: &mut State, keycode: u32) -> Option<StripAction> {
+        let (key, mods) = self.strip_key_press(state, keycode)?;
+        self.strip_keys.action(&key, mods)
+    }
+
+    /// What a press of `keycode` is matched by: its keysyms and the seat's
+    /// modifiers. `None` for a modifier's own key.
+    fn strip_key_press(&self, state: &mut State, keycode: u32) -> Option<(PressedKey, u32)> {
         if is_modifier(keycode) {
             return None;
         }
         let key = self.pressed_key(state, keycode)?;
         let mods = accelerator_mods(&self.keyboard.as_ref()?.modifier_state());
-        self.strip_keys.action(&key, mods)
+        Some((key, mods))
     }
 
     /// Whether a press of `keycode` is one of scroll mode's bindings now.
@@ -18937,11 +18987,25 @@ impl WindowManager {
     /// False when the chord is not one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
         use StripAction as A;
-        let Some(action) = self.strip_action_for_keycode(state, keycode) else {
+        let Some(mut action) = self.strip_action_for_keycode(state, keycode) else {
             return false;
         };
         self.strip_drift = None;
+        if let A::FocusMonitor(direction) = action {
+            if self.focus_monitor(state, direction) {
+                return true;
+            }
+            let Some(below) = self
+                .strip_key_press(state, keycode)
+                .and_then(|(key, mods)| self.strip_keys.action_below(&key, mods))
+            else {
+                return false;
+            };
+            action = below;
+        }
         match action {
+            // Handled above.
+            A::FocusMonitor(_) => {}
             // A lone window leaves the arrows their GNOME meaning, which
             // forced membership turns back into its column.
             A::FocusWindow(_) | A::MoveWindow(_)

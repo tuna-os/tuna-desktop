@@ -1142,6 +1142,25 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_the_assist_host_app_runs_the_lanes_that_prove_and_package_it(self):
+        # #1825, ADR 0028 step 5: G-ASSIST-HOST-APP-LOGIC runs in
+        # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
+        # packages build and install the app.
+        for path in ("crates/assist-app/src/model.rs",
+                     "crates/assist-app/src/ui.rs",
+                     "crates/assist-app/tests/delay.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    for lane in ('journey', 'arch-package', 'desktop-proofs', 'gtk-shell'):
+                        self.assertIn(lane, lanes)
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn('gtk-shell', pr("scripts/tuna-assist-host-app-proof", run=run))
+                entry = pr("share/applications/org.tunaos.AssistApp.desktop", run=run)
+                self.assertIn('journey', entry)
+                self.assertIn('arch-package', entry)
+
     def test_assist_runs_the_lane_that_asks_the_real_portal(self):
         # #1825, ADR 0028 step 3: G-ASSIST-CONSENT runs in portal-security.
         for path in ("crates/assisted/src/portal.rs",

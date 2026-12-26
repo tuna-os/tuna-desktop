@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -1110,10 +1110,11 @@ def screencast_worker(key, consume=False, remote=False):
     window. It publishes Start's answer, keeps the session open until SIGTERM,
     then closes it, with the dialog if that is still unanswered.
 
-    With `consume` (V-CAPTURE-LOCK) it also reads the granted stream and
+    With `consume` (V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS) it also reads the granted stream and
     publishes, ten times a second, the frames it got and whether its session
     was Closed or its pipeline ended; both are observations, not failures. On
-    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again.
+    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again. On
+    SIGUSR2 it publishes the newest frame it decoded, as screenshot_pixels does.
 
     With `remote` (V-REMOTE-LOCK) it asks org.freedesktop.portal.RemoteDesktop
     for keyboard and pointer instead. It publishes when its session was Closed;
@@ -1127,15 +1128,16 @@ def screencast_worker(key, consume=False, remote=False):
     state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-    closed, reopening, injecting = [], [], []
+    closed, reopening, injecting, wanted = [], [], [], []
     interface = "RemoteDesktop" if remote else "ScreenCast"
     if remote:
         state.update(now=None, devices=None, eis=None, eis_disconnected_at=None, closed_at=None, attempts=[])
         signal.signal(signal.SIGUSR1, lambda *_: injecting.append(True))
     if consume:
         state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
-                     ended=[], reopen=None)
+                     ended=[], reopen=None, picture=None)
         signal.signal(signal.SIGUSR1, lambda *_: reopening.append(True))
+        signal.signal(signal.SIGUSR2, lambda *_: wanted.append(True))
 
     def publish(**changes):
         state.update(changes)
@@ -1171,10 +1173,22 @@ def screencast_worker(key, consume=False, remote=False):
             raise RuntimeError(f"the granted node {node} has the serials {sorted(map(str, serials))}, not one")
         publish(serial=serials.pop(), stage="OpenPipeWireRemote")
         fd, pipeline, seen, ended = open_remote(), None, {"frames": 0, "last_frame_at": None}, []
+        newest = []
 
-        def on_frame(_sink, buffer, _pad):
+        def on_frame(_sink, buffer, pad):
             if buffer.get_size():
                 seen.update(frames=seen["frames"] + 1, last_frame_at=time.monotonic())
+                caps = pad.get_current_caps().get_structure(0)
+                newest[:] = [(caps.get_value("width"), caps.get_value("height"),
+                              buffer.extract_dup(0, buffer.get_size()))]
+
+        def picture():
+            width, height, data = newest[0]
+            row, stride = width * 3, (width * 3 + 3) // 4 * 4  # GStreamer's RGB rows
+            if len(data) != stride * height:
+                raise RuntimeError(f"a {width}x{height} RGB frame of {len(data)} bytes")
+            rgb = b"".join(data[y * stride:y * stride + row] for y in range(height))
+            return {"size": [width, height], "rgb": base64.b64encode(zlib.compress(rgb)).decode()}
         try:
             publish(stage="capture")
             pipeline = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} ! videoconvert ! video/x-raw,format=RGB "
@@ -1193,6 +1207,9 @@ def screencast_worker(key, consume=False, remote=False):
                 if reopening:
                     reopening.clear()
                     publish(reopen=try_reopen())
+                if wanted and newest:
+                    wanted.clear()
+                    publish(picture=picture())
                 now = time.monotonic()
                 if now - published >= 0.1:
                     published = now
@@ -1369,6 +1386,11 @@ def screencast(action, *args):
             raise RuntimeError("only a consuming caller tries its old session again, and once")
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
         return wait_for(lambda: owned_json(path)["reopen"], 40, "the caller never tried its old session again")
+    if action == "frame":
+        if not client.get("consume") or client["picture"] is not None:
+            raise RuntimeError("only a consuming caller hands over a frame, and once")
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR2)
+        return wait_for(lambda: owned_json(path)["picture"], 40, "the caller never handed over a frame")
     if action == "stop":
         if pathlib.Path(f"/proc/{client['pid']}").exists():
             os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
