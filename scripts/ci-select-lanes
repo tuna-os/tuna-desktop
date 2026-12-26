@@ -1032,8 +1032,9 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
-    # The flag-on passes of the DRM pointer proofs (#1931): both lanes'.
-    ("scripts/lib/drm_hw_cursor.py", ["drm-smoke", "hotplug"]),
+    # The flag-on passes of the DRM pointer proofs (#1931): both lanes', and
+    # marlin-vm's integration leg's.
+    ("scripts/lib/drm_hw_cursor.py", ["drm-smoke", "hotplug", "marlin-vm"]),
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),

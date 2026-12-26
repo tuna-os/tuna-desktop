@@ -618,6 +618,12 @@ class Selection(unittest.TestCase):
                      "packaging/marlin/vm-lane/tuna-vm-desktop-gates", "scripts/lib/vm_wm_gates.py",
                      "packaging/marlin/vm-lane/tuna-vm-wm-gates"):
             self.assertIn("marlin-vm", pr(path, size=0), path)
+        # The flag-on pass of the DRM pointer proofs (#1931) runs in drm-smoke
+        # and hotplug, and its check in marlin-vm's integration leg.
+        for lane in ("drm-smoke", "hotplug", "marlin-vm"):
+            self.assertIn(lane, pr("scripts/lib/drm_hw_cursor.py", size=0), lane)
+        self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients", size=0))
+        self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/tuna-vm-app-integration", size=0))
         self.assertEqual(pr("scripts/lib/vm_desktop_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_wm_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
