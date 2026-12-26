@@ -21,6 +21,9 @@ SEARCH = [0, 50, 100, 150, 200, 250]
 NAMES = ["app-grid-show", "app-grid-hide", "search-show", "search-clear",
          "search-show-app-grid", "search-clear-app-grid", "app-grid-show-windows", "app-grid-hide-windows"]
 # A landscape and a portrait window: id and frame.
+SWIPE = "app-grid-swipe-return"
+SWIPE_TIMES = [0, 100, 200, 300, 400, 500, 600, 616]
+SWIPE_DELTAS = [-8, -12, -24, -24, -30, -30]
 WINDOWS = [{"id": 11, "frame": [10, 40, 640, 360]}, {"id": 12, "frame": [700, 40, 360, 560]}]
 
 
@@ -68,6 +71,30 @@ def synthetic_capture():
                        direction("search-clear-app-grid", SEARCH, (2, 2), (255, 0)),
                        windowed("app-grid-show-windows", (1, 2)),
                        windowed("app-grid-hide-windows", (2, 1))],
+        "app_grid_swipe": synthetic_swipe(),
+    }
+
+
+def synthetic_swipe():
+    """A made-up held swipe: the card shrinks as the state rises, then returns."""
+    def at(state):
+        def actor(width=1000.123456, height=600.123456, visible=True):
+            return {"visible": visible, "opacity": 255, "paint_opacity": 255,
+                    "rect": [100.123456, 200.123456, width, height]}
+
+        return {"state": state, "card": actor(1200 / state, 700 / state), "app_display": actor(),
+                "thumbnails": None, "search_results": actor(visible=False)}
+
+    events = [{"phase": "BEGIN", "t_ms": 0, "dx": 0, "dy": 0}]
+    events += [{"phase": "UPDATE", "t_ms": t, "dx": 0, "dy": dy} for t, dy in zip(SWIPE_TIMES[1:-1], SWIPE_DELTAS)]
+    events.append({"phase": "END", "t_ms": SWIPE_TIMES[-1], "dx": 0, "dy": 0})
+    return {
+        "name": SWIPE, "input": "synthetic, not a touchpad", "fingers": 3, "natural_scroll": True,
+        "events": events,
+        "held": [{"t_ms": 400, "tracker_progress": 1.2267, "png": "swipe-held-0.png", **at(1.2267)},
+                 {"t_ms": 600, "tracker_progress": 1.4267, "png": "swipe-held-1.png", **at(1.4267)}],
+        "release": {"duration_ms": 220, "end_progress": 1},
+        "settled": {"png": "swipe-settled.png", **at(1)},
     }
 
 
@@ -88,6 +115,10 @@ class OverviewTransitionsReference(unittest.TestCase):
                 for frame in (*direction["samples"], direction["settled"]):
                     if frame["png"] != missing:
                         (directory / frame["png"]).write_bytes(b"synthetic")
+            swipe = synthetic_swipe()
+            for frame in (*swipe["held"], swipe["settled"]):
+                if frame["png"] != missing:
+                    (directory / frame["png"]).write_bytes(b"synthetic")
             done = subprocess.run(
                 [sys.executable, "-I", str(SCRIPT), "--capture", str(directory), "--out", str(out), *args],
                 capture_output=True, text=True, env=env)
@@ -143,13 +174,29 @@ class OverviewTransitionsReference(unittest.TestCase):
         self.assertEqual(show["settled"]["state"], 2)
         self.assertEqual(directions["search-show"]["search_results"]["paint_opacity"], [0, 51, 102, 153, 204, 255])
 
+        swipe = reference["app_grid_swipe"]
+        self.assertEqual(swipe["name"], SWIPE)
+        self.assertEqual([(e["phase"], e["t_ms"]) for e in swipe["events"]],
+                         [("BEGIN", 0), *(("UPDATE", t) for t in SWIPE_TIMES[1:-1]), ("END", 616)])
+        self.assertEqual([e["dy"] for e in swipe["events"][1:-1]], SWIPE_DELTAS)
+        self.assertEqual([f["state"] for f in swipe["held"]], [1.2267, 1.4267])
+        self.assertEqual([f["tracker_progress"] for f in swipe["held"]], [1.2267, 1.4267])
+        self.assertIsNone(swipe["held"][0]["thumbnails"])
+        self.assertEqual(swipe["release"], {"duration_ms": 220, "end_progress": 1})
+        self.assertEqual(swipe["settled"]["state"], 1)
+        self.assertFalse(swipe["settled"]["search_results"]["visible"])
+
         # The log line, the summary and the notices all hold the reference.
         last = done.stdout.splitlines()[-1]
         self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
         self.assertEqual(json.loads(fenced), reference)
         (title, identity), *rest = self.notices(done)
-        self.assertEqual([title, *(t for t, _ in rest)], [TITLE, *(f"{TITLE}: {name}" for name in directions)])
-        self.assertEqual(json.loads(identity) | {"directions": [json.loads(text) for _, text in rest]}, reference)
+        self.assertEqual([title, *(t for t, _ in rest)],
+                         [TITLE, *(f"{TITLE}: {name}" for name in directions), f"{TITLE}: {SWIPE}"])
+        *direction_notices, swipe_notice = rest
+        self.assertEqual(json.loads(identity) | {"directions": [json.loads(text) for _, text in direction_notices],
+                                                 "app_grid_swipe": json.loads(swipe_notice[1])}, reference)
+        self.assertNotIn("app_grid_swipe", json.loads(identity))
 
     def test_without_publish_only_the_file_is_written(self):
         done, reference = self.distil(synthetic_capture(), actions=True)
@@ -245,6 +292,58 @@ class OverviewTransitionsReference(unittest.TestCase):
                 change(capture["directions"])
                 self.assert_rejected(capture, message)
 
+    def test_a_missing_or_wrong_held_swipe_is_rejected(self):
+        def event(capture, i, **fields):
+            capture["app_grid_swipe"]["events"][i].update(fields)
+
+        for message, change in (
+                (f"{SWIPE}: missing swipe", lambda c: c.update(app_grid_swipe={})),
+                (f"{SWIPE}: missing swipe", lambda c: c["app_grid_swipe"].update(name="other")),
+                (f"{SWIPE}: not a 3-finger swipe with natural scrolling",
+                 lambda c: c["app_grid_swipe"].update(fingers=2)),
+                (f"{SWIPE}: not a 3-finger swipe with natural scrolling",
+                 lambda c: c["app_grid_swipe"].update(natural_scroll=False)),
+                (f"{SWIPE}: events are not a BEGIN", lambda c: c["app_grid_swipe"]["events"].pop()),
+                (f"{SWIPE}: events are not a BEGIN", lambda c: event(c, 0, phase="UPDATE")),
+                (f"{SWIPE}: events are not a BEGIN", lambda c: event(c, 7, phase="UPDATE")),
+                (f"{SWIPE}: events at", lambda c: event(c, 7, t_ms=700)),
+                (f"{SWIPE}: UPDATE movements are not", lambda c: event(c, 2, dy=-13)),
+                (f"{SWIPE}: expected two held frames", lambda c: c["app_grid_swipe"]["held"].pop()),
+                (f"{SWIPE}: held frame 1: missing tracker_progress",
+                 lambda c: c["app_grid_swipe"]["held"][1].pop("tracker_progress")),
+                (f"{SWIPE}: held frame 0: missing card", lambda c: c["app_grid_swipe"]["held"][0].update(card=None)),
+                (f"{SWIPE}: held frame 0: missing search_results",
+                 lambda c: c["app_grid_swipe"]["held"][0].pop("search_results")),
+                (f"{SWIPE}: held frame 1: missing thumbnails",
+                 lambda c: c["app_grid_swipe"]["held"][1].pop("thumbnails")),
+                (f"{SWIPE}: held frame 0: state 1.2267 is not the tracker's progress 1.3",
+                 lambda c: c["app_grid_swipe"]["held"][0].update(tracker_progress=1.3)),
+                (f"{SWIPE}: held frame 0: card is not visible",
+                 lambda c: c["app_grid_swipe"]["held"][0]["card"].update(visible=False)),
+                (f"{SWIPE}: held progress [1, 1.4267] does not increase above 1",
+                 lambda c: c["app_grid_swipe"]["held"][0].update(state=1, tracker_progress=1)),
+                (f"{SWIPE}: held progress [1.4267, 1.2267] does not increase above 1",
+                 lambda c: c["app_grid_swipe"]["held"].reverse()),
+                (f"{SWIPE}: the card does not shrink across the held frames",
+                 lambda c: c["app_grid_swipe"]["held"][1]["card"].update(rect=[0, 0, 2000, 2000])),
+                (f"{SWIPE}: missing release", lambda c: c["app_grid_swipe"].update(release=None)),
+                (f"{SWIPE}: release to 2 over 220 ms",
+                 lambda c: c["app_grid_swipe"]["release"].update(end_progress=2)),
+                (f"{SWIPE}: release to 1 over 0 ms",
+                 lambda c: c["app_grid_swipe"]["release"].update(duration_ms=0)),
+                (f"{SWIPE}: missing settled", lambda c: c["app_grid_swipe"].update(settled=None)),
+                (f"{SWIPE}: settled at state 2 with search hidden",
+                 lambda c: c["app_grid_swipe"]["settled"].update(state=2)),
+                (f"{SWIPE}: settled at state 1 with search shown",
+                 lambda c: c["app_grid_swipe"]["settled"]["search_results"].update(visible=True))):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture)
+                self.assert_rejected(capture, message)
+        capture = synthetic_capture()
+        del capture["app_grid_swipe"]
+        self.assert_rejected(capture, "capture is missing app_grid_swipe")
+
     def test_a_failed_or_unidentified_capture_and_a_missing_frame_are_rejected(self):
         self.assert_rejected(synthetic_capture() | {"error": "fake boom", "stage": "search-show"},
                              "capture failed in search-show: fake boom")
@@ -254,7 +353,7 @@ class OverviewTransitionsReference(unittest.TestCase):
                 del capture[field]
                 self.assert_rejected(capture, f"capture is missing {field}")
         self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
-        for frame in ("app-grid-hide-400.png", "search-clear-settled.png"):
+        for frame in ("app-grid-hide-400.png", "search-clear-settled.png", "swipe-held-1.png", "swipe-settled.png"):
             with self.subTest(frame=frame):
                 self.assert_rejected(synthetic_capture(), f"frame {frame} is missing", missing=frame)
 

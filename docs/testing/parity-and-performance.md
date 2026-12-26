@@ -215,6 +215,15 @@ The grid is then shown and hidden again with a landscape and a portrait window
 open (`app-grid-show-windows`, `app-grid-hide-windows`), which also record each
 window's frame and, at each sample, its preview's window rectangle and opacity.
 These two directions have not been captured yet.
+It also holds a three-finger touchpad swipe from the window picker towards the app
+grid (`app_grid_swipe`, `app-grid-swipe-return`), which `swipe-motion.js` does not.
+The input is synthetic, as there: events handed to the overview's own swipe tracker
+(natural scrolling set and read back), resting at about state 1.2 and 1.4 for a
+frame each, then released back to the window picker. It records the tracker's
+progress, the overview state and the card, app display, thumbnails and search
+results at each hold, the release and the settled picker. It is implemented and
+awaits a `gnome-reference-capture` run with mode `overview-transitions`; the
+distiller requires and publishes it as its own notice.
 `scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
 incomplete capture, a direction that never moved and a preview that is missing,
 comes or goes, or never moves. The
