@@ -6,6 +6,7 @@
 
 pub mod bus;
 pub mod goa;
+pub mod https;
 pub mod shell;
 pub mod system;
 pub mod webdav;

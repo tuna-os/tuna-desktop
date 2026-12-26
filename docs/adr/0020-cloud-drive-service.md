@@ -784,7 +784,8 @@ the GTK shell's prompter have not been tested together: each is tested with
 stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. This is because
-[conditions](#conditions) 4 and 5 are not met. Turned on, the service sends the
+[condition](#conditions) 5 is not met. Condition 4 is
+[measured with the service](#measured-with-the-service). Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
@@ -799,8 +800,8 @@ XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
 no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; its
 accessibility half is also tested on the GTK widgets under Xvfb
-(`G-CLOUDDRIVE-SHARE-A11Y`). Condition 4 for the service and the security review
-of the sending code are missing. A dialog that does not fit on the smallest
+(`G-CLOUDDRIVE-SHARE-A11Y`). The security review of the sending code is
+missing. A dialog that does not fit on the smallest
 screen is refused rather than scrolled; and being covered by a surface that does
 not take the keyboard focus does not restart the delay. Code that creates,
 changes or removes a share needs its own security review, and must meet the
@@ -2254,9 +2255,8 @@ be met, the code must refuse the change.
 Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
 the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
 pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
-only: the service's share code, which is off, is tested against a test server
-shaped by these answers and not against Nextcloud, so condition 4 is
-**not yet met**.
+only; what the service does there is
+[below](#measured-with-the-service).
 
 | Case | Answer |
 | --- | --- |
@@ -2282,6 +2282,39 @@ For the code that changes shares:
   condition 4 it must not end in success, so that code has to refuse the change.
 - It must not compare `share_with` of a public link.
 - It must take a 429 without a body as a refusal.
+
+### Measured with the service
+
+`crates/clouddrive/tests/nextcloud.rs` runs the service's share code, with
+sending turned on by the test, against Nextcloud **35.0.4** (SQLite, default
+apps) through the WebDAV engine. CI runs it on a fresh container of the image
+above (`G-CLOUDDRIVE-SHARE-NEXTCLOUD`). The compositor and the prompter are
+stand-ins, and the engine gives new public links as `https` although the test
+server speaks `http`. Each case is checked by what the server then holds.
+
+| Case | With the service |
+| --- | --- |
+| Person and group share at view and edit: new, changed to the other, removed | As confirmed |
+| New public link at view and edit, then removed | As confirmed; the offered link has the server's token |
+| Public link changed to edit | `UnsupportedShare`, no dialog, nothing sent |
+| Public link changed to view | As confirmed; expiry and password stay as they were |
+| A share id that was removed before the request | `NotFound`, no dialog, nothing sent |
+| A share removed while its dialog is open | `Changed`, nothing sent |
+| Signed in with the e-mail address: person share new, changed, removed | As confirmed |
+| A third person's group share, with the account in the group: change, removal | `UnsupportedShare`, no dialog, nothing sent; the account keeps the file |
+| Removal of a person or group share whose recipient made a public link and a further share | The share and the link are gone; the further share stays, now the owner's |
+| Default or enforced expiry: new link | Success; the server added an expiry |
+| Enforced link password: new link | `Failed`; no share, no link offered |
+| Each of the three policies: change to view and removal of an older and a newer link | As confirmed |
+| Each of the three policies: person share new, changed, removed | As confirmed |
+
+Under the password policy the service cannot make a link, so the newer link
+that it changes and removes there is made on the server with a password.
+
+No difference from the design needed a change of the service. With these rows
+the test asserts the cases of [condition](#conditions) 4, so it is met for
+Nextcloud 35.0.4; other versions are not measured. The limit on new shares
+(429) is not run against the service here.
 
 ### Second review
 
