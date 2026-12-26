@@ -169,13 +169,23 @@ popover.tuna-shell-popover > contents {
    toggles' width is in em, as GNOME's `.quick-toggle { min-width: 12em;
    max-width: 12em }`, so labels fit at large text scaling (#1707). */
 popover.tuna-qs > contents {
-  padding: 18px;
+  /* GTK 4.22 leaves a parent's padding and border out of its children's
+     accessible bounds (#3312), so the 18px padding is the child's margin
+     and the 1px border an outline, which takes no room. */
+  padding: 0;
+  border-width: 0;
+  outline: 1px solid #424247;
+  outline-offset: -1px;
   border-radius: 36px;
   /* GNOME dims and undims the panel under a toggle menu over 400 ms
      (quickSettings.js _setDimmed, ease-out-quad, which this bezier is
      exactly). */
   transition: background-color 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1),
-    border-color 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1);
+    outline-color 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1);
+}
+
+popover.tuna-qs > contents > * {
+  margin: 19px;
 }
 
 /* Not `.dimmed`: libadwaita (1.7+) styles that class `opacity: 0.55`,
@@ -183,7 +193,7 @@ popover.tuna-qs > contents {
 popover.tuna-qs.qs-dimmed > contents {
   /* GNOME dims the panel to 60% brightness under an open toggle menu. */
   background-color: #202023;
-  border-color: #28282b;
+  outline-color: #28282b;
 }
 
 .tuna-qs .qs-dimmable {

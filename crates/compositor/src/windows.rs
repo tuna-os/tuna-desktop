@@ -16184,9 +16184,11 @@ impl WindowManager {
                 .or_else(|| primary.as_deref().and_then(find))
         };
         // meta_window_move_between_rects on the new layout.
+        // `min` is the client's minimum size where the move may resize it.
         let relocate = |shown: Rectangle<i32, Logical>,
                         free: Rectangle<i32, Logical>,
-                        preferred: Option<&str>| {
+                        preferred: Option<&str>,
+                        min: Option<Size<i32, Logical>>| {
             let (old_name, old_rect) = Self::output_of(shown, before)?;
             let (new_name, new_rect) = target(preferred, old_name)?;
             if new_rect == old_rect {
@@ -16195,6 +16197,17 @@ impl WindowManager {
             let (moved, mut constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
             if new_name == old_name {
                 // The output stayed and changed its scale or mode.
+                if let Some((x, y, w, h)) = min.and_then(|min| {
+                    crate::output_constraints::shrink_to_fit(
+                        rect_tuple(shown),
+                        floating_workarea((old_rect.loc.x, old_rect.loc.y), old_rect.size),
+                        rect_tuple(constrained),
+                        (min.w, min.h),
+                        floating_workarea((new_rect.loc.x, new_rect.loc.y), new_rect.size),
+                    )
+                }) {
+                    constrained = Rectangle::new((x, y).into(), (w, h).into());
+                }
                 if let Some((x, y, _, _)) = crate::output_constraints::keep_visible_on_same_output(
                     rect_tuple(shown),
                     floating_workarea((old_rect.loc.x, old_rect.loc.y), old_rect.size),
@@ -16212,6 +16225,7 @@ impl WindowManager {
         ids.sort_unstable();
         for id in ids {
             let strip = self.strip_home_output(id);
+            let min = self.size_hints(id).0;
             let Some(window) = self.windows.get_mut(&id) else {
                 continue;
             };
@@ -16227,8 +16241,10 @@ impl WindowManager {
                     Some((free, shown)) if shown == window.geometry => free,
                     _ => window.geometry,
                 };
+                // An unplaced window has no size of its own to shrink yet.
+                let min = (!window.unplaced).then_some(min);
                 if let Some((output, free, geo)) =
-                    relocate(window.geometry, free, preferred.as_deref())
+                    relocate(window.geometry, free, preferred.as_deref(), min)
                 {
                     eprintln!(
                         "tuna-compositor: window {id} re-homed to {output} from {:?} to {:?}",
@@ -16241,7 +16257,7 @@ impl WindowManager {
                 }
             }
             if let Some(restore) = window.restore {
-                if let Some((_, _, geo)) = relocate(restore, restore, preferred.as_deref()) {
+                if let Some((_, _, geo)) = relocate(restore, restore, preferred.as_deref(), None) {
                     window.restore = Some(geo);
                     shifted = true;
                 }

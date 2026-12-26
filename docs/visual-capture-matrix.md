@@ -85,7 +85,7 @@ state records its state observation next to its stills and clips.
 | P-PN-01 | Top panel | stage:panel `nested` | Observed subset | desktop + panel stills; per-output panels need Corral |
 | P-PN-02 | Clock opens calendar plus notification list | stage:calendar `nested` | Observed subset | menu + with-notification stills; event-launch and prefs variants open |
 | P-NT-01 | Notification banners | stage:notifications `nested` | No adequate capture | banner still; actions/dismissal/error variants open |
-| P-NT-02 | Do Not Disturb and history | stage:notifications `nested` + stage:calendar `nested` | No adequate capture | list/DND/group/expanded stills; lock-screen privacy needs Corral (P-NT-03) |
+| P-NT-02 | Do Not Disturb and history | stage:notifications `nested` + stage:calendar `nested` | No adequate capture | list/DND/group/expanded stills; lock-screen privacy is paired with GNOME 51 under P-NT-03 |
 | P-PN-03 | Quick settings grid | stage:quick-settings `nested` | No adequate capture | grid, wifi/wired/bt menus, agent dialog, mic, OSDs, power menu; absent-daemon and error variants open |
 | P-WM-01 | Alt-Tab switcher | stage:switcher `nested` + stage:transitions `clip` | Observed subset | popup + thumbnails stills + fade clip; keyboard-focus and overflow variants open |
 | P-WM-21 | Scroll-mode windowed fullscreen | `unproven` | No adequate capture | the fullscreen state and the kept column are proof-gated (G-SCROLL-WINDOWED-FULLSCREEN); no visual-capture stage collects them yet |
@@ -122,7 +122,7 @@ state records its state observation next to its stills and clips.
 | P-IN-04 | Mouse/touchpad/stick settings | `nonvisual` | No adequate capture | libinput policy has no pixels; behavior in CI proofs |
 | P-IN-05 | Graphics tablets and Wacom settings | `missing-product` | No adequate capture | tablet protocol and routing absent |
 | P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | sources, per-window/MRU, NumLock and custom keys in CI proofs; NumLock and custom keys also on the installed image ([row](parity/P-IN-06.md)) |
-| P-NT-03 | Per-app notification prefs, lock privacy | `unproven` | No adequate capture | global banners/DND captured under P-NT-02; the per-app and lock-screen keys are live (nested G-NOTIFY proofs), their capture is missing |
+| P-NT-03 | Per-app notification prefs, lock privacy | `partial` | No adequate capture | paired with GNOME 51.2 at 1280x800 outside the stages (`scripts/tuna-parity-capture --notifications-only`; [the result](parity/P-NT-03.md)): collapsed, `force-expanded` and critical banners, and the lock screen with `details-in-lock-screen` off and on and one app's `show-in-lock-screen` off, with differences, none accepted; no pair for the per-app `enable` and `show-banners` keys or the global `show-in-lock-screen` off. Global banners/DND stills are under P-NT-02; no visual-capture stage collects the pair's states |
 | P-A11Y-03 | Magnifier and on-screen keyboard | `missing-product` | No adequate capture | magnifier applies to captures only (no live on-screen zoom); OSK keys ignored |
 | P-A11Y-04 | Sticky/slow/bounce keys, Mouse Keys, dwell | `missing-product` | No adequate capture | seat-level input policy absent |
 | P-A11Y-05 | Reduced motion, focus visibility, a11y menu | stage:settings-a11y `partial` | No adequate capture | a11y indicator/menu still; motion-preference transition variants unproven |
@@ -304,7 +304,7 @@ their ledger rows above:
   P-ST-11 (`nonvisual`).
 - a11y: P-A11Y-01/P-A11Y-06 (`nonvisual`), P-A11Y-05 (`partial`),
   P-A11Y-03/P-A11Y-04 (`missing-product`).
-- privacy: P-ST-04 (`missing-product`), P-NT-03 (`unproven`).
+- privacy: P-ST-04 (`missing-product`), P-NT-03 (`partial`).
 - nightlight: P-DS-01 (tile `nested`, transform `missing-product`).
 - session restore: P-SY-08 (`unproven`).
 - rotation: P-DS-02 (rejected, `partial` for scale/position),

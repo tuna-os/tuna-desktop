@@ -16,7 +16,8 @@ use support::webdav::{
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
 use tuna_clouddrive::engine::{
-    Access, Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version,
+    Access, Engine, EngineError, ItemKind, Revision, Share, ShareById, ShareKind, ShareState,
+    Version,
 };
 use tuna_clouddrive::webdav::WebDav;
 
@@ -1673,4 +1674,94 @@ fn a_refused_or_impossible_recipient_search_is_told_apart() {
     server.answer(|_| Some(ocs("200 OK", 200, "<users/>")));
     let error = drive.recipients("a.txt", "bo").unwrap_err();
     assert!(matches!(error, DriveError::Engine(_)), "{error:?}");
+}
+
+#[test]
+fn a_webdav_share_is_read_by_its_id() {
+    let server = DavServer::with(&[("docs/a b&c.txt", "one")]);
+    server.set_file_id("4711");
+    server.set_shares("docs/a b&c.txt", &[(0, 17, "Bob"), (3, 1, "")]);
+    let person = ShareState {
+        file: Some("4711".into()),
+        share_type: 0,
+        recipient: Some("s3cret-id".into()),
+        permissions: 17,
+        owner: Some("alice-id".into()),
+    };
+    // A link has a secret where others have the recipient.
+    let link = ShareState {
+        share_type: 3,
+        recipient: None,
+        permissions: 1,
+        ..person.clone()
+    };
+    let engine = server.engine();
+    let read = engine.share_by_id("7").unwrap();
+    assert_eq!(read, ShareById::Present(person));
+    let read = engine.share_by_id("8").unwrap();
+    assert!(!format!("{read:?}").contains("s3cret"));
+    assert_eq!(read, ShareById::Present(link));
+    assert_eq!(engine.share_by_id("9").unwrap(), ShareById::Gone);
+    let asked = [7, 8, 9].map(|id| format!("GET {SHARES}/{id}"));
+    assert_eq!(server.requests(), asked);
+    server.each_request(|request| {
+        assert_eq!(request.header("ocs-apirequest"), Some("true"));
+    });
+}
+
+#[test]
+fn only_the_apis_own_answer_says_that_a_webdav_share_is_gone() {
+    let element = "<element><id>7</id><share_type>0</share_type>\
+                   <permissions>1</permissions></element>";
+    for (answer, offline) in [
+        // An unknown address, with and without the OCS frame.
+        (status("404 Not Found"), false),
+        (ocs("404 Not Found", 998, ""), false),
+        (
+            respond("404 Not Found", "", "<html>Not found</html>"),
+            false,
+        ),
+        (ocs("200 OK", 404, ""), false),
+        (status("403 Forbidden"), false),
+        (status("429 Too Many Requests"), false),
+        (status("500 Internal Server Error"), false),
+        (status("503 Service Unavailable"), true),
+        // Unreadable.
+        (respond("200 OK", "", "not XML"), false),
+        (ocs("200 OK", 200, ""), false),
+        (ocs("200 OK", 200, &format!("{element}{element}")), false),
+        // Another share.
+        (ocs("200 OK", 200, &element.replace(">7<", ">8<")), false),
+        (ocs("200 OK", 200, &element.replace(">1<", ">all<")), false),
+        // Cut off.
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n<ocs>".to_vec(),
+            true,
+        ),
+    ] {
+        let server = shared(&[(0, 1, "Bob")]);
+        let text = String::from_utf8_lossy(&answer).into_owned();
+        server.answer(move |_| Some(answer.clone()));
+        let result = server.engine().share_by_id("7");
+        match offline {
+            true => assert!(
+                matches!(result, Err(EngineError::Offline)),
+                "{text}: {result:?}"
+            ),
+            false => assert!(
+                matches!(result, Err(EngineError::Other(_))),
+                "{text}: {result:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_webdav_share_id_that_is_not_digits_is_refused_without_a_request() {
+    let server = shared(&[(0, 1, "Bob")]);
+    for id in ["", "7/..", "../7", "7?path=/", "seven", "-7", "７"] {
+        let result = server.engine().share_by_id(id);
+        assert!(result.is_err(), "{id}: {result:?}");
+    }
+    assert_eq!(server.requests(), [""; 0]);
 }

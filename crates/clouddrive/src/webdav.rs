@@ -25,7 +25,7 @@ use url::{Host, Url};
 
 use crate::engine::{
     Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, Recipient, RemoteItem,
-    Revision, SearchHit, Share, ShareDetails, ShareKind, Version,
+    Revision, SearchHit, Share, ShareById, ShareDetails, ShareKind, ShareState, Version,
 };
 use crate::tree::Exactly;
 
@@ -499,6 +499,36 @@ fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
         can_share_on: text("permissions")
             .and_then(|text| text.trim().parse::<u32>().ok())
             .is_some_and(|permissions| permissions & 16 != 0),
+    })
+}
+
+/// The share with this id in the `data` of an answer, which must be all it
+/// has.
+fn share_state(data: Node, id: &str) -> Result<ShareState, EngineError> {
+    let malformed = || other("the server's share is malformed");
+    let mut elements = data.children().filter(Node::is_element);
+    let (Some(element), None) = (elements.next(), elements.next()) else {
+        return Err(malformed());
+    };
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let number = |name| {
+        let digits = text(name).map(str::trim).filter(|text| is_digits(text));
+        digits
+            .and_then(|digits| digits.parse::<u32>().ok())
+            .ok_or_else(malformed)
+    };
+    if !element.has_tag_name("element") || text("id") != Some(id) {
+        return Err(malformed());
+    }
+    let share_type = number("share_type")?;
+    let owned = |name| text(name).map(str::to_owned);
+    Ok(ShareState {
+        file: owned("file_source"),
+        share_type,
+        // A link has the hash of its password there.
+        recipient: owned("share_with").filter(|_| matches!(share_type, 0 | 1)),
+        permissions: number("permissions")?,
+        owner: owned("uid_owner"),
     })
 }
 
@@ -1052,6 +1082,14 @@ impl WebDav {
         }
     }
 
+    /// The account's address up to `remote.php`, where the server has its web
+    /// pages. `None` without it.
+    fn web_address(&self) -> Option<String> {
+        let entry = self.collection.iter().position(|n| n == b"remote.php")?;
+        let base = encode(&self.collection[..entry]);
+        Some(format!("{}{base}", self.origin))
+    }
+
     /// Where the server has its sharing API, for the same forms of address as
     /// for listing the shares of a file.
     fn sharing_api(&self) -> Option<String> {
@@ -1096,6 +1134,33 @@ impl WebDav {
         };
         let shares = data.children().filter(Node::is_element);
         shares.map(id).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// One share, asked with one `GET` by its id (ADR 0020).
+    fn one_share(&self, id: &str) -> Result<ShareById, EngineError> {
+        // It goes into the address.
+        if !is_digits(id) {
+            return Err(other("a share id is not a number"));
+        }
+        let Some(api) = self.sharing_api() else {
+            return Err(EngineError::Unsupported);
+        };
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &format!("{api}/shares/{id}"), &headers, ())?;
+        let status = response.status().as_u16();
+        if !matches!(status, 200 | 404) {
+            return Err(refusal("GET", &response));
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        match (status, document.as_ref().and_then(ocs)) {
+            (200, Some(("200", data))) => share_state(data, id).map(ShareById::Present),
+            // The API's own "share does not exist". Its message is in the
+            // user's language. An unknown address has another code or none.
+            (404, Some(("404", _))) => Ok(ShareById::Gone),
+            _ => Err(other("the server does not say what became of a share")),
+        }
     }
 
     /// Nextcloud's sharee search, asked with one `GET` for people and groups
@@ -1284,15 +1349,23 @@ impl Engine for WebDav {
     fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
         // Also for a server that has no web pages: the file must exist.
         let file = self.file(path)?;
-        let entry = self
-            .collection
-            .iter()
-            .position(|name| name == b"remote.php");
-        let (Some(id), Some(entry)) = (file.numeric_file_id(), entry) else {
+        let (Some(id), Some(address)) = (file.numeric_file_id(), self.web_address()) else {
             return Ok(None);
         };
-        let base = encode(&self.collection[..entry]);
-        Ok(Some(format!("{}{base}/index.php/f/{id}", self.origin)))
+        Ok(Some(format!("{address}/index.php/f/{id}")))
+    }
+
+    fn share_by_id(&self, id: &str) -> Result<ShareById, EngineError> {
+        self.one_share(id)
+    }
+
+    fn public_link(&self, token: &str) -> Option<String> {
+        let usable = (1..=32).contains(&token.len())
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let address = self.web_address().filter(|_| usable)?;
+        Some(format!("{address}/index.php/s/{token}"))
     }
 
     /// Nextcloud has a DAV collection with the versions of each file (ADR
