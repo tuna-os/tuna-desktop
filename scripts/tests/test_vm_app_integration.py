@@ -188,6 +188,7 @@ class Run(unittest.TestCase):
                     run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_capture_cast_pixels=lambda lane: ['frame: failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
@@ -206,9 +207,10 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-21], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-20], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-22], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-21], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
         self.assertEqual(recorded[-18], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
         self.assertEqual(recorded[-17], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
         self.assertEqual(recorded[-16], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
@@ -3806,6 +3808,62 @@ class CaptureGuest(PickGuest):
         return super().run(action, *args, timeout=timeout)
 
 
+# Two rows of two RGB pixels, each padded to four bytes as GStreamer's are.
+FRAME = bytes(range(1, 7)) + b'\0\0' + bytes(range(7, 13)) + b'\0\0'
+
+
+class CastGuest(CaptureGuest):
+    """CaptureGuest whose caller hands over the newest frame it decoded."""
+    def run(self, action, *args, timeout=60):
+        if action == 'app-display':
+            return {'logical': [{'primary': True, 'scale': 1.0}]}
+        if action == 'app-screencast-frame':
+            width, height = (320, 240) if self.fault == 'wrong size' else (360, 240)
+            pixels = bytearray(bytes((255, 0, 255)) * width * height)
+            if self.fault == 'black':
+                pixels = bytearray(len(pixels))
+            if self.fault == 'half':  # the right half is something else
+                for y in range(height):
+                    pixels[(y * width + width // 2) * 3:(y + 1) * width * 3] = bytes(width // 2 * 3)
+            return {'size': [width, height], 'rgb': base64.b64encode(zlib.compress(bytes(pixels))).decode()}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureCastPixels(unittest.TestCase):
+    """V-CAPTURE-CAST-PIXELS: a granted window cast shows that window."""
+    def play(self, fault=None):
+        clock = Clock()
+        guest = CastGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_cast_pixels()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-cast-pixels.json').read_text())
+            kept = (Path(out) / 'app-integration/capture-cast-pixels-frame.ppm').exists()
+        return failures, evidence, guest, kept
+
+    def test_the_frame_has_the_windows_size_and_pixels(self):
+        for fault in (None, 'static'):
+            with self.subTest(fault):
+                failures, evidence, guest, kept = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual(evidence['cases'], [{'case': 'frame', 'result': 'passed', 'reason': None}])
+                self.assertEqual(evidence['frame']['picture_size'], [360, 240])
+                self.assertTrue(kept)
+                self.assertIn('capture-cast-pixels-granted.png', guest.frames)
+                self.assertEqual((guest.clients, guest.open, guest.asking), ({}, [], None))
+
+    def test_a_wrong_or_missing_picture_fails(self):
+        for fault, message in (('wrong size', '[320, 240]'), ('black', '(0, 0, 0)'), ('half', '(0, 0, 0)'),
+                               ('no frame', 'no frame'), ('monitor', 'source_type 1')):
+            with self.subTest(fault):
+                failures, evidence, guest, _ = self.play(fault)
+                self.assertEqual(evidence['cases'][0]['result'], 'failed')
+                self.assertIn(message, evidence['cases'][0]['reason'])
+                self.assertIn('frame: failed', '; '.join(failures))
+                self.assertEqual((guest.clients, guest.open, guest.asking), ({}, [], None))
+
+
 class CaptureLock(unittest.TestCase):
     """V-CAPTURE-LOCK: locking ends a window cast that was already granted."""
     SOURCE = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
@@ -3923,9 +3981,10 @@ class CaptureLock(unittest.TestCase):
                 probe['as_user'] = mock.Mock(return_value=dumped)
                 self.assertIs(probe['screencast']('node', '0' * 16)['present'], present)
             # Only a consuming caller handles the reopen signal; another would die of it.
-            with mock.patch('os.kill') as kill, self.assertRaises(RuntimeError):
-                probe['screencast']('reopen', '0' * 16)
-            kill.assert_not_called()
+            for action in ('reopen', 'frame'):
+                with mock.patch('os.kill') as kill, self.assertRaises(RuntimeError):
+                    probe['screencast'](action, '0' * 16)
+                kill.assert_not_called()
 
     def consume(self, missing=(), typelib=True, reopens=False):
         """Run the consuming caller on a stub portal and GStreamer: it gets two
@@ -3957,6 +4016,10 @@ class CaptureLock(unittest.TestCase):
             handler, data = handlers[name]
             handler(None, None, '/request/' + calls[-1][0], None, None, mock.Mock(unpack=lambda: value), data)
 
+        pad = mock.Mock()
+        pad.get_current_caps.return_value.get_structure.return_value.get_value.side_effect = \
+            {'width': 2, 'height': 2}.get
+
         def iteration(_block):
             state = json.loads(path.read_text())
             if state['error'] or (state.get('reopen') and state['closed_at']):
@@ -3964,8 +4027,11 @@ class CaptureLock(unittest.TestCase):
             elif calls[-1][0] in answers:
                 emit('Response', answers[calls[-1][0]])
             elif 'handoff' in sink and 'Closed' not in sink:
-                for size in (0, 259200, 259200):  # an empty buffer is no frame
-                    sink['handoff'](None, mock.Mock(get_size=lambda size=size: size), None)
+                for size in (0, len(FRAME), len(FRAME)):  # an empty buffer is no frame
+                    buffer = mock.Mock(get_size=lambda size=size: size)
+                    buffer.extract_dup.side_effect = lambda start, length: FRAME[start:start + length]
+                    sink['handoff'](None, buffer, pad)
+                handlers['frame']()
                 emit('Closed')
                 sink['Closed'] = True
                 handlers['reopen']()
@@ -3992,7 +4058,7 @@ class CaptureLock(unittest.TestCase):
         gi = mock.Mock(repository=repository)
         if not typelib:
             gi.require_version.side_effect = ValueError('Namespace Gst not available')
-        numbers = {signal.SIGTERM: 'term', signal.SIGUSR1: 'reopen'}
+        numbers = {signal.SIGTERM: 'term', signal.SIGUSR1: 'reopen', signal.SIGUSR2: 'frame'}
         probe = self.probe()
         with tempfile.TemporaryDirectory() as runtime, \
                 mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': repository}), \
@@ -4021,6 +4087,12 @@ class CaptureLock(unittest.TestCase):
         self.assertEqual([(row['type'], row['message']) for row in state['ended']], [('error', 'no target node')])
         self.assertEqual((state['reopen']['opened'], state['reopen']['error']),
                          (False, app.DBUS_ERROR + 'AccessDenied'))
+
+    def test_the_caller_hands_over_its_newest_frame_when_asked(self):
+        picture = self.consume()[1]['picture']
+        self.assertEqual(picture['size'], [2, 2])
+        # GStreamer pads each RGB row to four bytes; the picture has none of it.
+        self.assertEqual(zlib.decompress(base64.b64decode(picture['rgb'])), bytes(range(1, 13)))
 
     def test_a_remote_the_old_session_opens_is_reported_and_closed(self):
         self.assertTrue(self.consume(reopens=True)[1]['reopen']['opened'])
