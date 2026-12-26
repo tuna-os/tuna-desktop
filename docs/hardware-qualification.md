@@ -219,15 +219,18 @@ following the hand while the compositor's main loop stalls? The proofs on vkms
 and in QEMU cannot answer it, because they have no real memory or I/O
 pressure.
 
-1. Use a machine with a physical GPU and a mouse or touchpad. Log into the
-   installed Tuna Desktop session on the physical seat with `TUNA_HW_CURSOR=1`
-   set for `tuna-compositor`
-   ([where it is read](environment.md)). Save all work first.
+1. Use a machine with a physical GPU and a mouse or touchpad. Set
+   `TUNA_HW_CURSOR=1` and `TUNA_COMPOSITOR_STATE=/run/user/<uid>/tuna-compositor-state.json`
+   (an absolute path, with your numeric uid) in the environment of
+   `tuna-compositor` ([where they are read](environment.md)), then log into
+   the installed Tuna Desktop session on the physical seat. The state file is
+   opt-in and not set in an ordinary session, so without the second variable
+   step 2 has nothing to read. Save all work first.
 2. Confirm the flag took effect. In a terminal:
 
    ```sh
    ps -L -p "$(pidof tuna-compositor)" -o comm= | grep -x tuna-input
-   jq '.cursor_planes' "$(tr '\0' '\n' < /proc/$(pidof tuna-compositor)/environ | sed -n 's/^TUNA_COMPOSITOR_STATE=//p')"
+   jq '.cursor_planes' "/run/user/$(id -u)/tuna-compositor-state.json"
    ```
 
    The first command must print `tuna-input`. In the second, at least one
@@ -249,8 +252,10 @@ pressure.
    compositor's main thread in state `D` between frames, and `journalctl -b`
    shows libinput's `event processing lagging behind` lines. Without them the
    pressure was too light to count.
-7. Stop the load. Repeat steps 5 and 6 once without `TUNA_HW_CURSOR=1` and
-   note the difference.
+7. Stop the load and log out. The flag is read when the compositor starts,
+   so log in again with `TUNA_HW_CURSOR` unset (keep
+   `TUNA_COMPOSITOR_STATE`), and repeat steps 3 to 6, including the load of
+   step 4, so the main loop stalls again. Note the difference.
 
 Record, for the flag on and off: the `tuna-input` thread (present or not),
 `cursor_planes` (`in_use` and any `fallback`), memory and I/O pressure
