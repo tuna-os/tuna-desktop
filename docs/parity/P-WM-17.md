@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** moving a lone column down from the last occupied workspace still moves it (`docs/adr/0016-scroll-mode-vertical-workspaces.md`, "At the ends of the list"), tracked in #1669.
+**Owner:** a client's xdg-toplevel drag still drops only into its own strip (`docs/adr/0019-scroll-mode-output-model.md`); the remaining strip clipping gaps are tracked in #3389.
 
 **Tests:**
 
@@ -108,6 +108,12 @@
 - cargo:a_vertical_swipe_during_a_sideways_release_settles_it_and_starts_vertical
 - cargo:a_vertical_slide_stacks_the_wallpapers_with_a_band_between
 - cargo:scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways
+- cargo:a_lone_column_on_the_last_occupied_workspace_does_not_move_down
+- cargo:a_column_beside_another_moves_down_from_the_last_occupied_workspace
+- cargo:a_lone_column_above_the_last_occupied_workspace_moves_down
+- cargo:a_sticky_window_does_not_let_a_lone_column_move_down
+- cargo:a_lone_column_leaves_a_kept_workspace
+- cargo:a_lone_column_leaves_a_leased_workspace
 
 **Evidence:**
 

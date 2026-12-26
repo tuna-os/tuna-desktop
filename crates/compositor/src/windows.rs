@@ -15684,6 +15684,9 @@ impl WindowManager {
         let Some(column) = self.focused_column() else {
             return false;
         };
+        if target > current && self.holds_all_of_last_workspace(&column.family) {
+            return false;
+        }
         for id in column.family.iter().copied() {
             // Refused only for a workspace past a fixed count, so for the
             // first window or for none.
@@ -15699,6 +15702,25 @@ impl WindowManager {
             self.set_open_rule(id, OpenRule::Done);
         }
         self.arrive_with_column(state, column, target)
+    }
+
+    /// Whether `family` is all the active workspace holds and that is the
+    /// last occupied one of dynamic workspaces: moved down, it would only
+    /// leave an empty workspace for compaction to remove. The departed
+    /// workspace's grace does not count, as it only delays the removal.
+    fn holds_all_of_last_workspace(&mut self, family: &[u64]) -> bool {
+        if self.model.fixed_workspace_count().is_some() {
+            return false;
+        }
+        let current = self.model.active_workspace();
+        let occupying = self.occupying_workspaces(std::time::Instant::now());
+        !self
+            .model
+            .windows()
+            .filter(|window| !window.on_all_workspaces && !family.contains(&window.id))
+            .map(|window| window.workspace)
+            .chain(occupying)
+            .any(|workspace| workspace >= current)
     }
 
     /// Move the focused column, its windows and their dialogs together, to
