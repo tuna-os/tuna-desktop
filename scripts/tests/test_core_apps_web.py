@@ -1372,6 +1372,78 @@ class HelpSearchResults(unittest.TestCase):
         self.assertTrue(all(n['role'] == 'link' and n['showing'] for n in desktop.rested))
 
 
+class HelpAddBookmark(unittest.TestCase):
+    """Run 51909605761: opening Yelp's bookmark popover renames its menu button
+    and that button's toggle "Add Bookmark" after the popover's own button (GTK
+    names a label-less button from its content), so the name matches three."""
+
+    MENU = [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0]
+
+    def rig(self, popover_buttons=1):
+        frame = {'name': '', 'role': 'frame', 'path': [0], 'showing': True, 'sensitive': True,
+                 'bounds': [0, 0, 960, 630]}
+
+        def at(name, role, tail, bounds):
+            return dict(node(name, role, self.MENU + tail), bounds=bounds)
+
+        def header(name):
+            return [at(name, 'button', [], [719, 0, 34, 34]), at(name, 'toggle button', [0], [719, 0, 34, 34])]
+
+        popover = [at('', 'panel', [1], [598, 38, 326, 316])]
+        for index in range(popover_buttons):
+            popover += [at('Add Bookmark', 'button', [1, 0, 0, 1 + index], [627, 289, 268, 34]),
+                        at('Add Bookmark', 'label', [1, 0, 0, 1 + index, 0], [627, 289, 234, 24])]
+        log = []
+
+        class Desktop:
+            reads = 0
+
+            def tree(self, actor):
+                if 'press' not in [entry[0] for entry in log]:
+                    return {'nodes': [frame] + header('Bookmarks')}
+                self.reads += 1
+                # The first read after the press is before the popover is mapped.
+                return {'nodes': [frame] + (header('Bookmarks') if self.reads == 1
+                                            else header('Add Bookmark') + popover)}
+
+            def press(self, actor, name, role=None):
+                log.append(('press', name, role))
+
+            def click_path(self, actor, path):
+                log.append(('click', list(path)))
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(3):
+                    value = read()
+                    if predicate(value):
+                        return value
+                raise TimeoutError(label)
+        return Desktop(), log
+
+    def test_presses_the_button_drawn_in_the_open_popover(self):
+        from core_apps_web import _help_add_bookmark
+        desktop, log = self.rig()
+        _help_add_bookmark(desktop, {'id': 'org.gnome.Yelp'})
+        self.assertEqual(log, [('press', 'Bookmarks', 'toggle button'),
+                               ('click', self.MENU + [1, 0, 0, 1])])
+
+    def test_the_recorded_name_alone_matches_three_controls(self):
+        from core_apps_web import press
+        desktop, _log = self.rig()
+        desktop.press(None, 'Bookmarks', role='toggle button')
+        desktop.tree(None)
+        with self.assertRaisesRegex(RuntimeError, 'Add Bookmark, observed 3'):
+            press(desktop, {}, 'Add Bookmark')
+
+    def test_two_popover_buttons_or_none_fail(self):
+        from core_apps_web import _help_add_bookmark
+        for count, error in ((2, RuntimeError), (0, TimeoutError)):
+            desktop, log = self.rig(popover_buttons=count)
+            with self.assertRaises(error):
+                _help_add_bookmark(desktop, {'id': 'org.gnome.Yelp'})
+            self.assertNotIn('click', [entry[0] for entry in log])
+
+
 class HelpInstalledContent(unittest.TestCase):
     """Yelp draws neither Mallard comments nor page info, so their
     paragraphs can never be on screen."""
