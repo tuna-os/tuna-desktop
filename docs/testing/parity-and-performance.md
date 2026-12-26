@@ -273,7 +273,9 @@ first run (51712503001) timed out before any transition. Run 51723243515
 (GNOME 51.2) succeeded; its values are written into
 `hover_matches_the_gnome_51_capture` and
 `the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
-committed.
+committed. Run 51956783548 added the portrait (342x532) directions,
+`hover-enter-portrait` and `hover-leave-portrait`, which the same tests and
+`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew` hold.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307

@@ -845,7 +845,7 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
         return Desktop(), run, calls
 
     def matching(self):
-        return {"ready": True, "journal": {"exe": "/usr/bin/snapshot", "signal": 11,
+        return {"ready": True, "journal": {"pid": 47210, "exe": "/usr/bin/snapshot", "signal": 11,
                                             "coredump_message": SNAPSHOT_COREDUMP},
                 "core": SNAPSHOT_CORE, "faulting_rip_mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"],
                 "unmapped_buffer_plane": {"plane": "Cr", "buffer_offset": 0x278D3F, "plane_offset": 0x278D00}}
@@ -855,21 +855,45 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
 
     def test_one_matching_crash_relaunches_once(self):
         d, run, calls = self.desktop(self.matching(), ["crash", None])
-        guard, live = {"crash": None}, self.snapshot()
+        guard, live = {"crashes": []}, self.snapshot()
         self.assertEqual(core_apps_media._streaming(d, guard, live, run), {"relaunched": True})
         self.assertEqual(calls, ["departed", "camera-crash", "start"])
         self.assertEqual(live[0]["pid"], 2)
-        self.assertIsNotNone(guard["crash"])
+        self.assertEqual(len(guard["crashes"]), 1)
 
-    def test_a_second_crash_fails(self):
+    def test_crashes_in_separate_steps_each_relaunch(self):
+        guard = {"crashes": []}
+        for pid in (47210, 47211):
+            record = self.matching()
+            record["journal"]["pid"] = pid
+            record["journal"]["coredump_message"] = SNAPSHOT_COREDUMP.replace("47210", str(pid))
+            d, run, _ = self.desktop(record, ["crash", None])
+            live = [{"pid": pid, "start_ticks": 1, "crashed": False}]
+            self.assertEqual(core_apps_media._streaming(d, guard, live, run), {"relaunched": True})
+        self.assertEqual(len(guard["crashes"]), 2)
+
+    def test_the_relaunched_step_is_not_relaunched_again(self):
+        d, run, calls = self.desktop(self.matching(), ["crash", "crash"])
+        with self.assertRaises(TimeoutError):
+            core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run)
+        self.assertEqual(calls.count("start"), 1)
+
+    def test_a_crash_past_the_leg_cap_fails(self):
+        d, run, _ = self.desktop(self.matching(), ["crash"])
+        spent = [{"journal": {"pid": n}} for n in range(core_apps_media.MAX_LLVMPIPE_CRASHES)]
+        with self.assertRaisesRegex(RuntimeError, "again"):
+            core_apps_media._streaming(d, {"crashes": spent}, self.snapshot(), run)
+
+    def test_an_already_recorded_core_fails(self):
         d, run, _ = self.desktop(self.matching(), ["crash"])
         with self.assertRaisesRegex(RuntimeError, "again"):
-            core_apps_media._streaming(d, {"crash": {"earlier": True}}, self.snapshot(), run)
+            core_apps_media._streaming(d, {"crashes": [{"journal": {"pid": 47210}}]},
+                                       self.snapshot(), run)
 
     def test_a_failure_without_a_crash_is_not_relaunched(self):
         d, run, calls = self.desktop(self.matching(), ["fail"])
         with self.assertRaises(TimeoutError):
-            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+            core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run)
         self.assertNotIn("start", calls)
 
     def test_a_different_crash_fails(self):
@@ -880,7 +904,7 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
                                     "coredump_message": SNAPSHOT_COREDUMP.replace("gdk_texture_downloader", "gsk")}}):
             d, run, _ = self.desktop(dict(self.matching(), **change), ["crash"])
             with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "not the recorded"):
-                core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+                core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run)
 
     def no_backtrace(self, **overrides):
         """Run 48944140730: the journal carried no coredump backtrace text,
@@ -898,7 +922,7 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
 
     def test_no_backtrace_text_still_matches_on_core_evidence(self):
         d, run, calls = self.desktop(self.no_backtrace(), ["crash", None])
-        self.assertEqual(core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run),
+        self.assertEqual(core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run),
                          {"relaunched": True})
         self.assertIn("start", calls)
 
@@ -907,7 +931,7 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
         record["journal"]["app_messages"] = []
         d, run, _ = self.desktop(record, ["crash"])
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
-            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+            core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run)
 
     def test_no_backtrace_text_with_stack_top_elsewhere_fails(self):
         record = self.no_backtrace()
@@ -916,7 +940,7 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
              "mapping": {"path": "/usr/lib/libgallium.so", "offset": "0x10"}}]
         d, run, _ = self.desktop(record, ["crash"])
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
-            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+            core_apps_media._streaming(d, {"crashes": []}, self.snapshot(), run)
 
 
 class CrashJournalRecord(unittest.TestCase):
@@ -1437,33 +1461,41 @@ class SnapshotLaunchStart(unittest.TestCase):
 
     def test_launch_crash_relaunches_the_start_once(self):
         d, calls = self.desktop(["crash", "ok"], self.record())
-        guard = {"crash": None}
+        guard = {"crashes": []}
         self.assertEqual(core_apps_media._snapshot_start(d, guard)["pid"], 2)
         self.assertEqual(calls, ["start", "camera-launch-crash", "start"])
-        self.assertTrue(guard["crash"]["ready"])
+        self.assertTrue(guard["crashes"][0]["ready"])
+
+    def test_launch_crashes_in_separate_steps_each_relaunch(self):
+        guard = {"crashes": []}
+        for pid in (47210, 47300):
+            d, _ = self.desktop(["crash", "ok"], self.crash(pid))
+            self.assertEqual(core_apps_media._snapshot_start(d, guard)["pid"], 2)
+        self.assertEqual(len(guard["crashes"]), 2)
 
     def test_launch_without_a_stored_crash_reraises(self):
         d, calls = self.desktop(["crash"], {"ready": False})
         with self.assertRaisesRegex(TimeoutError, "child retired late"):
-            core_apps_media._snapshot_start(d, {"crash": None})
+            core_apps_media._snapshot_start(d, {"crashes": []})
         self.assertEqual(calls, ["start", "camera-launch-crash"])
 
     def test_launch_with_a_different_crash_fails(self):
         d, _ = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
-            core_apps_media._snapshot_start(d, {"crash": None})
+            core_apps_media._snapshot_start(d, {"crashes": []})
 
-    def test_second_launch_crash_fails_by_its_name(self):
+    def test_launch_past_the_leg_cap_fails_by_its_name(self):
         d, calls = self.desktop(["crash"], self.record())
+        spent = [{"journal": {"pid": n}} for n in range(core_apps_media.MAX_LLVMPIPE_CRASHES)]
         with self.assertRaisesRegex(RuntimeError, "crashed again") as raised:
-            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+            core_apps_media._snapshot_start(d, {"crashes": spent})
         self.assertIsInstance(raised.exception.__cause__, TimeoutError)
         self.assertEqual(calls, ["start", "camera-launch-crash"])
 
     def test_second_launch_crash_of_another_kind_fails(self):
         d, calls = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
         with self.assertRaisesRegex(RuntimeError, "not the recorded"):
-            core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47000}}})
+            core_apps_media._snapshot_start(d, {"crashes": [{"journal": {"pid": 47000}}]})
         self.assertEqual(calls.count("start"), 1)
 
     def test_launch_failure_without_a_new_crash_keeps_its_error(self):
@@ -1472,7 +1504,7 @@ class SnapshotLaunchStart(unittest.TestCase):
             d, calls = self.desktop(["crash"], record)
             with self.subTest(ready=record["ready"]), \
                     self.assertRaisesRegex(TimeoutError, "child retired late"):
-                core_apps_media._snapshot_start(d, {"crash": {"journal": {"pid": 47210}}})
+                core_apps_media._snapshot_start(d, {"crashes": [{"journal": {"pid": 47210}}]})
             self.assertEqual(calls.count("start"), 1)
 
     def crash(self, pid):
@@ -1486,25 +1518,25 @@ class SnapshotLaunchStart(unittest.TestCase):
     def test_the_relaunch_crashing_too_fails_by_its_name(self):
         d, calls = self.desktop(["crash", "crash"], self.crash(47210), self.crash(47300))
         with self.assertRaisesRegex(RuntimeError, "crashed again"):
-            core_apps_media._snapshot_start(d, {"crash": None})
+            core_apps_media._snapshot_start(d, {"crashes": []})
         self.assertEqual(calls, ["start", "camera-launch-crash"] * 2)
 
-    def test_the_mid_run_relaunch_crashing_too_fails_by_its_name(self):
-        d, calls = self.desktop(["crash"], self.crash(47300))
+    def test_the_mid_run_relaunch_crashing_at_launch_relaunches_once_more(self):
+        d, calls = self.desktop(["crash", "crash"], self.crash(47300), self.crash(47400))
         def run(actor, relaunched):
             raise TimeoutError("tree reads failed")
         def mid_run(d, guard, actor, failed):
-            guard["crash"] = self.SPENT
+            guard["crashes"].append(self.SPENT)
             return self.SPENT
         with mock.patch.object(core_apps_media, "_llvmpipe_crash", side_effect=mid_run), \
                 self.assertRaisesRegex(RuntimeError, "crashed again"):
-            core_apps_media._streaming(d, {"crash": None}, [{}], run)
-        self.assertEqual(calls, ["start", "camera-launch-crash"])
+            core_apps_media._streaming(d, {"crashes": []}, [{}], run)
+        self.assertEqual(calls, ["start", "camera-launch-crash"] * 2)
 
     def test_an_unreadable_core_keeps_the_launch_error(self):
         # The guest refuses the read after an unretired child, and reading an
         # old core needs the Vivid device that the device-lost launch removed.
-        for guard in ({"crash": None}, {"crash": self.SPENT}):
+        for guard in ({"crashes": []}, {"crashes": [self.SPENT]}):
             d, calls = self.desktop(["crash"], RuntimeError("retirement unconfirmed"))
             with self.subTest(guard=guard), \
                     self.assertRaisesRegex(TimeoutError, "child retired late") as raised:
@@ -1527,19 +1559,22 @@ class SnapshotLaunchStart(unittest.TestCase):
                 raise RuntimeError("the run's own error")
             with self.subTest(read=read), \
                     self.assertRaisesRegex(RuntimeError, "own error") as raised:
-                core_apps_media._streaming(Desktop(), {"crash": None},
+                core_apps_media._streaming(Desktop(), {"crashes": []},
                                            [{"pid": 2, "start_ticks": 3}], run)
             self.assertIn("no record", raised.exception.__notes__[0])
 
-    def camera_restart(self, failing, *stored):
+    def camera_restart(self, failing, *stored, departed=True):
         """Run `_camera` up to its `failing`th restart, which raises; the first
-        launch has crashed once if `stored` holds two records."""
+        launch has crashed once if `stored` holds two records, the last being
+        what a failed restart finds stored."""
         d = mock.MagicMock()
         reads = list(stored)
         d.guest.side_effect = lambda domain, operation, **arguments: (
-            reads.pop(0) if operation == "camera-launch-crash" else mock.MagicMock())
+            (reads.pop(0) if len(reads) > 1 else reads[0]) if operation == "camera-launch-crash"
+            else {"original_process_departed": departed} if operation == "departed"
+            else mock.MagicMock())
         d.start.side_effect = ([TimeoutError("first launch")] if len(reads) > 1 else []) \
-            + [mock.MagicMock()] * 3
+            + [mock.MagicMock()] * 8
         restarts = []
         def restart(actor, search):
             restarts.append(search)
@@ -1559,11 +1594,26 @@ class SnapshotLaunchStart(unittest.TestCase):
             mocks["_camera_stream_lost"].return_value = {}
             core_apps_media._camera(d)
 
-    def test_every_restart_names_a_second_crash(self):
+    def test_a_restart_taking_a_new_crash_relaunches_once(self):
+        for failing in range(1, 6):
+            with self.subTest(restart=failing):
+                self.camera_restart(failing, self.crash(47210), self.crash(47300))
+
+    def test_a_restart_whose_old_process_did_not_depart_keeps_its_error(self):
         for failing in range(1, 6):
             with self.subTest(restart=failing), \
-                    self.assertRaisesRegex(RuntimeError, "crashed again"):
-                self.camera_restart(failing, self.crash(47210), self.crash(47300))
+                    self.assertRaisesRegex(TimeoutError, "restart failed"):
+                self.camera_restart(failing, self.crash(47210), self.crash(47300), departed=False)
+
+    def test_a_restart_crash_past_the_leg_cap_fails_by_its_name(self):
+        guard = {"crashes": [{"journal": {"pid": n}} for n in range(core_apps_media.MAX_LLVMPIPE_CRASHES)]}
+        d = mock.MagicMock()
+        d.restart.side_effect = TimeoutError("restart failed")
+        d.guest.side_effect = lambda domain, operation, **arguments: (
+            self.crash(47300) if operation == "camera-launch-crash"
+            else {"original_process_departed": True})
+        with self.assertRaisesRegex(RuntimeError, "crashed again"):
+            core_apps_media._snapshot_restart(d, guard, {"pid": 1})
 
     def test_a_restart_failure_without_a_second_crash_keeps_its_error(self):
         for stored in ((self.crash(47210), self.crash(47210)), ()):
@@ -1574,7 +1624,7 @@ class SnapshotLaunchStart(unittest.TestCase):
 
     def test_healthy_start_never_queries_a_crash(self):
         d, calls = self.desktop(["ok"], self.record())
-        core_apps_media._snapshot_start(d, {"crash": None})
+        core_apps_media._snapshot_start(d, {"crashes": []})
         self.assertEqual(calls, ["start"])
 
     def launch_context(self, rows):

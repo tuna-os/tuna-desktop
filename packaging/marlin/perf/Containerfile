@@ -8,6 +8,8 @@ ARG CORRAL_SSH=false
 # console every second, stalled the GNOME sessions (#782). Opt-in only;
 # scripts/tuna-perf-profile-pairs refuses it for the gated stock profile.
 ARG PERF_THREAD_DIAGNOSTICS=false
+# Opt-in: the measured Tuna session runs with the hardware cursor (ADR 0015).
+ARG PERF_HW_CURSOR=false
 COPY packaging/marlin/perf/tuna-corral-ssh-setup /usr/libexec/tuna-corral-ssh-setup
 COPY packaging/marlin/vm-lane/custom.conf /etc/gdm/custom.conf
 COPY packaging/marlin/vm-lane/tuna-vm-lane.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
@@ -43,6 +45,11 @@ RUN case "$DESKTOP" in gnome|tuna) ;; *) exit 1 ;; esac && \
     test -f "/usr/share/wayland-sessions/${DESKTOP}.desktop" && \
     if [ "$DESKTOP" = tuna ] || [ "$PAIRED_SESSION" = true ]; then sed -i 's|^Exec=.*|Exec=/usr/libexec/tuna-perf-session|' /usr/share/wayland-sessions/tuna.desktop; fi && \
     systemctl enable tuna-perf.service qemu-guest-agent.service && \
+    case "$PERF_HW_CURSOR" in \
+      false) ;; \
+      true) if [ "$DESKTOP" = tuna ] || [ "$PAIRED_SESSION" = true ]; then sed -i 's|^exec |export TUNA_HW_CURSOR=1\nexec |' /usr/libexec/tuna-perf-session; fi ;; \
+      *) exit 1 ;; \
+    esac && \
     case "$PERF_THREAD_DIAGNOSTICS" in \
       false) ;; \
       true) install -d /usr/lib/systemd/system/tuna-perf.service.d && \
