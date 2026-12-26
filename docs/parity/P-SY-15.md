@@ -10,7 +10,7 @@
 
 **Evidence:**
 
-Exercised by the five `native-core-apps` legs ([testing.md](../testing.md#gnome-core-applications-installed-image-evidence), [vm-lifecycle.md](../vm-lifecycle.md#required-native-core-applications));
+Exercised by the six `native-core-apps` legs ([testing.md](../testing.md#gnome-core-applications-installed-image-evidence), [vm-lifecycle.md](../vm-lifecycle.md#required-native-core-applications));
 no complete `V-CORE-APPS` matrix yet.
 Upstream gap: Connections 51 does not copy remote text to the local clipboard.
 gtk-vnc 1.6.0 negotiates the extended clipboard and, with clipboard sync off by default, drops inbound text (`vncdisplay.c` `on_clipboard_text_received`), while Connections listens only to `vnc-server-cut-text` (`vnc-connection.vala`).
@@ -18,7 +18,7 @@ The system leg checks local → remote copy only and asserts nothing about the l
 Upstream gap ([report](../upstream-reports/gnome-calendar-delete-focus-abort.md)): Calendar 51 aborts about 5 s after an event is deleted from its editor, when the undo toast expires.
 AdwDialogHost restores focus to the event widget Calendar has just hidden (`adw-dialog-host.c` `last_focus`).
 Removing the event unparents that widget while it holds focus, so GTK's after-paint focus move (`gtkwindow.c` `maybe_unset_focus_and_default`) reaches `gcal_month_view_focus` with a detached event widget, and `g_assert (GCAL_IS_MONTH_VIEW_ROW (self))` fails (`gcal-month-view-row.c:1459`).
-The data leg checks that the delete reached EDS and DAV, requires exactly that abort (SIGABRT, the assertion, the coredump frame), and starts Calendar fresh;
+The calendar leg checks that the delete reached EDS and DAV, requires exactly that abort (SIGABRT, the assertion, the coredump frame), and starts Calendar fresh;
 any other departure fails.
 Upstream gap, llvmpipe only ([report](../upstream-reports/mesa-llvmpipe-dmabuf-unmap.md)): on software GL, GTK downloads Snapshot's camera dma-bufs through llvmpipe.
 PipeWire exports V4L2 buffers read-only, llvmpipe's own import maps read-write and fails, and the dri_sw fallback munmaps the texture on the next sampler bind while a queued scene still samples it.
