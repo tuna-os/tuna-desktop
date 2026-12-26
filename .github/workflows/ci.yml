@@ -2453,6 +2453,34 @@ jobs:
             cat "$RUNNER_TEMP"/assist/session*.log
             exit 1
           fi
+      # The frame stream of that session (#1825, ADR 0028 step 4a), on
+      # loopback, fed with bytes: no screen is read or encoded.
+      - name: Verify the attended-help frame stream
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            session::tests::a_hosts_frame_arrives_intact_beside_the_control_messages \
+            session::tests::a_frame_over_the_limit_is_not_queued \
+            session::tests::the_helper_receives_a_frame_of_the_limit_and_an_over_long_one_ends_it \
+            session::tests::a_stalled_receiver_does_not_grow_the_queue \
+            session::tests::a_link_that_stops_answering_holds_up_the_source_at_the_send_window \
+            session::tests::no_ending_drains_the_frame_stream \
+            session::tests::a_side_that_stops_resets_the_frame_stream_before_it_says_so \
+            session::tests::no_frame_arrives_after_any_ending \
+            session::tests::a_hosts_session_takes_no_frame_stream > "$RUNNER_TEMP/assist/frames.log" 2>&1 \
+            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/assist/frames.log" \
+            && cargo test --locked -p tuna-assisted --test contract -- --exact \
+            a_frame_crosses_a_paired_session_intact > "$RUNNER_TEMP/assist/frames-pairing.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/frames-pairing.log"; then
+            cat "$RUNNER_TEMP"/assist/frames.log "$RUNNER_TEMP"/assist/frames-pairing.log
+            printf '%s\n' 'G-ASSIST-FRAMES pass Over loopback, frames given as bytes cross a session from host to helper intact, up to 4 MiB; an over-long one is refused from its length and ends the session; a receiver or link that stalls holds up the source instead of growing a queue, and control messages still pass; after each tried ending the stream is not drained and the helper gives out no frame; the host accepts no unidirectional stream. No screen content is read or encoded' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/assist/frames*.log
+            exit 1
+          fi
       # org.tunaos.Assist1 holds the session (#1825, ADR 0028 step 2), on a
       # private bus and loopback.
       - name: Verify the attended-help service holds the session

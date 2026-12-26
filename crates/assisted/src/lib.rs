@@ -1,6 +1,6 @@
 //! The pairing handshake of attended remote help on the LAN: its transport,
 //! discovery and service (ADR 0023, delivery steps 3a and 3b), and the session
-//! a pairing leads to (ADR 0028, steps 1 and 2; #1825).
+//! a pairing leads to (ADR 0028, steps 1, 2 and 4a; #1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks
@@ -13,7 +13,9 @@
 //! as a [`Session`] (ADR 0028, step 1). The service holds one for each pairing
 //! it makes (step 2): the host's person may allow, refuse or end it. After an
 //! allow, the ScreenCast portal is asked for the screen, and the grant is
-//! withdrawn when the session ends (step 3). No frame is read, encoded or sent.
+//! withdrawn when the session ends (step 3). A host's [`Session`] can carry
+//! frames to the helper's (step 4a), but no screen content is read, encoded or
+//! sent: the service sends no frame.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
@@ -38,6 +40,7 @@
 //!   address listen with a default route, and probe any of them.
 
 mod discovery;
+mod frames;
 mod helper;
 mod host;
 mod interfaces;
@@ -51,6 +54,7 @@ mod wire;
 pub use discovery::{
     label, local_addresses, FoundHost, HostList, Subnet, MAX_ADDRESSES, MAX_HOSTS,
 };
+pub use frames::{FrameReceiver, FrameSender, FrameSlot, MAX_FRAME_LEN};
 pub use helper::{pair, pair_session};
 pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
 pub use mdns::{LanBrowser, SERVICE_NAME};

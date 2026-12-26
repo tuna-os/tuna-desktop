@@ -1,7 +1,9 @@
 //! The connection of a pairing, kept open as a session (ADR 0028, step 1).
 //!
-//! It carries only control messages, each one byte in pairing's framing: no
-//! frame, input, clipboard or file. Nothing here captures anything.
+//! Its bidirectional stream carries only control messages, each one byte in
+//! pairing's framing: no input, clipboard or file. The host may also send
+//! frames, on the one unidirectional stream (step 4a). Nothing here captures
+//! anything.
 //! `org.tunaos.Assist1` holds one for each pairing it makes (step 2).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so
@@ -26,6 +28,7 @@ use tokio::time::{interval, sleep, sleep_until, timeout, Instant, MissedTickBeha
 use tuna_assist::{PairingError, Role};
 
 use crate::discovery::Subnet;
+use crate::frames::{FrameReceiver, FrameSender, Frames};
 use crate::wire::{self, RunError};
 
 /// The ALPN of a pairing whose connection stays open.
@@ -161,6 +164,10 @@ pub struct Session {
     notices: mpsc::UnboundedSender<u8>,
     stop: watch::Sender<bool>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
+    /// The host's.
+    frames_out: Option<FrameSender>,
+    /// The helper's, until taken.
+    frames_in: Option<FrameReceiver>,
     ended: Option<SessionEnd>,
     started: Instant,
     #[cfg(test)]
@@ -183,7 +190,37 @@ impl Session {
         let connection = link.connection.clone();
         #[cfg(test)]
         let checked_against = local.clone();
-        tokio::spawn(drive(role, link, timing, local, queued, stopped, report));
+        // One frame waits: the channel's one place.
+        let (give, take) = mpsc::channel(1);
+        let (mut frames_out, mut frames_in) = (None, None);
+        let frames = match role {
+            Role::Host => {
+                // Control messages leave before queued frame data.
+                let _ = link.send.set_priority(1);
+                frames_out = Some(FrameSender {
+                    queue: give,
+                    stopped: stop.subscribe(),
+                    connection: connection.clone(),
+                });
+                Frames::Out {
+                    queued: take,
+                    stream: None,
+                }
+            }
+            Role::Helper => {
+                // The endpoint allows none: only a session's helper takes one.
+                connection.set_max_concurrent_uni_streams(VarInt::from_u32(1));
+                frames_in = Some(FrameReceiver {
+                    queue: take,
+                    stopped: stop.subscribe(),
+                    connection: connection.clone(),
+                });
+                Frames::In(give)
+            }
+        };
+        tokio::spawn(drive(
+            role, link, timing, local, queued, stopped, report, frames,
+        ));
         Self {
             role,
             endpoint,
@@ -191,6 +228,8 @@ impl Session {
             notices,
             stop,
             events,
+            frames_out,
+            frames_in,
             ended: None,
             started: Instant::now(),
             #[cfg(test)]
@@ -216,6 +255,16 @@ impl Session {
             self.ended = Some(end);
         }
         event
+    }
+
+    /// Where the host's frames go. `None` on the helper's side.
+    pub fn frame_sender(&self) -> Option<FrameSender> {
+        self.frames_out.clone()
+    }
+
+    /// The host's frames. `None` on the host's side, and after the first call.
+    pub fn take_frames(&mut self) -> Option<FrameReceiver> {
+        self.frames_in.take()
     }
 
     /// Queues `notice`. False if this side may not send it, or the session is
@@ -258,6 +307,7 @@ impl Drop for Session {
 }
 
 /// Runs a session to its end, then closes the connection and the endpoint.
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     role: Role,
     link: Link,
@@ -266,6 +316,7 @@ async fn drive(
     mut queued: mpsc::UnboundedReceiver<u8>,
     mut stopped: watch::Receiver<bool>,
     report: mpsc::UnboundedSender<SessionEvent>,
+    mut frames: Frames,
 ) {
     let Link {
         endpoint,
@@ -276,6 +327,8 @@ async fn drive(
     let (heard, last_alive) = watch::channel(Instant::now());
     // Nothing is written until the paths have been looked at once.
     let (checked, check) = oneshot::channel();
+    // And no frame until the control writer has seen that.
+    let (go, ready) = oneshot::channel();
     let end = tokio::select! {
         biased;
         closed = connection.closed() => closed_by(closed),
@@ -292,12 +345,25 @@ async fn drive(
         // A write that blocks holds up only this branch.
         () = async {
             match check.await {
-                Ok(()) => write(&mut send, &mut queued, timing.alive).await,
+                Ok(()) => {
+                    let _ = go.send(());
+                    write(&mut send, &mut queued, timing.alive).await
+                }
                 Err(_) => pending().await,
             }
         } => match connection.close_reason() {
             Some(closed) => closed_by(closed),
             None => SessionEnd::Here(Cause::Lost),
+        },
+        // After the control writer, which so gets the send window first.
+        end = async {
+            match ready.await {
+                Ok(()) => frames.run(&connection).await,
+                Err(_) => pending().await,
+            }
+        } => match connection.close_reason() {
+            Some(closed) => closed_by(closed),
+            None => end,
         },
         // It never finishes before the endpoint closes.
         () = refuse_others(&endpoint) => SessionEnd::Here(Cause::Lost),
@@ -305,6 +371,10 @@ async fn drive(
     let code = match end {
         SessionEnd::Here(cause) | SessionEnd::There(cause) => VarInt::from_u32(cause.code()),
     };
+    // Before the farewell, so that no more of a frame leaves during it.
+    frames.reset(match end {
+        SessionEnd::Here(cause) | SessionEnd::There(cause) => cause.code(),
+    });
     // A side that stops says so first. Any other ending closes before it is
     // reported, so that a caller who then drops the `Session` cannot close it
     // with another reason.
@@ -467,6 +537,7 @@ mod tests {
     use tuna_assist::MAX_MESSAGE_LEN;
 
     use super::*;
+    use crate::frames::MAX_FRAME_LEN;
 
     const WAIT: Duration = Duration::from_secs(10);
     const QUICK: Timing = Timing {
@@ -833,6 +904,361 @@ mod tests {
                 .all(|path| *path.remote_addr() == TransportAddr::Ip(front)),
             "a path goes around the forwarder: {paths:?}"
         );
+    }
+
+    /// A frame as it is on the wire.
+    fn on_wire(frame: &[u8]) -> Vec<u8> {
+        [&(frame.len() as u32).to_be_bytes()[..], frame].concat()
+    }
+
+    /// Queues `frame` once there is a place for it.
+    async fn give(frames: &FrameSender, frame: Vec<u8>) {
+        timeout(WAIT, async {
+            loop {
+                if let Some(slot) = frames.reserve() {
+                    assert!(slot.send(frame));
+                    return;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a place for the frame");
+    }
+
+    /// Reads the peer's control messages until `wanted`.
+    async fn hears(recv: &mut RecvStream, wanted: u8) {
+        timeout(WAIT, async {
+            while wire::read(recv).await.unwrap() != [wanted] {}
+        })
+        .await
+        .expect("the control message");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hosts_frame_arrives_intact_beside_the_control_messages() {
+        let (session, mut peer) = linked(Role::Host, QUICK, 1 << 16).await;
+        peer.connection
+            .set_max_concurrent_uni_streams(VarInt::from_u32(1));
+        let frames = session.frame_sender().unwrap();
+        // Far over the send window and the peer's stream window.
+        let frame: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        give(&frames, frame.clone()).await;
+        let mut video = timeout(WAIT, peer.connection.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut got = vec![0; frame.len() + 4];
+        {
+            let read = video.read_exact(&mut got);
+            tokio::pin!(read);
+            let mut every = tokio::time::interval(QUICK.alive);
+            loop {
+                tokio::select! {
+                    done = &mut read => break done.unwrap(),
+                    _ = every.tick() => peer.frame(&[ALIVE]).await,
+                }
+            }
+        }
+        assert!(got == on_wire(&frame), "the frame changed on the way");
+        assert!(session.connection.close_reason().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_frame_over_the_limit_is_not_queued() {
+        let (session, _peer) = linked(Role::Host, Timing::default(), 1 << 16).await;
+        assert!(session.frame_sender().is_some());
+        let frames = session.frame_sender().unwrap();
+        assert!(!frames.reserve().unwrap().send(vec![0; MAX_FRAME_LEN + 1]));
+        assert!(frames.reserve().unwrap().send(vec![0; MAX_FRAME_LEN]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_helper_receives_a_frame_of_the_limit_and_an_over_long_one_ends_it() {
+        let (mut session, mut peer) = linked(Role::Helper, Timing::default(), 1 << 16).await;
+        assert!(session.frame_sender().is_none());
+        let mut frames = session.take_frames().unwrap();
+        assert!(session.take_frames().is_none());
+        let mut video = timeout(WAIT, peer.connection.open_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        let largest = vec![7; MAX_FRAME_LEN];
+        let bytes = on_wire(&largest);
+        // Only the length of the next one is ever sent.
+        let over_long = (MAX_FRAME_LEN as u32 + 1).to_be_bytes();
+        let sending = tokio::spawn(async move {
+            video.write_all(&bytes).await.unwrap();
+            video
+        });
+        let mut every = tokio::time::interval(Duration::from_millis(200));
+        let next = frames.next();
+        tokio::pin!(next);
+        let got = loop {
+            tokio::select! {
+                got = &mut next => break got,
+                _ = every.tick() => peer.frame(&[ALIVE]).await,
+            }
+        };
+        assert!(got == Some(largest), "the frame changed on the way");
+        let mut video = sending.await.unwrap();
+        video.write_all(&over_long).await.unwrap();
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Protocol));
+        closes(&session, &peer, Cause::Protocol).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_receiver_does_not_grow_the_queue() {
+        // The peer takes no more of the frame stream than its window.
+        let (mut session, mut peer) = linked(Role::Host, QUICK, 1 << 16).await;
+        peer.connection
+            .set_max_concurrent_uni_streams(VarInt::from_u32(1));
+        let frames = session.frame_sender().unwrap();
+        let mut accepted = 0;
+        for turn in 0..400 {
+            if let Some(slot) = frames.reserve() {
+                assert!(slot.send(vec![0; 16 * 1024]));
+                accepted += 1;
+            }
+            if turn % 20 == 0 {
+                peer.frame(&[ALIVE]).await;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        // Three fill the peer's window, one is being written and one waits.
+        assert!((4..=6).contains(&accepted), "{accepted} frames were taken");
+        assert!(frames.reserve().is_none());
+        // Control messages still pass both ways.
+        assert!(session.send(Notice::Viewing));
+        hears(&mut peer._recv, VIEWING).await;
+        peer.frame(&[KEYFRAME]).await;
+        let event = timeout(WAIT, session.event()).await.unwrap();
+        assert_eq!(event, SessionEvent::Keyframe);
+        session.end();
+        assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Stopped));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_that_stops_answering_holds_up_the_source_at_the_send_window() {
+        let server = wire::endpoint(
+            Some((Ipv4Addr::LOCALHOST, 0).into()),
+            vec![SESSION_ALPN.to_vec()],
+        )
+        .await
+        .unwrap();
+        let client = wire::endpoint(Some((Ipv4Addr::LOCALHOST, 0).into()), Vec::new())
+            .await
+            .unwrap();
+        let (cut, is_cut) = watch::channel(false);
+        let front = relay(server.bound_sockets()[0], is_cut).await;
+        let address = EndpointAddr::from_parts(server.id(), [TransportAddr::Ip(front)]);
+        // The peer would take far more than any queue should hold.
+        let transport = QuicTransportConfig::builder()
+            .stream_receive_window(VarInt::from_u32(32 << 20))
+            .build();
+        let options = ConnectOptions::new().with_transport_config(transport);
+        let dial = async {
+            let connection = client
+                .connect_with_opts(address, SESSION_ALPN, options)
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+            connection.set_max_concurrent_uni_streams(VarInt::from_u32(1));
+            let (mut send, recv) = connection.open_bi().await.unwrap();
+            wire::write(&mut send, &[ALIVE]).await.unwrap();
+            (connection, send, recv)
+        };
+        let accept = async {
+            let connection = server.accept().await.unwrap().await.unwrap();
+            let (send, mut recv) = connection.accept_bi().await.unwrap();
+            wire::read(&mut recv).await.unwrap();
+            (connection, send, recv)
+        };
+        let (_peer, accepted) = tokio::join!(dial, accept);
+        let link = Link {
+            endpoint: server,
+            connection: accepted.0,
+            send: accepted.1,
+            recv: accepted.2,
+        };
+        let patient = Timing {
+            silence: WAIT * 3,
+            ..Timing::default()
+        };
+        let session = Session::start(Role::Host, link, patient, None);
+        let frames = session.frame_sender().unwrap();
+        // The stream is up before the link is cut.
+        give(&frames, vec![0; 1024]).await;
+        sleep(Duration::from_millis(200)).await;
+        cut.send_replace(true);
+        let mut taken = 0;
+        for _ in 0..200 {
+            if let Some(slot) = frames.reserve() {
+                assert!(slot.send(vec![0; 16 * 1024]));
+                taken += 1;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        // At most the send window, one being written and one waiting.
+        assert!((1..=7).contains(&taken), "{taken} frames were taken");
+    }
+
+    /// Datagrams between a client and `server`, until `cut`.
+    async fn relay(server: SocketAddr, cut: watch::Receiver<bool>) -> SocketAddr {
+        let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let back = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = front.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut client = None;
+            let (mut a, mut b) = ([0; 65536], [0; 65536]);
+            loop {
+                tokio::select! {
+                    Ok((n, from)) = front.recv_from(&mut a) => {
+                        client = Some(from);
+                        if !*cut.borrow() {
+                            let _ = back.send_to(&a[..n], server).await;
+                        }
+                    }
+                    Ok((n, _)) = back.recv_from(&mut b) => if let Some(to) = client {
+                        if !*cut.borrow() {
+                            let _ = front.send_to(&b[..n], to).await;
+                        }
+                    },
+                }
+            }
+        });
+        address
+    }
+
+    /// What makes a session end, in a test.
+    #[derive(Debug, Clone, Copy)]
+    enum Ending {
+        End,
+        Drop,
+        Farewell,
+        Silence,
+        Lifetime,
+        Protocol,
+    }
+
+    const ENDINGS: [Ending; 6] = [
+        Ending::End,
+        Ending::Drop,
+        Ending::Farewell,
+        Ending::Silence,
+        Ending::Lifetime,
+        Ending::Protocol,
+    ];
+
+    impl Ending {
+        fn timing(self) -> Timing {
+            let long = Duration::from_secs(30);
+            let short = Duration::from_millis(600);
+            Timing {
+                alive: Duration::from_millis(100),
+                silence: if matches!(self, Self::Silence) {
+                    short
+                } else {
+                    long
+                },
+                lifetime: if matches!(self, Self::Lifetime) {
+                    short
+                } else {
+                    long
+                },
+            }
+        }
+
+        /// Ends `session`, or has `peer` do so, and waits until it is over.
+        /// `None` if the session was dropped.
+        async fn happens(self, mut session: Session, peer: &mut Peer) -> Option<Session> {
+            match self {
+                Self::End => session.end(),
+                Self::Drop => return None,
+                Self::Farewell => {
+                    let message = match session.role {
+                        Role::Host => END,
+                        Role::Helper => ENDED,
+                    };
+                    peer.frame(&[message]).await;
+                }
+                Self::Protocol => peer.frame(&[99]).await,
+                Self::Silence | Self::Lifetime => {}
+            }
+            ended(&mut session).await;
+            Some(session)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_ending_drains_the_frame_stream() {
+        for ending in ENDINGS {
+            let (session, mut peer) = linked(Role::Host, ending.timing(), 1 << 16).await;
+            peer.connection
+                .set_max_concurrent_uni_streams(VarInt::from_u32(1));
+            let frames = session.frame_sender().unwrap();
+            // Most of it is still unsent when the session ends.
+            give(&frames, vec![0; 1 << 20]).await;
+            let mut video = timeout(WAIT, peer.connection.accept_uni())
+                .await
+                .unwrap()
+                .unwrap();
+            let session = ending.happens(session, &mut peer).await;
+            // A reset or the closed connection, never a finished stream.
+            let read = timeout(WAIT, video.read_to_end(2 << 20)).await.unwrap();
+            assert!(read.is_err(), "{ending:?}: the stream was drained");
+            assert!(frames.reserve().is_none(), "{ending:?}");
+            drop(session);
+        }
+    }
+
+    /// The connection's close would discard the rest anyway, but only after
+    /// the farewell: the reset comes before it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_side_that_stops_resets_the_frame_stream_before_it_says_so() {
+        let (session, peer) = linked(Role::Host, Timing::default(), 1 << 16).await;
+        peer.connection
+            .set_max_concurrent_uni_streams(VarInt::from_u32(1));
+        let frames = session.frame_sender().unwrap();
+        give(&frames, vec![0; 1 << 20]).await;
+        let mut video = timeout(WAIT, peer.connection.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        session.end();
+        // Waiting for the reset, not reading, so no more of the frame is let in.
+        let reset = timeout(WAIT, video.received_reset()).await.unwrap();
+        let code = VarInt::from_u32(Cause::Stopped.code());
+        assert_eq!(reset.ok().flatten(), Some(code));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_frame_arrives_after_any_ending() {
+        for ending in ENDINGS {
+            let (mut session, mut peer) = linked(Role::Helper, ending.timing(), 1 << 16).await;
+            let mut frames = session.take_frames().unwrap();
+            let mut video = timeout(WAIT, peer.connection.open_uni())
+                .await
+                .unwrap()
+                .unwrap();
+            // One waits to be taken and another has arrived behind it.
+            video.write_all(&on_wire(b"one")).await.unwrap();
+            video.write_all(&on_wire(b"two")).await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            assert!(!frames.queue.is_empty(), "{ending:?}: no frame is waiting");
+            let session = ending.happens(session, &mut peer).await;
+            let next = timeout(WAIT, frames.next()).await.unwrap();
+            assert_eq!(next, None, "{ending:?}");
+            drop(session);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hosts_session_takes_no_frame_stream() {
+        let (_session, peer) = linked(Role::Host, QUICK, 1 << 16).await;
+        let opened = timeout(Duration::from_millis(500), peer.connection.open_uni()).await;
+        assert!(opened.is_err(), "the host allowed a stream");
     }
 
     #[tokio::test(flavor = "multi_thread")]
