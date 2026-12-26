@@ -4,10 +4,12 @@ condition 2): raw AT-SPI calls on the bus at ADDRESS, so that the same calls
 run with and without xdg-dbus-proxy in between.
 
 Usage:
-  tuna-share-prompt-a11y.py find ADDRESS FOUND.json
+  tuna-share-prompt-a11y.py find ADDRESS FOUND.json [CONFIRM]
       The positive control, unproxied: walk the shell's accessible tree and
-      record the dialog's card and its showing Share and Cancel buttons, and
-      every name on the bus. Fails unless there is exactly one of each button.
+      record the dialog's card, the texts of its labels, its showing
+      confirming (CONFIRM, else Share; recorded as "share") and Cancel
+      buttons, and every name on the bus. Fails unless there is exactly one of
+      each button.
   tuna-share-prompt-a11y.py press ADDRESS FOUND.json
       Unproxied: invoke the recorded Share button's first action. Fails
       unless the action was performed.
@@ -55,8 +57,25 @@ def accessible_name(bus, name, path):
                 GLib.Variant("(ss)", (ACCESSIBLE, "Name")))[0]
 
 
-def find(bus):
-    found = {"Share": [], "Cancel": []}
+def texts(bus, node):
+    """The names of the labels below a node, in no particular order."""
+    found, todo, seen = [], [node], set()
+    while todo and len(seen) < 1000:
+        node = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        try:
+            if call(bus, *node, ACCESSIBLE, "GetRoleName")[0] == "label":
+                found.append(accessible_name(bus, *node))
+            todo.extend(children(bus, *node))
+        except GLib.Error:
+            continue
+    return found
+
+
+def find(bus, confirm="Share"):
+    found = {confirm: [], "Cancel": []}
     todo = [(n, p) for n, p in children(bus, REGISTRY, ROOT)
             if accessible_name(bus, n, p) == APP]
     seen = set()
@@ -77,18 +96,19 @@ def find(bus):
                     entry = {"bus": node[0], "path": node[1], "bounds": bounds}
                     if "button" in role:
                         found[label].append(entry)
-                    elif label == "Share" and bounds[2] > 0:
+                    elif label == confirm and bounds[2] > 0:
                         cards.append(entry)
             todo.extend(children(bus, *node))
         except GLib.Error:
             continue  # a node can go away mid-walk
     if any(len(nodes) != 1 for nodes in found.values()) or not cards:
-        sys.exit(f"tuna-share-prompt-a11y: not one card, Share and Cancel button: {cards} {found}")
+        sys.exit(f"tuna-share-prompt-a11y: not one card, {confirm} and Cancel button: {cards} {found}")
     names = call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                  "org.freedesktop.DBus", "ListNames")[0]
     # The window covers the screen; the card is the narrower of the two.
-    return {"card": min(cards, key=lambda card: card["bounds"][2]),
-            "share": found["Share"][0], "cancel": found["Cancel"][0],
+    card = min(cards, key=lambda card: card["bounds"][2])
+    return {"card": card, "texts": texts(bus, (card["bus"], card["path"])),
+            "share": found[confirm][0], "cancel": found["Cancel"][0],
             "names": [n for n in names if n.startswith(":")]}
 
 
@@ -122,11 +142,11 @@ def denied(bus, found):
 
 
 def main():
-    mode, address, path = sys.argv[1:]
+    mode, address, path, *confirm = sys.argv[1:]
     bus = connect(address)
     if mode == "find":
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(find(bus), fh)
+            json.dump(find(bus, *confirm), fh)
         return
     with open(path, encoding="utf-8") as fh:
         found = json.load(fh)
