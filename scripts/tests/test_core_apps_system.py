@@ -635,6 +635,20 @@ class WriteEntryFocusControls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
             core_apps_system._write_entry(desktop, actor, entry, "tcsel")
 
+    # Run 51950852837: Nautilus's location bar completes a typed directory
+    # path with a trailing slash, so Baobab's picker entry read ".../scanned/".
+    def test_directory_write_accepts_the_completed_trailing_slash(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        desktop.type_ascii = lambda value: entry.update(text=value + "/")
+        result = core_apps_system._write_entry(desktop, actor, entry, "/tmp/scanned", directory=True)
+        self.assertEqual(result["text"], "/tmp/scanned/")
+
+    def test_plain_write_still_refuses_an_appended_slash(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        desktop.type_ascii = lambda value: entry.update(text=value + "/")
+        with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
+            core_apps_system._write_entry(desktop, actor, entry, "/tmp/scanned")
+
 
 class MonitorProcessRowControls(unittest.TestCase):
     """System Monitor's GtkTreeView rows are located under the Name header."""
