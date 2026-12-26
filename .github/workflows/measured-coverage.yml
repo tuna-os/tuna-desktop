@@ -81,7 +81,7 @@ jobs:
             cargo build --locked -p tuna-compositor --example native-auth-owner-probe --target-dir "${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}" --message-format=json \
               | python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "native-auth-owner-probe" and m["target"].get("kind") == ["example"] and m.get("profile", {}).get("test") is False and m.get("executable")))'
           )
-          TUNA_REQUIRE_PAM_WRAPPER=1 TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_REQUIRE_SESSION_LOCK_RUNTIME=1 TUNA_REQUIRE_DISPLAY=1 TUNA_AUTH_OWNER_PROBE_BIN="$probe_bin" env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
+          TUNA_REQUIRE_PAM_WRAPPER=1 TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_REQUIRE_SESSION_LOCK_RUNTIME=1 TUNA_REQUIRE_DISPLAY=1 TUNA_AUTH_OWNER_PROBE_BIN="$probe_bin" env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --failure-mode all --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
           EOF
       - name: Execute instrumented workspace tests
         env:
@@ -100,7 +100,10 @@ jobs:
           export TUNA_AUTH_OWNER_PROBE_BIN="$probe_bin"
           # libwayland writes protocol diagnostics directly to stderr. Keep
           # them separate from libtest result lines, retaining both streams.
-          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
+          # One corrupt profile is left out; the merge fails only if all are.
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --failure-mode all --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log || status=$?
+          scripts/tuna-coverage-report --merge-log coverage-artifacts/test-stderr.log --status "$status"
       - name: Report measured crate and security-module coverage
         run: scripts/tuna-coverage-report coverage-artifacts/coverage.json --out coverage-artifacts/coverage-report.md
       - name: Require complete security evidence and executed boundary cases

@@ -2,15 +2,19 @@
 // dash: NOT GNOME output. Its transitions move only when seeked or released.
 // Usage: node tuna-overview-dash-tests.mjs SCRIPT OUT
 import assert from 'node:assert/strict';
-import {writeFileSync} from 'node:fs';
+import {mkdirSync, writeFileSync} from 'node:fs';
 import {readFileSync} from 'node:fs';
 
 const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
-const out = process.argv[3];
+// The directory of the good run's capture, which the distiller reads afterwards.
+const capture = process.argv[3];
 
 // `animates` false: the dash shows an added item without a transition.
-function load({animates = true} = {}) {
+// `pointerHovers` false: pointer motion changes no hover state, as in the headless
+// capture. `signalHovers` false: set_hover() starts nothing either.
+function load({animates = true, pointerHovers = true, signalHovers = true, out = capture} = {}) {
+    mkdirSync(out, {recursive: true});
     const stdout = [];
     const stderr = [];
     let saved = null;
@@ -82,6 +86,12 @@ function load({animates = true} = {}) {
         icon.app = {get_id: () => id};
         icon._delegate = icon;
         icon.hover = false;
+        icon.track_hover = true;
+        icon.shouldShowTooltip = () => true;
+        icon.set_hover = value => {
+            if (signalHovers)
+                setHover(icon, value);
+        };
         actor.child = icon;
         actor.label = label;
         place(actor);
@@ -101,23 +111,31 @@ function load({animates = true} = {}) {
     const appQuit = () => added.ease({scale_x: 0, scale_y: 0, opacity: 0, duration: 200, mode: 3,
         onComplete: () => box.children.splice(box.children.indexOf(added), 1)});
 
-    let hovered = false;
+    // Dash._syncLabel on notify::hover.
+    function setHover(icon, value) {
+        if (icon.hover === value)
+            return;
+        icon.hover = value;
+        if (value) {
+            label.opacity = 0;
+            label.visible = true;
+            label.ease({opacity: 255, duration: 150, mode: 3});
+        } else {
+            label.ease({opacity: 0, duration: 100, mode: 3, onComplete: () => (label.visible = false)});
+        }
+    }
+    const motions = [];
+    let pointer = [0, 0];
     const device = {
         notify_absolute_motion(_time, x, y) {
+            motions.push([x, y]);
+            pointer = [x, y];
+            if (!pointerHovers)
+                return;
             const first = box.children[0];
             const [left, top] = first.get_transformed_position();
             const [width, height] = first.get_transformed_size();
-            const inside = x >= left && x < left + width && y >= top && y < top + height;
-            if (inside === hovered)
-                return;
-            hovered = inside;
-            if (inside) {
-                label.opacity = 0;
-                label.visible = true;
-                label.ease({opacity: 255, duration: 150, mode: 3});
-            } else {
-                label.ease({opacity: 0, duration: 100, mode: 3, onComplete: () => (label.visible = false)});
-            }
+            setHover(first.child, x >= left && x < left + width && y >= top && y < top + height);
         },
     };
     const stage = new Actor();
@@ -126,6 +144,7 @@ function load({animates = true} = {}) {
         connect: (_name, callback) => setImmediate(callback),
         disconnect() {},
         queue_redraw() {},
+        get_actor_at_pos: () => stage,
     });
 
     const windows = [];
@@ -134,8 +153,12 @@ function load({animates = true} = {}) {
     const fakes = {
         Clutter: {
             Actor, AnimationMode: {EASE_OUT_QUAD: 3}, InputDeviceType: {POINTER_DEVICE: 0},
+            PickMode: {REACTIVE: 1},
         },
-        St: {Adjustment: class { ease() {} }},
+        St: {
+            Adjustment: class { ease() {} },
+            Settings: {get: () => ({enable_animations: true})},
+        },
         Gio: {
             _promisify() {},
             FileCreateFlags: {NONE: 0},
@@ -180,6 +203,7 @@ function load({animates = true} = {}) {
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             stage,
+            get_pointer: () => [...pointer, 0],
             get_window_actors: () => windows.map(w => ({meta_window: w})),
         },
         print: line => stdout.push(line),
@@ -187,11 +211,11 @@ function load({animates = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, stderr, favorites: () => favorites, saved: () => saved};
+    return {script, stdout, stderr, favorites: () => favorites, saved: () => saved, motions};
 }
 
 // A missing transition fails loudly and says where.
-const still = load({animates: false});
+const still = load({animates: false, out: `${capture}/still`});
 await assert.rejects(still.script.run(), /dash-add: GNOME ran no scale-x transition of item/);
 assert.equal(still.saved().stage, 'dash-add');
 assert(!still.stdout.includes('GREF overview dash done'));
@@ -219,3 +243,31 @@ assert.equal(remove.settled.item, null);
 assert.deepEqual(Object.keys(remove.settled.neighbours), ['one.desktop', 'two.desktop', 'show-apps']);
 assert.equal(show.settled.label.opacity, 255);
 assert.equal(hide.settled.label.visible, false);
+// Each pointer move is a 1 px nudge, then the target.
+for (let i = 0; i < fake.motions.length; i += 2) {
+    const [[nx, ny], [x, y]] = fake.motions.slice(i, i + 2);
+    assert.deepEqual([x - nx, y - ny], [1, 0]);
+}
+assert.deepEqual([show.input, hide.input], ['pointer', 'pointer']);
+
+// Where pointer motion starts nothing, GNOME's own hover handling is driven.
+const deaf = load({pointerHovers: false, out: `${capture}/deaf`});
+await deaf.script.run();
+const [, , deafShow, deafHide] = deaf.saved().directions;
+assert.deepEqual([deafShow.input, deafHide.input], ['signal', 'signal']);
+assert.deepEqual(held(deafShow), ['label opacity 150 EASE_OUT_QUAD']);
+assert.deepEqual(held(deafHide), ['label opacity 100 EASE_OUT_QUAD']);
+assert.equal(deafShow.settled.label.opacity, 255);
+assert.equal(deafHide.settled.label.visible, false);
+
+// Where that starts nothing too, the error and the JSON say why.
+const dead = load({pointerHovers: false, signalHovers: false, out: `${capture}/dead`});
+await assert.rejects(dead.script.run(), /timed out waiting for label-show: the label's fade; \{"pointer":/);
+assert.equal(dead.saved().stage, 'label-show');
+const failed = dead.saved().directions.at(-1);
+assert.equal(failed.input, 'signal');
+const {pointer, ...diagnostics} = failed.diagnostics;
+assert.equal(pointer.length, 2);
+assert.deepEqual(diagnostics, {picked: 'FakeActor', hover: false, track_hover: true,
+    should_show_tooltip: true, label: {visible: false, opacity: 255}, animations_enabled: true});
+assert(dead.saved().error.includes(JSON.stringify(failed.diagnostics)));

@@ -4,6 +4,9 @@ import copy
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +87,42 @@ class CoverageReport(unittest.TestCase):
         for document in ({'type': 'test-inventory'}, {'type': 'llvm.coverage.json.export', 'data': []}):
             with self.assertRaises(ValueError):
                 report.measure(document, ROOT)
+
+
+class MergeLog(unittest.TestCase):
+    CORRUPT = 'warning: /t/a-1_0.profraw: invalid instrumentation profile data (file header is corrupt)\n'
+
+    def run_log(self, text, status):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'test-stderr.log'
+            log.write_text(text)
+            return subprocess.run([sys.executable, str(ROOT / 'scripts/tuna-coverage-report'),
+                                   '--merge-log', str(log), '--status', str(status)],
+                                  capture_output=True, text=True)
+
+    def test_counts_left_out_profiles_once_each(self):
+        other = 'warning: /t/b-2_0.profraw: truncated profile data\n'
+        unrelated = 'warning: unused variable\n/t/c.profraw: main: warning: counter overflow\n'
+        for text, count in (('', 0), (unrelated, 0), (self.CORRUPT * 2 + other + unrelated, 2)):
+            result = self.run_log(text, 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f'profiles left out of the merge: {count}\n')
+
+    def test_failure_keeps_status_and_shows_end_of_log(self):
+        text = ''.join(f'line {number}\n' for number in range(200)) + 'error: no profile can be merged\n'
+        result = self.run_log(self.CORRUPT + text, 101)
+        self.assertEqual(result.returncode, 101)
+        self.assertIn('profiles left out of the merge: 1\n', result.stdout)
+        self.assertIn('line 199\nerror: no profile can be merged\n', result.stdout)
+        self.assertNotIn('line 100\n', result.stdout)
+
+    def test_workflow_tolerates_one_corrupt_profile_and_reports(self):
+        workflow = (ROOT / '.github/workflows/measured-coverage.yml').read_text()
+        commands = [line for line in workflow.splitlines() if 'cargo llvm-cov --workspace' in line]
+        self.assertEqual(len(commands), 2)
+        for command in commands:
+            self.assertIn('--failure-mode all', command)
+        self.assertIn('scripts/tuna-coverage-report --merge-log coverage-artifacts/test-stderr.log --status "$status"', workflow)
 
 
 if __name__ == '__main__':

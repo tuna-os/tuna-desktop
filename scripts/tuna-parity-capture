@@ -2,7 +2,7 @@
 # Capture Tuna Desktop in the states scripts/tuna-gnome-reference captures GNOME
 # 51 in, at the same size and with the same service stubs.
 #
-# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only | --close-dialog-only | --keyring-prompt-only]
+# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only | --close-dialog-only | --keyring-prompt-only | --notifications-only]
 #
 # Runs the nested compositor and GTK shell on a private Xvfb and buses,
 # then writes DIR/<state>.png for: 00-startup-overview, 01-desktop, 02-calendar,
@@ -19,6 +19,9 @@
 # 25c-keyring-new: the keyring dialog as the real gnome-keyring asks for it, the
 # pair of scripts/tuna-gnome-reference --keyring-prompt. Each also gets
 # DIR/<state>.a11y.json, the shell's accessible tree with its rectangles.
+# --notifications-only writes just the banner and lock-screen states
+# 26-notify-collapsed to 27c-notify-lock-excluded, the pair of
+# scripts/tuna-gnome-reference --notifications.
 # Run scripts/tuna-gnome-reference first: it exports GNOME's wallpapers.
 # Compare with scripts/lib/tuna-parity-compare.py.
 set -eu
@@ -34,6 +37,7 @@ OUT="$ROOT/target/tuna-parity"
 INSERTION_ONLY=0
 CLOSE_DIALOG_ONLY=0
 KEYRING_ONLY=0
+NOTIFY_ONLY=0
 WIDTH=1280
 HEIGHT=800
 while [ $# -gt 0 ]; do
@@ -42,7 +46,8 @@ while [ $# -gt 0 ]; do
         --workspace-insertion-only) INSERTION_ONLY=1; shift ;;
         --close-dialog-only) CLOSE_DIALOG_ONLY=1; shift ;;
         --keyring-prompt-only) KEYRING_ONLY=1; shift ;;
-        --help|-h) sed -n '2,23p' "$0"; exit 0 ;;
+        --notifications-only) NOTIFY_ONLY=1; shift ;;
+        --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
         *) echo "tuna-parity-capture: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -69,11 +74,11 @@ cleanup() {
 trap cleanup EXIT INT TERM
 # capture_fail <cause>: exit 1, naming the cause.
 capture_fail() {
-    [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY" = 00 ] || close_dialog_fail "$1"
+    [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY$NOTIFY_ONLY" = 000 ] || close_dialog_fail "$1"
     echo "tuna-parity-capture: $1" >&2
     exit 1
 }
-if [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY" != 00 ]; then
+if [ "$CLOSE_DIALOG_ONLY$KEYRING_ONLY$NOTIFY_ONLY" != 000 ]; then
     # shellcheck source=scripts/lib/tuna-parity-close-dialog.sh
     . "$ROOT/scripts/lib/tuna-parity-close-dialog.sh"
     # An earlier run's files would pass for this one's: every file this mode writes.
@@ -150,6 +155,8 @@ if [ -d "$REF/share" ]; then
     XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:$WORK/gnome51"
     export XDG_DATA_DIRS
 fi
+# The two apps of the notification states, installed before the shell starts.
+[ "$NOTIFY_ONLY" = 0 ] || "$PY" "$ROOT/scripts/lib/tuna-notify-capture-client.py" apps "$XDG_DATA_HOME/applications"
 # GNOME's reference runs as a GNOME session; so does this one, so
 # OnlyShowIn and NotShowIn decide the same way.
 XDG_CURRENT_DESKTOP=GNOME
@@ -292,6 +299,15 @@ if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
     jq -e 'any(.layers[]; .namespace == "tuna-close-dialog")' "$OUT/24-close-dialog.json" >/dev/null ||
         capture_fail "the close dialog went away before its frame"
     echo "tuna-parity-capture: close dialog frame in $OUT"
+    exit 0
+fi
+if [ "$NOTIFY_ONLY" = 1 ]; then
+    # The lock screen's wallpaper, as GNOME's: the desktop's.
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-uri "$(gsettings get org.gnome.desktop.background picture-uri)"
+    # shellcheck source=scripts/lib/tuna-parity-notifications.sh
+    . "$ROOT/scripts/lib/tuna-parity-notifications.sh"
+    notify_capture
+    echo "tuna-parity-capture: notification frames in $OUT"
     exit 0
 fi
 # keyring_wait <state> <jq filter> <what>: until the shell's accessible tree,
