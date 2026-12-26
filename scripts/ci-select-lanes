@@ -361,7 +361,11 @@ CODE_OWNED = [
     # The profile the blur's power-saver key follows, and its daemon there
     # (G-SHELL-BLUR-POWER-SAVER).
     ("crates/shell-gtk/src/services.rs", ["blur-parity"]),
-    ("scripts/lib/tuna-service-stubs.py", ["blur-parity"]),
+    ("scripts/lib/tuna-service-stubs.py", ["blur-parity", "orca-speech"]),
+    # G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION (#3175) runs only in orca-speech.
+    ("crates/shell-gtk/src/share_prompter.rs", ["orca-speech"]),
+    ("crates/shell-host/src/share_prompt.rs", ["orca-speech"]),
+    ("crates/shell-host/src/share_prompt/*", ["orca-speech"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
@@ -816,7 +820,12 @@ OWNED = [
     # G-CLOUD-DRIVES-NOTIFY, P-EX-CLOUDDRIVE) and its cloud drive service
     # and file manager stand-in.
     ("scripts/lib/tuna-cloud-drives-proof.sh", ["gtk-shell", "journey"]),
-    ("scripts/lib/tuna-clouddrive-stub.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-clouddrive-stub.py", ["gtk-shell", "orca-speech"]),
+    # Sourced by it: the --share-prompt-isolation-only slice
+    # (G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION, #3175) and its accessibility
+    # client. orca-speech runs it: its Ubuntu 26.04 bus reports ProcessFD.
+    ("scripts/lib/tuna-share-prompt-isolation-proof.sh", ["gtk-shell", "journey", "orca-speech"]),
+    ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
@@ -883,7 +892,9 @@ OWNED = [
     # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* in desktop-proofs. The
     # packages build and install it (step 3c-ii): journey checks the .deb
     # (G-ASSIST-INSTALL) and arch-package the Arch package.
-    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs"]),
+    # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
+    # against the real portal (ADR 0028 step 3).
+    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
     # The installed-package check those lanes and fedora-package run.
@@ -1012,6 +1023,9 @@ OWNED = [
     ("scripts/lib/tuna-drm-lease-probe.c", ["drm-smoke"]),
     ("scripts/tuna-portal-security", ["portal-security"]),
     ("scripts/lib/tuna-portal-artifact*", ["portal-security"]),
+    # G-ASSIST-CONSENT's driver (#1825); its run script is under
+    # tests/portal-reference.
+    ("scripts/lib/tuna-assist-consent-proof.py", ["portal-security"]),
     # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
     ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),

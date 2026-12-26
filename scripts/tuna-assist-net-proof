@@ -294,7 +294,9 @@ def scenario(host, helper):
     check(peer == host.key, "the right code gives the helper the host's identity key")
     check(paired(host) == ("paired", helper.key),
           "the right code gives the host the helper's identity key")
-    host.call("allow")
+    # No Allow: it asks the ScreenCast portal for the screen (ADR 0028 step 3),
+    # which these namespaces do not have. The cut comes well within the time
+    # to answer. G-ASSIST-CONSENT covers the allowed session.
     return time.time() + GRACE
 
 

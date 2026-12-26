@@ -780,16 +780,18 @@ have not been tested together: each is tested with stand-ins. **Sending is not
 implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
 service sends only reading requests. The list of the account's shares is read but
 not yet used. Also missing in the service are the checks after sending and public
-links. Limits of the dialog as it is: the accept path is tested only with
-stand-ins, not in a nested shell; a press is dated by its event's time, which the
+links. Limits of the dialog as it is: confirming is tested only with stand-ins,
+not in a nested shell; a press is dated by its event's time, which the
 compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
 otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
-there is no test yet for the second [condition](#conditions) (accessibility
-through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest
-screen is refused rather than scrolled; and being covered by a surface that does
-not take the keyboard focus does not restart the delay. Code that creates,
-changes or removes a share needs its own security review, and must meet the
-review's
+the second [condition](#conditions) (accessibility through `xdg-dbus-proxy`,
+XTEST) is tested in a nested shell on Ubuntu 26.04
+(`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
+no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; a
+dialog that does not fit on the smallest screen is refused rather than scrolled;
+and being covered by a surface that does not take the keyboard focus does not
+restart the delay. Code that creates, changes or removes a share needs its own
+security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -1518,7 +1520,7 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b and 3b are done, of the sub-slices 3a to 3g under
+   3a-2b, 3b and 3c are done, of the sub-slices 3a to 3g under
    [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
    folders read-only, and only with `--placeholders`.
 4. Emblems and conflict notifications in Files.
@@ -1527,10 +1529,12 @@ open call, not a file on disk.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b and 3b are implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b and 3c are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a read-only mount of them
-([`mount`](../../crates/clouddrive/src/mount.rs)) and the service's use of it for
+([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
+downloading everything ([`guard`](../../crates/clouddrive/src/guard.rs)) and the
+service's use of them for
 new folders under `--placeholders` exist. The packaged unit does not pass that
 option, so by default a placeholder is not on disk for anyone. Where it says
 *unverified*, it is a reading of source or documentation, or an expectation,
@@ -1743,6 +1747,24 @@ stops no program that opens files anyway. Instead:
    LocalSearch to skip the tree (*unverified*, as is whether its default
    settings would index a drive folder at all).
 
+As built in 3c:
+
+- The limit counts the size that the listing gave, not what the download then
+  has. A download that started and failed counts; one that could not start, as
+  offline, does not. The notification is sent at most once in 60 seconds and
+  names no file.
+- The `.thumbnailer` files are read once, when the first drive is mounted, so a
+  thumbnailer installed later is not known until the service starts again. A
+  name without a folder is looked up in the service's `PATH`. Shells,
+  interpreters and launchers that `Exec` names (such as `env`, `sh`, `python`,
+  `flatpak` or `bwrap`) are never refused, and no `.thumbnailer` file that
+  begins with one adds a program. LocalSearch's extractor is known by the file
+  name of its executable.
+- The requesting process is known by `/proc/<pid>/exe`. One that cannot be read
+  is let through. **A sandboxed thumbnailer may not be recognised**: what its
+  process looks like from outside the sandbox is *unverified*. The limit still
+  holds for it.
+
 A VM test must record what Files, its thumbnailers, its search and LocalSearch
 open in a mounted drive of a stock session.
 
@@ -1917,7 +1939,7 @@ work and a missing `/dev/fuse` fails the job.
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
-| 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
+| 3c (done) | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |

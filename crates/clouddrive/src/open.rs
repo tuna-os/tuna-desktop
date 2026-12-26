@@ -21,6 +21,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const SUMMARY: &str = "Cannot open this item";
 const BODY: &str = "Its page on the storage service could not be opened.";
 
+const LIMIT_SUMMARY: &str = "Too many cloud files opened at once";
+const LIMIT_BODY: &str = "Some were not downloaded. Try again in a minute, or use \
+    “Always keep on this device” for the files you need.";
+
 /// The item was not opened. It says no more: see [`open`].
 #[derive(Debug)]
 pub struct NotOpened;
@@ -33,7 +37,7 @@ pub async fn open(path: &Path) -> Result<(), NotOpened> {
     let opened = launch(&session, path).await;
     if opened.is_none() {
         // Nothing to do if this fails too.
-        let _ = notify(&session).await;
+        let _ = notify(&session, SUMMARY, BODY).await;
     }
     opened.ok_or(NotOpened)
 }
@@ -55,7 +59,22 @@ async fn launch(session: &Connection, path: &Path) -> Option<()> {
     status.success().then_some(())
 }
 
-async fn notify(session: &Connection) -> zbus::Result<()> {
+/// Tells that the [limit](crate::guard::Limit) on downloads was hit, on a
+/// thread of its own: the opens of a mount must not wait for it.
+pub(crate) fn notify_limit() {
+    let tell = || {
+        futures_lite::future::block_on(async {
+            let session = Builder::session().method_timeout(TIMEOUT).build();
+            // Nothing to do if this fails.
+            if let Ok(session) = session.await {
+                let _ = notify(&session, LIMIT_SUMMARY, LIMIT_BODY).await;
+            }
+        });
+    };
+    let _ = std::thread::Builder::new().spawn(tell);
+}
+
+async fn notify(session: &Connection, summary: &str, body: &str) -> zbus::Result<()> {
     let actions: &[&str] = &[];
     let hints = HashMap::<&str, Variant>::new();
     session
@@ -68,8 +87,8 @@ async fn notify(session: &Connection) -> zbus::Result<()> {
                 "Cloud Drives",
                 0_u32,
                 "folder-remote",
-                SUMMARY,
-                BODY,
+                summary,
+                body,
                 actions,
                 hints,
                 -1_i32,

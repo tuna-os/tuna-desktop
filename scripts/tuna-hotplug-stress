@@ -54,6 +54,9 @@ back. After every step it gates on the compositor state
              output's strip; with workspaces-only-on-primary on, a workspace
              switch leaves the secondary's alone; off, it is in the
              primary's once that output is unplugged (ADR 0019 slice 3)
+  H-SCROLL-REPLUG  in scroll mode the strips list has the same entries
+             before and after an unplug and replug of B, and of every
+             connector (ADR 0019 slice 4)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -669,6 +672,25 @@ def run(args):
             (config / "monitors.xml").write_text(
                 f'<monitors version="2"><configuration>{body}</configuration></monitors>\n')
 
+        def ends_with_a_alone(proof):
+            """A scroll proof leaves A the only connected output however it
+            ends, so that one failure does not stop the steps after it."""
+            def run():
+                try:
+                    return proof()
+                except Exception as error:
+                    # Before the cleanup, whose own failure would replace it.
+                    print(f"tuna-hotplug-stress: {proof.__name__}: {error}", flush=True)
+                    raise
+                finally:
+                    # A first: a proof may fail with every connector unplugged.
+                    vkms.plug(0, True)
+                    wait_for(f"{proof.__name__}: {A} plugged", lambda: A in outputs())
+                    vkms.plug(2, False)
+                    vkms.plug(1, False)
+                    check(f"{proof.__name__}: {A} alone", [A])
+            return run
+
         def lock_hotplug():
             """H-LOCK-HOTPLUG: GNOME's lock screen covers every monitor,
             one plugged in while locked too (unlockDialog.js
@@ -902,6 +924,7 @@ def run(args):
                     f"Session.Closed, portal Closed at {portal_at - unplugged:.2f}s, node gone, 0 phantom renders; "
                     f"new cast of {A} (node {node_a}) streamed 3 buffers")
 
+        @ends_with_a_alone
         def scroll_origin():
             """H-SCROLL-ORIGIN: in scroll mode the strip is on the primary
             where the primary is, here B to the right of A (ADR 0019 slice
@@ -944,19 +967,32 @@ def run(args):
                 wait_for("H-SCROLL-ORIGIN: scroll mode off", lambda: state().get("session_mode") == "gnome")
             apply([(A, 0, 1.0, True)] + [(n, x_, scale, False) for n, x_, scale in row])
             check(f"scroll origin: {A} primary again", [A, B, C])
-            plug(2, {0, 1}, f"scroll origin: unplug {C}")
-            plug(1, {0}, f"scroll origin: unplug {B}")
             return f"with {B} primary at x={rect[0]}, right of {A}, the strip's first column started at x={x}"
 
+        @ends_with_a_alone
         def scroll_clip():
             """H-SCROLL-CLIP: a strip column scrolled past the primary's edge
             takes no click on the output beside it (ADR 0019 slice 2). A and
             B connected, A primary; A alone again at the end."""
-            # Scroll mode goes on with A alone, so every column is A's and
-            # stays so when B arrives: enough to overflow it.
+            # Scroll mode goes on with A alone, so every column starts on A.
+            # B's client's goes home when B arrives; the other two, at full
+            # width, put the second wholly past A's edge, and its far part
+            # past B's own column.
             toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
             send(toggle)
             wait_for("H-SCROLL-CLIP: scroll mode", lambda: state().get("session_mode") == "scroll")
+
+            def on_client_a():
+                if state().get("focused") == (window("A") or {}).get("id"):
+                    return True
+                send("chord KEY_LEFTMETA KEY_RIGHT")
+                time.sleep(0.5)
+                return False
+
+            # The focus stays on a column that stays on A.
+            send("chord KEY_LEFTMETA KEY_HOME")
+            time.sleep(0.5)
+            wait_for("H-SCROLL-CLIP: client A's column focused", on_client_a)
             vkms.plug(1, True)
             counts["hotplugs"] += 1
             wait_for(f"H-SCROLL-CLIP: {B} plugged", lambda: sorted(outputs()) == sorted([A, B]))
@@ -970,25 +1006,40 @@ def run(args):
                 first column has the focus."""
                 snapshot = state()
                 first = next((strip["columns"][0] for strip in snapshot.get("strips", [])
-                              if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]), [])
+                              if strip["output"] == A and strip["columns"]
+                              and strip["workspace"] == snapshot.get("active_workspace")), [])
                 if snapshot.get("focused") not in first:
                     return None
                 ours = [i for strip in snapshot.get("strips", []) if strip["output"] == A
                         for column in strip["columns"] for i in column]
+                theirs = [i for strip in snapshot.get("strips", []) if strip["output"] == B
+                          for column in strip["columns"] for i in column]
                 bx, by, bw, bh = outputs()[B]["rect"]
+                # Right of B's own columns: a click there reaches A's column
+                # or nothing.
+                clear = max([bx] + [w["rect"][0] + w["rect"][2]
+                                    for w in snapshot.get("windows", []) if w["id"] in theirs])
                 for w in snapshot.get("windows", []):
                     x, y, width, height = w["rect"]
-                    left, right = max(x, bx), min(x + width, bx + bw)
+                    left, right = max(x, clear), min(x + width, bx + bw)
                     top, bottom = max(y, by), min(y + height, by + bh)
                     if (w["layout"] == "Strip" and w["id"] in ours and w["id"] not in first
                             and right - left > 40 and bottom - top > 40):
                         return w["id"], ((left + right) // 2, (top + bottom) // 2)
                 return None
 
+            def toggle_full_widths():
+                """Full width on A's first and last columns, or back off it,
+                the view left at the first."""
+                for key in ("HOME", "F", "END", "F", "HOME"):
+                    send(f"chord KEY_LEFTMETA KEY_{key}")
+                    time.sleep(0.5)
+
+            widened = False
             try:
                 try:
-                    # The view at the first column, so that the last overflows.
-                    send("chord KEY_LEFTMETA KEY_HOME")
+                    toggle_full_widths()
+                    widened = True
                     column, (px, py) = wait_for(f"H-SCROLL-CLIP: a column of {A} reaching onto {B}", overflowing)
 
                     def on_point():
@@ -1010,11 +1061,14 @@ def run(args):
                 except RuntimeError as error:
                     raise RuntimeError(f"{error}; {seen()}") from None
             finally:
+                # Column widths outlast the mode: put them back.
+                if widened:
+                    toggle_full_widths()
                 send(toggle)
                 wait_for("H-SCROLL-CLIP: scroll mode off", lambda: state().get("session_mode") == "gnome")
-            plug(1, {0}, f"scroll clip: unplug {B}")
             return f"a click on {B} at {px},{py}, over column {column} of {A}, left focus on {after}"
 
+        @ends_with_a_alone
         def scroll_outputs():
             """H-SCROLL-OUTPUTS: every output has its own strip, on every
             workspace for a secondary with workspaces-only-on-primary on, and
@@ -1098,7 +1152,6 @@ def run(args):
                     settled("scroll mode off", lambda: state().get("session_mode") == "gnome")
             finally:
                 only_on_primary(before)
-            check(f"{label}: unplug {B}", [A])
             return f"with the setting on {B}'s column stayed through a switch; columns were on {own}, and all on {A} with {B} unplugged"
 
         def start_tablet():
@@ -1141,12 +1194,75 @@ def run(args):
                      lambda: tablet_output() != before)
             output = tablet_output()
             pen_lands(output)
-            stored = subprocess.check_output(
-                ["gsettings", "get", f"org.gnome.desktop.peripherals.tablet:{TABLET_PATH}", "output"],
-                env=env, text=True).strip()
-            if stored != "['', '', '']" if output is None else f"'{output}'" not in stored:
-                raise RuntimeError(f"switch-monitor to {output or 'the span'} stored {stored}")
+            def stored():
+                value = subprocess.check_output(
+                    ["gsettings", "get", f"org.gnome.desktop.peripherals.tablet:{TABLET_PATH}", "output"],
+                    env=env, text=True).strip()
+                return value == "['', '', '']" if output is None else f"'{output}'" in value
+            # The compositor maps the tablet before the setting reads back.
+            wait_for(f"switch-monitor to {output or 'the span'} to be stored", stored)
             return output
+
+        @ends_with_a_alone
+        def scroll_replug():
+            """H-SCROLL-REPLUG: columns go home and views are kept, so the
+            strips list has the same entries after an unplug and replug of B,
+            and of every connector (ADR 0019 slice 4). Every client's home is
+            connected: whatever order the kernel reports the outputs in,
+            each column has one place to return to. A primary; A alone
+            before and after."""
+            label = "scroll replug"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            plug(2, {0, 1, 2}, f"{label}: plug {C}")
+            wa, wb = max_scale(A)[1], max_scale(B)[1]
+            row = [(A, 0, 1.0, True), (B, wa, 1.0, False), (C, wa + wb, 1.0, False)]
+            places = [0, wa, wa + wb]
+
+            def arranged():
+                return [outputs().get(n, {}).get("rect", [None])[0] for n in (A, B, C)] == places
+
+            apply(row)
+            check(f"{label}: {A}, {B}, {C} in a row", [A, B, C], (f"outputs at x={places}", arranged))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def entries(strips):
+                """The strips whatever order the outputs are listed in: a
+                replugged one goes to the end."""
+                return sorted(strips or [], key=lambda s: (s["output"], str(s["workspace"])))
+
+            def replugged(what, unplug, replug, left, before):
+                unplug()
+                counts["hotplugs"] += 1
+                wait_for(f"H-SCROLL-REPLUG: {what} unplugged", lambda: sorted(outputs()) == left)
+                time.sleep(1)
+                replug()
+                counts["hotplugs"] += 1
+                wait_for(f"H-SCROLL-REPLUG: {what} replugged", lambda: sorted(outputs()) == sorted([A, B, C]))
+                apply(row)
+                try:
+                    wait_for(f"H-SCROLL-REPLUG: the same strips after replugging {what}",
+                             lambda: arranged() and entries(state().get("strips")) == entries(before))
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; before {before}; {seen()}") from None
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-REPLUG: scroll mode", lambda: state().get("session_mode") == "scroll")
+                time.sleep(1)
+                before = state().get("strips")
+                for name in (B, C):
+                    if not any(s["output"] == name and s["columns"] for s in before):
+                        raise RuntimeError(f"H-SCROLL-REPLUG: no column on {name}; {seen()}")
+                replugged(B, lambda: vkms.plug(1, False), lambda: vkms.plug(1, True), sorted([A, C]), before)
+                replugged("every connector", lambda: vkms.plug_all(False), lambda: vkms.plug_all(True),
+                          [], before)
+            finally:
+                # A failure may leave no output to type at.
+                vkms.plug(0, True)
+                wait_for(f"H-SCROLL-REPLUG: {A} plugged", lambda: A in outputs())
+                send(toggle)
+                wait_for("H-SCROLL-REPLUG: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            return f"the strips {before} came back after unplugging {B}, and {A}, {B} and {C}"
 
         def tablet_cycle():
             """H-TABLET-CYCLE, with A, B and C connected before and after."""
@@ -1247,6 +1363,10 @@ def run(args):
             assertions["H-SCROLL-OUTPUTS"] = [True, scroll_outputs()]
         except (RuntimeError, subprocess.SubprocessError) as error:
             assertions["H-SCROLL-OUTPUTS"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-REPLUG"] = [True, scroll_replug()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-REPLUG"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug

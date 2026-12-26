@@ -1,0 +1,308 @@
+//! The screen of an allowed session (ADR 0028, step 3): the ScreenCast portal
+//! is asked for one monitor, as an ordinary client, and the request and the
+//! grant are withdrawn when the session ends. The PipeWire node is not
+//! opened or read, so nothing is encoded or sent.
+//!
+//! Each session asks on a bus connection of its own, which is closed when the
+//! session ends. The portal drops what a client that left the bus had asked
+//! for or been granted, so a reply that comes late cannot leave a grant open.
+//!
+//! The lock is read from `org.gnome.ScreenSaver`, which the shell serves: it
+//! is active once the lock screen is shown. The screen is asked for only
+//! while that can be read and says unlocked.
+
+use std::collections::HashMap;
+use std::future::{pending, Future};
+use std::time::Duration;
+
+use n0_future::StreamExt;
+use tokio::sync::oneshot;
+use tokio::time::{sleep, timeout};
+use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
+use zbus::proxy::{MethodFlags, SignalStream};
+use zbus::{Connection, OwnedVariant, Proxy, Variant};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
+const REQUEST: &str = "org.freedesktop.portal.Request";
+const SESSION: &str = "org.freedesktop.portal.Session";
+
+const SAVER: &str = "org.gnome.ScreenSaver";
+const SAVER_PATH: &str = "/org/gnome/ScreenSaver";
+
+/// How long after a failure the lock state is tried again.
+const LOCK_RETRY: Duration = Duration::from_millis(200);
+/// How long the bus is given to connect, and the screen saver to say whether
+/// it is active.
+const LOCK_READ: Duration = Duration::from_secs(2);
+/// How long each step of the withdrawal is given. Closing the connection
+/// withdraws whatever a `Close` did not.
+const CLOSE: Duration = Duration::from_millis(500);
+
+// Why the screen side ends a session, as `SessionEnded` gives it.
+const LOCKED: &str = "locked";
+const NO_LOCK_STATE: &str = "no-lock-state";
+const REFUSED_BY_PORTAL: &str = "portal";
+
+/// What has been asked for and may have to be closed.
+#[derive(Default)]
+struct Opened {
+    /// The request that waits for its `Response`.
+    request: Option<String>,
+    session: Option<String>,
+}
+
+/// The screen of one host session, from the claim until `stop` is sent or
+/// dropped. The portal is asked only once `allowed` is sent. When the session
+/// is to end, `ended` is told why.
+pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
+    connect: impl Fn() -> C,
+    allowed: oneshot::Receiver<()>,
+    ended: oneshot::Sender<&'static str>,
+    stop: oneshot::Receiver<()>,
+) {
+    let mut connection = None;
+    let mut opened = Opened::default();
+    let why = tokio::select! {
+        biased;
+        _ = stop => None,
+        why = run(connect, allowed, &mut connection, &mut opened) => Some(why),
+    };
+    // First, so that the session does not wait for the portal.
+    if let Some(why) = why {
+        let _ = ended.send(why);
+    }
+    if let Some(connection) = connection {
+        close(connection, opened).await;
+    }
+}
+
+/// Returns why the session is to end.
+async fn run<C: Future<Output = zbus::Result<Connection>>>(
+    connect: impl Fn() -> C,
+    mut allowed: oneshot::Receiver<()>,
+    kept: &mut Option<Connection>,
+    opened: &mut Opened,
+) -> &'static str {
+    // While the prompts are open, a lock ends the session. A state that
+    // cannot be read matters only once the screen is to be asked for, so it
+    // is tried again until then: the shell may start, or be restarted.
+    let early = async {
+        loop {
+            if let Some(connection) = connected(&connect, kept).await {
+                if let Ok(mut lock) = Lock::watch(&connection).await {
+                    if lock.ended().await == LOCKED {
+                        return LOCKED;
+                    }
+                }
+            }
+            sleep(LOCK_RETRY).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        why = early => return why,
+        answer = &mut allowed => if answer.is_err() {
+            return pending().await;
+        },
+    }
+    let Some(connection) = connected(&connect, kept).await else {
+        return NO_LOCK_STATE;
+    };
+    // Read again: what was seen above may be old.
+    let Ok(mut lock) = Lock::watch(&connection).await else {
+        return NO_LOCK_STATE;
+    };
+    tokio::select! {
+        // The lock first: with the screen locked, nothing is asked.
+        biased;
+        why = lock.ended() => why,
+        _ = share(&connection, opened) => REFUSED_BY_PORTAL,
+    }
+}
+
+/// The session's bus connection, made now if there is none yet.
+async fn connected<C: Future<Output = zbus::Result<Connection>>>(
+    connect: &impl Fn() -> C,
+    kept: &mut Option<Connection>,
+) -> Option<Connection> {
+    if kept.is_none() {
+        *kept = timeout(LOCK_READ, connect()).await.ok()?.ok();
+    }
+    kept.clone()
+}
+
+/// The lock state, followed.
+struct Lock {
+    active: bool,
+    changes: SignalStream<'static>,
+    owners: NameOwnerChangedStream,
+}
+
+impl Lock {
+    /// Fails when the state cannot be read.
+    async fn watch(connection: &Connection) -> zbus::Result<Self> {
+        let read = async {
+            let saver: Proxy<'static> = Proxy::new(connection, SAVER, SAVER_PATH, SAVER).await?;
+            let bus = DBusProxy::new(connection).await?;
+            // Both before the read, so that no change falls in between.
+            let changes = saver.receive_signal("ActiveChanged").await?;
+            let owners = bus
+                .receive_name_owner_changed_with_args(&[(0, SAVER)])
+                .await?;
+            // Not started by this: with no shell there is no state to read.
+            let active: Option<bool> = saver
+                .call_with_flags("GetActive", MethodFlags::NO_AUTO_START, &())
+                .await?;
+            Ok(Self {
+                active: active.ok_or(zbus::Error::InvalidReply)?,
+                changes,
+                owners,
+            })
+        };
+        timeout(LOCK_READ, read)
+            .await
+            .unwrap_or(Err(zbus::Error::InvalidReply))
+    }
+
+    /// Returns once the screen is locked, or that can no longer be read.
+    async fn ended(&mut self) -> &'static str {
+        while !self.active {
+            tokio::select! {
+                changed = self.changes.next() => match changed {
+                    Some(message) => match message.body().deserialize::<bool>() {
+                        Ok(active) => self.active = active,
+                        Err(_) => return NO_LOCK_STATE,
+                    },
+                    None => return NO_LOCK_STATE,
+                },
+                _ = self.owners.next() => return NO_LOCK_STATE,
+            }
+        }
+        LOCKED
+    }
+}
+
+/// The paths the portal will use for this connection's handle tokens, known
+/// before it replies.
+fn path(connection: &Connection, kind: &str, token: &str) -> zbus::Result<String> {
+    let name = connection.unique_name().ok_or(zbus::Error::InvalidReply)?;
+    let sender = name.as_str().trim_start_matches(':').replace('.', "_");
+    Ok(format!("{PORTAL_PATH}/{kind}/{sender}/{token}"))
+}
+
+fn options(token: &str) -> HashMap<&'static str, Variant<'_>> {
+    HashMap::from([("handle_token", Variant::from(token))])
+}
+
+/// Makes one portal request, and returns its results if it was granted.
+async fn request<B>(
+    connection: &Connection,
+    opened: &mut Opened,
+    method: &str,
+    token: &str,
+    body: &B,
+) -> zbus::Result<HashMap<String, OwnedVariant>>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let at = path(connection, "request", token)?;
+    let proxy: Proxy<'_> = Proxy::new(connection, PORTAL, at.clone(), REQUEST).await?;
+    // Before the call, so that the answer cannot be missed.
+    let mut responses = proxy.receive_signal("Response").await?;
+    opened.request = Some(at);
+    connection
+        .call_method(Some(PORTAL), PORTAL_PATH, Some(SCREEN_CAST), method, body)
+        .await?;
+    let response = responses.next().await.ok_or(zbus::Error::InvalidReply)?;
+    opened.request = None;
+    let (code, results): (u32, HashMap<String, OwnedVariant>) = response.body().deserialize()?;
+    if code == 0 {
+        Ok(results)
+    } else {
+        Err(zbus::Error::Failure(format!("{method}: response {code}")))
+    }
+}
+
+/// Asks for the screen, and holds it until the portal takes it away. It
+/// returns only then, or when the portal did not grant it.
+async fn share(connection: &Connection, opened: &mut Opened) -> zbus::Result<()> {
+    let session = path(connection, "session", "tuna_session")?;
+    let proxy: Proxy<'_> = Proxy::new(connection, PORTAL, session.clone(), SESSION).await?;
+    let mut closed = proxy.receive_signal("Closed").await?;
+    let bus = DBusProxy::new(connection).await?;
+    let mut owners = bus
+        .receive_name_owner_changed_with_args(&[(0, PORTAL)])
+        .await?;
+    // The portal frontend leaving or being replaced takes the session with
+    // it. Its being started by the first call does not.
+    let lost = async {
+        while let Some(change) = owners.next().await {
+            if change
+                .args()
+                .map_or(true, |args| args.old_owner().is_some())
+            {
+                break;
+            }
+        }
+    };
+    let held = async {
+        opened.session = Some(session.clone());
+        let mut create = options("tuna_create");
+        create.insert("session_handle_token", Variant::from("tuna_session"));
+        let results = request(
+            connection,
+            opened,
+            "CreateSession",
+            "tuna_create",
+            &(create,),
+        )
+        .await?;
+        let given = results
+            .get("session_handle")
+            .and_then(|handle| <&str>::try_from(&**handle).ok());
+        if given != Some(session.as_str()) {
+            return Err(zbus::Error::InvalidReply);
+        }
+        let handle = zbus::ObjectPath::try_from(session.as_str())?;
+        let mut select = options("tuna_select");
+        // One monitor, with the cursor in the picture, and nothing kept: no
+        // restore token is given or asked for, so every session asks again.
+        select.insert("types", Variant::from(1u32));
+        select.insert("multiple", Variant::from(false));
+        select.insert("cursor_mode", Variant::from(2u32));
+        select.insert("persist_mode", Variant::from(0u32));
+        request(
+            connection,
+            opened,
+            "SelectSources",
+            "tuna_select",
+            &(&handle, select),
+        )
+        .await?;
+        let start = (&handle, "", options("tuna_start"));
+        request(connection, opened, "Start", "tuna_start", &start).await?;
+        // Granted. The node is not opened.
+        pending::<zbus::Result<()>>().await
+    };
+    tokio::select! {
+        biased;
+        _ = closed.next() => Ok(()),
+        () = lost => Ok(()),
+        result = held => result,
+    }
+}
+
+/// Closes the pending request and the session, then leaves the bus.
+async fn close(connection: Connection, opened: Opened) {
+    let pending = opened.request.map(|path| (path, REQUEST));
+    let session = opened.session.map(|path| (path, SESSION));
+    for (path, interface) in pending.into_iter().chain(session) {
+        let call =
+            connection.call_method(Some(PORTAL), path.as_str(), Some(interface), "Close", &());
+        // It may be gone already.
+        let _ = timeout(CLOSE, call).await;
+    }
+    let _ = timeout(CLOSE, connection.close()).await;
+}
