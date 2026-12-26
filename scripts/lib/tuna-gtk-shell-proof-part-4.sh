@@ -335,6 +335,32 @@ until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11
     showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
 showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after close zoom-out"; }
+# The only card of a group is drawn at the product of the card's and the
+# group's zooms (s squared) while its layout follows s.
+lone_mark=$(($(wc -l < "$LOG") + 1))
+notify "Message Clock 3" "A lone card" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify 3 failed"; }
+wait_log "$lone_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=0\.0000 extent=0\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "lone card did not start at 0"; }
+anim_clock 800
+wait_log "$lone_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "lone card did not settle at 100 ms"; }
+lone_close_mark=$(($(wc -l < "$LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-lone-close.json" 20 --press "Close" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not close lone card"; }
+wait_log "$lone_close_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing lone card did not start at 1.0"; }
+anim_clock 850
+wait_log "$lone_close_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=0\.0625 extent=0\.2500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing lone card was not scale 0.0625, extent 0.25 at 50 ms"; }
+anim_clock 900
+wait_log "$lone_close_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing lone card did not settle at 100 ms"; }
+end=$(($(date +%s) + 5))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-lone-empty.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-msg-lone-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+showing "$ARTIFACTS/a11y-msg-lone-empty.json" "No Notifications" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after closing the lone card"; }
 # A card expands in the running shell (#501), on the real clock and before
 # Reduced Motion, which would land it at once; G-TRANSIENT-SETTLE below
 # requires its 200 ms to have played.
@@ -399,7 +425,7 @@ xdotool key Escape
 tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "restored full message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
-pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and groups expand/collapse over 200 ms on the proof clock; Reduced Motion drops the item zoom and snaps group height; animations off are instant"
+pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and a group's only card zooms out at the square of the item's scale; groups expand/collapse over 200 ms on the proof clock; Reduced Motion drops the item zoom and snaps group height; animations off are instant"
 open_power_menu() {
     open_qs
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 20 --press "Power Off Menu"

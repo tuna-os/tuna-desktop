@@ -546,6 +546,7 @@ gtk-shell	color-filter/assertions.txt	G-SHELL-STABLE
 gtk-shell	colour-icc/assertions.txt	D-COLOR-FEEDBACK
 gtk-shell	colour-icc/assertions.txt	D-COLOR-ICC
 gtk-shell	colour/assertions.txt	D-COLOR-CAPTURE
+gtk-shell	dialog-bounds/assertions.txt	DIALOG-BOUNDS
 gtk-shell	dictation/assertions.txt	G-DICTATION-CANCEL
 gtk-shell	dictation/assertions.txt	G-DICTATION-COMMIT
 gtk-shell	dictation/assertions.txt	G-DICTATION-KEYS

@@ -131,6 +131,27 @@ fn scaled_size(size: i32, scale: f64) -> i32 {
     (f64::from(size) * scale).round() as i32
 }
 
+/// The padding around a dash button's icon, both sides together (the
+/// 64 px icon's button is 80 px wide).
+const ICON_PADDING: f64 = 16.0;
+
+/// The side of the box an `icon` px icon is drawn in, at item `scale`.
+/// GNOME lays the item's button out in the scaled width, leaving the icon
+/// that width less the padding, and then scales the button again.
+fn icon_box(icon: i32, scale: f64) -> f64 {
+    let button = (f64::from(icon) + ICON_PADDING) * scale;
+    (button - ICON_PADDING).clamp(0.0, f64::from(icon)) * scale
+}
+
+/// What [`IconScale`] scales its child by: the item scales the whole
+/// button by `scale` already, so this is what is left to [`icon_box`].
+fn icon_factor(icon: i32, scale: f64) -> f64 {
+    if icon <= 0 || scale <= 0.0 {
+        return 0.0;
+    }
+    icon_box(icon, scale) / (f64::from(icon) * scale)
+}
+
 /// A label's opacity eases in (150 ms) or out (100 ms) from `drawn`; a
 /// fade, so Reduced Motion keeps it.
 pub fn label_tween(drawn: f64, shown: bool, start: Duration, policy: Motion) -> Tween {
@@ -368,6 +389,101 @@ type Settled = Box<dyn FnOnce(&DashItem)>;
 mod imp {
     use super::*;
 
+    pub struct IconScale {
+        pub child: RefCell<Option<gtk::Widget>>,
+        pub image: RefCell<Option<gtk::Image>>,
+        /// The scale of the dash item around it.
+        pub item_scale: Cell<f64>,
+        /// The drawn size last traced.
+        pub traced: Cell<(f32, f32)>,
+    }
+
+    impl Default for IconScale {
+        fn default() -> Self {
+            Self {
+                child: RefCell::default(),
+                image: RefCell::default(),
+                item_scale: Cell::new(1.0),
+                traced: Cell::default(),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for IconScale {
+        const NAME: &'static str = "TunaDashIconScale";
+        type Type = super::IconScale;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for IconScale {
+        fn dispose(&self) {
+            if let Some(child) = self.child.borrow_mut().take() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for IconScale {
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            // The child's own size: the item's room does not change.
+            match self.child.borrow().as_ref() {
+                Some(child) => child.measure(orientation, for_size),
+                None => (0, 0, -1, -1),
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let (Some(child), Some(image)) =
+                (self.child.borrow().clone(), self.image.borrow().clone())
+            else {
+                return;
+            };
+            let item_scale = self.item_scale.get();
+            if item_scale == 1.0 {
+                child.allocate(width, height, baseline, None);
+            } else {
+                // About the centre; never zero, as in the item.
+                let factor = icon_factor(image.pixel_size(), item_scale).max(1e-3) as f32;
+                let centre = gtk::graphene::Point::new(width as f32 / 2.0, height as f32 / 2.0);
+                let transform = gtk::gsk::Transform::new()
+                    .translate(&centre)
+                    .scale(factor, factor)
+                    .translate(&gtk::graphene::Point::new(-centre.x(), -centre.y()));
+                child.allocate(width, height, baseline, Some(transform));
+            }
+            if *TRACING {
+                self.trace_drawn(&image, item_scale);
+            }
+        }
+    }
+
+    impl IconScale {
+        /// The size the image is drawn at, both scales applied, as GTK
+        /// has it.
+        fn trace_drawn(&self, image: &gtk::Image, item_scale: f64) {
+            let obj = self.obj();
+            let Some(item) = obj
+                .ancestor(super::DashItem::static_type())
+                .and_downcast::<super::DashItem>()
+            else {
+                return;
+            };
+            let Some(bounds) = image.compute_bounds(&item) else {
+                return;
+            };
+            let drawn = (bounds.width(), bounds.height());
+            if self.traced.replace(drawn) != drawn {
+                trace(format_args!(
+                    "item {} icon drawn={:.1}x{:.1} scale={item_scale:.4}",
+                    item.key(),
+                    drawn.0,
+                    drawn.1
+                ));
+            }
+        }
+    }
+
     pub struct DashItem {
         /// The item's one child (its popover label is a child too).
         pub child: RefCell<Option<gtk::Widget>>,
@@ -384,6 +500,8 @@ mod imp {
         pub settled: RefCell<Option<Settled>>,
         pub(super) label: RefCell<Option<HoverLabel>>,
         pub label_text: RefCell<String>,
+        /// The app icon that follows the item's scale, if it has one.
+        pub icon: RefCell<Option<super::IconScale>>,
     }
 
     impl Default for DashItem {
@@ -401,6 +519,7 @@ mod imp {
                 settled: RefCell::new(None),
                 label: RefCell::new(None),
                 label_text: RefCell::default(),
+                icon: RefCell::default(),
             }
         }
     }
@@ -471,6 +590,33 @@ mod imp {
 }
 
 glib::wrapper! {
+    /// A dash button's app icon: laid out at its own size and drawn at
+    /// GNOME's while its item zooms ([`icon_box`]).
+    pub struct IconScale(ObjectSubclass<imp::IconScale>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl IconScale {
+    /// Around `child`, which holds `image`, at rest.
+    pub fn new(child: &impl IsA<gtk::Widget>, image: &gtk::Image) -> Self {
+        let wrapper: Self = glib::Object::new();
+        wrapper.set_halign(child.halign());
+        wrapper.set_valign(child.valign());
+        child.set_parent(&wrapper);
+        wrapper.imp().child.replace(Some(child.clone().upcast()));
+        wrapper.imp().image.replace(Some(image.clone()));
+        wrapper
+    }
+
+    fn set_item_scale(&self, scale: f64) {
+        if self.imp().item_scale.replace(scale) != scale {
+            self.queue_allocate();
+        }
+    }
+}
+
+glib::wrapper! {
     /// GNOME's DashItemContainer: one dash item, sized by its scale.
     pub struct DashItem(ObjectSubclass<imp::DashItem>)
         @extends gtk::Widget,
@@ -487,6 +633,18 @@ impl DashItem {
         item.imp().key.replace(key.to_owned());
         item.set_label_text(label);
         item
+    }
+
+    /// Draw the [`IconScale`] around `image` at GNOME's size as this
+    /// item zooms.
+    pub fn follow_icon(&self, image: &gtk::Image) {
+        let icon = image
+            .ancestor(IconScale::static_type())
+            .and_downcast::<IconScale>();
+        if let Some(icon) = icon.as_ref() {
+            icon.set_item_scale(self.imp().scale.get());
+        }
+        self.imp().icon.replace(icon);
     }
 
     pub fn key(&self) -> String {
@@ -517,6 +675,9 @@ impl DashItem {
         imp.opacity.set(opacity);
         self.set_opacity(opacity.clamp(0.0, 1.0));
         if imp.scale.replace(scale) != scale {
+            if let Some(icon) = imp.icon.borrow().as_ref() {
+                icon.set_item_scale(scale);
+            }
             self.queue_resize();
         }
     }
@@ -1053,6 +1214,39 @@ mod tests {
                     "{at}: width {width}, GNOME's row grew {grown}"
                 );
             }
+        }
+    }
+
+    /// The same capture's frames: the glyph of the started app's 64 px
+    /// icon fills 60/64 of its box, and was read 7, 30, 43 and 52 px wide
+    /// at 50, 100, 125 and 150 ms of the add and 60 px at rest.
+    #[test]
+    fn icons_match_the_gnome_51_frames() {
+        for (t, scale, glyph) in [
+            (50, 0.4375, 7.0),
+            (100, 0.75, 30.0),
+            (125, 0.8594, 43.0),
+            (150, 0.9375, 52.0),
+            (200, 1.0, 60.0),
+        ] {
+            let ours = icon_box(64, scale) * 60.0 / 64.0;
+            assert!(
+                (ours - glyph).abs() <= 1.0,
+                "{t} ms: glyph {ours}, GNOME {glyph}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_icon_box_ends_at_nothing_and_at_rest_is_whole() {
+        assert_eq!(icon_box(64, 0.0), 0.0);
+        assert_eq!(icon_box(64, 1.0), 64.0);
+        assert_eq!(icon_box(32, 1.0), 32.0);
+        // A removal, 50, 100 and 125 ms in: (80s - 16)s, never negative.
+        let (scale, _) = item_tweens((1.0, 1.0), false, true, ms(0), FULL);
+        for (t, side) in [(50, 16.3125), (100, 1.0), (125, 0.0)] {
+            let ours = icon_box(64, scale.at(ms(t)).0);
+            assert!((ours - side).abs() <= 0.01, "{t} ms: {ours}");
         }
     }
 

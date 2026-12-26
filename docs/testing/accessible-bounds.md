@@ -10,9 +10,14 @@ counted.
 To fix a container without moving anything, give it `padding: 0` and put the
 space on its children as margins. Draw a border as an `outline` with
 `outline-offset: -1px`, which takes no room. `popover.tuna-qs` in
-`crates/shell-gtk/src/style.css` does both. `QS-BOUNDS`
-(`crates/shell-gtk/src/a11y_text_tests.rs`) holds its buttons to their drawn
-positions.
+`crates/shell-gtk/src/style.css` does both. The modal dialog cards
+(`.modal-dialog`) give the space to their children. GTK counts a CSS margin
+inside a widget's size request, so a child that asks for a width has to add its
+margins to it (`close_dialog.rs`).
+
+`QS-BOUNDS` and `DIALOG-BOUNDS` (`crates/shell-gtk/src/a11y_text_tests.rs`)
+hold the quick-settings buttons, and the dialogs' buttons, entries and check
+buttons, to their drawn positions.
 
 ## Measured offsets
 
@@ -29,9 +34,9 @@ switches, scales and check buttons that the surface showed under test.
 | Date menu: other | contents, `.calendar-area` | (-11, -11) | Open |
 | Clipboard history: items | contents (7, 7), `.clipboard-content` (6, 6), `.clipboard-item` (6, 6) | (-19, -19) | Open |
 | Clipboard history: other | contents, `.clipboard-content` | (-13, -13) | Open |
-| End-session, uninstall, polkit, keyring, network, close, audio device, consent, display change, keyboard accessibility and welcome dialogs: buttons | `.modal-dialog` (24, 24), button box (0, 6) | (-24, -30) | Open |
-| Run a Command, uninstall, polkit, keyring, network and audio device dialogs: content | `.modal-dialog` (24, 24), content box (0, 12) | (-24, -36) | Open |
-| Mount password dialog | content box (0, 12) | (0, -12) | Open |
+| End-session, uninstall, polkit, keyring, network, close, audio device, consent, display change, keyboard accessibility and welcome dialogs: buttons | `.modal-dialog` (24, 24), button box (0, 6) | (-24, -30) | Fixed |
+| Run a Command, uninstall, polkit, keyring, network and audio device dialogs: content | `.modal-dialog` (24, 24), content box (0, 12) | (-24, -36) | Fixed |
+| Mount password dialog | content box (0, 12) | (0, -12) | Fixed |
 | Layout tour | `.layout-tour` (19, 19) | (-19, -19) | Open |
 | Shortcuts overlay header | `.tuna-shortcuts-header` (18, 12) | (-18, -12) | Open |
 | Shortcuts overlay modifiers | `.tuna-shortcuts-modifiers` (18, 0) | (-18, 0) | Open |

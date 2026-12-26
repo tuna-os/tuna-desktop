@@ -301,7 +301,7 @@ fn dash_tile(
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
     let (decorated, decor) = crate::launcher_entry::Decor::wrap(&image);
-    frame.append(&decorated);
+    frame.append(&crate::dash_motion::IconScale::new(&decorated, &image));
     tile.set_child(Some(&frame));
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("app-grid-running-dot");
@@ -2676,6 +2676,7 @@ impl OverviewUi {
     fn dash_slot(me: &Self, want: &DashWant) -> DashSlot {
         let (button, image, dot, decor) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
+        item.follow_icon(&image);
         me.dash_labels.hook(&item, &button);
         // A place opens in its handler (the file manager); it has no app
         // menu and is never pinned.
