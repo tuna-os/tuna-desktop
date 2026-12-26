@@ -150,7 +150,9 @@ window can be focused. It changes when:
 
 - a window gets focus: the output of its column, or of the window itself if
   it has no column;
-- a button, touch or stylus presses on an output, on a window or not;
+- a button, touch or stylus presses on an output, on a window or not. On a
+  window or its popup, the output is the window's, also where it reaches onto
+  another;
 - a monitor chord names an output;
 - the focused output is disconnected: the output of the window that then has
   focus, else the primary.
@@ -160,7 +162,9 @@ hovering focus a window. Nor does focus handed back without a choice: when a
 launcher closes, is unfocused or is minimized, when the overview closes, and
 when a window rule sends a new window to another workspace.
 
-Keys and the Super+wheel column binds act on the focused output's strip.
+Keys and the Super+wheel column binds act on the focused output's strip,
+passing over minimized windows. The focus ring, border and selection stay on
+the window with the keyboard, wherever the focused output is.
 New windows open there too, where GNOME uses the pointer's output. That
 choice belongs in `State::new_window_output`, which also picks the scale a
 new window is told first. A sideways strip swipe acts on
@@ -382,8 +386,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      opens as a column on B.
    - Implemented. A press moves no keyboard focus by itself: while the
      focused window is on another output, column commands act on the column
-     last focused in the focused output's strip, and do nothing on an empty
-     one.
+     last focused in the focused output's strip that is not minimized, and do
+     nothing on an empty one.
 6. **Drag between outputs.**
    - Acceptance test: `a_strip_window_dropped_on_another_output_joins_its_strip`.
      It covers a gap, a column, an empty output, Escape, and an unplug

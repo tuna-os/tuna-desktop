@@ -29891,11 +29891,8 @@ fn a_window_sent_to_its_named_workspace_keeps_the_focused_output() {
     assert!(f.manager.geometry(next.id).unwrap().loc.x >= 1280);
 }
 
-/// ADR 0019 slice 5: closing the overview gives focus back to the window on
-/// the other output without moving the focused output there.
-#[test]
-fn closing_the_overview_keeps_the_focused_output() {
-    let mut f = two_output_strips();
+/// Map the shell's overview surface.
+fn map_overview(f: &mut ThreeFixture) -> (Connection, EventQueue<Client>, Client) {
     let (conn, mut queue, mut client) = connect_shell(&mut f.comp);
     let qh = queue.handle();
     let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
@@ -29916,6 +29913,16 @@ fn closing_the_overview_keeps_the_focused_output() {
     pump(&mut f.comp, &mut queue, &mut client, |c| c.synced);
     f.manager.reconcile(&mut f.comp.state);
 
+    (conn, queue, client)
+}
+
+/// ADR 0019 slice 5: closing the overview gives focus back to the window on
+/// the other output without moving the focused output there.
+#[test]
+fn closing_the_overview_keeps_the_focused_output() {
+    let mut f = two_output_strips();
+    let _overview = map_overview(&mut f);
+
     click_at(&mut f, (1800.0, 400.0), 100);
     f.manager.focus(&mut f.comp.state, None);
     f.manager.set_overview_open(true);
@@ -29929,4 +29936,273 @@ fn closing_the_overview_keeps_the_focused_output() {
     map_toplevel(&mut f.comp, &conn, &mut queue, &mut next, "delta");
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(output_columns(&f, "secondary").len(), 1);
+}
+
+/// Open `title` as a new window and return its client and id.
+fn open_titled(
+    f: &mut ThreeFixture,
+    title: &str,
+) -> ((Connection, EventQueue<Client>, Client), u64) {
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+    f.manager.reconcile(&mut f.comp.state);
+    let window = f.manager.model().windows().find(|w| w.title == title);
+    ((conn, queue, client), window.unwrap().id)
+}
+
+/// A point on the empty part of the secondary output, and one in the gap at
+/// its left edge, on no window.
+const SECONDARY_EMPTY: (f64, f64) = (1800.0, 400.0);
+const SECONDARY_GAP: (f64, f64) = (1281.0, 400.0);
+
+/// ADR 0019 slice 5: a press elsewhere moves the focused output, not the
+/// focus mark, which shows where typing goes.
+#[test]
+fn a_press_on_another_output_keeps_the_focus_mark_on_the_focused_window() {
+    let mut f = two_output_strips();
+    let c = f.id_c;
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    f.manager.reconcile(&mut f.comp.state);
+    let ring = f.manager.focus_ring_color(&f.comp.state);
+    let border = f.manager.strip_border_look(&f.comp.state, c);
+    assert!(ring.is_some());
+
+    let marked = |f: &ThreeFixture| {
+        assert_eq!(f.manager.model().focused(), Some(c));
+        assert_eq!(f.manager.strip_selected(), Some(c));
+        assert_eq!(f.manager.focus_ring_color(&f.comp.state), ring);
+        assert_eq!(f.manager.strip_border_look(&f.comp.state, c), border);
+    };
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    marked(&f);
+
+    let (_delta, d) = open_titled(&mut f, "delta");
+    assert_eq!(output_columns(&f, "secondary"), [[d]]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    click_at(&mut f, SECONDARY_GAP, 200);
+    marked(&f);
+}
+
+/// ADR 0019 slice 5: a minimized window is no target for the keys on the
+/// focused output.
+#[test]
+fn keys_on_the_focused_output_pass_over_minimized_windows() {
+    const H_KEYCODE: u32 = 35;
+    let mut f = two_output_strips();
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    let ((conn, mut queue, mut delta), d) = open_titled(&mut f, "delta");
+    let (_epsilon, e) = open_titled(&mut f, "epsilon");
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    click_at(&mut f, SECONDARY_GAP, 200);
+    for _ in 0..2 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    let hidden = f.manager.hidden_by_minimize();
+    assert!(hidden.contains(&d) && hidden.contains(&e), "{hidden:?}");
+
+    // Nothing visible is left there: Alt+F4 closes nothing.
+    chord3(&mut f, &[ALT_LEFT_KEYCODE, F4_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut delta);
+    assert!(!delta.close_requested);
+    assert!(!f.manager.hidden_by_minimize().contains(&f.id_c));
+}
+
+/// ADR 0019 slice 5: a workspace switched to in the overview takes the
+/// focused output to the window it focuses.
+#[test]
+fn a_workspace_switch_in_the_overview_moves_the_focused_output() {
+    let mut f = two_output_strips();
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    let (a, b) = (f.id_a, f.id_b);
+    for id in [a, b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        assert!(f.manager.move_focused_relative(&mut f.comp.state, 1));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    let (_delta, d) = open_titled(&mut f, "delta");
+    assert_eq!(f.manager.model().focused(), Some(d));
+
+    let _overview = map_overview(&mut f);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.overview_focus_held());
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    let first = f.manager.model().focused().unwrap();
+    assert!([a, b].contains(&first));
+
+    let other = if first == a { b } else { a };
+    let columns = output_columns(&f, "tuna-0").concat();
+    let arrow = if columns.first() == Some(&first) {
+        ARROW_RIGHT_KEYCODE
+    } else {
+        ARROW_LEFT_KEYCODE
+    };
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, arrow]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(other));
+}
+
+/// ADR 0019 slice 5: when the window focused before the overview is gone at
+/// its close, the focused output follows the one that takes over.
+#[test]
+fn closing_the_focused_window_in_the_overview_moves_the_focused_output() {
+    let mut f = two_output_strips();
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    let (delta, d) = open_titled(&mut f, "delta");
+    assert_eq!(f.manager.model().focused(), Some(d));
+    let _overview = map_overview(&mut f);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let (conn, mut queue, mut client) = delta;
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.model().window(d).is_none());
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.model().focused().is_some());
+
+    let (_next, next) = open_titled(&mut f, "epsilon");
+    assert!(output_columns(&f, "tuna-0").concat().contains(&next));
+}
+
+/// ADR 0019 slice 5: a press elsewhere leaves the focused floating window
+/// over a fullscreen column.
+#[test]
+fn a_press_on_another_output_keeps_the_focused_floating_window_on_top() {
+    let mut f = two_output_strips();
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, c, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    let top = |f: &ThreeFixture| f.manager.render_entries().last().unwrap().0;
+    assert_eq!(top(&f), a);
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(top(&f), a);
+}
+
+/// Float `id_a`, focus it and drag it until it reaches onto the secondary,
+/// most of it staying on the primary. Returns a point on that side of it.
+fn straddle(f: &mut ThreeFixture) -> Point<f64, Logical> {
+    let a = f.id_a;
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    let g = f.manager.geometry(a).unwrap();
+    let grab: Point<f64, Logical> = (f64::from(g.loc.x + 100), f64::from(g.loc.y + 100)).into();
+    let dx = f64::from(1280 + 60 - (g.loc.x + g.size.w));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.pointer_motion(&mut f.comp.state, grab, 10);
+    left_button(f, true, 11);
+    f.manager
+        .pointer_motion(&mut f.comp.state, grab + Point::from((dx, 0.0)), 12);
+    left_button(f, false, 13);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+    let g = f.manager.geometry(a).unwrap();
+    assert!(
+        g.loc.x + g.size.w > 1290 && g.loc.x + g.size.w / 2 < 1280,
+        "{g:?}"
+    );
+    let at: Point<f64, Logical> = (1290.0, f64::from(g.loc.y + 200)).into();
+    assert_eq!(f.manager.window_at(at), Some(a));
+    at
+}
+
+/// ADR 0019 slice 5: a press on a window belongs to the window's output,
+/// wherever on it the pointer or finger is.
+#[test]
+fn a_press_on_a_straddling_window_keeps_its_keys() {
+    const H_KEYCODE: u32 = 35;
+    for touch in [false, true] {
+        let mut f = two_output_strips();
+        let at = straddle(&mut f);
+        if touch {
+            f.manager.set_touch_capability(&mut f.comp.state, true);
+            f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+            f.manager.touch_up(&mut f.comp.state, 0, 1001);
+        } else {
+            click_at(&mut f, (at.x, at.y), 1000);
+        }
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.hidden_by_minimize().contains(&f.id_a), "{touch}");
+    }
+}
+
+/// ADR 0019 slice 5: so does a press on a window's popup.
+#[test]
+fn a_press_on_a_popup_across_the_edge_keeps_its_windows_keys() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor as PopupAnchor, Gravity};
+    const H_KEYCODE: u32 = 35;
+    let mut f = two_output_strips();
+    straddle(&mut f);
+    let parent = f.client_a.xdg_surface.clone().unwrap();
+    let qh = f.queue_a.handle();
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let positioner = base.create_positioner(&qh, ());
+    positioner.set_size(200, 50);
+    let width = f.manager.geometry(f.id_a).unwrap().size.w;
+    positioner.set_anchor_rect(width - 1, 10, 1, 1);
+    positioner.set_anchor(PopupAnchor::TopRight);
+    positioner.set_gravity(Gravity::BottomRight);
+    let compositor = f.client_a.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+    let _popup = xdg.get_popup(Some(&parent), &positioner, &qh, ());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+
+    let placed = f.manager.placed_popups(&f.comp.state);
+    let [popup] = placed.as_slice() else {
+        panic!("one popup: {placed:?}");
+    };
+    let at = (
+        f64::from(popup.rect.loc.x + popup.rect.size.w - 5),
+        f64::from(popup.rect.loc.y + 5),
+    );
+    assert!(at.0 > 1290.0, "{popup:?}");
+    click_at(&mut f, at, 1000);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.hidden_by_minimize().contains(&f.id_a));
+}
+
+/// ADR 0019 slice 5: in sloppy focus mode, hovering back over the focused
+/// window brings the focused output with it.
+#[test]
+fn hovering_back_over_the_focused_window_brings_the_focused_output_back() {
+    const H_KEYCODE: u32 = 35;
+    let mut f = two_output_strips();
+    let c = f.id_c;
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    f.manager.reconcile(&mut f.comp.state);
+    let g = strip_drawn_geometry(&f.manager, c).unwrap();
+    let over = (f64::from(g.loc.x + 50), f64::from(g.loc.y + 50));
+    click_at(&mut f, SECONDARY_EMPTY, 100);
+    f.manager
+        .pointer_motion(&mut f.comp.state, over.into(), 200);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, H_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.hidden_by_minimize().contains(&c));
 }
