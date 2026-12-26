@@ -414,7 +414,7 @@ fn existing(asked: Asked, share: &ShareDetails) -> Asked {
 }
 
 /// Whether a share's id can go into an address.
-fn is_share_id(id: &str) -> bool {
+pub(super) fn is_share_id(id: &str) -> bool {
     (1..=MAX_SHARE_ID).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 

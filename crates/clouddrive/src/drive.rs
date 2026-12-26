@@ -132,6 +132,7 @@ fn clear_link_name(share: &mut Share) {
     }
 }
 
+mod outcome;
 mod share;
 
 pub(crate) use share::Asked;
