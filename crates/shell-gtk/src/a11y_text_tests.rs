@@ -828,6 +828,142 @@ fn actual_gtk_dialog_controls_are_reported_where_they_are_drawn() {
     println!("DIALOG-BOUNDS pass every button, entry and check button of the Run a Command, end-session, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, remove folder and welcome dialogs is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
+/// Each ancestor of `widget` up to `top` that has padding or a border, with
+/// the space it takes at its left and top: what [`reported`] leaves out.
+fn insets(widget: &gtk::Widget, top: &gtk::Widget) -> Vec<String> {
+    let mut at = widget.clone();
+    let mut found = Vec::new();
+    while at != *top {
+        at = at.parent().expect("inside the surface");
+        let own = at.compute_bounds(&at).expect("allocated");
+        if own.x() != 0.0 || own.y() != 0.0 {
+            found.push(format!(
+                "{}{:?} ({}, {})",
+                at.css_name(),
+                at.css_classes(),
+                -own.x(),
+                -own.y()
+            ));
+        }
+    }
+    found
+}
+
+/// The date menu with what only some notifications and players bring: an
+/// app's expanded group, a card's actions and the media controls.
+fn busy_date_menu(app: &adw::Application) -> Surface {
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = notify::NotifyUi::build(app.upcast_ref(), center.clone(), false);
+    ui.set_banner_blocked(true);
+    center.lock().unwrap().notify(
+        "Lone App",
+        "Lone",
+        "A body",
+        Vec::new(),
+        Urgency::Normal,
+        None,
+    );
+    for (title, actions) in [("Older", Vec::new()), ("Newer", vec![("open", "Open")])] {
+        let actions = actions
+            .into_iter()
+            .map(
+                |(id, label)| tuna_shell_host::notifications::NotificationAction {
+                    id: id.to_owned(),
+                    label: label.to_owned(),
+                },
+            )
+            .collect();
+        center
+            .lock()
+            .unwrap()
+            .notify("Group App", title, "A body", actions, Urgency::Normal, None);
+    }
+    ui.refresh();
+    let player = lock_notifications::MediaEntry {
+        bus_name: "org.mpris.MediaPlayer2.bounds".to_owned(),
+        source: "Player".to_owned(),
+        source_icon: None,
+        title: "Track".to_owned(),
+        body: "Artist".to_owned(),
+        cover_url: None,
+        playing: true,
+        can_go_previous: true,
+        can_go_next: true,
+    };
+    ui.set_media(
+        Rc::new(move || vec![(player.clone(), true)]),
+        Rc::new(|_, _| {}),
+        Rc::new(|_| {}),
+    );
+    let apps = live_apps::LiveApps::new();
+    let (popover, calendar) = calendar_popover(ui.pane(), &apps);
+    let surface = menu(
+        "date menu",
+        &popover,
+        vec![Box::new(ui), Box::new(calendar), Box::new(apps)],
+    );
+    for class in ["message-group", "message-expand-button"] {
+        let buttons: Vec<gtk::Button> = all::<gtk::Button>(&surface.root)
+            .into_iter()
+            .filter(|b| b.has_css_class(class) && b.is_mapped())
+            .collect();
+        assert!(!buttons.is_empty(), "no {class}");
+        for button in buttons {
+            button.emit_clicked();
+        }
+        pump(Duration::from_millis(400));
+    }
+    surface
+}
+
+#[test]
+fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
+    if !admitted("TUNA_REQUIRE_MENU_BOUNDS") {
+        return;
+    }
+    let app = app("org.tuna.MenuBoundsProof");
+    let builders: [&dyn Fn() -> Surface; 5] = [
+        &|| busy_date_menu(&app),
+        &|| clipboard_menu(3),
+        &|| tour_offer(&app),
+        &|| tour_step(&app),
+        &|| shortcuts(&app, SCREEN),
+    ];
+    let mut off = Vec::new();
+    for build in builders {
+        let surface = build();
+        let mut controls = 0;
+        for widget in all::<gtk::Widget>(&surface.root) {
+            if !widget.is_mapped()
+                || !(widget.is::<gtk::Button>()
+                    || widget.is::<gtk::SearchEntry>()
+                    || widget.is::<gtk::ListBoxRow>()
+                    || widget.has_css_class("message"))
+            {
+                continue;
+            }
+            controls += 1;
+            let drawn = widget.compute_bounds(&surface.root).expect("allocated");
+            // The drawn box starts at the border, which `compute_bounds` gives.
+            let drawn = (drawn.x().floor() as i32, drawn.y().floor() as i32);
+            let told = reported(&widget, &surface.root);
+            if told != drawn {
+                off.push(format!(
+                    "{}: {} {:?}: reported {told:?}, drawn {drawn:?}, under {:?}",
+                    surface.name,
+                    widget.type_(),
+                    widget.css_classes(),
+                    insets(&widget, &surface.root)
+                ));
+            }
+        }
+        assert!(controls > 0, "{}: no controls", surface.name);
+        close(surface);
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+    println!("MENU-BOUNDS pass every button, search entry, list row and message card of the date menu, clipboard history, layout tour cards and shortcuts overlay is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+}
+
 #[test]
 fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     if !admitted("TUNA_REQUIRE_SCROLLBARS") {
