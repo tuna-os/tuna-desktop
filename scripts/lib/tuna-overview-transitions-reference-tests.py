@@ -19,7 +19,7 @@ TITLE = "GNOME 51 overview transitions"
 GRID = [0, 50, 100, 150, 200, 250, 300, 400, 500]
 SEARCH = [0, 50, 100, 150, 200, 250]
 NAMES = ["app-grid-show", "app-grid-hide", "search-show", "search-clear",
-         "app-grid-show-windows", "app-grid-hide-windows"]
+         "search-show-app-grid", "search-clear-app-grid", "app-grid-show-windows", "app-grid-hide-windows"]
 # A landscape and a portrait window: id and frame.
 WINDOWS = [{"id": 11, "frame": [10, 40, 640, 360]}, {"id": 12, "frame": [700, 40, 360, 560]}]
 
@@ -64,6 +64,8 @@ def synthetic_capture():
                        direction("app-grid-hide", GRID, (2, 1), (0, 0)),
                        direction("search-show", SEARCH, (1, 1), (0, 255)),
                        direction("search-clear", SEARCH, (1, 1), (255, 0)),
+                       direction("search-show-app-grid", SEARCH, (2, 2), (0, 255)),
+                       direction("search-clear-app-grid", SEARCH, (2, 2), (255, 0)),
                        windowed("app-grid-show-windows", (1, 2)),
                        windowed("app-grid-hide-windows", (2, 1))],
     }
@@ -218,25 +220,25 @@ class OverviewTransitionsReference(unittest.TestCase):
         show, hide = "app-grid-show-windows", "app-grid-hide-windows"
 
         def still(d):
-            for sample in d[4]["samples"]:
+            for sample in d[6]["samples"]:
                 sample["previews"][1]["rect"] = [700, 200, 300, 200]
 
         for message, change in (
-                (f"{show}: missing windows", lambda d: d[4].pop("windows")),
-                (f"{show}: fewer than two windows", lambda d: d[4]["windows"].pop()),
-                (f"{show}: repeated window", lambda d: d[4]["windows"][1].update(id=11)),
-                (f"{show}: window 11: missing frame", lambda d: d[4]["windows"][0].pop("frame")),
-                (f"{show} at 0 ms: missing previews", lambda d: d[4]["samples"][0].pop("previews")),
+                (f"{show}: missing windows", lambda d: d[6].pop("windows")),
+                (f"{show}: fewer than two windows", lambda d: d[6]["windows"].pop()),
+                (f"{show}: repeated window", lambda d: d[6]["windows"][1].update(id=11)),
+                (f"{show}: window 11: missing frame", lambda d: d[6]["windows"][0].pop("frame")),
+                (f"{show} at 0 ms: missing previews", lambda d: d[6]["samples"][0].pop("previews")),
                 (f"{hide} at 50 ms: previews of [11], expected [11, 12]",
-                 lambda d: d[5]["samples"][1]["previews"].pop()),
+                 lambda d: d[7]["samples"][1]["previews"].pop()),
                 (f"{hide} at 50 ms: previews of [11, 13], expected [11, 12]",
-                 lambda d: d[5]["samples"][1]["previews"][1].update(id=13)),
+                 lambda d: d[7]["samples"][1]["previews"][1].update(id=13)),
                 (f"{show} settled: previews of [], expected [11, 12]",
-                 lambda d: d[4]["settled"]["previews"].clear()),
+                 lambda d: d[6]["settled"]["previews"].clear()),
                 (f"{show} at 0 ms: preview 11: missing opacity",
-                 lambda d: d[4]["samples"][0]["previews"][0].pop("opacity")),
+                 lambda d: d[6]["samples"][0]["previews"][0].pop("opacity")),
                 (f"{show} at 0 ms: preview 11: missing rect",
-                 lambda d: d[4]["samples"][0]["previews"][0].update(visible=False, rect=[None] * 4)),
+                 lambda d: d[6]["samples"][0]["previews"][0].update(visible=False, rect=[None] * 4)),
                 (f"{show}: preview 12 never moves", still)):
             with self.subTest(message=message):
                 capture = synthetic_capture()
