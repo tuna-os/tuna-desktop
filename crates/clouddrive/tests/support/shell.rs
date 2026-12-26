@@ -33,8 +33,23 @@ pub enum Answer {
     Forged,
 }
 
+/// What the prompter does with a `ShowLink`.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Offer {
+    #[default]
+    Shown,
+    Fail,
+    /// Never replies.
+    Never,
+}
+
 #[derive(Default)]
 struct Seen {
+    offer: Offer,
+    /// The addresses that `ShowLink` was given.
+    links: Vec<String>,
+    /// What `Warn` was given.
+    warnings: Vec<Values>,
     answers: VecDeque<Answer>,
     confirms: Vec<Values>,
     cancels: usize,
@@ -77,6 +92,10 @@ impl Shell {
         self.seen.lock().unwrap().answers.push_back(answer);
     }
 
+    pub fn forget_answers(&self) {
+        self.seen.lock().unwrap().answers.clear();
+    }
+
     /// Answers yes to the `Confirm` that [`Answer::Later`] keeps open.
     pub fn say_yes(&self) {
         let held = self.seen.lock().unwrap().later.take().unwrap();
@@ -87,6 +106,25 @@ impl Shell {
     pub fn declare(&self, declared: bool) {
         let names = declared.then(|| self.prompter.clone());
         self.seen.lock().unwrap().declared = names.into_iter().collect();
+    }
+
+    pub fn offer(&self, offer: Offer) {
+        self.seen.lock().unwrap().offer = offer;
+    }
+
+    pub fn links(&self) -> Vec<String> {
+        self.seen.lock().unwrap().links.clone()
+    }
+
+    /// The file name of each warning, which is all that one has.
+    pub fn warnings(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        let name = |values: &Values| {
+            assert_eq!(values.len(), 1);
+            let name = values["file-name"].try_clone().unwrap();
+            String::try_from(name).unwrap()
+        };
+        seen.warnings.iter().map(name).collect()
     }
 
     pub fn confirms(&self) -> Vec<Values> {
@@ -168,6 +206,27 @@ fn serve(address: &str, name: &'static str, seen: &Arc<Mutex<Seen>>) -> Connecti
                             let open: zbus::Message = open;
                             own.reply(&open.header(), &false).await.unwrap();
                         }
+                    }
+                    "ShowLink" => {
+                        let address: String = call.body().deserialize().unwrap();
+                        let offer = {
+                            let mut seen = seen.lock().unwrap();
+                            seen.links.push(address);
+                            seen.offer
+                        };
+                        match offer {
+                            Offer::Shown => own.reply(&header, &()).await.unwrap(),
+                            Offer::Fail => {
+                                let name = "org.tuna.Shell.SharePrompter1.Error.Failed";
+                                own.reply_error(&header, name, &"no").await.unwrap();
+                            }
+                            Offer::Never => {}
+                        }
+                    }
+                    "Warn" => {
+                        let values: Values = call.body().deserialize().unwrap();
+                        seen.lock().unwrap().warnings.push(values);
+                        own.reply(&header, &()).await.unwrap();
                     }
                     "Confirm" => {
                         let values: Values = call.body().deserialize().unwrap();

@@ -25,7 +25,9 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
 use crate::conditions::Watch;
-use crate::drive::{Asked, Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
+use crate::drive::{
+    Asked, Drive, DriveError, Event, ItemState, Outcome, Overall, ShareRequest, Sink,
+};
 use crate::engine::{Access, EngineError, ListedShare, Recipient, Share, ShareKind, Version};
 use crate::mount::Mounted;
 use crate::pause::{Conditions, Pause, Reason};
@@ -124,7 +126,7 @@ pub enum Error {
     /// What was to be confirmed changed.
     Changed(String),
     UnsupportedShare(String),
-    /// The server may hold a share that was not confirmed. Not returned yet.
+    /// The server may hold a share that was not confirmed.
     CheckShare(String),
     Failed(String),
 }
@@ -256,6 +258,10 @@ impl Served {
 struct Gone(Mutex<(bool, Vec<Waker>)>);
 
 impl Gone {
+    fn is_set(&self) -> bool {
+        lock(&self.0).0
+    }
+
     fn set(&self) {
         let mut state = lock(&self.0);
         state.0 = true;
@@ -676,10 +682,11 @@ impl CloudDrive {
         Ok(result.await?)
     }
 
-    /// Every `Request…`: refuses what breaks a rule or comes too soon, and
-    /// asks the person about the rest (ADR 0020), and after a yes reads again
-    /// what the dialog showed. Nothing is sent that changes a share, so this is
-    /// always an error.
+    /// Every `Request…`: refuses what breaks a rule or comes too soon, asks
+    /// the person about the rest (ADR 0020), and after a yes reads again what
+    /// the dialog showed. Unless a test has [turned sending
+    /// on](Confirmation::send_share_changes), nothing is sent that changes a
+    /// share, and this is always an error.
     async fn confirm(
         &self,
         path: String,
@@ -687,6 +694,7 @@ impl CloudDrive {
         emitter: SignalEmitter<'_>,
         request: impl FnOnce(&Drive, &str) -> Result<Asked, DriveError> + Send + 'static,
     ) -> Result<(), Error> {
+        // Until everything that the request leads to has ended.
         let _turn = self.0.confirmations.begin()?;
         let (served, relative) = self.0.find(&path).ok_or(DriveError::InvalidPath)?;
         let folder = served.clone();
@@ -699,28 +707,75 @@ impl CloudDrive {
                 request(drive, path)
             })
             .await?;
+        let confirmations = &self.0.confirmations;
+        if confirmations.sends() && asked.changes_link_to_edit() {
+            return Err(DriveError::UnsupportedShare.into());
+        }
         let values = asked.values(&folder.folder.name)?;
         let text = "nobody can be asked to confirm the share change";
         let (Some(values), Some(caller)) = (values, header.sender()) else {
             return Err(Error::NoConfirmation(text.to_owned()));
         };
-        let confirmations = &self.0.confirmations;
         let asking = confirmations.ask(&connection, caller.to_owned(), &folder.closed, values);
-        asking.await?;
-        // A yes. The turn is held until these reads have ended.
-        let drive_name = folder.folder.name.clone();
-        let recheck = move |drive: &Drive, _: &str, _: Sink| {
-            // The ids are for this request only. Nothing uses them until
-            // something is sent.
-            drive.recheck_share_request(&asked, &drive_name).map(drop)
-        };
-        self.on_found(move |_| Some(again), emitter, recheck)
-            .await?;
-        // Nothing is sent: sending waits for the checks after it, public link
-        // handling and the conditions of ADR 0020.
-        Err(Error::NoConfirmation(
-            "share changes cannot be sent yet".to_owned(),
-        ))
+        let prompter = asking.await?;
+        // A yes. The turn is held until what follows has ended.
+        let asked = Arc::new(asked);
+        let (drive_name, shown) = (folder.folder.name.clone(), asked.clone());
+        let recheck =
+            move |drive: &Drive, _: &str, _: Sink| drive.recheck_share_request(&shown, &drive_name);
+        let before = self.on_the_drive(&again, &emitter, recheck).await?;
+        if !confirmations.sends() {
+            // Sending waits for the conditions of ADR 0020.
+            return Err(Error::NoConfirmation(
+                "share changes cannot be sent yet".to_owned(),
+            ));
+        }
+        let shown = asked.clone();
+        let prepare = move |drive: &Drive, _: &str, _: Sink| drive.prepare_share(&shown, before);
+        let prepared = self.on_the_drive(&again, &emitter, prepare).await?;
+        let caller = caller.to_owned();
+        if confirmations
+            .abandoned(&connection, &caller, &folder.closed)
+            .await
+        {
+            return Err(confirm::declined());
+        }
+        // From here on, neither the caller leaving nor the drive closing stops
+        // anything.
+        let send = move |drive: &Drive, _: &str, _: Sink| Ok(drive.send_share(prepared));
+        let mut after = self.on_the_drive(&again, &emitter, send).await?;
+        if let Some((id, link)) = after.link.take() {
+            let shown = confirmations.show_link(&connection, &prompter, link.address());
+            if !shown.await {
+                let withdraw = move |drive: &Drive, _: &str, _: Sink| Ok(drive.withdraw_share(&id));
+                after = self.on_the_drive(&again, &emitter, withdraw).await?;
+            }
+        }
+        if after.warn {
+            confirmations
+                .warn(&connection, &prompter, asked.warning())
+                .await;
+        }
+        match after.outcome {
+            Outcome::Success => Ok(()),
+            Outcome::Offline => Err(DriveError::from(EngineError::Offline).into()),
+            Outcome::Failed => Err(Error::Failed("the share change failed".to_owned())),
+            Outcome::CheckShare => Err(Error::CheckShare(
+                "check the shares of the file on the server".to_owned(),
+            )),
+        }
+    }
+
+    /// As `on_found`, for a drive that was found before.
+    async fn on_the_drive<R: Send + 'static>(
+        &self,
+        found: &(Arc<Served>, String),
+        emitter: &SignalEmitter<'_>,
+        work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
+    ) -> Result<R, Error> {
+        let found = found.clone();
+        self.on_found(move |_| Some(found), emitter.to_owned(), work)
+            .await
     }
 }
 
