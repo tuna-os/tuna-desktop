@@ -719,6 +719,26 @@ def _service_process(c, unit):
             "start_ticks": proc.joinpath("stat").read_text().rsplit(")", 1)[1].split()[19]}
 
 
+def _camera_process(c, pid, proc=Path("/proc")):
+    """Where each thread of the running camera consumer waits, and what it logged.
+
+    A frame cannot tell a hung main loop from a stream that stalled without
+    an error; the thread states and the app's own journal lines can.
+    """
+    _require(type(pid) is int, "invalid camera consumer")
+    threads = []
+    for task in sorted((proc / str(pid) / "task").iterdir(), key=lambda path: int(path.name)):
+        try:
+            stat = (task / "stat").read_text()
+            threads.append({"tid": int(task.name), "comm": (task / "comm").read_text().strip(),
+                            "state": stat.rsplit(")", 1)[1].split()[0],
+                            "wchan": (task / "wchan").read_text().strip()})
+        except FileNotFoundError:
+            continue  # the thread ended while it was being read
+    journal = c.command(["journalctl", "-b", "_PID=%d" % pid, "--no-pager", "-o", "cat", "-n", "100"]).stdout
+    return {"threads": threads, "journal": journal}
+
+
 def _camera_service(c, mode):
     state = _state(c)
     services = ("pipewire.service", "wireplumber.service")
@@ -1206,6 +1226,8 @@ def dispatch(operation, arguments, context):
         return _scanner_backend(c, a)
     if operation == "camera-service":
         return _camera_service(c, a["mode"])
+    if operation == "camera-process":
+        return _camera_process(c, a["pid"])
     if operation == "camera-device":
         return _camera_device(c, a["mode"])
     if operation == "camera-pattern":

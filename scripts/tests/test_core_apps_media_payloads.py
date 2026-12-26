@@ -936,6 +936,28 @@ class CameraServiceOutage(unittest.TestCase):
         self.assertEqual(self.active, set(self.UNITS))
 
 
+class CameraProcessEvidence(unittest.TestCase):
+    """Where Snapshot's threads wait and what it logged, for the lost-stream step."""
+
+    def test_reports_each_thread_and_the_journal(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for tid, comm, state, wchan in (("7", "snapshot", "S", "futex_do_wait"),
+                                            ("9", "pw-data (loop)", "D", "v4l2_ioctl")):
+                task = Path(scratch) / "7" / "task" / tid
+                task.mkdir(parents=True)
+                (task / "comm").write_text(comm + "\n")
+                (task / "stat").write_text("%s (%s) %s 1 1\n" % (tid, comm, state))
+                (task / "wchan").write_text(wchan)
+            c = mock.Mock()
+            c.command.return_value = mock.Mock(stdout="Bus Error from None\n")
+            seen = guest._camera_process(c, 7, proc=Path(scratch))
+        self.assertEqual(seen["threads"], [
+            {"tid": 7, "comm": "snapshot", "state": "S", "wchan": "futex_do_wait"},
+            {"tid": 9, "comm": "pw-data (loop)", "state": "D", "wchan": "v4l2_ioctl"}])
+        self.assertEqual(seen["journal"], "Bus Error from None\n")
+        self.assertIn("_PID=7", c.command.call_args.args[0])
+
+
 class CameraStreamLossEvidence(unittest.TestCase):
     """The loss step keeps a frame and the unit states, and the outage must hold."""
 
@@ -944,7 +966,9 @@ class CameraStreamLossEvidence(unittest.TestCase):
 
         class Desktop:
             def guest(self, domain, operation, **arguments):
-                events.append((operation, arguments["mode"]))
+                events.append((operation, arguments.get("mode", arguments.get("pid"))))
+                if operation == "camera-process":
+                    return {"threads": [], "journal": "Bus Error"}
                 return {"units": [{"Id": "pipewire.service", "ActiveState": unit_state}]}
             def observe(self, label):
                 events.append(("frame", label))
@@ -963,7 +987,7 @@ class CameraStreamLossEvidence(unittest.TestCase):
 
     def test_frame_is_taken_before_the_tree_is_waited_for(self):
         d, events = self.desktop()
-        core_apps_media._camera_stream_lost(d, {})
+        core_apps_media._camera_stream_lost(d, {"pid": 4711})
         self.assertEqual(events, [("frame", "camera-pipewire-loss-after-stop"),
                                   ("await", "camera-real-pipewire-loss")])
 
@@ -972,18 +996,21 @@ class CameraStreamLossEvidence(unittest.TestCase):
         expired = TimeoutError("actual readiness absolute deadline expired: camera-real-pipewire-loss")
         d, events = self.desktop(tree_error=expired)
         with self.assertRaises(TimeoutError) as raised:
-            core_apps_media._camera_stream_lost(d, {})
+            core_apps_media._camera_stream_lost(d, {"pid": 4711})
         self.assertIs(raised.exception, expired)
         label, value = events[-1][1:]
         self.assertEqual(label, "camera-pipewire-loss-diagnostic")
         self.assertEqual(value["services"]["units"][0]["ActiveState"], "inactive")
         self.assertEqual(value["frame"]["frame_path"], "camera-pipewire-loss-expired.png")
+        # A hung main thread and a stream that stalled silently look alike in a frame.
+        self.assertIn(("camera-process", 4711), events)
+        self.assertEqual(value["snapshot"]["journal"], "Bus Error")
 
     def test_a_failing_diagnostic_does_not_replace_the_verdict(self):
         d, events = self.desktop(tree_error=TimeoutError("expired"))
         d.guest = mock.Mock(side_effect=RuntimeError("guest gone"))
         with self.assertRaisesRegex(TimeoutError, "expired"):
-            core_apps_media._camera_stream_lost(d, {})
+            core_apps_media._camera_stream_lost(d, {"pid": 4711})
         self.assertIn("guest gone", events[-1][2]["services"])
 
     def test_outage_that_did_not_hold_fails(self):

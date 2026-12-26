@@ -738,8 +738,8 @@ def _camera_stream_lost(d, actor):
     """Wait for Snapshot to report the lost stream, keeping what was on screen.
 
     Run 51460800990 read no tree at all here, so take a frame while the
-    five-second toast can still be up, and on failure keep the unit states
-    and a second frame.
+    five-second toast can still be up, and on failure keep the unit states,
+    a second frame, and Snapshot's thread states and journal.
     """
     d.observe("camera-pipewire-loss-after-stop")
     try:
@@ -747,7 +747,8 @@ def _camera_stream_lost(d, actor):
     except Exception:
         evidence = {}
         for key, read in (("services", lambda: d.guest("media", "camera-service", mode="status")),
-                          ("frame", lambda: d.observe("camera-pipewire-loss-expired"))):
+                          ("frame", lambda: d.observe("camera-pipewire-loss-expired")),
+                          ("snapshot", lambda: d.guest("media", "camera-process", pid=actor["pid"]))):
             try:
                 evidence[key] = read()
             except Exception as error:
