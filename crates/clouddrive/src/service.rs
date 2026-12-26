@@ -147,6 +147,7 @@ impl From<DriveError> for Error {
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held
             | DriveError::BadQuery
+            | DriveError::Limited
             | DriveError::Engine(_)
             | DriveError::Local(_) => Self::Failed(text),
         }
