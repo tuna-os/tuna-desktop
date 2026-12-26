@@ -4,12 +4,14 @@ Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
 mDNS discovery and both sides of the `tuna-assisted` service
 (`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
-service (step 3c-ii), for LAN use only: no app, viewer or consent prompt of our own. Since step 2 of
-[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
-a pairing leads to, and since step 3 it asks the ScreenCast portal for the screen after the host's
-`Allow`. Step 4a lets a session carry frames, step 4b-i encodes a video source to
-VP8, and since step 4b-ii the service sends the granted screen to the paired
-helper, view only. The helper's service discards the frames. The decisions are in
+service (step 3c-ii) and the app (`tuna-assist-app`), for LAN use only. Slice 2 is built as far as
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) goes: steps 1 to 3, 4a, 4b-i,
+4b-ii, 5, 6a, 6b and 6c. The service holds the session a pairing leads to, and asks the ScreenCast
+portal for the screen after the host's `Allow`, which the host app's consent prompt gives. It
+encodes the granted monitor to VP8 and sends it to the paired helper, view only. The helper's app
+decodes the frames and shows them. Its gates `G-ASSIST-HOST-APP` and `G-ASSIST-VIEWER` run
+against a stand-in service. There is no input, and no internet use. Control (slice 3) is proposed
+in [ADR 0030](../adr/0030-remote-assistance-control.md). The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -296,9 +298,10 @@ requires.
    (`G-ASSIST-VIEW`).
    Of its step 5, 5a is built: the host app with the consent prompt, in `crates/assist-app`
    (`G-ASSIST-HOST-APP-LOGIC`). So is 5b: the packages install it, hidden from the app grid, and a
-   journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`).
-   This slice is partial: there is no viewer, so nobody can see that picture.
-3. **Control.** The helper gets RemoteDesktop input after the second
+   journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`). So are 6a to 6c: the
+   frame handoff, a bounded decoder and the helper's viewer (`G-ASSIST-FRAMES-HANDOFF`,
+   `G-ASSIST-DECODE`, `G-ASSIST-VIEWER`).
+3. **Control.** Proposed, not built: [ADR 0030](../adr/0030-remote-assistance-control.md). The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
