@@ -4,13 +4,20 @@ pass of the DRM pointer proofs (#1931, ADR 0015 slice (d)(ii)): the check
 that keeps such a pass from passing vacuously, the cursor planes its vkms
 devices need, and the D-CURSOR-PLANE-LANES gate made of all the passes.
 """
+import argparse
+import contextlib
+import io
 import os
 from pathlib import Path
 import re
+import runpy
+import socket
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts/lib/drm_hw_cursor.py"
@@ -272,6 +279,50 @@ class HotplugStormTest(unittest.TestCase):
         self.assertLess(gate, self.STRESS.index('counts["all_unplugs"] += 1'))
         self.assertIn("drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(),", self.STRESS)
         self.assertIn("drm_hw_cursor.refusals(text)", self.STRESS)
+
+
+class HotplugStormRuntimeDirTest(unittest.TestCase):
+    """A unix socket path holds 107 bytes, and the compositor exits when its
+    control socket, in XDG_RUNTIME_DIR, does not fit: the storm's runtime
+    directory must not grow with --out."""
+
+    def test_the_sockets_fit_under_a_deep_out_and_the_directory_is_removed(self):
+        stress = runpy.run_path(str(ROOT / "scripts/tuna-hotplug-stress"))
+        made, bound = [], []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp(*args, **kwargs):
+            made.append(Path(real_mkdtemp(*args, **kwargs)))
+            return str(made[-1])
+
+        class NoHardware:
+            """Stops the run where it would first need vkms, after binding
+            the compositor's control socket."""
+
+            def __init__(self, **_):
+                self.names = []
+
+            def create(self):
+                for runtime in made:
+                    with socket.socket(socket.AF_UNIX) as listener:
+                        listener.bind(str(runtime / f"tuna-{stress['SOCKET']}.control"))
+                        bound.append(runtime)
+                raise RuntimeError("no vkms here")
+
+            def destroy(self):
+                pass
+
+        commands = types.SimpleNamespace(
+            run=lambda *a, **k: types.SimpleNamespace(returncode=1),
+            check_output=lambda *a, **k: "x\n")
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory, "d" * 100, "stress-hw-cursor")
+            with mock.patch.dict(stress["run"].__globals__, {"subprocess": commands, "Vkms": NoHardware}), \
+                    mock.patch("tempfile.mkdtemp", mkdtemp), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises((SystemExit, RuntimeError)):
+                stress["run"](argparse.Namespace(out=str(out), rounds=1, heaptrack=False))
+        self.assertEqual(len(bound), 1, "no runtime directory outside --out")
+        self.assertFalse(bound[0].exists(), "the runtime directory is left behind")
 
 
 class SmokeWiringTest(unittest.TestCase):

@@ -97,6 +97,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 # A software-rendered DRM session draws no animations unless forced (#1542).
@@ -375,8 +376,13 @@ def run(args):
             + f'exec {shlex.quote(str(shell_bin))} "$@"\n')
         wrapper.chmod(0o755)
         shell_bin = wrapper
+    # The runtime dir holds the session's sockets, and a unix socket path is
+    # capped at 108 bytes: under the CI workspace --out can be too deep for
+    # the compositor's control socket, so it lives in /tmp, as
+    # tuna-dock-monitors-proof's does.
+    runtime = Path(tempfile.mkdtemp(prefix="tuna-hotplug-"))
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-    env.update(XDG_RUNTIME_DIR=str(private), GSK_RENDERER="cairo", GSETTINGS_BACKEND="keyfile",
+    env.update(XDG_RUNTIME_DIR=str(runtime), GSK_RENDERER="cairo", GSETTINGS_BACKEND="keyfile",
                GSETTINGS_SCHEMA_DIR=":".join(filter(None, [str(schemas), env.get("GSETTINGS_SCHEMA_DIR")])),
                ADW_DISABLE_PORTAL="1", LIBSEAT_BACKEND="seatd",
                TUNA_COMPOSITOR_STATE=str(state_path), XDG_CONFIG_HOME=str(config),
@@ -454,7 +460,7 @@ def run(args):
                            if os.access(p, os.X_OK)), None)
         if colord_bin is None:
             raise RuntimeError("H-COLORD: colord is not installed")
-        (out / "system-bus.conf").write_text(SYSTEM_BUS_CONF.format(socket=private / "system_bus_socket"))
+        (out / "system-bus.conf").write_text(SYSTEM_BUS_CONF.format(socket=runtime / "system_bus_socket"))
         system_bus = subprocess.check_output(["dbus-daemon", f"--config-file={out / 'system-bus.conf'}", "--fork",
                                               "--print-address=1", "--print-pid=1"], text=True).splitlines()
         env["DBUS_SYSTEM_BUS_ADDRESS"], system_bus_pid = system_bus[0], int(system_bus[1])
@@ -471,7 +477,7 @@ def run(args):
         # A private PipeWire for H-CAST-REMOVED (the compositor connects
         # to it on the first cast), as the shell proofs run one.
         launch(["pipewire"], "pipewire")
-        wait_for("the private PipeWire socket", lambda: (private / "pipewire-0").exists(), 10)
+        wait_for("the private PipeWire socket", lambda: (runtime / "pipewire-0").exists(), 10)
         launch(["wireplumber"], "wireplumber")
 
         def colord_displays():
@@ -1915,6 +1921,7 @@ def run(args):
                 pass
         for log in logs:
             log.close()
+        shutil.rmtree(runtime, ignore_errors=True)
         if heaptrack is not None:
             # heaptrack_interpret resolves the backtraces against the
             # binaries of this run; the raw traces are large.
