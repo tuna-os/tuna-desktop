@@ -376,6 +376,39 @@ impl Tree {
         Ok(unlinkat(&folder, path.split().1, AtFlags::REMOVEDIR)?)
     }
 
+    /// Whether all that is below the folder at `path` would be within
+    /// [`MAX_DEPTH`] if that folder had `components` components: a folder
+    /// below it may have one less, so that a scan enters it.
+    pub(crate) fn fits_at(&self, path: &RelPath, components: usize) -> io::Result<bool> {
+        self.fits_below(&self.descend(Some(path.as_str()), false)?, components)
+    }
+
+    /// Goes no deeper than the limit.
+    fn fits_below(&self, folder: &OwnedFd, components: usize) -> io::Result<bool> {
+        for entry in Dir::read_from(folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let fits = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory if components + 1 < MAX_DEPTH => {
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    let below = openat(folder, name, flags, Mode::empty())?;
+                    self.fits_below(&below, components + 1)?
+                }
+                FileType::Directory => false,
+                _ => components < MAX_DEPTH,
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Renames the file or folder at `from` to `to`, whose folder must be
     /// there, replacing a file or empty folder there as `rename` does, unless
     /// `replace` is false. What holds it, or a file below it, open goes with

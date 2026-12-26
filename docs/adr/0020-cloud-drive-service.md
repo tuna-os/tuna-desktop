@@ -1645,6 +1645,8 @@ folders that only this device has:
   one from the upload of a file in it, before any listing and after a restart.
 - A folder can be renamed over an empty folder that only this device has.
   Inode numbers and open-file protection follow it.
+- A folder is not renamed to a deeper place if something in it would then be
+  too deep (`EINVAL`): the mount would not show it, and it would not be synced.
 - A folder renamed while a file in it is uploaded keeps the upload: the server
   then has the file under the old name, which is hidden, and the next sync
   uploads it under the new one. The old folder then shows, empty, as a server
@@ -1812,7 +1814,9 @@ and:
   under its old name. So `rm -r` removes the local files and then fails on the
   folder. This differs from the real folder of today, where such a folder can
   be removed. It can be once a listing no longer has it.
-- Any other folder is removed and renamed as usual.
+- Any other folder is removed and renamed as usual, except that a rename cannot
+  take anything in it past the depth limit of 128 levels for a file and 127 for
+  a folder.
 - Making a file or folder in a server folder that the content folder does not
   have yet makes that folder there first. Until then, its mode and times cannot
   be changed.

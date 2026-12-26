@@ -624,7 +624,8 @@ impl Drive {
 
     /// Renames the folder at `from` to `to`, whose parents are made as needed.
     /// `EPERM` if either is a [server folder](Self::is_server_folder) or the
-    /// remote may have a file at `to`. A file below `from` that is being
+    /// remote may have a file at `to`, and `EINVAL` if something below `from`
+    /// would get deeper than [`MAX_DEPTH`] allows. A file below `from` that is being
     /// uploaded leaves its old name [hidden](Catalogue::hide), as a renamed
     /// file does. The caller takes the numbers along.
     pub(crate) fn rename_folder(
@@ -640,6 +641,11 @@ impl Drive {
             || self.has_remote_file_in(&records, to)
         {
             return Err(Errno::PERM.into());
+        }
+        // The mount would not show it, and a sync would not find it.
+        let depth = |path: &RelPath| path.parents().count() + 1;
+        if depth(to) > depth(from) && !self.tree.fits_at(from, depth(to))? {
+            return Err(Errno::INVAL.into());
         }
         self.tree.make_parents(to)?;
         self.tree.rename(from, to, replace)?;

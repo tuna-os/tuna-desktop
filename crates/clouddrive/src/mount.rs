@@ -14,8 +14,8 @@
 //! has, can be removed and renamed, in the content folder only: nothing is
 //! removed or renamed on the server, and the old name of a file is hidden until
 //! it changes there. Online-only files and server folders cannot be removed or
-//! renamed, and nothing can be linked. Free space is that of the content
-//! folder.
+//! renamed, no rename takes anything past the depth limit, and nothing can be
+//! linked. Free space is that of the content folder.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -1878,10 +1878,10 @@ mod tests {
         assert!(fixture.names(docs).is_empty());
         // Uploaded, and in no listing yet.
         let up = folder(&fixture, ROOT, "up");
-        let sub = folder(&fixture, up, "sub");
+        folder(&fixture, up, "sub");
         fs::write(fixture.content.join("up/sub/new"), "new").unwrap();
         synced(&fixture);
-        let mine = folder(&fixture, ROOT, "mine");
+        folder(&fixture, ROOT, "mine");
         for restarted in [false, true] {
             if restarted {
                 fixture.remote.set_offline(true);
@@ -1902,7 +1902,6 @@ mod tests {
             }
         }
         // The remote may have a file of this name, which is not shown.
-        assert_ne!((up, sub), (mine, mine));
         fixture.remote.set_offline(false);
         fixture.view.drive.open("gone", &|_| {}).unwrap();
         assert_eq!(remove(&fixture, ROOT, "gone"), None);
@@ -1947,6 +1946,47 @@ mod tests {
         assert_eq!(remove_folder(&fixture, ROOT, "other"), None);
         assert!(fixture.view.inode_attributes(mine).is_err());
         assert_eq!(fixture.names(ROOT), [".nomedia", "plain"]);
+    }
+
+    #[test]
+    fn a_folder_rename_pushes_nothing_past_the_depth_limit() {
+        // What is in `mine`, and the deepest folder it fits below.
+        for (below, is_file, deepest) in [
+            ("a", true, MAX_DEPTH - 2),
+            ("sub", false, MAX_DEPTH - 3),
+            ("sub/a", true, MAX_DEPTH - 3),
+        ] {
+            let fixture = fixture(&[]);
+            let below = format!("mine/{below}");
+            let at = fixture.content.join(&below);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if is_file {
+                fs::write(&at, "content").unwrap();
+            } else {
+                fs::create_dir(&at).unwrap();
+            }
+            let mut parent = ROOT;
+            let mut names = Vec::new();
+            for depth in 1..=deepest + 1 {
+                parent = folder(&fixture, parent, "d");
+                names.push("d");
+                if depth < deepest {
+                    continue;
+                }
+                let moved = below.replacen("mine", &format!("{}/mine", names.join("/")), 1);
+                let result = renamed(&fixture, (ROOT, "mine"), (parent, "mine"));
+                if depth == deepest {
+                    assert_eq!(result, None, "{below}");
+                    assert!(fixture.stat(&moved).is_ok(), "{below}");
+                    let back = renamed(&fixture, (parent, "mine"), (ROOT, "mine"));
+                    assert_eq!(back, None, "{below}");
+                } else {
+                    assert_eq!(result, Some(Os::INVAL.raw_os_error()), "{below}");
+                    assert!(fixture.stat(&below).is_ok(), "{below}");
+                    assert!(!fixture.content.join(&moved).exists(), "{below}");
+                }
+            }
+        }
     }
 
     #[test]
