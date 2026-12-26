@@ -8,6 +8,8 @@ pub mod clipboard_consent;
 mod keyring_exchange;
 pub mod keyring_prompter;
 pub mod location;
+pub mod network_agent;
+mod network_secrets;
 pub mod polkit;
 pub mod polkit_helper;
 mod polkit_requests;
@@ -19,3 +21,12 @@ pub mod windows_consent;
 
 pub use secret::Secret;
 pub use watch::watch_name;
+
+/// Held by the tests that run the default main context.
+#[cfg(test)]
+pub(crate) fn test_dispatch_guard() -> std::sync::MutexGuard<'static, ()> {
+    static MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    MUTEX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

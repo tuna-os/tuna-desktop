@@ -35,7 +35,8 @@ GNOME settings daemons call.
   `/org/gnome/Shell/Introspect` to the compositor as GNOME Shell serves it
   under that name: `introspect_forward.rs`), the screen-saver API
   (`screensaver.rs`), the polkit agent (`polkit.rs`) and the NetworkManager
-  secret agent (`network_agent.rs`). It also consumes system services for
+  secret agent (served by `crates/shell-agents/src/network_agent.rs`; its
+  dialog is `network_agent.rs`). It also consumes system services for
   quick settings (`services.rs`) and search providers (`providers.rs`).
 - **Shared shell support library** (`crates/shell-host`) has the zbus edges
   `org.freedesktop.Notifications` (`intake.rs`) and Tuna's
@@ -101,7 +102,7 @@ show the expected level of provenance.
 **GTK shell (gio).** Interfaces are exported with `gio::bus_own_name` on
 the GLib main loop (`shell_dbus.rs:422`, `screensaver.rs:60`). Caller
 checks run in the method handler. `shell_callers.rs` (`admit`) checks the
-sender against the owners of `ALLOWED_SENDERS`. `network_agent.rs:700-709`
+sender against the owners of `ALLOWED_SENDERS`. `crates/shell-agents/src/network_agent.rs:567-574`
 answers only NetworkManager's current unique owner.
 
 **System service clients.** `services.rs` is the pattern:
