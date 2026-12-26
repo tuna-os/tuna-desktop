@@ -792,13 +792,13 @@ tested together on the DRM backend on vkms
 (`G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM`,
 [#3383](https://github.com/tuna-os/tuna-desktop/issues/3383)): a uinput
 keyboard's press on the confirming button sends one request, and Cancel, a
-locked session, a missing prompter and an unchecked one send nothing. A yes is also tested with the service as shipped, whose sending is off
-(`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): Tab and Return from a uinput keyboard confirm
-`RequestShare` for a person and `RequestShareRemoval` of a public link, the
-caller gets `NoConfirmation` (not the `Declined` that Escape gives) and the
-server receives no change. That
+locked session, a missing prompter and an unchecked one send nothing. That
 service is a test build with sending on; the server, Online Accounts and logind
-are stand-ins. `ShowLink` and `Warn` are still untested between the service and
+are stand-ins. A yes is also tested with the service as shipped, whose sending
+is off (`G-CLOUDDRIVE-SHARE-PROMPT-DRM`): Tab and Return from a uinput keyboard
+confirm `RequestShare` for a person and `RequestShareRemoval` of a public link,
+the caller gets `NoConfirmation` (not the `Declined` that Escape gives) and the
+server receives no change. `ShowLink` and `Warn` are still untested between the service and
 the shell, as they are only called with sending on. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. The sending
