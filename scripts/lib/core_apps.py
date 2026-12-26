@@ -1606,7 +1606,7 @@ class Desktop(NativeDesktop):
         return {f"{'/'.join(map(str, node['path']))} {node['role']} {node['name']}": node['text']
                 for node in tree['nodes'] if node['editable'] and node['text'] is not None}
 
-    def crosscut(self, actor, probe, restart_probe=None, ime_field=None):
+    def crosscut(self, actor, probe, restart_probe=None, ime_field=None, restart=None):
         self.select(actor)
         baseline = probe(actor, 'baseline')
         before = self.observe('crosscut-baseline-' + actor['id'], actor)
@@ -1706,7 +1706,7 @@ class Desktop(NativeDesktop):
             lambda value: self._emission_advanced(resumed_before, value))
         recovered = probe(actor, 'after-unlock')
         recovered_frame = self.observe('crosscut-unlocked-' + actor['id'], actor)
-        replacement = self.restart(actor, actor['search_name'])
+        replacement = (restart or self.restart)(actor, actor['search_name'])
         persisted = (restart_probe or probe)(replacement, 'after-restart')
         result = {'baseline': baseline, 'baseline_observation': before,
                   'scale125': scaled, 'scale125_observation': scaled_frame,
