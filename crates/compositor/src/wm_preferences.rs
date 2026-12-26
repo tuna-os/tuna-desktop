@@ -1020,11 +1020,25 @@ impl GioReader {
                 .filter(|schema| schema_matches(schema, &[(KEY_DEPRECATED_ENABLED, "b")]))
                 .map(|schema| gio::Settings::new_full(schema, backend, None))
         };
-        migrate_layout_mode(
-            settings,
-            deprecated(strip_deprecated).as_ref(),
-            deprecated(mosaic_deprecated).as_ref(),
-        );
+        let id = |settings: &gio::Settings| settings.settings_schema().map(|schema| schema.id());
+        let strip = deprecated(strip_deprecated);
+        let mosaic = deprecated(mosaic_deprecated);
+        match id(settings).filter(|_| self.default_backend) {
+            // A `Settings` stays on its thread: the migration opens its own.
+            Some(layout) => {
+                let strip = strip.as_ref().and_then(id);
+                let mosaic = mosaic.as_ref().and_then(id);
+                crate::settings_backend::run(move || {
+                    let open = |id: Option<glib::GString>| id.map(|id| gio::Settings::new(&id));
+                    migrate_layout_mode(
+                        &gio::Settings::new(&layout),
+                        open(strip).as_ref(),
+                        open(mosaic).as_ref(),
+                    );
+                });
+            }
+            None => migrate_layout_mode(settings, strip.as_ref(), mosaic.as_ref()),
+        }
         self.handlers
             .push((settings.clone(), watch(settings, shared)));
     }
@@ -1844,6 +1858,7 @@ impl Drop for GioReader {
 mod tests {
     use super::*;
     use crate::focus_policy::{FocusMode, FocusPolicy};
+    use crate::settings_backend::testing::{gsettings, in_keyfile_child, reload_mid_write};
     use std::sync::mpsc;
 
     const HARNESS_LIMIT: Duration = Duration::from_secs(10);
@@ -3055,85 +3070,69 @@ mod tests {
     }
 
     /// The keyfile backend changes its keyfile and then writes it out, with
-    /// no lock against the reload that another process's write causes on the
-    /// settings backend's thread. A reload between the two replaces the
-    /// keyfile, and the compositor's write is lost (#3337). The backend is one
-    /// per process and chosen by the environment: the body runs in a child of
-    /// this test binary.
+    /// no lock against the reload on the settings backend's thread, which
+    /// the process's own previous write or another process's causes. A
+    /// reload between the two replaces the keyfile, and the compositor's
+    /// write is lost (#3337).
     #[test]
     fn a_layout_write_survives_a_keyfile_reload_in_the_middle_of_it() {
-        const CHILD: &str = "TUNA_TEST_KEYFILE_WRITE";
         let name =
             "wm_preferences::tests::a_layout_write_survives_a_keyfile_reload_in_the_middle_of_it";
-        if std::env::var_os(CHILD).is_some() {
-            return write_the_layout_under_a_reload();
-        }
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::copy(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
-            ),
-            dir.path().join("org.tuna.shell.gschema.xml"),
-        )
-        .unwrap();
-        compile(
-            dir.path(),
-            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
-        );
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name, "--exact", "--nocapture"])
-            .env(CHILD, "1")
-            .env("GSETTINGS_BACKEND", "keyfile")
-            .env("GSETTINGS_SCHEMA_DIR", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path().join("config"))
-            .output()
-            .unwrap();
-        assert!(
-            child.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&child.stdout),
-            String::from_utf8_lossy(&child.stderr)
-        );
-    }
-
-    fn write_the_layout_under_a_reload() {
-        /// What another process does and reads: the file, not this one's
-        /// memory.
-        fn gsettings(args: &[&str]) -> String {
-            let out = std::process::Command::new("gsettings")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        let schemas = format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>");
+        if !in_keyfile_child(name, &schemas) {
+            return;
         }
         crate::settings_backend::start();
         let (wake, mut loop_) = wake_loop();
         let reader = Reader::new(&wake);
         completed(&reader, &mut loop_, Instant::now());
-        // A watcher on the writer's own context runs between the backend's
-        // change and its write out, if the worker is what writes.
-        let (seen, changed) = mpsc::channel();
+        let (ready, watching) = mpsc::channel();
         reader.write(move |_| {
-            let settings = gio::Settings::new(LAYOUT_SCHEMA);
-            let _ = settings.string(KEY_LAYOUT_MODE);
-            let seen = seen.clone();
-            settings.connect_changed(Some(KEY_LAYOUT_MODE), move |_, _| {
-                gsettings(&["set", LAYOUT_SCHEMA, "mosaic-tour-offer", "skip"]);
-                // Time for the settings backend's thread to reload.
-                std::thread::sleep(Duration::from_millis(500));
-                let _ = seen.send(());
-            });
-            std::mem::forget(settings);
+            reload_mid_write(LAYOUT_SCHEMA, KEY_LAYOUT_MODE);
+            let _ = ready.send(());
         });
+        watching.recv_timeout(HARNESS_LIMIT).unwrap();
         reader.write_layout_mode(LayoutMode::Scrolling);
-        changed.recv_timeout(HARNESS_LIMIT).unwrap();
+        let (done, written) = mpsc::channel();
+        reader.write(move |_| {
+            let _ = done.send(());
+        });
+        written.recv_timeout(HARNESS_LIMIT).unwrap();
         assert_eq!(
             gsettings(&["get", LAYOUT_SCHEMA, KEY_LAYOUT_MODE]),
             "'scrolling'"
         );
         retire(&reader);
+    }
+
+    /// The migration writes and then resets the old keys: a write lost
+    /// there leaves the next login nothing to migrate.
+    #[test]
+    fn a_migration_survives_a_keyfile_reload_in_the_middle_of_it() {
+        let name =
+            "wm_preferences::tests::a_migration_survives_a_keyfile_reload_in_the_middle_of_it";
+        let schemas = format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>");
+        if !in_keyfile_child(name, &schemas) {
+            return;
+        }
+        for old in [STRIP_DEPRECATED_SCHEMA, MOSAIC_DEPRECATED_SCHEMA] {
+            gsettings(&["set", old, KEY_DEPRECATED_ENABLED, "true"]);
+        }
+        crate::settings_backend::start();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                reload_mid_write(LAYOUT_SCHEMA, KEY_LAYOUT_MODE);
+                // As the worker does at login, on this thread and context.
+                drop(GioReader::new(Weak::new()).unwrap());
+            })
+            .unwrap();
+        let get = |schema, key| gsettings(&["get", schema, key]);
+        assert_eq!(get(LAYOUT_SCHEMA, KEY_LAYOUT_MODE), "'scrolling'");
+        assert_eq!(get(LAYOUT_SCHEMA, KEY_PREVIOUS_LAYOUT_MODE), "'mosaic'");
+        for old in [STRIP_DEPRECATED_SCHEMA, MOSAIC_DEPRECATED_SCHEMA] {
+            assert_eq!(get(old, KEY_DEPRECATED_ENABLED), "false");
+        }
     }
 
     #[test]

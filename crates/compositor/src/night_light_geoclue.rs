@@ -144,6 +144,15 @@ fn writer_settings() -> Option<gio::Settings> {
         .then(|| gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
 }
 
+/// [`store_fix`] on the installed schema, on the settings backend's thread.
+fn save_fix(fix: (f64, f64)) {
+    crate::settings_backend::run(move || {
+        if let Some(settings) = writer_settings() {
+            store_fix(&settings, fix);
+        }
+    });
+}
+
 fn location_settings() -> Option<gio::Settings> {
     let schema = gio::SettingsSchemaSource::default()?.lookup(LOCATION_SCHEMA, true)?;
     (schema.has_key(KEY_LOCATION_ENABLED)
@@ -189,23 +198,11 @@ pub(crate) fn start() {
     let _ = std::thread::Builder::new()
         .name("tuna-night-light-coords".into())
         .spawn(move || {
-            // The settings are opened at the first fix, not at start. The
-            // first GSettings in the process creates the default backend,
-            // and the keyfile backend watches its file from the creating
-            // thread's main context. This thread never runs one: had it
-            // won that race at start, no reader in the compositor would
-            // ever see a key changed by another process (G-SCROLL-X11's
-            // `focus-indicator`, run 48197066530). The settings workers
-            // that run a context have created it long before a fix.
-            let Ok(first) = rx.recv() else {
-                return;
-            };
-            let Some(settings) = writer_settings() else {
-                return;
-            };
-            store_fix(&settings, first);
+            // Each save opens its settings on the settings backend's
+            // thread: this one runs no main context, so it must not create
+            // the default backend (`settings_backend`).
             while let Ok(fix) = rx.recv() {
-                store_fix(&settings, fix);
+                save_fix(fix);
             }
         });
     let switch = Arc::new(LocationSwitch::default());
@@ -444,6 +441,7 @@ mod tests {
     use crate::night_light::{
         NightLightSchedule, RawSettings, INVALID_LATITUDE, INVALID_LONGITUDE,
     };
+    use crate::settings_backend::testing::{gsettings, in_keyfile_child, reload_mid_write};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
 
@@ -492,6 +490,32 @@ mod tests {
         }
         .into_config()
         .schedule
+    }
+
+    #[test]
+    fn a_saved_fix_survives_a_keyfile_reload_in_the_middle_of_it() {
+        let name = "night_light_geoclue::tests::\
+                    a_saved_fix_survives_a_keyfile_reload_in_the_middle_of_it";
+        let schemas = format!(
+            "<schemalist><schema id='{COLOR_SCHEMA}' path='/tuna/night-light-geoclue-proof/'>\
+             <key name='{KEY_LAST_COORDINATES}' type='(dd)'><default>(91.0,181.0)</default></key>\
+             </schema></schemalist>"
+        );
+        if !in_keyfile_child(name, &schemas) {
+            return;
+        }
+        crate::settings_backend::start();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                reload_mid_write(COLOR_SCHEMA, KEY_LAST_COORDINATES);
+                save_fix((52.37, 4.89));
+            })
+            .unwrap();
+        assert_eq!(
+            gsettings(&["get", COLOR_SCHEMA, KEY_LAST_COORDINATES]),
+            "(52.369999999999997, 4.8899999999999997)"
+        );
     }
 
     #[test]

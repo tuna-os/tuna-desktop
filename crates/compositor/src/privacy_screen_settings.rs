@@ -29,6 +29,18 @@ pub(crate) struct PrivacyScreenSettings {
     reads: mpsc::Receiver<bool>,
     context: glib::MainContext,
     loop_: glib::MainLoop,
+    /// Whether the settings are on the process's default backend, whose
+    /// writes belong on its own thread.
+    default_backend: bool,
+}
+
+/// Set the key of `settings` to `value`, unless it has it.
+fn save(settings: &gio::Settings, value: bool) {
+    if settings.boolean(KEY) != value {
+        if let Err(error) = settings.set_boolean(KEY, value) {
+            eprintln!("tuna-compositor: could not save {SCHEMA} {KEY}: {error}");
+        }
+    }
 }
 
 /// The installed schema, when it has the key as a boolean.
@@ -51,7 +63,9 @@ fn open_installed() -> Option<gio::Settings> {
 impl PrivacyScreenSettings {
     /// Start the worker on the installed schema; `wake` runs after each read.
     pub(crate) fn start(wake: &Wake) -> Self {
-        Self::with_factory(wake, Box::new(open_installed))
+        let mut settings = Self::with_factory(wake, Box::new(open_installed));
+        settings.default_backend = true;
+        settings
     }
 
     fn with_factory(wake: &Wake, factory: Factory) -> Self {
@@ -89,6 +103,7 @@ impl PrivacyScreenSettings {
             reads,
             context,
             loop_,
+            default_backend: false,
         }
     }
 
@@ -100,14 +115,19 @@ impl PrivacyScreenSettings {
     /// Write the key (the hotkey's write-back), skipped when it already
     /// holds `value`. Queued on the worker; never waits.
     pub(crate) fn write(&self, value: bool) {
+        let default_backend = self.default_backend;
         self.context.invoke(move || {
             SETTINGS.with(|cell| {
-                if let Some(settings) = cell.borrow().as_ref() {
-                    if settings.boolean(KEY) != value {
-                        if let Err(error) = settings.set_boolean(KEY, value) {
-                            eprintln!("tuna-compositor: could not save {SCHEMA} {KEY}: {error}");
-                        }
-                    }
+                let cell = cell.borrow();
+                let Some(settings) = cell.as_ref() else {
+                    return;
+                };
+                if default_backend {
+                    // A `Settings` stays on its thread: the write opens
+                    // its own, on the schema the worker found to fit.
+                    crate::settings_backend::run(move || save(&gio::Settings::new(SCHEMA), value));
+                } else {
+                    save(settings, value);
                 }
             })
         });
@@ -124,6 +144,7 @@ impl Drop for PrivacyScreenSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_backend::testing::{gsettings, in_keyfile_child, reload_mid_write};
     use std::time::{Duration, Instant};
 
     const LIMIT: Duration = Duration::from_secs(10);
@@ -172,6 +193,29 @@ mod tests {
             assert!(now < deadline, "the worker published no read");
             loop_.dispatch(Some(deadline - now), &mut ()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_saved_toggle_survives_a_keyfile_reload_in_the_middle_of_it() {
+        let name = "privacy_screen_settings::tests::\
+                    a_saved_toggle_survives_a_keyfile_reload_in_the_middle_of_it";
+        if !in_keyfile_child(name, SCHEMA_XML) {
+            return;
+        }
+        crate::settings_backend::start();
+        let (wake, source) = Wake::new().unwrap();
+        let mut loop_ = calloop::EventLoop::try_new().unwrap();
+        loop_.handle().insert_source(source, |_, _, _| {}).unwrap();
+        let settings = PrivacyScreenSettings::start(&wake);
+        assert!(!next(&settings, &mut loop_));
+        settings.context.invoke(|| reload_mid_write(SCHEMA, KEY));
+        settings.write(true);
+        let (done, written) = mpsc::channel();
+        settings.context.invoke(move || {
+            let _ = done.send(());
+        });
+        written.recv_timeout(LIMIT).unwrap();
+        assert_eq!(gsettings(&["get", SCHEMA, KEY]), "true");
     }
 
     #[test]
