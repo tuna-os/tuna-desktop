@@ -2123,7 +2123,7 @@ jobs:
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log" \
             && cargo test --locked -p tuna-clouddrive --lib service::confirm:: > "$RUNNER_TEMP/clouddrive/confirm.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/clouddrive/confirm.log" \
             && cargo test --locked -p tuna-clouddrive --lib drive::outcome:: > "$RUNNER_TEMP/clouddrive/outcome.log" 2>&1 \
             && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/outcome.log" \
             && cargo test --locked -p tuna-clouddrive --test webdav -- --exact \
@@ -2143,8 +2143,15 @@ jobs:
             nothing_is_sent_without_a_yes_and_a_share_as_shown_over_the_bus \
             a_caller_that_leaves_stops_nothing_once_the_request_is_sent_over_the_bus \
             a_drive_that_closes_stops_nothing_once_the_request_is_sent_over_the_bus \
+            a_request_that_breaks_a_rule_has_no_dialog_and_sends_nothing_with_sending_on_over_the_bus \
+            a_share_the_account_made_or_of_its_own_file_is_sent_over_the_bus \
+            without_a_checked_prompter_and_its_own_reply_nothing_is_sent_with_sending_on_over_the_bus \
+            every_way_a_dialog_closes_is_followed_by_busy_with_sending_on_over_the_bus \
+            a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus \
+            a_restarted_service_does_not_send_a_request_again_over_the_bus \
+            no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
             the_service_process_sends_no_share_change_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
+            && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
