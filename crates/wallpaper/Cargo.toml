@@ -12,3 +12,6 @@ libc = "0.2"
 rustix.workspace = true
 jxl-oxide.workspace = true
 tuna-background = { path = "../background", version = "0.1.0" }
+
+[dev-dependencies]
+tempfile = "3"

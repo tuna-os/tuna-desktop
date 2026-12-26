@@ -9,6 +9,7 @@
 use std::{
     io::{Read, Write},
     os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -16,8 +17,14 @@ use std::{
 const MAX_INPUT: usize = 64 * 1024 * 1024;
 const HEADER: usize = 24;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a picture's helper is run before the decode is given up. The
+/// compositor draws the background colour over the output for a picture that
+/// did not decode, and keeps that frame until the picture changes, so one
+/// helper that overran [`TIMEOUT`] on a loaded host (a first Glycin start
+/// beside another one, for two outputs) must not decide it.
+const ATTEMPTS: u32 = 3;
 
-fn helper_path() -> Option<std::path::PathBuf> {
+fn helper_path() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
     Some(executable.parent()?.join("tuna-wallpaper-svg"))
 }
@@ -26,7 +33,17 @@ fn helper_path() -> Option<std::path::PathBuf> {
 /// the retained budget comes back smaller: an SVG rendered at that
 /// size (lossless for a vector picture), an AVIF/HEIF shrunk.
 pub fn decode(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
-    let output = exchange(&[], bytes, crate::MAX_DECODED_BYTES + HEADER)?;
+    decode_with(&helper_path()?, bytes)
+}
+
+fn decode_with(helper: &Path, bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
+    let output = exchange(
+        helper,
+        &[],
+        bytes,
+        crate::MAX_DECODED_BYTES + HEADER,
+        ATTEMPTS,
+    )?;
     parse_output(output)
 }
 
@@ -35,7 +52,7 @@ pub fn decode(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
 /// the same wall-time bound and process-group cleanup as [`decode`].
 /// Blocks; call only from a worker thread.
 pub fn exchange_mode(mode: &str, bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
-    exchange(&[mode], bytes, maximum)
+    exchange(&helper_path()?, &[mode], bytes, maximum, 1)
 }
 
 /// Accept only the exact header, an admitted source (intrinsic) size, and
@@ -64,11 +81,44 @@ fn nonblocking(fd: &impl std::os::fd::AsFd) -> Option<()> {
     rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK).ok()
 }
 
-fn exchange(args: &[&str], bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
+/// [`exchange_once`], again while the helper itself fails (it overran the
+/// wall time, or exited unsuccessfully) and `attempts` remain. A helper that
+/// does not start, or an output over its bound, is not a failure to retry.
+fn exchange(
+    helper: &Path,
+    args: &[&str],
+    bytes: &[u8],
+    maximum: usize,
+    attempts: u32,
+) -> Option<Vec<u8>> {
+    for attempt in 1..=attempts {
+        let mut failed = false;
+        let output = exchange_once(helper, args, bytes, maximum, &mut failed);
+        if output.is_some() || !failed {
+            return output;
+        }
+        if attempt < attempts {
+            eprintln!(
+                "tuna-wallpaper: GNOME image helper failed, run {attempt} of {attempts}; again"
+            );
+        }
+    }
+    None
+}
+
+/// One run of the helper. `failed` is set when the helper ran and did not
+/// finish its work.
+fn exchange_once(
+    helper: &Path,
+    args: &[&str],
+    bytes: &[u8],
+    maximum: usize,
+    failed: &mut bool,
+) -> Option<Vec<u8>> {
     if bytes.len() > MAX_INPUT {
         return None;
     }
-    let mut command = Command::new(helper_path()?);
+    let mut command = Command::new(helper);
     command
         .args(args)
         .process_group(0)
@@ -102,6 +152,7 @@ fn exchange(args: &[&str], bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
         loop {
             if started.elapsed() >= TIMEOUT {
                 eprintln!("tuna-wallpaper: GNOME image helper wall-time bound exceeded");
+                *failed = true;
                 return None;
             }
             if let Some(pipe) = input.as_mut() {
@@ -140,6 +191,7 @@ fn exchange(args: &[&str], bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
                 reaped = true;
                 if !status.success() {
                     eprintln!("tuna-wallpaper: GNOME image helper rejected input ({status})");
+                    *failed = true;
                     return None;
                 }
                 if eof && sent == bytes.len() {
@@ -200,5 +252,58 @@ mod tests {
         // Within the area bound yet beyond the raster geometry cap.
         output[8..12].copy_from_slice(&7681u32.to_le_bytes());
         assert!(parse_output(output).is_none());
+    }
+
+    /// A helper script that fails `failures` times, then renders one
+    /// opaque magenta pixel, counting its runs in `runs`.
+    fn flaky_helper(dir: &Path, failures: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("helper");
+        let script = format!(
+            "#!/bin/sh\ncat >/dev/null\nruns=$(cat '{runs}' 2>/dev/null || echo 0)\nruns=$((runs + 1))\n\
+             echo $runs >'{runs}'\n[ $runs -le {failures} ] && exit 1\n\
+             printf 'RSVG0002\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\1\\0\\0\\0\\377\\0\\377\\377'\n",
+            runs = dir.join("runs").display(),
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn runs(dir: &Path) -> u32 {
+        std::fs::read_to_string(dir.join("runs"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The helper failing once (a wall-time overrun on a loaded host, a
+    /// loader that did not start) must not leave a picture undecoded: the
+    /// compositor keeps the result of a decode as the picture it draws, and
+    /// a failure drew the background colour over the whole output until
+    /// the picture changed.
+    #[test]
+    fn a_helper_that_fails_once_is_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = flaky_helper(dir.path(), 1);
+        let (image, intrinsic) = decode_with(&helper, b"<svg/>").expect("the second run decodes");
+        assert_eq!(intrinsic, [1, 1]);
+        assert_eq!(image.to_rgba8().as_raw(), &[255, 0, 255, 255]);
+        assert_eq!(runs(dir.path()), 2);
+    }
+
+    #[test]
+    fn a_helper_that_keeps_failing_is_run_a_bounded_number_of_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = flaky_helper(dir.path(), u32::MAX);
+        assert!(decode_with(&helper, b"<svg/>").is_none());
+        assert_eq!(runs(dir.path()), ATTEMPTS);
+    }
+
+    #[test]
+    fn a_missing_helper_is_not_run_again() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(decode_with(&dir.path().join("absent"), b"<svg/>").is_none());
     }
 }
