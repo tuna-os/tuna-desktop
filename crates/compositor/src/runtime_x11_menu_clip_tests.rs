@@ -4,13 +4,20 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::backend::renderer::element::Element;
+use smithay::{
+    backend::{
+        input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType},
+        renderer::element::Element,
+    },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    wayland::tablet_manager::TabletDescriptor,
+};
 use x11rb::{
     connection::Connection,
     protocol::{
         xproto::{
-            AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
-            GrabMode, GrabStatus, PropMode, WindowClass,
+            AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _,
+            CreateWindowAux, EventMask, GrabMode, GrabStatus, PropMode, WindowClass,
         },
         Event,
     },
@@ -20,7 +27,11 @@ use x11rb::{
 };
 
 use super::*;
-use crate::xwayland_grab::xwayland_tests::{Session, LIMIT};
+use crate::{
+    tablet::TabletEvent,
+    windows::{Scroll, ScrollSource},
+    xwayland_grab::xwayland_tests::{Session, LIMIT},
+};
 
 fn create(x: &RustConnection, override_redirect: bool, at: (i16, i16)) -> u32 {
     let window = x.generate_id().unwrap();
@@ -82,6 +93,36 @@ fn set(x: &RustConnection, window: u32, property: &str, kind: AtomEnum, value: u
         .unwrap();
 }
 
+/// The two outputs side by side, the second advertised to Xwayland as the
+/// session's own is: the X screen covers both.
+fn two_outputs(session: &mut Session, manager: &mut WindowManager, x: &RustConnection) {
+    let output = Output::new(
+        "secondary".to_owned(),
+        PhysicalProperties {
+            size: (340, 190).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".to_owned(),
+            model: "Test".to_owned(),
+        },
+    );
+    let mode = Mode {
+        size: (800, 600).into(),
+        refresh: 60_000,
+    };
+    output.change_current_state(Some(mode), None, None, Some((800, 0).into()));
+    output.set_preferred(mode);
+    output.create_global::<State>(&session.state.dh);
+    session.state.add_output("tuna-0", None, 800, 600);
+    session
+        .state
+        .add_output("secondary", Some(output), 800, 600);
+    session.state.set_output_location("secondary", (800, 0));
+    let root = x.setup().roots[0].root;
+    until(session, manager, "an X screen of both", |_, _| {
+        x.get_geometry(root).unwrap().reply().unwrap().width == 1600
+    });
+}
+
 /// An override-redirect window of `kind` reaching 150 px past the edge of
 /// the primary, where its client's strip column is, must be drawn and take
 /// the pointer on the secondary only if `cut` is false.
@@ -97,11 +138,9 @@ fn check_override_redirect(kind: Option<&str>, tie: Tie, cut: bool) {
     };
     let mut session = Session::start();
     let mut manager = WindowManager::new(&mut session.state);
-    session.state.add_output("tuna-0", None, 800, 600);
-    session.state.add_output("secondary", None, 800, 600);
-    session.state.set_output_location("secondary", (800, 0));
-    manager.set_scroll(&mut session.state, true);
     let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
+    two_outputs(&mut session, &mut manager, &x);
+    manager.set_scroll(&mut session.state, true);
 
     let editor = create(&x, false, (0, 0));
     set(&x, editor, "_NET_WM_PID", AtomEnum::CARDINAL, 4242);
@@ -239,6 +278,8 @@ struct Menu {
     manager: WindowManager,
     x: RustConnection,
     menu: u32,
+    /// The managed windows: the menu's owner, then the secondary's.
+    columns: Vec<u32>,
 }
 
 /// Where the menu is on the X screen.
@@ -252,11 +293,9 @@ impl Menu {
         let mut session = Session::start();
         let mut manager = WindowManager::new(&mut session.state);
         manager.set_touch_capability(&mut session.state, true);
-        session.state.add_output("tuna-0", None, 800, 600);
-        session.state.add_output("secondary", None, 800, 600);
-        session.state.set_output_location("secondary", (800, 0));
-        manager.set_scroll(&mut session.state, true);
         let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
+        two_outputs(&mut session, &mut manager, &x);
+        manager.set_scroll(&mut session.state, true);
         let listen = |window| {
             let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
             let mask = ChangeWindowAttributesAux::new().event_mask(mask);
@@ -273,12 +312,13 @@ impl Menu {
             window
         };
         let editor = column(&mut session, &mut manager);
+        let mut columns = vec![editor];
         if beneath == Beneath::Window {
             // A press on the secondary's desktop opens the next one there.
             manager.pointer_motion(&mut session.state, (1200.0, 300.0).into(), 1);
             manager.pointer_button(&mut session.state, 0x110, true, 1);
             manager.pointer_button(&mut session.state, 0x110, false, 1);
-            column(&mut session, &mut manager);
+            columns.push(column(&mut session, &mut manager));
         }
         let shown = |manager: &WindowManager, at: i32| {
             manager
@@ -324,6 +364,7 @@ impl Menu {
             manager,
             x,
             menu,
+            columns,
         }
     }
 
@@ -348,6 +389,86 @@ impl Menu {
         assert_eq!(reply.status, GrabStatus::SUCCESS);
     }
 
+    /// The runtime's loop for a while: X and Wayland events, then the
+    /// repick under a still pointer.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            self.session.pump();
+            self.manager.reconcile(&mut self.session.state);
+            self.manager.repick_pointer_window(&mut self.session.state);
+        }
+    }
+
+    fn unmap_menu(&mut self) {
+        self.x.unmap_window(self.menu).unwrap();
+        self.x.flush().unwrap();
+        self.settle();
+    }
+
+    fn map_menu(&mut self) {
+        map(&self.x, self.menu);
+        self.settle();
+    }
+
+    /// Where the X server has the pointer.
+    fn position(&mut self) -> (i16, i16) {
+        self.settle();
+        let root = self.x.setup().roots[0].root;
+        let reply = self.x.query_pointer(root).unwrap().reply().unwrap();
+        (reply.root_x, reply.root_y)
+    }
+
+    fn wheel(&mut self) {
+        self.manager.pointer_axis(
+            &mut self.session.state,
+            Scroll {
+                horizontal: 0.0,
+                vertical: 120.0,
+                source: ScrollSource::Wheel,
+                stop: Default::default(),
+                inverted: false,
+                time: 6,
+            },
+        );
+    }
+
+    /// Make the managed window `column` fullscreen.
+    fn fullscreen(&mut self, column: usize) {
+        let window = self.columns[column];
+        let atom = |name: &str| {
+            let cookie = self.x.intern_atom(false, name.as_bytes()).unwrap();
+            cookie.reply().unwrap().atom
+        };
+        let event = ClientMessageEvent::new(
+            32,
+            window,
+            atom("_NET_WM_STATE"),
+            [1, atom("_NET_WM_STATE_FULLSCREEN"), 0, 1, 0],
+        );
+        let root = self.x.setup().roots[0].root;
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.x.send_event(false, root, mask, event).unwrap();
+        self.x.flush().unwrap();
+        self.settle();
+        let size = self.x.get_geometry(window).unwrap().reply().unwrap();
+        assert_eq!((size.width, size.height), (800, 600), "fullscreen");
+    }
+
+    fn pen(&mut self) -> Pen {
+        let pen = Pen::new();
+        self.tablet(TabletEvent::TabletAdded(pen.tablet.clone()));
+        pen
+    }
+
+    /// Send a tablet event and collect the buttons heard of it. Xwayland
+    /// binds the tablet and the tool as they are announced.
+    fn tablet(&mut self, event: TabletEvent) -> Vec<(bool, bool)> {
+        self.manager
+            .tablet_input(&mut self.session.state, event, None);
+        self.heard()
+    }
+
     fn motion(&mut self, at: (f64, f64)) {
         self.manager
             .pointer_motion(&mut self.session.state, at.into(), 2);
@@ -365,11 +486,7 @@ impl Menu {
     /// The button events the client got: whether a press, and whether its
     /// position is inside the menu.
     fn heard(&mut self) -> Vec<(bool, bool)> {
-        let deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < deadline {
-            self.session.pump();
-            self.manager.reconcile(&mut self.session.state);
-        }
+        self.settle();
         let inside = |x: i16, y: i16| {
             (MENU.0..MENU.0 + MENU.2).contains(&x) && (MENU.1..MENU.1 + MENU.3).contains(&y)
         };
@@ -441,55 +558,143 @@ fn a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu()
     assert_eq!(menu.heard(), [(true, false), (false, false)]);
 }
 
-#[test]
-fn a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu() {
-    use crate::tablet::TabletEvent;
-    use smithay::{
-        backend::input::{TabletToolDescriptor, TabletToolType},
-        wayland::tablet_manager::TabletDescriptor,
-    };
-    let mut menu = Menu::open(Beneath::Window, false);
-    menu.grab();
-    let tablet = TabletDescriptor {
-        name: "pen".to_owned(),
-        usb_id: None,
-        syspath: None,
-    };
-    let tool = TabletToolDescriptor {
-        tool_type: TabletToolType::Pen,
-        hardware_serial: 1,
-        hardware_id_wacom: 0,
-        capabilities: smithay::backend::input::TabletToolCapabilities::empty(),
-    };
-    let send = |menu: &mut Menu, event| {
-        menu.manager
-            .tablet_input(&mut menu.session.state, event, None);
-        // Xwayland binds the tablet and the tool as they are announced.
-        menu.heard()
-    };
-    send(&mut menu, TabletEvent::TabletAdded(tablet.clone()));
-    let mut heard = send(
-        &mut menu,
+/// A pen over a tablet.
+struct Pen {
+    tablet: TabletDescriptor,
+    tool: TabletToolDescriptor,
+}
+
+impl Pen {
+    fn new() -> Self {
+        Self {
+            tablet: TabletDescriptor {
+                name: "pen".to_owned(),
+                usb_id: None,
+                syspath: None,
+            },
+            tool: TabletToolDescriptor {
+                tool_type: TabletToolType::Pen,
+                hardware_serial: 1,
+                hardware_id_wacom: 0,
+                capabilities: TabletToolCapabilities::empty(),
+            },
+        }
+    }
+
+    fn proximity(&self, at: (f64, f64)) -> TabletEvent {
         TabletEvent::ProximityIn {
-            tablet: tablet.clone(),
-            tool: tool.clone(),
-            pos: CUT.into(),
+            tablet: self.tablet.clone(),
+            tool: self.tool.clone(),
+            pos: at.into(),
             axes: Default::default(),
             time: 4,
-        },
-    );
+        }
+    }
+
+    fn tip(&self, down: bool, at: (f64, f64)) -> TabletEvent {
+        TabletEvent::Tip {
+            tablet: self.tablet.clone(),
+            tool: self.tool.clone(),
+            down,
+            pos: at.into(),
+            time: 5,
+        }
+    }
+}
+
+#[test]
+fn a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.grab();
+    let pen = menu.pen();
+    let mut heard = menu.tablet(pen.proximity(CUT));
     for down in [true, false] {
-        heard.extend(send(
-            &mut menu,
-            TabletEvent::Tip {
-                tablet: tablet.clone(),
-                tool: tool.clone(),
-                down,
-                pos: CUT.into(),
-                time: 5,
-            },
-        ));
+        heard.extend(menu.tablet(pen.tip(down, CUT)));
     }
     // It arrives, outside the menu.
     assert_eq!(heard, [(true, false), (false, false)]);
+}
+
+#[test]
+fn a_wheel_turn_after_a_menu_opens_under_a_still_pointer_does_not_reach_it() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    menu.motion(CUT);
+    menu.map_menu();
+    menu.wheel();
+    let heard = menu.heard();
+    assert!(heard.iter().all(|(_, inside)| !inside), "{heard:?}");
+}
+
+#[test]
+fn a_menu_closing_under_a_still_pointer_gives_x11_the_real_position_again() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.motion(CUT);
+    assert_ne!(menu.position(), (850, 150));
+    menu.unmap_menu();
+    assert_eq!(menu.position(), (850, 150));
+}
+
+#[test]
+fn a_button_held_while_a_menu_opens_under_it_is_not_released_inside_it() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    menu.motion(CUT);
+    menu.button(true);
+    assert_eq!(menu.heard(), [(true, true)], "on the window there");
+    menu.map_menu();
+    menu.button(false);
+    assert_eq!(menu.heard(), [(false, false)]);
+}
+
+#[test]
+fn a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    menu.input(ManagerInput::TouchDown {
+        slot: 1,
+        pos: CUT.into(),
+        time: 4,
+    });
+    menu.input(ManagerInput::TouchFrame { time: 4 });
+    // Where the menu will be, though no menu is there yet.
+    assert_eq!(menu.heard(), [(true, true)], "on the window there");
+    menu.map_menu();
+    menu.input(ManagerInput::TouchUp { slot: 1, time: 5 });
+    menu.input(ManagerInput::TouchFrame { time: 5 });
+    assert_eq!(menu.heard(), [(false, false)]);
+}
+
+#[test]
+fn a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    let pen = menu.pen();
+    menu.tablet(pen.proximity(CUT));
+    menu.map_menu();
+    menu.grab();
+    let mut heard = menu.tablet(pen.tip(true, CUT));
+    heard.extend(menu.tablet(pen.tip(false, CUT)));
+    assert_eq!(heard, [(true, false), (false, false)]);
+}
+
+#[test]
+fn a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.fullscreen(0);
+    menu.motion(CUT);
+    menu.button(true);
+    menu.button(false);
+    assert_eq!(menu.heard(), []);
+}
+
+#[test]
+fn a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.fullscreen(1);
+    menu.fullscreen(0);
+    menu.motion(CUT);
+    menu.button(true);
+    menu.button(false);
+    assert_eq!(menu.heard(), []);
 }

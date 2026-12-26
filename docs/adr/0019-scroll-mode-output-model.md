@@ -355,9 +355,12 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      combo types, whose `WM_TRANSIENT_FOR` chain leads to the window. They
      take no input where they are cut off. The X server still has the menu
      there, so while the pointer, a finger or a pen is on that part,
-     Xwayland is told a point outside every override-redirect window: a
-     press there, on an X11 window or under the menu's pointer grab, closes
-     the menu like any click outside it. No other override-redirect
+     Xwayland is told a point outside every X11 window: a press there, on
+     an X11 window or under the menu's pointer grab, closes the menu like
+     any click outside it. It is told the position anew when a menu opens
+     or closes under a still one, or under a held button or finger. When
+     X11 windows cover the whole X screen, a press on that part reaches no
+     X11 window. No other override-redirect
      window is clipped (drag icons, notifications, tooltips, untyped ones),
      nor a menu tied to the window only by its process.
 3. **A strip on every output.**
@@ -463,8 +466,16 @@ Slice 2 is implemented:
   `a_grabbed_menu_gets_a_press_on_its_cut_off_part_as_one_outside`,
   `a_drag_released_on_a_menus_cut_off_part_does_not_release_inside_it`,
   `a_press_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
-  `a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`
-  and `a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`
+  `a_touch_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_pen_on_an_x11_window_under_a_menus_cut_off_part_does_not_reach_the_menu`,
+  `a_wheel_turn_after_a_menu_opens_under_a_still_pointer_does_not_reach_it`,
+  `a_menu_closing_under_a_still_pointer_gives_x11_the_real_position_again`,
+  `a_button_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
+  `a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
+  `a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner`
+  and
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere`
   in `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Slice 3 is implemented (the view per strip, stored column ownership, a strip

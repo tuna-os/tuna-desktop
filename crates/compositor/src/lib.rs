@@ -792,6 +792,8 @@ pub(crate) struct TouchPress {
     pub surface: wl_surface::WlSurface,
     /// Where it touched down, in global logical coordinates.
     pub location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    /// Where its client was last told the finger is.
+    pub told: smithay::utils::Point<f64, smithay::utils::Logical>,
 }
 
 impl XdgShellHandler for State {
