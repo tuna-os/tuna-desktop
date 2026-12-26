@@ -125,6 +125,12 @@ pub fn item_tweens(
     (scale, opacity)
 }
 
+/// The room an item asks for: its child's `size` times its `scale`, in
+/// whole pixels.
+fn scaled_size(size: i32, scale: f64) -> i32 {
+    (f64::from(size) * scale).round() as i32
+}
+
 /// A label's opacity eases in (150 ms) or out (100 ms) from `drawn`; a
 /// fade, so Reduced Motion keeps it.
 pub fn label_tween(drawn: f64, shown: bool, start: Duration, policy: Motion) -> Tween {
@@ -434,8 +440,7 @@ mod imp {
             // the item's scale.
             let (min, natural, _, _) = child.measure(orientation, -1);
             let scale = self.scale.get().max(0.0);
-            let share = |v: i32| (f64::from(v) * scale).round() as i32;
-            (share(min), share(natural), -1, -1)
+            (scaled_size(min, scale), scaled_size(natural, scale), -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -970,6 +975,110 @@ mod tests {
                 assert!(
                     (ours - gnome).abs() <= 1.0,
                     "dragging {dragging}, {t} ms: {ours}, GNOME {gnome}"
+                );
+            }
+        }
+    }
+
+    /// GNOME 51.2's dash as an app's item is added and removed (run
+    /// 51888072513, artifact gnome51-overview-dash): scale and opacity
+    /// over 200 ms `EASE_OUT_QUAD`, started at the first sample
+    /// (`since_ms` 0) with no delay, so a sample's time is the tween's.
+    #[test]
+    fn items_match_the_gnome_51_capture() {
+        /// The item's width at rest: 64 px icons.
+        const SIZE: i32 = 80;
+        const TIMES: [u64; 6] = [0, 50, 100, 125, 150, 200];
+        struct Gnome {
+            shown: bool,
+            scale: [f64; 6],
+            opacity: [f64; 6],
+            /// The item's drawn width (its rectangle's).
+            drawn: [f64; 6],
+            /// The left edges of the row's first and last items (Files
+            /// and Show Apps), on either side of the sampled one.
+            first: [i32; 6],
+            last: [i32; 6],
+        }
+        let add = Gnome {
+            shown: true,
+            scale: [0.0, 0.4375, 0.75, 0.8594, 0.9375, 1.0],
+            opacity: [0.0, 111.0, 191.0, 219.0, 239.0, 255.0],
+            drawn: [0.0, 15.3125, 45.0, 59.0859, 70.3125, 80.0],
+            first: [475, 458, 445, 441, 438, 435],
+            last: [724, 742, 754, 758, 762, 764],
+        };
+        let remove = Gnome {
+            shown: false,
+            scale: [1.0, 0.5625, 0.25, 0.1406, 0.0625, 0.0],
+            opacity: [255.0, 143.0, 63.0, 35.0, 15.0, 0.0],
+            drawn: [80.0, 25.3125, 5.0, 1.582, 0.3125, 0.0],
+            first: [440, 457, 470, 474, 477, 480],
+            last: [760, 742, 730, 725, 722, 720],
+        };
+        for gnome in [add, remove] {
+            let shown = gnome.shown;
+            let from = if shown { 0.0 } else { 1.0 };
+            let (scale, opacity) = item_tweens((from, from), shown, true, ms(0), FULL);
+            for tween in [scale, opacity] {
+                assert_eq!((tween.duration_ms, tween.curve), (200.0, Curve::OutQuad));
+            }
+            // The row without the item: at the end that has none of it.
+            let gone = if shown { 0 } else { 5 };
+            let row = |i: usize| gnome.last[i] - gnome.first[i];
+            for (i, t) in TIMES.into_iter().enumerate() {
+                let at = format!("shown {shown}, {t} ms");
+                let ours = scale.at(ms(t)).0;
+                // The capture keeps four decimals.
+                assert!((ours - gnome.scale[i]).abs() <= 1e-4, "{at}: scale {ours}");
+                let level = opacity.at(ms(t)).0 * 255.0;
+                assert!(
+                    (level - gnome.opacity[i]).abs() <= 1.0,
+                    "{at}: opacity {level}, GNOME {}",
+                    gnome.opacity[i]
+                );
+                // Its room in the row: GNOME draws that width scaled.
+                let width = scaled_size(SIZE, ours);
+                if gnome.scale[i] > 0.0 {
+                    let room = gnome.drawn[i] / gnome.scale[i];
+                    assert!(
+                        (f64::from(width) - room).abs() <= 1.0,
+                        "{at}: width {width}, GNOME {room}"
+                    );
+                }
+                // And what the row grew by.
+                let grown = row(i) - row(gone);
+                assert!(
+                    (width - grown).abs() <= 1,
+                    "{at}: width {width}, GNOME's row grew {grown}"
+                );
+            }
+        }
+    }
+
+    /// The same capture's hover label over Files, driven by the pointer:
+    /// 150 ms in and 100 ms out, `EASE_OUT_QUAD`, `since_ms` and delay 0.
+    #[test]
+    fn labels_match_the_gnome_51_capture() {
+        const SHOW: &[(u64, f64)] = &[
+            (0, 0.0),
+            (25, 77.0),
+            (50, 141.0),
+            (75, 191.0),
+            (100, 226.0),
+            (125, 247.0),
+            (150, 255.0),
+        ];
+        const HIDE: &[(u64, f64)] = &[(0, 255.0), (25, 143.0), (50, 63.0), (75, 15.0), (100, 0.0)];
+        for (shown, from, duration, gnome) in [(true, 0.0, 150.0, SHOW), (false, 1.0, 100.0, HIDE)]
+        {
+            let tween = label_tween(from, shown, ms(0), FULL);
+            assert_eq!((tween.duration_ms, tween.curve), (duration, Curve::OutQuad));
+            for &(t, gnome) in gnome {
+                let ours = tween.at(ms(t)).0 * 255.0;
+                assert!(
+                    (ours - gnome).abs() <= 1.0,
+                    "shown {shown}, {t} ms: {ours}, GNOME {gnome}"
                 );
             }
         }
