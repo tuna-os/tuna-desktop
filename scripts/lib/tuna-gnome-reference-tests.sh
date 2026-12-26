@@ -1445,6 +1445,11 @@ grep -Fxq 'Name=Tuna Capture Chat' "$TMP/notify-apps/tuna-capture-chat.desktop"
 grep -Fq 'tuna-notify-capture-client.py apps /root/.local/share/applications' \
     "$ROOT/tests/gnome-reference/run.sh"
 
+# Tuna Desktop's side of that pair: the --notifications-only capture against a
+# fake session, its comparison (matching pair, missing side, privacy mismatch)
+# and the workflow's wiring (#3278).
+python3 "$ROOT/scripts/lib/tuna-notifications-capture-tests.py"
+
 # --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
 node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"
 mkdir -p "$TMP/keyring-prompt"

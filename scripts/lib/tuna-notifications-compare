@@ -1,0 +1,172 @@
+#!/usr/bin/python3
+"""Compare the two sides' notification frames (P-NT-03, #3278).
+
+Usage: tuna-notifications-compare GNOME_DIR TUNA_DIR OUT_DIR
+
+For each state of tests/gnome-reference/notifications.js it compares the
+banner card or lock-screen list geometry, whether a banner is expanded and
+which of the two apps' texts show, and runs tuna-parity-compare.py on the
+whole frame and on that geometry. The report goes to stdout,
+OUT_DIR/comparison.txt and, in GitHub Actions, the step summary. Visual and
+geometry differences are reported and fail nothing. A missing or empty side
+fails, as does a privacy mismatch: on the lock screen, a text Tuna Desktop
+shows and GNOME hides, or the excluded app listed.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+STATES = ["26-notify-collapsed", "26b-notify-force-expanded", "26c-notify-critical",
+          "27-notify-lock", "27b-notify-lock-details", "27c-notify-lock-excluded"]
+APPS = ["Tuna Capture Mail", "Tuna Capture Chat"]
+NOTES = [f"{note} {part}" for note in ("mail normal", "mail critical", "chat normal")
+         for part in ("summary", "body:")]
+PRIVATE = APPS + NOTES
+# Matched whole: the unseen count and the banner's action button.
+EXACT = ["2", "Reply"]
+
+
+def matches(text, shown_text):
+    return shown_text == text if text in EXACT else text in shown_text
+
+
+def has_class(actor, name):
+    return name in (actor.get("class") or "").split()
+
+
+def gnome_side(data, banner):
+    """The texts GNOME shows, as (text, rect), and its card or source boxes."""
+    texts = [(a["text"], a["rect"]) for a in data if a.get("text")]
+    wanted = "notification-banner" if banner else "unlock-dialog-notification-source"
+    return texts, [a["rect"] for a in data if has_class(a, wanted)]
+
+
+def tuna_side(data, banner):
+    """The same from a Tuna Desktop state: bounds are relative to the banner's
+    layer; the lock screen covers the output."""
+    ox, oy = (data["banner_layer"] or [0, 0])[:2]
+    texts, cards = [], []
+    for node in data["nodes"]:
+        if not node.get("showing"):
+            continue
+        bounds = node.get("bounds")
+        rect = [bounds[0] + ox, bounds[1] + oy, *bounds[2:]] if bounds else None
+        if banner and node["role"] == "alert" and rect:
+            cards.append(rect)
+        # Containers count as shown, but only a text's own widget places it.
+        placed = rect if node["role"] in ("label", "push button", "button") else None
+        texts += [(text, placed) for text in (node.get("name"), node.get("description")) if text]
+    return texts, cards
+
+
+def shown(texts):
+    return {t for t in PRIVATE + EXACT if any(matches(t, text) for text, _ in texts)}
+
+
+def extent(texts):
+    """The rectangle around the apps' texts, measured the same on both sides."""
+    rects = [r for text, r in texts if r and any(matches(t, text) for t in PRIVATE)]
+    if not rects:
+        return None
+    x, y = min(r[0] for r in rects), min(r[1] for r in rects)
+    return [x, y, max(r[0] + r[2] for r in rects) - x, max(r[1] + r[3] for r in rects) - y]
+
+
+def join(rect):
+    return ",".join(map(str, rect)) if rect else "none"
+
+
+def line(label, gnome, tuna):
+    mark = "" if gnome == tuna else "  DIFFERS"
+    return f"  {label}: GNOME 51 {gnome}, Tuna Desktop {tuna}{mark}"
+
+
+def load(path, failures):
+    if not path.is_file() or path.stat().st_size == 0:
+        failures.append(f"{path} is missing or empty")
+        return None
+    return json.loads(path.read_text()) if path.suffix == ".json" else path
+
+
+def compare_state(state, gnome, tuna, report, failures):
+    """Report one state; return the geometry of each side to crop to."""
+    banner = state.startswith("26")
+    gtexts, gcards = gnome
+    ttexts, tcards = tuna
+    gshown, tshown = shown(gtexts), shown(ttexts)
+    report.append(state)
+    if banner:
+        rects = gcards[0], tcards[0]
+        report.append(line("card", *map(join, rects)))
+        report.append(line("expanded", *("yes" if "Reply" in s else "no" for s in (gshown, tshown))))
+    else:
+        rects = extent(gtexts), extent(ttexts)
+        report.append(line("list (around its texts)", *map(join, rects)))
+        report.append(f"  GNOME 51 source boxes: {' '.join(map(join, gcards))}")
+    for text in PRIVATE + EXACT:
+        if text not in gshown | tshown:
+            continue
+        sides = []
+        for texts, present in ((gtexts, gshown), (ttexts, tshown)):
+            rect = next((r for t, r in texts if r and matches(text, t)), None)
+            sides.append(f"shown {join(rect)}" if text in present else "absent")
+        report.append(line(f"'{text}'", *sides))
+    if not banner:
+        failures += [f"{state}: privacy: Tuna Desktop shows '{text}', which GNOME 51 hides"
+                     for text in PRIVATE if text in tshown - gshown]
+    if state == "27c-notify-lock-excluded" and tshown & {t for t in PRIVATE if "chat" in t.lower()}:
+        failures.append(f"{state}: privacy: the excluded app is listed")
+    return rects
+
+
+def main(gnome_dir, tuna_dir, out_dir):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report, specs, failures = [], [], []
+    for state in STATES:
+        banner = state.startswith("26")
+        files = [load(d / f"{state}{suffix}", failures)
+                 for d in (gnome_dir, tuna_dir) for suffix in (".png", ".json")]
+        if any(f is None for f in files):
+            report.append(f"{state}: not compared")
+            continue
+        gnome, tuna = gnome_side(files[1], banner), tuna_side(files[3], banner)
+        # A side without its card or list, or without any of the texts, is empty.
+        empty = [d / f"{state}.json" for d, (texts, cards), needs_card in
+                 ((gnome_dir, gnome, True), (tuna_dir, tuna, banner))
+                 if not shown(texts) or (needs_card and not cards)]
+        if empty:
+            failures += [f"{path} holds no notification" for path in empty]
+            report.append(f"{state}: not compared")
+            continue
+        rects = compare_state(state, gnome, tuna, report, failures)
+        specs.append(state)
+        specs += [f"{state}:{join(r)}" for r in dict.fromkeys(tuple(r) for r in rects if r)]
+    if specs:
+        # The system Python: it has the distribution's Pillow.
+        python = os.environ.get("TUNA_COMPARE_PYTHON", "/usr/bin/python3")
+        script = pathlib.Path(__file__).with_name("tuna-parity-compare.py")
+        table = subprocess.run([python, str(script), str(gnome_dir), str(tuna_dir), str(out_dir), *specs],
+                               capture_output=True, text=True)
+        report += ["", table.stdout.rstrip()]
+        if table.returncode:
+            failures.append(f"the image comparison failed: {table.stderr.strip()}")
+    if failures:
+        report += ["", "Failures:", *failures]
+    text = "\n".join(report) + "\n"
+    (out_dir / "comparison.txt").write_text(text)
+    sys.stdout.write(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as out:
+            out.write(f"### Notifications: GNOME 51 and Tuna Desktop\n```\n{text}```\n")
+    for failure in failures:
+        print(f"tuna-notifications-compare: {failure}", file=sys.stderr)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    sys.exit(main(*map(pathlib.Path, sys.argv[1:])))

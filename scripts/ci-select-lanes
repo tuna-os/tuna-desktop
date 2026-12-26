@@ -575,6 +575,9 @@ OWNED = [
     # P-NT-03's notification frames.
     ("tests/gnome-reference/notifications.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-notify-capture-client.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-parity-notifications.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notifications-compare", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notifications-capture-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
     ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),
