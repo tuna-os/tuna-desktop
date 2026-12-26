@@ -1,12 +1,28 @@
-//! What a listing told about each item, kept in memory: what a mount of the
-//! drive needs to list its folders without a download. [`crate::mount`] shows
-//! it.
+//! What a listing told about each item, and the inode numbers a mount gave
+//! out: what a mount of the drive needs to list its folders without a
+//! download. [`crate::mount`] shows it.
+//!
+//! A mounted drive keeps both in a private file beside its store, so that
+//! they are there offline and after a restart. It is only a cache: one that
+//! is missing, damaged or not this drive's is replaced, and costs no local
+//! file. Nothing here logs: names are private.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
 use std::ops::Bound;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
+
+use crate::store;
 use crate::tree::RelPath;
+
+const VERSION: u32 = 1;
+/// No file may raise the shared counter further: it must not run out.
+const MAX_INODE: u64 = 1 << 62;
 
 /// 1 is the root's in a FUSE file system. Shared by all drives, so that a
 /// drive opened again does not reuse a number.
@@ -17,14 +33,38 @@ pub(crate) fn new_inode() -> u64 {
     NEXT_INODE.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The file of the drive whose store is `store`.
+pub(crate) fn catalogue_file(store: &Path) -> PathBuf {
+    let mut file = OsString::from(store);
+    file.push(".catalogue");
+    file.into()
+}
+
+/// Where new numbers begin at `seconds` since the Unix epoch, with `saved` as
+/// the mark of the file. Past every number of an earlier run whose file is
+/// lost or could not be saved: the time, with room for a million numbers for
+/// each second of it.
+fn floor(saved: u64, seconds: u64) -> u64 {
+    saved.max(seconds.min(MAX_INODE >> 20) << 20)
+}
+
+/// Raises the shared counter to the [`floor`] of now.
+fn raise_inodes(saved: u64) {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let seconds = now.map_or(0, |now| now.as_secs());
+    NEXT_INODE.fetch_max(floor(saved, seconds), Ordering::Relaxed);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CatalogueKind {
     Folder,
     File,
 }
 
 /// One item of the remote.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CatalogueEntry {
     /// Relative to the drive's root.
     pub path: String,
@@ -44,19 +84,167 @@ pub(crate) struct Listed {
     pub modified: Option<i64>,
 }
 
+/// What a mount shows at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NumberKind {
+    File,
+    Folder,
+    Symlink,
+}
+
+impl From<CatalogueKind> for NumberKind {
+    fn from(kind: CatalogueKind) -> Self {
+        match kind {
+            CatalogueKind::Folder => Self::Folder,
+            CatalogueKind::File => Self::File,
+        }
+    }
+}
+
+/// The inode number a mount gave to a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Numbered {
+    pub inode: u64,
+    pub kind: NumberKind,
+    /// The listing's, not one of the mount's own.
+    pub listed: bool,
+}
+
+/// The whole file. `I` and `N` are lists, or what writes them.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contents<S, I, N> {
+    version: u32,
+    identity: S,
+    root: S,
+    /// Above every number given out so far.
+    next_inode: u64,
+    items: I,
+    numbers: N,
+}
+
+/// Where a catalogue is kept, and whose it is.
+struct Kept {
+    folder: PathBuf,
+    name: OsString,
+    identity: String,
+    root: String,
+}
+
 #[derive(Default)]
-pub(crate) struct Catalogue(BTreeMap<RelPath, CatalogueEntry>);
+pub(crate) struct Catalogue {
+    entries: BTreeMap<RelPath, CatalogueEntry>,
+    /// The numbers given out that `entries` does not tell.
+    numbers: BTreeMap<RelPath, Numbered>,
+    /// `None` keeps it in memory only.
+    kept: Option<Kept>,
+    /// The file may lack something of this.
+    changed: bool,
+}
 
 impl Catalogue {
+    /// The catalogue kept in `file`, for the drive at `root`. Without a file
+    /// that can be trusted it is empty, and [`save`](Self::save) replaces
+    /// what is there.
+    pub fn open(file: &Path, identity: &str, root: &Path) -> Self {
+        let mut catalogue = Self::default();
+        let (Some(folder), Some(name), Some(root)) =
+            (file.parent(), file.file_name(), root.to_str())
+        else {
+            return catalogue;
+        };
+        let folder = if folder == Path::new("") {
+            Path::new(".")
+        } else {
+            folder
+        };
+        let kept = Kept {
+            folder: folder.to_owned(),
+            name: name.to_owned(),
+            identity: identity.to_owned(),
+            root: root.to_owned(),
+        };
+        let found = store::read(file).ok().flatten();
+        let saved = found.and_then(|bytes| catalogue.load(&bytes, &kept));
+        raise_inodes(saved.unwrap_or(0));
+        catalogue.changed = saved.is_none();
+        catalogue.kept = Some(kept);
+        catalogue
+    }
+
+    /// Takes what `bytes` holds and returns its high-water mark; `None`, and
+    /// nothing taken, unless every part is valid and this drive's.
+    fn load(&mut self, bytes: &[u8], kept: &Kept) -> Option<u64> {
+        type Read = Contents<String, Vec<CatalogueEntry>, Vec<(RelPath, Numbered)>>;
+        let contents: Read = serde_json::from_slice(bytes).ok()?;
+        let next = contents.next_inode;
+        if contents.version != VERSION
+            || contents.identity != kept.identity
+            || contents.root != kept.root
+            || next > MAX_INODE
+        {
+            return None;
+        }
+        let mut entries = BTreeMap::new();
+        for entry in contents.items {
+            entries.insert(RelPath::new(&entry.path)?, entry);
+        }
+        let numbers: BTreeMap<_, _> = contents.numbers.into_iter().collect();
+        // A number belongs to one path.
+        let mut owners = BTreeMap::new();
+        let listed = entries.iter().map(|(path, e)| (path, e.inode));
+        let given = numbers.iter().map(|(path, n)| (path, n.inode));
+        for (path, inode) in listed.chain(given) {
+            let owner = *owners.entry(inode).or_insert(path);
+            if !(2..next).contains(&inode) || owner != path {
+                return None;
+            }
+        }
+        (self.entries, self.numbers) = (entries, numbers);
+        Some(next)
+    }
+
+    /// Writes the file, if something changed. A failure leaves the old one,
+    /// and the next call tries again.
+    pub fn save(&mut self) {
+        let Some(kept) = self.kept.as_ref().filter(|_| self.changed) else {
+            return;
+        };
+        let contents = Contents {
+            version: VERSION,
+            identity: kept.identity.as_str(),
+            root: kept.root.as_str(),
+            next_inode: NEXT_INODE.load(Ordering::Relaxed),
+            items: self.entries.values().collect::<Vec<_>>(),
+            numbers: self.numbers.iter().collect::<Vec<_>>(),
+        };
+        let saved = serde_json::to_vec(&contents)
+            .map_err(io::Error::from)
+            .and_then(|bytes| store::replace(&kept.folder, &kept.name, &bytes));
+        self.changed = saved.is_err();
+    }
+
     /// Replaces the content with that of a listing. An item that is gone
-    /// loses its number: one back at its path is new.
-    pub fn update(&mut self, listed: BTreeMap<RelPath, Listed>) {
-        let mut before = std::mem::take(&mut self.0);
+    /// loses its number: one back at its path is new. `local` tells what the
+    /// drive has at a path, which a mount shows instead of the listing's
+    /// item, so it keeps the number it had. An error keeps it too.
+    pub fn update(
+        &mut self,
+        listed: BTreeMap<RelPath, Listed>,
+        local: impl Fn(&RelPath) -> io::Result<Option<NumberKind>>,
+    ) {
+        let may_be_local =
+            |path: &RelPath, kind| local(path).map_or(true, |found| found == Some(kind));
+        let mut before = std::mem::take(&mut self.entries);
+        // Items that are no longer at their path: of another kind, or gone.
+        let mut replaced = Vec::new();
+        let mut changed = false;
         for (path, item) in listed {
-            let inode = before
-                .remove(&path)
-                .filter(|old| old.kind == item.kind)
-                .map_or_else(new_inode, |e| e.inode);
+            let old = before.remove(&path);
+            let same = old.as_ref().filter(|old| old.kind == item.kind);
+            let inode = same.map_or_else(new_inode, |old| old.inode);
             let entry = CatalogueEntry {
                 path: path.as_str().to_owned(),
                 kind: item.kind,
@@ -64,12 +252,65 @@ impl Catalogue {
                 modified: item.modified,
                 inode,
             };
-            self.0.insert(path, entry);
+            changed |= old.as_ref() != Some(&entry);
+            if let Some(old) = old.filter(|old| old.kind != entry.kind) {
+                replaced.push((path.clone(), old));
+            }
+            self.entries.insert(path, entry);
         }
+        changed |= !before.is_empty();
+        replaced.extend(before);
+        for (path, old) in replaced {
+            let kind = NumberKind::from(old.kind);
+            // A number of the mount's own for that kind comes first.
+            let numbered = self.numbers.get(&path).is_some_and(|n| n.kind == kind);
+            if !numbered && may_be_local(&path, kind) {
+                let inode = old.inode;
+                let listed = true;
+                self.numbers.insert(
+                    path,
+                    Numbered {
+                        inode,
+                        kind,
+                        listed,
+                    },
+                );
+            }
+        }
+        let count = self.numbers.len();
+        self.numbers.retain(|path, n| {
+            let listed = self.entries.get(path);
+            let listed = listed.is_some_and(|entry| NumberKind::from(entry.kind) == n.kind);
+            if n.listed {
+                // The listing's new number takes the place of its old one.
+                !listed && may_be_local(path, n.kind)
+            } else {
+                may_be_local(path, n.kind) || listed && matches!(local(path), Ok(None))
+            }
+        });
+        self.changed |= changed || count != self.numbers.len();
+    }
+
+    /// The numbers given out that the listing does not tell.
+    pub fn numbers(&self) -> Vec<(RelPath, Numbered)> {
+        let numbers = self.numbers.iter();
+        numbers.map(|(path, n)| (path.clone(), *n)).collect()
+    }
+
+    /// Notes the number a mount shows at `path`.
+    pub fn number(&mut self, path: &RelPath, numbered: Numbered) {
+        let of_listing = self.entries.get(path).is_some_and(|entry| {
+            entry.inode == numbered.inode && NumberKind::from(entry.kind) == numbered.kind
+        });
+        self.changed |= if of_listing {
+            self.numbers.remove(path).is_some()
+        } else {
+            self.numbers.insert(path.clone(), numbered) != Some(numbered)
+        };
     }
 
     pub fn get(&self, path: &RelPath) -> Option<CatalogueEntry> {
-        self.0.get(path).cloned()
+        self.entries.get(path).cloned()
     }
 
     /// The items directly in `folder` (`None` for the root), by name.
@@ -78,7 +319,7 @@ impl Catalogue {
         // What is below a folder sorts together, soon after the folder.
         let after = folder.map_or(Bound::Unbounded, Bound::Excluded);
         let below = |path: &RelPath| path.as_str().starts_with(&prefix);
-        self.0
+        self.entries
             .range::<RelPath, _>((after, Bound::Unbounded))
             .skip_while(|(path, _)| !below(path))
             .take_while(|(path, _)| below(path))
@@ -91,7 +332,7 @@ impl Catalogue {
 
     /// Sorted by path, so a folder comes before what is in it.
     pub fn entries(&self) -> Vec<CatalogueEntry> {
-        self.0.values().cloned().collect()
+        self.entries.values().cloned().collect()
     }
 }
 
@@ -123,7 +364,7 @@ mod tests {
             (RelPath::new(path).unwrap(), item)
         });
         let mut catalogue = Catalogue::default();
-        catalogue.update(listed.into_iter().collect());
+        catalogue.update(listed.into_iter().collect(), |_| Ok(None));
         let names = |folder: Option<&str>| {
             let folder = folder.map(|folder| RelPath::new(folder).unwrap());
             let children = catalogue.children(folder.as_ref());
@@ -140,5 +381,64 @@ mod tests {
         assert_eq!(names(Some("docs/sub")), ["b"]);
         assert!(names(Some("docs0")).is_empty());
         assert!(names(Some("gone")).is_empty());
+    }
+
+    #[test]
+    fn a_file_is_trusted_only_as_a_whole_and_for_its_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalogue");
+        let open = |identity| Catalogue::open(&file, identity, Path::new("/root"));
+        let mut catalogue = open("mine");
+        let item = Listed {
+            kind: CatalogueKind::File,
+            size: Some(3),
+            modified: None,
+        };
+        let path = RelPath::new("a").unwrap();
+        catalogue.update([(path.clone(), item)].into(), |_| Ok(None));
+        catalogue.save();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(open("mine").entries(), catalogue.entries());
+        assert!(open("another").entries().is_empty());
+
+        let inode = format!("\"inode\":{}", catalogue.get(&path).unwrap().inode);
+        for damaged in [
+            saved.replace("\"version\":1", "\"version\":2"),
+            saved.replace("\"a\"", "\"../a\""),
+            saved.replace(&inode, "\"inode\":1"),
+            saved.replace(&inode, &format!("\"inode\":{}", u64::MAX)),
+            saved[..saved.len() - 1].to_owned(),
+        ] {
+            assert_ne!(damaged, saved);
+            std::fs::write(&file, &damaged).unwrap();
+            assert!(open("mine").entries().is_empty(), "{damaged}");
+        }
+    }
+
+    #[test]
+    fn new_numbers_start_no_lower_than_the_time() {
+        let seconds = 1_800_000_000;
+        // Without a file, or with a mark from before the clock moved on.
+        assert_eq!(floor(0, seconds), seconds << 20);
+        assert_eq!(floor(7, seconds), seconds << 20);
+        // A mark above the time stays.
+        let mark = (seconds << 20) + 1;
+        assert_eq!(floor(mark, seconds), mark);
+        // A clock far ahead does not use up the counter.
+        assert_eq!(floor(0, u64::MAX), MAX_INODE);
+    }
+
+    #[test]
+    fn new_numbers_are_above_the_saved_high_water_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("catalogue");
+        // Far above what the time alone gives.
+        let mark = MAX_INODE - (1 << 32);
+        let saved = format!(
+            r#"{{"version":1,"identity":"i","root":"/r","next_inode":{mark},"items":[],"numbers":[]}}"#
+        );
+        std::fs::write(&file, saved).unwrap();
+        Catalogue::open(&file, "i", Path::new("/r"));
+        assert!(new_inode() >= mark);
     }
 }
