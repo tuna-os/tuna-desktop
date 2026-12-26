@@ -172,7 +172,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
     && install -Dm0644 /tmp/tunaos/tuna-sssd.sysusers /usr/lib/sysusers.d/00-tunaos-sssd.conf \
     && systemd-sysusers 00-tunaos-sssd.conf \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd sssd opensc pcsclite ccid \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd sssd opensc pcsclite ccid fuse3 \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
