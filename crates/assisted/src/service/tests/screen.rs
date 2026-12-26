@@ -4,6 +4,7 @@
 //! portal does with it: `G-ASSIST-CONSENT` does that.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -231,6 +232,8 @@ impl Portal {
 /// `org.gnome.ScreenSaver`, as the shell serves it.
 pub(super) struct Desk {
     locked: Arc<Mutex<bool>>,
+    /// Whether `GetActive` fails.
+    broken: Arc<Mutex<bool>>,
     connection: zbus::Connection,
 }
 
@@ -242,17 +245,28 @@ impl Desk {
         let mut messages = MessageStream::from(&connection);
         connection.request_name(SAVER).await.unwrap();
         let locked: Arc<Mutex<bool>> = Arc::default();
-        let (state, replies) = (Arc::clone(&locked), connection.clone());
+        let broken: Arc<Mutex<bool>> = Arc::default();
+        let (state, fails) = (Arc::clone(&locked), Arc::clone(&broken));
+        let replies = connection.clone();
         tokio::spawn(async move {
             while let Some(Ok(message)) = messages.next().await {
                 let header = message.header();
                 if header.message_type() == zbus::message::Type::MethodCall {
                     let active = *state.lock().unwrap();
-                    let _ = replies.reply(&header, &active).await;
+                    if *fails.lock().unwrap() {
+                        let name = "org.freedesktop.DBus.Error.Failed";
+                        let _ = replies.reply_error(&header, name, &"busy").await;
+                    } else {
+                        let _ = replies.reply(&header, &active).await;
+                    }
                 }
             }
         });
-        Self { locked, connection }
+        Self {
+            locked,
+            broken,
+            connection,
+        }
     }
 
     async fn lock(&self) {
@@ -272,6 +286,16 @@ impl Desk {
     /// Its state cannot be read any more.
     async fn gone(&self) {
         self.connection.release_name(SAVER).await.unwrap();
+    }
+
+    /// It is served again, as after a restart of the shell.
+    async fn back(&self) {
+        self.connection.request_name(SAVER).await.unwrap();
+    }
+
+    /// Whether it answers, without leaving the bus.
+    fn answers(&self, answers: bool) {
+        *self.broken.lock().unwrap() = !answers;
     }
 }
 
@@ -508,4 +532,59 @@ async fn an_unreadable_lock_state_gets_no_screen() {
     desktop.saver.gone().await;
     assert_eq!(caller.session_ended().await, why("host", "no-lock-state"));
     gone(&desktop.portal).await;
+}
+
+/// Locks before the answer, which ends the session with nothing asked.
+async fn locks_before_allow(desktop: &Desktop, caller: &mut Client, session: &mut Session) {
+    desktop.saver.lock().await;
+    assert_eq!(caller.session_ended().await, why("host", "locked"));
+    assert_eq!(ended(session).await, BY_PEER);
+    assert!(caller.allow().await.is_err());
+    assert_eq!(desktop.portal.methods(), [""; 0]);
+}
+
+/// Long enough for the lock state to be tried, and not to end the session.
+const UNREAD: Duration = Duration::from_millis(500);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_saver_that_comes_back_is_watched_again() {
+    let desktop = Desktop::start().await;
+    let (mut caller, mut session) = hosting(&desktop).await;
+    lasts(&mut session, UNREAD).await;
+    desktop.saver.gone().await;
+    lasts(&mut session, UNREAD).await;
+    desktop.saver.back().await;
+    lasts(&mut session, UNREAD).await;
+    locks_before_allow(&desktop, &mut caller, &mut session).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_saver_that_appears_after_the_claim_is_watched() {
+    let desktop = Desktop::start().await;
+    desktop.saver.gone().await;
+    let (mut caller, mut session) = hosting(&desktop).await;
+    lasts(&mut session, UNREAD).await;
+    desktop.saver.back().await;
+    locks_before_allow(&desktop, &mut caller, &mut session).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_state_that_could_not_be_read_is_read_again() {
+    // The same owner all along, so only trying again finds it.
+    let desktop = Desktop::start().await;
+    desktop.saver.answers(false);
+    let (mut caller, mut session) = hosting(&desktop).await;
+    lasts(&mut session, UNREAD).await;
+    desktop.saver.answers(true);
+    locks_before_allow(&desktop, &mut caller, &mut session).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_connection_that_failed_is_made_again() {
+    let desktop = Desktop::start().await;
+    desktop.bus_fails.store(true, Ordering::SeqCst);
+    let (mut caller, mut session) = hosting(&desktop).await;
+    lasts(&mut session, UNREAD).await;
+    assert!(!desktop.bus_fails.load(Ordering::SeqCst), "it was tried");
+    locks_before_allow(&desktop, &mut caller, &mut session).await;
 }

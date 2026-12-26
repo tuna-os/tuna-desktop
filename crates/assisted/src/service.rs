@@ -32,7 +32,8 @@
 //!   It fails with `…Error.Failed` with no session that waits for an answer.
 //!
 //! With neither within 60 s of the claim, the session ends. It also ends when
-//! the host's screen locks, before the answer or after it, and when the
+//! the host's screen locks, before the answer or after it (a lock state that
+//! cannot be read before the answer is tried again until then), and when the
 //! portal cancels, fails or closes its session. Every ending withdraws what
 //! was asked of the portal, and `End`, `Refuse` and `StopBrowsing` return
 //! once it is withdrawn.
@@ -154,7 +155,7 @@ struct Lan {
     announce: Box<Announce>,
     browse: Box<Browse>,
     /// A new bus connection for one session's screen request.
-    screen_bus: Box<ScreenBus>,
+    screen_bus: Arc<ScreenBus>,
 }
 
 type ScreenBus = dyn Fn() -> Pin<Box<dyn Future<Output = zbus::Result<zbus::Connection>> + Send>>
@@ -180,7 +181,7 @@ impl Lan {
                 Ok(Box::new(crate::mdns::announce(endpoint, invitation)?))
             }),
             browse: Box::new(|subnets| Box::pin(LanBrowser::start(subnets))),
-            screen_bus: Box::new(|| Box::pin(zbus::Connection::session())),
+            screen_bus: Arc::new(|| Box::pin(zbus::Connection::session())),
         }
     }
 }
@@ -953,11 +954,11 @@ impl Caller<'_> {
         let (ended_send, ended) = oneshot::channel();
         // Dropped to withdraw the screen, also if this task is aborted.
         let (stop, stopped) = oneshot::channel();
-        let connect = (self.shared.lan.screen_bus)();
-        let withdrawal = self
-            .shared
-            .runtime
-            .spawn(portal::screen(connect, allowed, ended_send, stopped));
+        let bus = Arc::clone(&self.shared.lan.screen_bus);
+        let withdrawal =
+            self.shared
+                .runtime
+                .spawn(portal::screen(move || bus(), allowed, ended_send, stopped));
         let mut screen = Screen {
             allow: Some(allow),
             ended,

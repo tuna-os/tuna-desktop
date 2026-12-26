@@ -4,7 +4,7 @@ Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
 mDNS discovery and both sides of the `tuna-assisted` service
 (`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
-service (step 3c-ii), for LAN use only: no app, consent dialog or media. Since step 2 of
+service (step 3c-ii), for LAN use only: no app, consent prompt of our own or media. Since step 2 of
 [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
 a pairing leads to, and since step 3 it asks the ScreenCast portal for the screen after the host's
 `Allow`, without reading a frame. The decisions are in

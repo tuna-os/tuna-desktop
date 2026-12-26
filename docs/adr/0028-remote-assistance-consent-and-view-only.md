@@ -165,8 +165,10 @@ The lock is the compositor's. What this desktop publishes about it:
   session. It is not used.
 
 `tuna-assisted` asks for the screen only while `GetActive` answers and says false; the call does not
-start a screen saver. A screen saver that cannot be read ends the session when the screen would be
-asked for (`no-lock-state`), and so does losing it after that.
+start a screen saver. Until `Allow`, a state that cannot be read (no screen saver yet, no answer,
+or a restarted shell) does not end the session: it is tried again every 200 ms, so a lock is seen
+once the screen saver is back. A screen saver that cannot be read ends the session when the screen
+would be asked for (`no-lock-state`), and so does losing it after that.
 
 ### As built (step 3)
 
@@ -253,9 +255,11 @@ cuts the helper's link: both built sides ended the session 1.50 s later in one l
 screen saver: they show what is asked, with which options, and what is closed, not what the real
 portal does. `G-ASSIST-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py)) runs the
 packaged service against the installed GNOME portal and checks Cancel, Stop Screen Sharing, `End`,
-caller loss, a killed service and a lock; its log has each removal time. It was not run where step 3
-was written; the pull request's `portal-security` lane is its first run. It does not exercise
-`Refuse`, the answer timeout or a lock before `Allow`; the cargo tests do.
+caller loss, a killed service and a lock; its log has each removal time. **It has not run yet**, so
+nothing here is measured against the real portal. The proof lanes are skipped on pull requests
+([CI runners](../ci-runners.md)): unless the `portal-security` lane is run on the branch before the
+merge, its first run is on `main`. It does not exercise `Refuse`, the answer timeout or a lock
+before `Allow`; the cargo tests do.
 
 Steps 1 to 3 send no frame. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.

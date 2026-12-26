@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use n0_future::StreamExt;
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
 use zbus::proxy::{MethodFlags, SignalStream};
 use zbus::{Connection, OwnedVariant, Proxy, Variant};
@@ -31,7 +31,10 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 const SAVER: &str = "org.gnome.ScreenSaver";
 const SAVER_PATH: &str = "/org/gnome/ScreenSaver";
 
-/// How long the screen saver is given to say whether it is active.
+/// How long after a failure the lock state is tried again.
+const LOCK_RETRY: Duration = Duration::from_millis(200);
+/// How long the bus is given to connect, and the screen saver to say whether
+/// it is active.
 const LOCK_READ: Duration = Duration::from_secs(2);
 /// How long each step of the withdrawal is given. Closing the connection
 /// withdraws whatever a `Close` did not.
@@ -53,8 +56,8 @@ struct Opened {
 /// The screen of one host session, from the claim until `stop` is sent or
 /// dropped. The portal is asked only once `allowed` is sent. When the session
 /// is to end, `ended` is told why.
-pub(crate) async fn screen(
-    connect: impl Future<Output = zbus::Result<Connection>>,
+pub(crate) async fn screen<C: Future<Output = zbus::Result<Connection>>>(
+    connect: impl Fn() -> C,
     allowed: oneshot::Receiver<()>,
     ended: oneshot::Sender<&'static str>,
     stop: oneshot::Receiver<()>,
@@ -76,30 +79,26 @@ pub(crate) async fn screen(
 }
 
 /// Returns why the session is to end.
-async fn run(
-    connect: impl Future<Output = zbus::Result<Connection>>,
+async fn run<C: Future<Output = zbus::Result<Connection>>>(
+    connect: impl Fn() -> C,
     mut allowed: oneshot::Receiver<()>,
     kept: &mut Option<Connection>,
     opened: &mut Opened,
 ) -> &'static str {
-    let connection = match connect.await {
-        Ok(connection) => kept.insert(connection).clone(),
-        Err(_) => {
-            return match allowed.await {
-                Ok(()) => NO_LOCK_STATE,
-                Err(_) => pending().await,
-            }
-        }
-    };
     // While the prompts are open, a lock ends the session. A state that
-    // cannot be read matters only once the screen is to be asked for.
+    // cannot be read matters only once the screen is to be asked for, so it
+    // is tried again until then: the shell may start, or be restarted.
     let early = async {
-        if let Ok(mut lock) = Lock::watch(&connection).await {
-            if lock.ended().await == LOCKED {
-                return LOCKED;
+        loop {
+            if let Some(connection) = connected(&connect, kept).await {
+                if let Ok(mut lock) = Lock::watch(&connection).await {
+                    if lock.ended().await == LOCKED {
+                        return LOCKED;
+                    }
+                }
             }
+            sleep(LOCK_RETRY).await;
         }
-        pending().await
     };
     tokio::select! {
         biased;
@@ -108,6 +107,9 @@ async fn run(
             return pending().await;
         },
     }
+    let Some(connection) = connected(&connect, kept).await else {
+        return NO_LOCK_STATE;
+    };
     // Read again: what was seen above may be old.
     let Ok(mut lock) = Lock::watch(&connection).await else {
         return NO_LOCK_STATE;
@@ -118,6 +120,17 @@ async fn run(
         why = lock.ended() => why,
         _ = share(&connection, opened) => REFUSED_BY_PORTAL,
     }
+}
+
+/// The session's bus connection, made now if there is none yet.
+async fn connected<C: Future<Output = zbus::Result<Connection>>>(
+    connect: &impl Fn() -> C,
+    kept: &mut Option<Connection>,
+) -> Option<Connection> {
+    if kept.is_none() {
+        *kept = timeout(LOCK_READ, connect()).await.ok()?.ok();
+    }
+    kept.clone()
 }
 
 /// The lock state, followed.
