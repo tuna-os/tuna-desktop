@@ -436,13 +436,9 @@ fn question(l: &LockScreen, room: f32) -> El {
     };
     let who = shell::avatar_of(picture, 160.0);
     if v.limit {
-        let who = col()
-            .w(WIDTH)
-            .max_h(room)
-            .scroll(ScrollSpec::default())
-            .items_center()
-            .child(who);
-        return who.child(name.mt(24.0).mb(20.0)).child(shield::view());
+        let who = col().w(WIDTH).max_h(room).items_center().child(who);
+        let who = who.child(name.mt(24.0).mb(20.0)).child(shield::view());
+        return shell::scrolling_beside(who, "question", shell::SCROLL_BAR);
     }
     let back = match v.back {
         true => shell::round_button("back", &tr("Back"), "go-previous-symbolic")
@@ -485,17 +481,17 @@ fn question(l: &LockScreen, room: f32) -> El {
         .frame_motion(Anim::INSTANT)
         .role("status");
     let caps = col().w_full().h(27.0).items_center().pt(4.0).children(caps);
-    col()
+    let all = col()
         .frame_motion(Anim::INSTANT)
         .w(WIDTH)
         .max_h(room)
-        .scroll(ScrollSpec::default())
         .items_center()
         .child(who)
         .child(name.mt(24.0).mb(20.0))
         .child(line)
         .child(caps.frame_motion(Anim::INSTANT))
-        .child(shell::wiggling(message, v.shakes))
+        .child(shell::wiggling(message, v.shakes));
+    shell::scrolling_beside(all, "question", shell::SCROLL_BAR)
 }
 
 /// Where a password or another answer is typed.

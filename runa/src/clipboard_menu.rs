@@ -443,7 +443,6 @@ fn list(m: &MenuState) -> El {
             col().w_full().items_center().child(words.role("status"))
         }
         false => col()
-            .key("clipboard-history")
             .role("group")
             .label("Clipboard history")
             .w_full()
@@ -475,7 +474,11 @@ fn list(m: &MenuState) -> El {
         )
         .child(current(m))
         .child(header)
-        .child(past_rows.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
+        .child(shell::scrolling(
+            past_rows.grow(1.0).min_h(0.0),
+            "clipboard-history",
+            0.0,
+        ))
 }
 
 fn editor(edited: &Edited) -> El {
@@ -511,14 +514,8 @@ fn editor(edited: &Edited) -> El {
         })
         .on_edit_opt(|m: &mut MenuState| m.clip.edited.as_mut()?.text.as_mut())
         .on_input_change(|m: &mut MenuState, _| m.changed());
-    page.child(
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(field),
-    )
+    let field = col().w_full().grow(1.0).min_h(0.0).child(field);
+    page.child(shell::scrolling(field, "edited", 0.0))
 }
 
 pub fn view(m: &MenuState, cx: &mut Cx<MenuState>) -> El {

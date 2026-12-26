@@ -32,6 +32,8 @@ mod launcher;
 mod messages;
 /// What other programs show, and the list of shortcuts.
 mod programs;
+/// The bars of what scrolls.
+mod scrolling;
 /// The screenshot tool and the smaller dialogs.
 mod tools;
 

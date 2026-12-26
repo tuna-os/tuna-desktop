@@ -301,8 +301,7 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
         }
         list = list.child(row().gap(APART).child(more).child(rows));
     }
-    col()
-        .key("results")
+    let list = col()
         .role("group")
         .label("Results")
         .mt(ABOVE)
@@ -311,8 +310,8 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
         .radius(18.0)
         .fill(shell::tint(0.06))
         .max_h(room - ABOVE)
-        .scroll(ScrollSpec::default())
-        .child(list)
+        .child(list);
+    shell::scrolling(list, "results", PADDING)
 }
 
 fn result(program: &Program, at: usize, hit: &Hit, selected: bool) -> El {

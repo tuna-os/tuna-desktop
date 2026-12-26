@@ -122,6 +122,8 @@ pub fn read(session: &mut Session) {
             fades_only: motion.allows_fades() && !motion.allows_motion(),
             weight: font.weight,
             italic: font.italic,
+            scroll_bars: interface
+                .is_some_and(|s| has(s, "overlay-scrolling") && !s.boolean("overlay-scrolling")),
         };
         session.access = SWITCHES
             .iter()
@@ -237,7 +239,6 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .directional_focus()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
         .children(rows);
     let content = match crate::panel::settings_app(&m.session) {
         Some(_) => {
@@ -254,6 +255,7 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         }
         None => content,
     };
+    let content = shell::scrolling(content, "rows", 0.0);
     m.unfolding(shell::menu(20.0, PADDING, content))
 }
 

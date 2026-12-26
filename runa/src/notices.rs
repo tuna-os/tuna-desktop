@@ -301,13 +301,8 @@ pub fn list(m: &MenuState) -> El {
         let players = s.players.iter().map(|p| player(m, p).mb(12.0));
         let groups = groups(&s.notices);
         let groups = groups.iter().map(|g| group(m, g).mb(12.0));
-        col()
-            .grow(1.0)
-            .min_h(0.0)
-            .pr(12.0)
-            .scroll(ScrollSpec::default())
-            .children(players)
-            .children(groups)
+        let list = col().grow(1.0).min_h(0.0).pr(12.0);
+        shell::scrolling(list.children(players).children(groups), "notices", 12.0)
     } else {
         // In the middle of the whole column, as if Clear weren't there.
         shell::placeholder("no-notifications-symbolic", &tr("No Notifications")).pt(49.0)

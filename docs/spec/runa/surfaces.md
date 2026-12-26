@@ -255,8 +255,12 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - The top bar is 32 points high times `text-scaling-factor` (`panel::panel_height`), and higher
   where its text needs that. The size of the interface font alone doesn't change it, as in the GTK
   shell.
-- Known gap: lists show no scroll bars that stay with `overlay-scrolling` off, as the GTK shell's do.
-  Rune reads that setting itself, but its surfaces and popups don't heed it.
+- With `overlay-scrolling` off ("Always Show Scrollbars"), a list longer than its room has a bar
+  beside it that stays, with the GTK shell's sizes and colours, high contrast's too. It is Rune's own
+  (`shell/scroll.rs` of rune-adwaita), which a list has only when asked for, and it can be dragged and
+  pressed. What is in the list gets narrower for it; the toggles of quick settings, the lock screen's
+  question and the dock don't, and the bar goes in the space beside them. The list under the calendar
+  has none, as in the GTK shell. `runa/looks` checks the bar of the notifications by pixels.
 - Icons come from `icon-theme` and the themes it inherits, then from Adwaita (`icon_theme.rs`), and
   change with the setting. `runa/looks` checks that and the font in a session. It also turns high
   contrast and `text-scaling-factor` 1.25 on and off again, and checks by pixels that the card of

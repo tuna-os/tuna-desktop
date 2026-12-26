@@ -330,14 +330,11 @@ pub fn quick_height(item: &Item, open: &Open) -> f32 {
 pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     shell::focus_ring(cx);
     let item = m.ext.of.and_then(|n| m.session.extensions.item(n));
-    let mut content = col()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .directional_focus();
+    let mut content = col().grow(1.0).min_h(0.0).directional_focus();
     if let Some(item) = item {
         content = content.children(rows(m, item, Within::Bar));
     }
+    let content = shell::scrolling(content, "rows", 0.0);
     m.unfolding(shell::menu(20.0, PADDING, content))
 }
 

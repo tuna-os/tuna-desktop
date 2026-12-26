@@ -96,15 +96,14 @@ pub fn step(l: &LockScreen, ask: &Ask) -> El {
                     .on_press(move |l: &mut LockScreen| l.cmds.send(Cmd::Choose(answer.clone())))
             });
             let list = col()
-                .key("choices")
                 .role("group")
                 .label(prompt.clone())
                 .directional_focus()
                 .w_full()
                 .gap(6.0)
                 .max_h(320.0)
-                .scroll(ScrollSpec::default())
                 .children(rows);
+            let list = shell::scrolling(list, "choices", 0.0);
             let title = text(prompt.clone())
                 .font(shell::bold())
                 .color(shell::tint(1.0))

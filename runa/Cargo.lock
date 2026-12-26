@@ -2105,6 +2105,7 @@ dependencies = [
  "rune",
  "rune-blueprint",
  "rune-headless",
+ "rune-kit-core",
 ]
 
 [[package]]
@@ -2329,6 +2330,18 @@ version = "0.1.0"
 [[package]]
 name = "rune-justify"
 version = "0.1.0"
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-core",
+ "rune-headless",
+ "rune-motion",
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-layout"

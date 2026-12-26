@@ -190,9 +190,9 @@ pub fn view(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     let content = col()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
         .directional_focus()
         .children(rows);
+    let content = shell::scrolling(content, "rows", 0.0);
     // Its surface has room for all of it already, or still.
     let height = m
         .tray

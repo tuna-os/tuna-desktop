@@ -309,23 +309,21 @@ pub fn view(k: &KeyboardShortcuts, cx: &mut Cx<KeyboardShortcuts>) -> El {
             .on_press(move |k: &mut KeyboardShortcuts| k.category = category)
     });
     let sidebar = col()
-        .key("categories")
         .role("tablist")
         .label("Categories")
         .w(SIDEBAR)
         .h_full()
         .padding(6.0)
         .gap(2.0)
-        .children(categories)
-        .scroll(ScrollSpec::default());
+        .children(categories);
+    let sidebar = shell::scrolling(sidebar, "categories", 6.0);
     let room = width - SIDEBAR - 1.0 - 36.0;
     let found = col()
-        .key("found")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .child(results(k, all, room))
-        .scroll(ScrollSpec::default());
+        .child(results(k, all, room));
+    let found = shell::scrolling(found, "found", 0.0);
     let body = row()
         .w_full()
         .grow(1.0)

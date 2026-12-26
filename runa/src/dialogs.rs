@@ -82,8 +82,13 @@ fn data_choice(delete: bool) -> El {
 /// The size of the pictures in the lists of a dialog.
 pub const PICTURE: f32 = 64.0;
 
-/// A list under its title. Each has a picture, a name and maybe something more.
-fn list(title: &str, rows: impl Iterator<Item = (El, String, Option<String>)>) -> [El; 2] {
+/// A list under its title. Each has a picture, a name and maybe something more. `key` tells it from
+/// the dialog's other list.
+fn list(
+    key: &'static str,
+    title: &str,
+    rows: impl Iterator<Item = (El, String, Option<String>)>,
+) -> [El; 2] {
     let rows = rows.map(|(picture, name, more)| {
         let more = more.map(|m| shell::line(m, shell::small(400.0)));
         let words = col()
@@ -97,7 +102,7 @@ fn list(title: &str, rows: impl Iterator<Item = (El, String, Option<String>)>) -
     let list = col().w_full().mt(12.0).gap(6.0).children(rows);
     [
         shell::modal_text(title, shell::bold()),
-        list.max_h(200.0).scroll(ScrollSpec::default()),
+        shell::scrolling(list.max_h(200.0), key, 0.0),
     ]
 }
 
@@ -125,7 +130,7 @@ fn ending(ending: &Ending) -> (Vec<El>, Vec<El>) {
     });
     let people = match ending.people.is_empty() {
         true => Vec::new(),
-        false => list(&tr("Other users are logged in"), people).into(),
+        false => list("people", &tr("Other users are logged in"), people).into(),
     };
     (install.into_iter().chain(warning).collect(), people)
 }
@@ -162,11 +167,8 @@ fn files(files: &Files) -> El {
         .h(FILES)
         .fill(Color::srgb(0x1e1e1e))
         .child(rows);
-    list.scroll(ScrollSpec::default())
-        .role("list")
-        .label(files.label)
-        .key("files-list")
-        .focusable(true)
+    let list = list.role("list").label(files.label).focusable(true);
+    shell::scrolling(list, "files-list", 0.0)
 }
 
 /// The card of a dialog, with more under its text and before its buttons.
@@ -203,7 +205,7 @@ fn card<S: Answers>(
             (icon, name, Some(busy.reason.clone()))
         });
         let title = tr("Some applications are busy or have unsaved work");
-        card = card.children(list(&title, rows));
+        card = card.children(list("busy", &title, rows));
     }
     card = card.children(more);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {

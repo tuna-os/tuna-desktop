@@ -1223,8 +1223,9 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     if m.editing {
         content = content.child(dim(tiles::editor(s)));
     }
-    let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
-    let content = content.directional_focus();
+    let content = content.grow(1.0).min_h(0.0).directional_focus();
+    // Its toggles are as wide as they are.
+    let content = shell::scrolling_beside(content, "quick", shell::QUICK_PADDING);
     let card = match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
         None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),

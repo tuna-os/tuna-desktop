@@ -246,7 +246,7 @@ fn apps(p: &PromptUi) -> El {
             .child(name)
     });
     let list = col().w_full().mt(18.0).gap(6.0).children(rows);
-    list.max_h(200.0).scroll(ScrollSpec::default())
+    shell::scrolling(list.max_h(200.0), "apps", 0.0)
 }
 
 pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {

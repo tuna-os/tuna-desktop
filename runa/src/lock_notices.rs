@@ -130,16 +130,14 @@ pub fn view(l: &LockScreen, width: f32, bottom: f32, shown: f32) -> Option<El> {
     });
     let mine = shell::lock_notices_width().min(width - 2.0 * EDGE);
     let list = col()
-        .key("lock-notices")
         .role("group")
         .label("Notifications")
         .absolute((width - mine) / 2.0, bottom - shown + EDGE)
         .size(mine, shown - 2.0 * EDGE)
         .gap(GAP)
-        .scroll(ScrollSpec::default())
         .children(v.players.iter().map(player))
         .children(cards);
-    Some(list)
+    Some(shell::scrolling(list, "lock-notices", 0.0))
 }
 
 /// Its buttons work here, and nothing opens its app.

@@ -146,15 +146,11 @@ pub fn menu(l: &LockScreen, menu: Menu, width: f32, height: f32) -> Option<El> {
             ("input-menu", tr("Keyboard"), rows.collect())
         }
     };
-    let rows = col()
-        .w_full()
-        .directional_focus()
-        .scroll(ScrollSpec::default())
-        .children(rows);
+    let rows = col().w_full().directional_focus().children(rows);
     let card = shell::lock_menu(key, &label)
         .min_w(220.0)
         .max_h(height - HEIGHT - 2.0 * EDGE)
-        .child(rows);
+        .child(shell::scrolling(rows, "rows", 0.0));
     let place = at_the_end(width, HEIGHT + EDGE).child(card);
     Some(place)
 }

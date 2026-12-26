@@ -40,7 +40,7 @@ fn a_monitor_shows_its_number() {
 }
 
 /// GNOME's defaults, without any settings installed.
-fn shortcuts() -> Surface<KeyboardShortcuts> {
+pub(super) fn shortcuts() -> Surface<KeyboardShortcuts> {
     let mut bindings = keybindings::bindings(None, None, None, None, false, &[]);
     bindings.extend(shortcuts_overlay::own_bindings(None));
     let all = shortcuts_overlay::entries(&Sources {

@@ -616,10 +616,11 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {
-        bar = match look.vertical() {
-            true => bar.h(height).scroll(ScrollSpec::default()),
-            false => bar.w(width).scroll_x().scroll_x_wheel(true),
+        let sized = match look.vertical() {
+            true => bar.h(height),
+            false => bar.w(width),
         };
+        bar = shell::scrolling_dash(sized, look);
     } else {
         // While apps come and go it is as long as what is in it, in the middle of its surface.
         let own = d.places.moving() && dock.is_none_or(|d| !d.prefs.extended);
