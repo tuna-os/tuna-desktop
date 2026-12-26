@@ -12,8 +12,11 @@ const REVERT_TIMES = [0, 125, 250, 375, 500, 625, 750, 813, 875, 900];
 
 // `drags` false: the preview never reacts to the pressed pointer. `scales`
 // false: a drag starts but eases nothing on the preview. `reverts` false: a
-// release over another preview cancels without asking the workspace.
-function load({drags = true, scales = true, reverts = true} = {}) {
+// release over another preview cancels without asking the workspace. `drifts`:
+// the pointer rests where it was put until a long sleep, after which a press
+// lands at y 0 unless a motion came in between, as in run 52020152198.
+// `misses`: that many presses land at y 0 whatever came before.
+function load({drags = true, scales = true, reverts = true, drifts = false, misses = 0} = {}) {
     const stdout = [];
     const stderr = [];
     const buttons = [];
@@ -117,6 +120,9 @@ function load({drags = true, scales = true, reverts = true} = {}) {
 
     let at = [0, 0];
     let pressedAt = null;
+    let stale = false;
+    let missed = 0;
+    const onPreview = ([x, y]) => x >= 100 && x <= 500 && y >= 200 && y <= 500;
     let begun = 0;
     const device = {
         notify_absolute_motion(_time, x, y) {
@@ -124,7 +130,8 @@ function load({drags = true, scales = true, reverts = true} = {}) {
                 backlog.push(unprocessed);
             deliver(3, [x, y]);
             at = [x, y];
-            if (!drags || !pressedAt || preview.inDrag || Math.hypot(x - pressedAt[0], y - pressedAt[1]) < 8)
+            stale = false;
+            if (!drags || !pressedAt || !onPreview(pressedAt) || preview.inDrag || Math.hypot(x - pressedAt[0], y - pressedAt[1]) < 8)
                 return;
             gesture.to(3);
             preview.inDrag = true;
@@ -142,6 +149,8 @@ function load({drags = true, scales = true, reverts = true} = {}) {
         },
         notify_button(_time, _button, state) {
             buttons.push(state);
+            if (state === 1 && (stale || missed++ < misses))
+                at = [at[0], 0];
             deliver(state === 1 ? 1 : 2, at);
             if (state === 1) {
                 gesture.to(1);
@@ -244,7 +253,7 @@ function load({drags = true, scales = true, reverts = true} = {}) {
             hide() { this.visible = false; },
             show() { this.visible = true; },
         }},
-        Scripting: {disableHelperAutoExit: async () => {}, sleep: async () => {}},
+        Scripting: {disableHelperAutoExit: async () => {}, sleep: async ms => { stale ||= drifts && ms >= 1000; }},
         global: {
             stage,
             get_current_time: () => 0,
@@ -279,11 +288,14 @@ const why = {
     under_press: {type: 'FakeActor', in_preview: true},
     preview: {position: [100, 200], size: [400, 300]},
     eases: [{type: 'FakeActor', on_preview: false, properties: ['opacity']}],
+    press: [300, 350],
     drag_threshold: 8,
     // Each step as GNOME's seat reports it: [x, y, modifiers].
-    steps: [['press', 300, 350], ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
+    steps: [['aim', 300, 350], ['press', 300, 350],
+        ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
         .map(([sent, x, y]) => ({sent, pointer: [x, y, 0]})),
-    events: [['button-press', 300, 350], ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
+    events: [['motion', 301, 351], ['motion', 300, 350], ['button-press', 300, 350],
+        ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
         .map(([type, x, y]) => ({type, at: [x, y]})),
     gesture_states: [{actor: 'Fake_WindowPreview', gesture: 'FakeGesture', state: 1}],
 };
@@ -307,6 +319,26 @@ assert.equal(refused.saved().stage, 'drag-revert');
 assert.equal(refused.workspace.acceptDrop, refused.original);
 assert(!refused.watching());
 assert.deepEqual(refused.buttons, [1, 0, 1, 0]);
+
+// A press stamped with a stale pointer position starts no drag: the script
+// moves to the preview right before pressing, so that it lands on it.
+const drifting = load({drifts: true});
+await drifting.script.run();
+assert.equal(drifting.stdout.at(-1), 'GREF overview drag done');
+assert.deepEqual(drifting.buttons, [1, 0, 1, 0]);
+assert.equal(drifting.saved().directions[0].in_drag, true);
+
+// A press that lands elsewhere is released and made again, within reason.
+const missing = load({misses: 2});
+await missing.script.run();
+assert.deepEqual(missing.buttons, [1, 0, 1, 0, 1, 0, 1, 0]);
+assert.equal(missing.saved().directions[0].in_drag, true);
+const lost = load({misses: 3});
+await assert.rejects(lost.script.run(), /the press missed the preview \(pointer 300,0, wanted 300,350\)/);
+assert.equal(lost.saved().stage, 'drag-begin');
+assert.deepEqual(lost.buttons, [1, 0, 1, 0, 1, 0]);
+assert.equal(lost.saved().diagnostics.steps.filter(s => s.sent === 'press').length, 3);
+assert(!lost.watching());
 
 const fake = load();
 await fake.script.run();

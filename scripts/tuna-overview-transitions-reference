@@ -17,6 +17,14 @@ direction, sample, frame or field, has a direction without transitions, one whos
 sampled values never move, or a preview that is missing, comes or goes, or never
 moves is rejected, so a partial capture cannot become the measured reference.
 
+The capture also holds a three-finger touchpad swipe from the window picker
+towards the app grid ("app_grid_swipe"; synthetic events handed to GNOME's own
+swipe tracker, not a touchpad). It is kept as its BEGIN, UPDATE and END events,
+the two held frames (state and the tracker's progress, which must agree and
+increase above 1, and the card, which must shrink), the release (to state 1 over
+a duration) and the settled window picker with search hidden. A swipe that
+misses any of that is rejected.
+
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-TRANSITIONS-REFERENCE, and appends it to the step
 summary. In GitHub Actions it adds a notice for the identity and one for each
@@ -50,9 +58,18 @@ DIRECTIONS = {
     "app-grid-show-windows": (GRID_TIMES, ("card", "app_display"), 2, False),
     "app-grid-hide-windows": (GRID_TIMES, ("card", "app_display"), 1, False),
 }
+# The held swipe: its name, finger count, the movement of each UPDATE and the
+# times of its events (scripts/tuna-overview-transitions-reference and
+# tests/gnome-reference/overview-transitions.js agree on them).
+SWIPE = "app-grid-swipe-return"
+SWIPE_FINGERS = 3
+SWIPE_DELTAS = [-8, -12, -24, -24, -30, -30]
+SWIPE_TIMES = [0, 100, 200, 300, 400, 500, 600, 616]
+SWIPE_REQUIRED = ("card", "app_display", "search_results")
 WINDOWED = ("app-grid-show-windows", "app-grid-hide-windows")
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview transitions"
+SWIPE_TITLE = f"{TITLE}: {SWIPE}"
 
 
 def fail(message):
@@ -202,10 +219,73 @@ def distil_direction(direction, directory):
     return result | {"windows": windows, "previews": previews}
 
 
+def distil_swipe(swipe, directory):
+    """The held picker-to-app-grid swipe: events, held frames, release, settled."""
+    where = SWIPE
+    if not isinstance(swipe, dict) or swipe.get("name") != SWIPE:
+        fail(f"{where}: missing swipe")
+    if swipe.get("fingers") != SWIPE_FINGERS or swipe.get("natural_scroll") is not True:
+        fail(f"{where}: not a {SWIPE_FINGERS}-finger swipe with natural scrolling")
+    events = swipe.get("events")
+    phases = ["BEGIN", *["UPDATE"] * len(SWIPE_DELTAS), "END"]
+    if not isinstance(events, list) or [e.get("phase") for e in events] != phases:
+        fail(f"{where}: events are not a BEGIN, {len(SWIPE_DELTAS)} UPDATEs and an END")
+    if [e.get("t_ms") for e in events] != SWIPE_TIMES:
+        fail(f"{where}: events at {[e.get('t_ms') for e in events]}, expected {SWIPE_TIMES}")
+    if [e.get("dy") for e in events[1:-1]] != SWIPE_DELTAS:
+        fail(f"{where}: UPDATE movements are not {SWIPE_DELTAS}")
+
+    held = swipe.get("held")
+    if not isinstance(held, list) or len(held) != 2:
+        fail(f"{where}: expected two held frames")
+    frames = []
+    for i, frame in enumerate(held):
+        label = f"{where}: held frame {i}"
+        progress = number(label, frame, "tracker_progress")
+        record = distil_record(label, frame, SWIPE_REQUIRED, directory)
+        if not math.isclose(record["state"], progress, abs_tol=1e-6):
+            fail(f"{label}: state {record['state']} is not the tracker's progress {progress}")
+        card = record["card"]
+        if not card["visible"] or card["rect"] is None:
+            fail(f"{label}: card is not visible")
+        frames.append({"t_ms": number(label, frame, "t_ms"), "tracker_progress": progress} | record)
+    progress = [f["tracker_progress"] for f in frames]
+    if not 1 < progress[0] < progress[1]:
+        fail(f"{where}: held progress {progress} does not increase above 1")
+    areas = [f["card"]["rect"][2] * f["card"]["rect"][3] for f in frames]
+    if not areas[0] > areas[1]:
+        fail(f"{where}: the card does not shrink across the held frames")
+
+    release = swipe.get("release")
+    if not isinstance(release, dict):
+        fail(f"{where}: missing release")
+    duration = number(f"{where}: release", release, "duration_ms")
+    end = number(f"{where}: release", release, "end_progress")
+    if end != 1 or not duration > 0:
+        fail(f"{where}: release to {end} over {duration} ms, expected state 1 over a duration")
+
+    if not swipe.get("settled"):
+        fail(f"{where}: missing settled")
+    settled = distil_record(f"{where} settled", swipe["settled"], SWIPE_REQUIRED, directory)
+    shown = settled["search_results"]["visible"]
+    if settled["state"] != 1 or shown:
+        fail(f"{where}: settled at state {settled['state']} with search {'shown' if shown else 'hidden'}")
+    return {
+        "name": SWIPE,
+        "input": text(where, swipe, "input"),
+        "fingers": swipe["fingers"],
+        "natural_scroll": swipe["natural_scroll"],
+        "events": [{"phase": e["phase"], "t_ms": e["t_ms"], "dy": e["dy"]} for e in events],
+        "held": frames,
+        "release": {"duration_ms": duration, "end_progress": end},
+        "settled": settled,
+    }
+
+
 def distil(capture, image, directory):
     if capture.get("error"):
         fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
-    for field in ("gnome_shell", "monitor", "search_query", "directions"):
+    for field in ("gnome_shell", "monitor", "search_query", "directions", "app_grid_swipe"):
         if capture.get(field) is None:
             fail(f"capture is missing {field}")
     identity = image.split()
@@ -224,6 +304,7 @@ def distil(capture, image, directory):
         },
         "search_query": capture["search_query"],
         "directions": [distil_direction(d, directory) for d in capture["directions"]],
+        "app_grid_swipe": distil_swipe(capture["app_grid_swipe"], directory),
     })
 
 
@@ -254,8 +335,9 @@ def messages(value):
 
 def publish(reference):
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        identity = {k: v for k, v in reference.items() if k != "directions"}
-        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+        identity = {k: v for k, v in reference.items() if k not in ("directions", "app_grid_swipe")}
+        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"]),
+                             (SWIPE_TITLE, reference["app_grid_swipe"])):
             parts = messages(value)
             for i, part in enumerate(parts, 1):
                 suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""

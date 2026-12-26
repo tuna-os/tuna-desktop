@@ -26,7 +26,20 @@
 // workspace (app-grid-show-windows, app-grid-hide-windows), sampling each
 // preview's window too, with the pointer off the previews so none is hovered.
 //
+// After the window picker is back and before the windows open, a held
+// three-finger touchpad swipe up from the window picker towards the app grid is
+// recorded (app_grid_swipe, "app-grid-swipe-return"). THE INPUT IS SYNTHETIC, as
+// in swipe-motion.js: duck-typed events handed to Main.overview._swipeTracker's
+// TouchpadSwipeGesture._handleEvent, with fixed timestamps, so it measures
+// GNOME's recogniser, tracker and drawing, not libinput or a touchpad. The
+// fingers rest at two states (about 1.2 and 1.4) for a frame each, then lift
+// and the release settles back on the window picker (state 1).
+//
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
+//   swipeTracker.js:120-204,409-413,601-687: _handleEvent, _touchpadGesture and
+//     the tracker's 'update' and 'end' signals.
+//   overview.js:226-239,355-395 and overviewControls.js:757-796: the overview's
+//     swipe tracker and the state adjustment that follows it.
 //   overviewControls.js:_onShowAppsButtonToggled: the Show Apps button eases
 //     the state adjustment between 1 (window picker) and 2 (app grid).
 //   overviewControls.js:_onSearchChanged: search fades the workspaces, the app
@@ -57,6 +70,18 @@ const GRID_TIMES = [0, 50, 100, 150, 200, 250, 300, 400, 500];
 const SEARCH_TIMES = [0, 50, 100, 150, 200, 250];
 // Over the wallpaper: no workspace card, thumbnail, dash or hot corner.
 const AWAY = [20, 700];
+// The held swipe: three fingers moving up (dy < 0 under natural scrolling), one
+// movement per interval, resting after the movements in `holds`. The slow
+// swipe stays under the tracker's 0.6 units/ms and short of half way.
+// scripts/tuna-overview-transitions-reference expects these figures.
+const SWIPE = {
+    name: 'app-grid-swipe-return', fingers: 3, natural_scroll: true,
+    interval_ms: 100, deltas: [-8, -12, -24, -24, -30, -30], holds: [3, 5],
+    release_after_ms: 16,
+};
+// The swipe's first timestamp; the recorded times count from it.
+const EPOCH_MS = 1000;
+const SWIPE_INPUT = 'synthetic events passed to GNOME\'s TouchpadSwipeGesture._handleEvent; not libinput, not a physical touchpad';
 // Frame sizes of the windowed directions' two windows.
 const WINDOW_SIZES = [[640, 360], [360, 560]];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
@@ -264,6 +289,84 @@ const WINDOW_DIRECTIONS = [
     {name: 'app-grid-hide-windows', times: GRID_TIMES, trigger: showApps(false), windowed: true},
 ];
 
+// ---- Held swipe ------------------------------------------------------------
+// What TouchpadSwipeGesture._handleEvent reads from a Clutter.Event.
+function touchpadSwipe({phase, t_ms: t, dx, dy}) {
+    const monitor = Main.layoutManager.primaryMonitor;
+    const x = monitor.x + Math.floor(monitor.width / 2);
+    const y = monitor.y + Math.floor(monitor.height / 2);
+    return {
+        type: () => Clutter.EventType.TOUCHPAD_SWIPE,
+        get_gesture_phase: () => Clutter.TouchpadGesturePhase[phase],
+        get_touchpad_gesture_finger_count: () => SWIPE.fingers,
+        get_time: () => EPOCH_MS + t,
+        get_coords: () => [x, y],
+        get_gesture_motion_delta_unaccelerated: () => [dx, dy],
+    };
+}
+
+// A held swipe from the window picker, with the overview at rest in it. Fills
+// `result` as it goes, so a failure leaves what was measured.
+async function heldSwipe(result) {
+    const {interval_ms: interval, deltas, holds} = SWIPE;
+    const tracker = Main.overview._swipeTracker;
+    new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.touchpad'})
+        .set_boolean('natural-scroll', SWIPE.natural_scroll);
+    await Scripting.sleep(1000);
+    // As the tracker itself reads it.
+    const natural = tracker._touchpadGesture._touchpadSettings.get_boolean('natural-scroll');
+    if (natural !== SWIPE.natural_scroll)
+        throw new Error(`the tracker reads natural-scroll as ${natural}`);
+    Object.assign(result, {
+        name: SWIPE.name, input: SWIPE_INPUT, fingers: SWIPE.fingers, natural_scroll: natural,
+        events: [], held: [], release: null, settled: null,
+    });
+
+    let latest = null;
+    let release = null;
+    // Connected after the shell's own handlers, so these run once it has drawn
+    // the update or started the release.
+    const handlers = [
+        tracker.connect('update', (_tracker, value) => {
+            latest = value;
+        }),
+        tracker.connect('end', (_tracker, duration, endProgress) => {
+            release = {duration_ms: duration, end_progress: endProgress};
+        }),
+    ];
+    const send = event => {
+        result.events.push(event);
+        tracker._touchpadGesture._handleEvent(global.stage, touchpadSwipe(event));
+    };
+    try {
+        send({phase: 'BEGIN', t_ms: 0, dx: 0, dy: 0});
+        let time = 0;
+        for (const [i, delta] of deltas.entries()) {
+            time += interval;
+            send({phase: 'UPDATE', t_ms: time, dx: 0, dy: delta});
+            if (!holds.includes(i))
+                continue;
+            if (latest === null)
+                throw new Error(`${SWIPE.name}: GNOME did not take the swipe`);
+            await paintTwice();
+            const png = await screenshot(`overview-app-grid-swipe-held-${result.held.length}`);
+            result.held.push({t_ms: time, tracker_progress: latest, png, ...record()});
+        }
+        send({phase: 'END', t_ms: time + SWIPE.release_after_ms, dx: 0, dy: 0});
+        if (!release)
+            throw new Error(`${SWIPE.name}: GNOME did not end the swipe`);
+        result.release = release;
+        await waitFor(`${SWIPE.name}: the release to finish`, () =>
+            controls()._stateAdjustment.value === 1 && !controls()._stateAdjustment.get_transition('value') &&
+            !Main.overview.animationInProgress);
+    } finally {
+        handlers.forEach(id => tracker.disconnect(id));
+    }
+    await Scripting.sleep(500);
+    await paintTwice();
+    result.settled = {png: await screenshot('overview-app-grid-swipe-settled'), ...record()};
+}
+
 // ---- Windowed fixture ------------------------------------------------------
 const clients = [];
 function spawnClient(index) {
@@ -382,6 +485,7 @@ export async function run() {
         monitor: GLib.getenv('GREF_SIZE') ?? '1280x800',
         search_query: QUERY,
         directions: [],
+        app_grid_swipe: {},
     };
     const save = () => GLib.file_set_contents(`${OUT}/overview-transitions.json`, JSON.stringify(reference, null, 1));
     try {
@@ -400,6 +504,8 @@ export async function run() {
         }
         enter('window picker');
         await windowPicker();
+        enter(SWIPE.name);
+        await heldSwipe(reference.app_grid_swipe);
         enter('window fixture');
         const fixtureWindows = await windowFixture();
         for (const direction of WINDOW_DIRECTIONS) {
