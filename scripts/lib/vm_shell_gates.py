@@ -40,7 +40,7 @@ checking the same user-visible claim on the real Marlin session:
                                  digest, test image ID and package name; the
                                  evidence adds package versions and the
                                  module's sha256
-  V-SOUND-PROFILE     P-SN-01    (report-only) with a multichannel USB card
+  V-SOUND-PROFILE     P-SN-01    with a multichannel USB card
                                  plugged into the VM, real keys on stock
                                  Settings' Configuration row change the card's
                                  active PipeWire profile, the default output
@@ -59,8 +59,8 @@ checking the same user-visible claim on the real Marlin session:
                                  stays when real keys move the shell's
                                  quick-settings volume slider, on the device's
                                  active Route and on the sink node
-  V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
-                                 and logged in again, the same card comes back
+  V-SOUND-PROFILE-RESTART P-SN-01 after the guest has rebooted and logged in
+                                 again, the same card comes back
                                  with the profile chosen in Settings. The
                                  evidence has the stored profile before the
                                  reboot, after the login and with the card
@@ -146,13 +146,17 @@ from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
          "V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-TOUCHPAD-SWIPE",
-         "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE")
+         "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE", "V-SOUND-PROFILE",
+         "V-SOUND-PROFILE-RESTART")
+# Judged after the guest's reboot by run_sound_profile_restart, not by run().
+# The lane fails it if that is never reached.
+RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-USERS", "V-SETTINGS-REGION", "V-SETTINGS-PRINTER-ADD",
-                     "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SETTINGS-USERS", "V-SETTINGS-REGION", "V-SETTINGS-PRINTER-ADD",
+                     "V-SETTINGS-NETWORK")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -165,7 +169,8 @@ PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tu
                 "port": "4"}
 PROFILE_CARD_LABEL = "USB Audio"
 # The Configuration to choose when the list offers it: the card has a native
-# six-channel setting. The report prints the last 8 KB of the evidence.
+# six-channel setting. The evidence, which repeats the card's profiles and two
+# journals, is kept small enough to read whole.
 PREFERRED_PROFILE, PROFILE_EVIDENCE_BYTES = "output:analog-surround-51", 8000
 SETTINGS_APP_ID = "org.gnome.Settings"
 SOUND_MENU_BUTTON = "Open sound output menu"
@@ -2795,12 +2800,13 @@ def restart_conclusion(facts):
     return f"{right} WirePlumber did not apply it"
 
 
-def run_sound_profile_restart(qmp, agent, out):
+def run_sound_profile_restart(qmp, agent, out, record):
     """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
     reboot: the replugged card returns to the profile chosen in Settings.
     Pass or fail, sound-profile-restart.json says whether the choice was not
     stored, was lost over the reboot or was not applied to the card.
-    Never raises, as the blocking power gates share this session."""
+    Records its verdict, also when it cannot run, and never raises, as the
+    other blocking gates of this session must still run."""
     evidence, key, facts = Path(out, "shell-gates"), uuid.uuid4().hex, {}
     attempt = ShellGates.attempt
 
@@ -2884,10 +2890,16 @@ def run_sound_profile_restart(qmp, agent, out):
                 json.dumps(bounded_profile_evidence(readings), indent=2))
     try:
         passed, detail = True, restored()
-    except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
+    except Exception as error:  # noqa: BLE001 - recorded: the detail says what happened
         passed, detail = False, f"{type(error).__name__}: {error}"
-    return _report("V-SOUND-PROFILE-RESTART", passed, detail, lambda value: (
-        evidence / "sound-profile-restart-result.json").write_text(json.dumps({**value, **facts}, indent=2)))
+    detail = detail[:900]
+    try:
+        (evidence / "sound-profile-restart-result.json").write_text(
+            json.dumps({"gate": RESTART_GATE, "passed": passed, "detail": detail, **facts}, indent=2))
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    record(RESTART_GATE, passed, detail)
+    return passed
 
 
 ShellGates.report_only = _report_only
@@ -2919,10 +2931,10 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
-        # Before V-SOUND-PROFILE: a blocking gate must not depend on the
-        # report-only gate's USB card being unplugged again.
+        # Before V-SOUND-PROFILE: it must not depend on that gate's USB card
+        # being unplugged again.
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
-        gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.gate("V-SOUND-PROFILE", gates.sound_profile)
         gates.report_only("V-SETTINGS-USERS", "settings-users-result.json", gates.settings_users)
         gates.report_only("V-SETTINGS-REGION", "settings-region-result.json", gates.settings_region)
         gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
@@ -2942,7 +2954,7 @@ def run(qmp, agent, out, record, read_ppm):
             cleanup_error = f"{type(error).__name__}: {error}"
         gates.save("steps.json", gates.log)
     for name in GATES:
-        if name not in gates.recorded:
+        if name not in gates.recorded and name != RESTART_GATE:
             record(name, False, f"not reached: {setup_error or cleanup_error}"[:900])
     if cleanup_error:
         raise RuntimeError(f"shell gate fixtures not retired: {cleanup_error}")

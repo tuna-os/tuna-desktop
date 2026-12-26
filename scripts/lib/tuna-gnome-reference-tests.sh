@@ -42,6 +42,10 @@ case "$1" in
                     printf 'GREF keyring prompt error: 25-keyring-unlock.png is empty\n'
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = notifications ]; then
+                    printf 'script %s\nGREF notifications done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = settings-scenes ]; then
                     printf 'script %s\nGREF settings scenes done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -1302,6 +1306,144 @@ TUNA_GREF_TEST_MODE=settings-scenes TUNA_GREF_TEST_DIR="$TMP/settings-scenes" \
     PATH="$TMP:$PATH" PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
         --settings-scenes --out "$TMP/out-settings-scenes" >/dev/null 2>&1
 grep -Fxq 'script GREF_SCRIPT=settings-scenes.js' "$TMP/out-settings-scenes/gnome-shell.log"
+
+# --notifications runs its own script and needs its own marker (P-NT-03, #3278).
+node --input-type=module --check <"$ROOT/tests/gnome-reference/notifications.js"
+mkdir -p "$TMP/notifications"
+TUNA_GREF_TEST_MODE=notifications TUNA_GREF_TEST_DIR="$TMP/notifications" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --notifications --out "$TMP/out-notifications" >/dev/null 2>&1
+grep -Fxq 'script GREF_SCRIPT=notifications.js' "$TMP/out-notifications/gnome-shell.log"
+# The lock screen lists notifications in arrival order, so the script must send
+# them one at a time: run it against a fake shell where each later sender is
+# faster than the one before.
+cat >"$TMP/notify-order.mjs" <<'JS'
+import {readFileSync} from 'node:fs';
+
+let now = 0, delay = 1600, locked = false;
+const pending = [], sources = [], frames = {};
+const settings = {};
+const tray = {_banner: null, _bannerBin: {y: 0}, getSources: () => sources};
+
+class Widget {
+    visible = true;
+    mapped = true;
+    get_children() { return []; }
+    get_style_class_name() { return null; }
+    get_name() { return null; }
+}
+class Label extends Widget {
+    constructor(text) { super(); this.text = text; }
+}
+const policy = (title, key) =>
+    settings[`tuna-capture-${title.split(' ').pop().toLowerCase()}/`]?.[key];
+function screen() {
+    if (!locked)
+        return tray._banner ? [tray._banner.summary] : [];
+    return sources.filter(s => policy(s.title, 'show-in-lock-screen') !== false).flatMap(s =>
+        policy(s.title, 'details-in-lock-screen')
+            ? [s.title, ...s.notifications.map(n => n.summary)]
+            : [s.title, `${s.notifications.length}`]);
+}
+globalThis.global = {stage: Object.assign(new Widget(),
+    {get_children: () => screen().map(text => new Label(text))})};
+globalThis.print = () => {};
+globalThis.printerr = console.error;
+
+function arrive({client, app, urgency}) {
+    const title = `Tuna Capture ${app === 'mail' ? 'Mail' : 'Chat'}`;
+    let source = sources.find(s => s.title === title);
+    // GNOME puts a new source above the ones already listed.
+    if (!source)
+        sources.unshift(source = {title, notifications: []});
+    const notification = {client, summary: `${app} ${urgency} summary`};
+    source.notifications.push(notification);
+    if (!locked) {
+        tray._banner = {summary: notification.summary,
+            expanded: urgency === 'critical' || app === 'chat'};
+    }
+}
+function leave(client) {
+    for (const source of [...sources]) {
+        source.notifications = source.notifications.filter(n => n.client !== client);
+        if (!source.notifications.length)
+            sources.splice(sources.indexOf(source), 1);
+    }
+    tray._banner = null;
+}
+
+const Gio = {
+    _promisify() {},
+    FileCreateFlags: {}, FileQueryInfoFlags: {}, SubprocessFlags: {},
+    Settings: class {
+        constructor({path}) { this.values = settings[path?.split('/').slice(-2).join('/')] ??= {}; }
+        set_boolean(key, value) { this.values[key] = value; }
+    },
+    Subprocess: {new([, , , app, urgency]) {
+        const client = {force_exit: () => leave(client)};
+        pending.push({client, app, urgency, at: now + delay});
+        delay /= 2;
+        return client;
+    }},
+    File: {new_for_path: () => ({
+        query_info: () => ({get_size: () => 1}),
+        replace: () => ({close() {}}),
+    })},
+};
+const GLib = {
+    getenv: () => null,
+    file_set_contents(path) {
+        const state = path.split('/').pop().replace('.json', '');
+        frames[state] = screen();
+    },
+};
+const Shell = {Screenshot: class {
+    static async composite_to_stream() {}
+    async screenshot() {}
+    async screenshot_stage_to_content() {
+        return [{get_texture: () => ({get_width: () => 1, get_height: () => 1})}];
+    }
+}};
+const Scripting = {
+    async disableHelperAutoExit() {},
+    async waitLeisure() {},
+    async sleep(ms) {
+        now += ms;
+        for (const sent of pending.filter(p => p.at <= now).sort((a, b) => a.at - b.at)) {
+            pending.splice(pending.indexOf(sent), 1);
+            arrive(sent);
+        }
+    },
+};
+const Main = {
+    overview: {visible: false, hide() {}},
+    screenShield: {lock() { locked = true; }},
+    messageTray: tray,
+};
+
+const script = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*$/gm, '').replace(/^export /gm, '');
+await new Function('Gio', 'GLib', 'Shell', 'St', 'Main', 'Scripting', `${script}\nreturn run();`)(
+    Gio, GLib, Shell, {Widget, Label}, Main, Scripting);
+
+const mail = ['Tuna Capture Mail', 'mail normal summary', 'mail critical summary'];
+const expected = {
+    '27-notify-lock': ['Tuna Capture Chat', '1', 'Tuna Capture Mail', '2'],
+    '27b-notify-lock-details': ['Tuna Capture Chat', 'chat normal summary', ...mail],
+    '27c-notify-lock-excluded': mail,
+};
+for (const [state, want] of Object.entries(expected)) {
+    if (JSON.stringify(frames[state]) !== JSON.stringify(want))
+        throw new Error(`${state} lists ${JSON.stringify(frames[state])}, not ${JSON.stringify(want)}`);
+}
+JS
+node "$TMP/notify-order.mjs" "$ROOT/tests/gnome-reference/notifications.js"
+# Its two app identities, installed before GNOME Shell starts.
+python3 -I "$ROOT/scripts/lib/tuna-notify-capture-client.py" apps "$TMP/notify-apps"
+grep -Fxq 'Name=Tuna Capture Mail' "$TMP/notify-apps/tuna-capture-mail.desktop"
+grep -Fxq 'Name=Tuna Capture Chat' "$TMP/notify-apps/tuna-capture-chat.desktop"
+grep -Fq 'tuna-notify-capture-client.py apps /root/.local/share/applications' \
+    "$ROOT/tests/gnome-reference/run.sh"
 
 # --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
 node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"

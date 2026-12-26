@@ -24,7 +24,9 @@ name: gnome-reference-capture
 # as the gnome51-overview-drag artifact. overview-hover-panel takes GNOME 51's
 # window preview hover for P-AN-07 (#499), publishes the distilled reference the
 # same way, and uploads it with its frames as the gnome51-overview-hover-panel
-# artifact. keyring-prompt takes the keyring dialog
+# artifact. notifications takes GNOME 51's notification banners and lock-screen
+# list for P-NT-03 (#3278), prints the image digest in the step summary, and
+# uploads the frames as the gnome51-notifications artifact. keyring-prompt takes the keyring dialog
 # in GNOME 51 and in Tuna Desktop on one runner for P-SY-19 (#2673), both asked
 # by the real gnome-keyring, compares the frames, prints the comparison and
 # GNOME's measured dialog in the step summary, and uploads both sides as the
@@ -49,6 +51,7 @@ on:
           - overview-drag
           - overview-hover-panel
           - keyring-prompt
+          - notifications
           - settings-scenes
         default: overview-motion
   # No `pull_request` or `schedule` trigger: the capture is not a check of
@@ -263,6 +266,30 @@ jobs:
         with:
           name: gnome51-settings-scenes
           path: ${{ runner.temp }}/settings-scenes/
+          retention-days: 90
+      - name: Capture the GNOME 51 notifications
+        if: inputs.mode == 'notifications'
+        env:
+          OUT: ${{ runner.temp }}/notifications
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --notifications --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          {
+            echo '### GNOME 51 notification frames'
+            echo '```'
+            cat "$OUT/image.txt" || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'notifications'
+        with:
+          name: gnome51-notifications
+          path: |
+            ${{ runner.temp }}/notifications/2[67]*
+            ${{ runner.temp }}/notifications/*.txt
+            ${{ runner.temp }}/notifications/*.log
           retention-days: 90
       # close-dialog: both sides of the pair, on this runner.
       - name: Capture the GNOME 51 close dialog
