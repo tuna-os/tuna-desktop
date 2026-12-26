@@ -83,7 +83,13 @@ expected comes from the image: when its payload hashes include
 `V-GREETER-TUNA`, the return to the greeter after logout and reboot must be
 Tuna's, and `V-LOCK-USER-SWITCH` runs; an older image keeps GNOME Shell's
 greeter. This applies once the harness that qualifies the image (its release
-tag, or `published-harness`) contains it. Each boot then
+tag, or `published-harness`) contains it. The bare `marlin:tuna` tag moves
+only when stable promotion runs after the soak, so it still points to a
+GNOME Shell greeter image until then. To qualify the Tuna greeter before
+promotion, dispatch with the digest of `marlin:tuna-testing`
+(`sha256:e6547100553f0b3e5dfca05b630baafbca4c49dccd6b7684a5f2befe750d386b`,
+tunaOS build 51820131911, 2026-12-25, also `marlin:tuna-20261225`); the
+scheduled run keeps the bare tag. Each boot then
 checks the sessions GDM offers (`V-GREETER-LIST`), computed as GDM 51.1
 `libgdm/gdm-sessions.c` does: entries with `NoDisplay`, `Hidden` or a
 missing `TryExec` program are dropped and one entry per name is kept. The
