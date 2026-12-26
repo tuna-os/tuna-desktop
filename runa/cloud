@@ -63,6 +63,9 @@ focused() { has "$1\" [ref=" agent snapshot && agent snapshot | grep -F "$1" | g
 press() { sleep 1; agent click "$1" >/dev/null; }
 key() { agent key "$1" >/dev/null; }
 
+# In milliseconds. `date` can't be asked for them everywhere.
+now() { echo $((${EPOCHREALTIME/[.,]/} / 1000)); }
+
 # logind, which has to say that the session is the active one.
 dbus-daemon --session --nofork --print-address=1 >"$dir/address" &
 started+=($!)
@@ -211,22 +214,31 @@ for node in walk(Atspi.get_desktop(0)):
 
     # The shell stands still from before the delay is over until long after it. A click in between
     # began too early, whenever the shell hears of it.
-    for try in 1 2 3 4; do
+    # More refusals would make the shell wait for longer than the next try does.
+    for try in 1 2; do
         sleep 10.5
-        before=$(date +%s%3N)
-        ask
+        ask &
+        asking=$!
         # The last time that it wasn't there yet.
-        until mapped; do before=$(date +%s%3N); sleep 0.02; done
+        before=$(now)
+        for i in $(seq 500); do
+            ! mapped || break
+            before=$(now)
+            sleep 0.02
+        done
+        mapped || fail "it asks before the shell is stopped"
         # It has the keyboard and counts.
-        sleep 0.4
+        sleep 0.3
         stopped=$(pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1)
         kill -STOP "$stopped"
-        took=$(($(date +%s%3N) - before))
+        took=$(($(now) - before))
+        wait "$asking"
         [ "$took" -ge 1000 ] || break
-        [ "$try" -lt 4 ] || fail "the shell is stopped within the delay ($took ms)"
+        [ "$try" = 1 ] || fail "the shell is stopped within the delay ($took ms)"
         kill -CONT "$stopped"
         key Escape
     done
+    echo "ok: the shell is stopped within the delay ($took ms)"
     agent click "$point" >/dev/null
     sleep 3
     kill -CONT "$stopped"
