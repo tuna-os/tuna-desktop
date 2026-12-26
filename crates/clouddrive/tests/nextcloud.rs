@@ -5,7 +5,7 @@
 //! Needs a disposable server with an `admin` account, on which it creates
 //! users, groups, files and shares and changes the sharing policies:
 //! `TUNA_NC_URL=http://127.0.0.1:8099 TUNA_NC_ADMIN_PASSWORD=... cargo test
-//! -p tuna-clouddrive --test nextcloud -- --ignored`
+//! -p tuna-clouddrive --features nextcloud-tests --test nextcloud`
 
 mod support;
 
@@ -584,7 +584,6 @@ fn link_policies(server: &Server, other: &User) {
 }
 
 #[test]
-#[ignore = "needs a disposable Nextcloud: TUNA_NC_URL and TUNA_NC_ADMIN_PASSWORD"]
 fn confirmed_share_changes_hold_on_a_real_nextcloud() {
     let server = Server::from_environment();
     server.policy(&[]);

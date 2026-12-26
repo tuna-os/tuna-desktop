@@ -238,8 +238,10 @@ and remote that is not a secret.
 (`WebDav` in `crates/clouddrive/src/webdav.rs`). It goes before rclone because
 WebDAV itself has what the sync core needs: an ETag names each version, and
 `If-Match` and `If-None-Match` make the server refuse a stale upload. It needs no
-external program. It has been tested only against the small server in
-`crates/clouddrive/tests/support/webdav.rs`, **not against a real Nextcloud**.
+external program. It has been run against a real Nextcloud only for share
+changes ([measured](#measured-with-the-service)), not for syncing or its other
+features, which are tested against the small server in
+`crates/clouddrive/tests/support/webdav.rs`.
 
 - *Account.* It takes the address of a collection, a user name and an app
   password, sent with Basic authentication. The address must be `https`, without
@@ -784,7 +786,9 @@ the GTK shell's prompter have not been tested together: each is tested with
 stand-ins. **Sending is implemented and off.** Only a test can turn it on, in
 process; the shipped service has no switch, so there an unchanged request with a
 yes is also `NoConfirmation` and only reading requests are sent. This is because
-[condition](#conditions) 5 is not met. Condition 4 is
+[conditions](#conditions) 1 to 3 are not met for the sending code, the service
+has not been tested with the shell's prompter, and the security review of the
+sending code (condition 5) is missing; condition 4 is
 [measured with the service](#measured-with-the-service). Turned on, the service sends the
 one confirmed request, makes the checks after sending, removes what the table
 under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
@@ -800,8 +804,7 @@ XTEST) is tested in a nested shell on Ubuntu 26.04
 (`G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION`), with Flatpak 1.16.1's proxy rules but
 no real sandbox, and for XTEST only, not the RemoteDesktop portal or libei; its
 accessibility half is also tested on the GTK widgets under Xvfb
-(`G-CLOUDDRIVE-SHARE-A11Y`). The security review of the sending code is
-missing. A dialog that does not fit on the smallest
+(`G-CLOUDDRIVE-SHARE-A11Y`). A dialog that does not fit on the smallest
 screen is refused rather than scrolled, and a press does not confirm once it no
 longer fits; and blanking the screen without locking it does not restart the
 delay. The shell prompter has had its
@@ -2045,9 +2048,9 @@ None of these has been verified. For the rclone slice:
 
 For the WebDAV engine:
 
-- Does it work with a real Nextcloud? Not tried: its ETags, folder answers,
-  brute-force protection, and names that it changes, for example to another
-  Unicode form.
+- Does it work with a real Nextcloud? Tried only for share changes. Not tried
+  for syncing: its ETags, folder answers, brute-force protection, and names that
+  it changes, for example to another Unicode form.
 
 For placeholders on disk:
 
@@ -2133,8 +2136,8 @@ For the service itself:
   signals from another sender, against the same stand-in.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
-- Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a
-  running Files and the Flatpak portal journey.
+- Open: a real GOA, a real Nextcloud for more than share changes, OneDrive and
+  Google Drive, the menu in a running Files and the Flatpak portal journey.
 
 ## Security review
 
@@ -2351,8 +2354,8 @@ fixes below were made with it.
 **Verdict: passed with the fixes below, for the shell prompter only.** The
 service's sending code did not exist at the reviewed commit. It was merged
 since, turned off, and this review does not cover it. It still needs its own
-review and conditions 1 to 4. **Condition 4 (the real Nextcloud measurements
-against the service) is not met.**
+review and conditions 1 to 3. Condition 4 has since been
+[measured with the service](#measured-with-the-service) on Nextcloud 35.0.4.
 
 #### Covered
 

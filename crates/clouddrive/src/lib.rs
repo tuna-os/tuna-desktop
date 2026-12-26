@@ -2,8 +2,9 @@
 //! core behind it. `docs/adr/0020-cloud-drive-service.md` records the design.
 //!
 //! - [`engine::Engine`] is what a storage service must do.
-//! - [`webdav::WebDav`] is the engine for Nextcloud, over WebDAV. It has been
-//!   tested only against the server in `tests/support`, not a real Nextcloud.
+//! - [`webdav::WebDav`] is the engine for Nextcloud, over WebDAV. Against a
+//!   real Nextcloud only its share changes have been run; the rest has been
+//!   tested only against the server in `tests/support`.
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.

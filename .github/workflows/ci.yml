@@ -2347,7 +2347,9 @@ jobs:
           NEXTCLOUD_IMAGE: docker.io/library/nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive"
-          cargo test --locked -p tuna-clouddrive --test nextcloud --no-run
+          # The workspace lint leaves out this test target, which needs a feature.
+          cargo clippy --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud -- -D warnings
+          cargo test --locked -p tuna-clouddrive --features nextcloud-tests --test nextcloud --no-run
           TUNA_NC_ADMIN_PASSWORD="Pr0be!$(openssl rand -hex 16)"
           export TUNA_NC_ADMIN_PASSWORD
           container=$(NEXTCLOUD_ADMIN_PASSWORD="$TUNA_NC_ADMIN_PASSWORD" docker run -d -p 127.0.0.1:8099:80 \
@@ -2364,7 +2366,7 @@ jobs:
           done
           if [[ -n "$installed" ]] \
             && TUNA_NC_URL=http://127.0.0.1:8099 timeout 900 cargo test --locked -p tuna-clouddrive \
-              --test nextcloud -- --ignored > "$RUNNER_TEMP/clouddrive/share-nextcloud.log" 2>&1 \
+              --features nextcloud-tests --test nextcloud > "$RUNNER_TEMP/clouddrive/share-nextcloud.log" 2>&1 \
             && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/share-nextcloud.log"; then
             cat "$RUNNER_TEMP/clouddrive/share-nextcloud.log"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-NEXTCLOUD pass With sending turned on by the test and a stand-in compositor and prompter, the service creates, changes and removes shares on a real Nextcloud 35.0.4 as confirmed: each kind where allowed, a removed share id, another sign-in name, a third person group share left alone, removal of a reshared share, and default expiry, enforced expiry and enforced link password policies' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
