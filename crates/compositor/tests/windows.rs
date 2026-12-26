@@ -27940,14 +27940,11 @@ fn each_output_keeps_its_own_strip_and_offset() {
     assert_eq!(strip(&f, "tuna-0").0, [a, b]);
     assert_eq!(strip(&f, "secondary").0, [c, id_d]);
 
-    // A drag released over another output goes back where it was.
+    // A cancelled drag over another output goes back where it was.
     let pos = start_strip_drag(&mut f, a);
     f.manager
         .pointer_motion(&mut f.comp.state, (1800.0, pos.y + 300.0).into(), 12);
-    f.manager
-        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
-    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    assert!(!f.manager.grab_active());
+    strip_drag_escape(&mut f);
     assert_eq!(strip(&f, "tuna-0").0, [a, b]);
     assert_eq!(strip(&f, "secondary").0, [c, id_d]);
     f.manager.set_motion_allowed(false);
@@ -28396,7 +28393,7 @@ fn a_client_drag_scrolls_only_the_strip_of_the_output_it_is_over() {
 }
 
 #[test]
-fn a_strip_move_over_another_output_scrolls_no_strip() {
+fn a_strip_move_over_another_output_scrolls_that_strip_at_its_edges() {
     let (mut f, d, _client) = two_overflowing_strips();
     let a = f.id_a;
     // Alpha, the first column: there is room to scroll toward the right.
@@ -28410,6 +28407,13 @@ fn a_strip_move_over_another_output_scrolls_no_strip() {
     edge_frames(&mut f);
     assert_eq!(output_offset(&f, "tuna-0"), primary);
     assert_eq!(output_offset(&f, "secondary"), secondary);
+    // The secondary's left edge scrolls the secondary's strip alone.
+    assert!(secondary > 0.0);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1282.0, 400.0).into(), 13);
+    edge_frames(&mut f);
+    assert!(output_offset(&f, "secondary") < secondary);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
 }
 
 #[test]
@@ -30364,5 +30368,110 @@ fn keys_after_a_press_act_on_the_dialog_not_its_parent() {
         f.manager.reconcile(&mut f.comp.state);
         sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         assert_eq!(client.closed_toplevels, [top], "modal {modal}");
+    }
+}
+
+/// ADR 0019 slice 6: a strip window moved to another output joins that
+/// output's strip, and Escape or an unplug puts it back.
+#[test]
+fn a_strip_window_dropped_on_another_output_joins_its_strip() {
+    for only_on_primary in [true, false] {
+        let mut f = two_output_strips();
+        set_only_on_primary(&mut f, only_on_primary);
+        f.manager.reconcile(&mut f.comp.state);
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        let columns =
+            |f: &ThreeFixture| (output_columns(f, "tuna-0"), output_columns(f, "secondary"));
+        let start = columns(&f);
+        assert_eq!(start, (vec![vec![a], vec![b], vec![c]], vec![]));
+        let width = f.manager.geometry(a).unwrap().size.w;
+        let over: Point<f64, Logical> = (1800.0, 400.0).into();
+
+        // Escape puts it back.
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        let rect = f.manager.geometry(a);
+        let offset = f.manager.strip_offset();
+        start_strip_drag(&mut f, a);
+        strip_drag_to(&mut f, over);
+        let (_, hint) = f.manager.tile_preview(&f.comp.state).expect("a hint");
+        assert!(hint.loc.x >= 1280, "{hint:?}");
+        strip_drag_escape(&mut f);
+        assert_eq!(columns(&f), start);
+        assert_eq!(f.manager.geometry(a), rect);
+        assert_eq!(f.manager.strip_offset(), offset);
+
+        // So does unplugging the output under the pointer.
+        start_strip_drag(&mut f, a);
+        strip_drag_to(&mut f, over);
+        assert!(f.comp.state.remove_output("secondary"));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(!f.manager.grab_active());
+        strip_drag_drop(&mut f);
+        assert_eq!(output_columns(&f, "tuna-0"), start.0);
+        f.comp.state.add_output("secondary", None, 1024, 768);
+        f.comp.state.set_output_location("secondary", (1280, 0));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+
+        // A gap on an empty output gives its first column.
+        start_strip_drag(&mut f, a);
+        strip_drag_to(&mut f, over);
+        strip_drag_drop(&mut f);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(columns(&f), (vec![vec![b], vec![c]], vec![vec![a]]));
+        let moved = f.manager.geometry(a).unwrap();
+        assert!(moved.loc.x >= 1280, "{moved:?}");
+        assert!(moved.size.w < width, "half of the narrower output");
+        assert_eq!(f.manager.model().focused(), Some(a));
+        let sticky = |f: &ThreeFixture| f.manager.model().window(a).unwrap().on_all_workspaces;
+        assert_eq!(sticky(&f), only_on_primary);
+
+        // That output is its home now.
+        assert!(f.comp.state.remove_output("secondary"));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(output_columns(&f, "tuna-0").contains(&vec![a]));
+        f.comp.state.add_output("secondary", None, 1024, 768);
+        f.comp.state.set_output_location("secondary", (1280, 0));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(output_columns(&f, "secondary"), [[a]]);
+
+        // Onto a column: the bottom of alpha's.
+        assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+        assert!(!f.manager.step_strip_view(0.0));
+        let target = strip_drawn_geometry(&f.manager, a).unwrap();
+        start_strip_drag(&mut f, b);
+        let bottom = (
+            f64::from(target.loc.x + target.size.w / 2),
+            f64::from(target.loc.y + target.size.h - 10),
+        );
+        strip_drag_to(&mut f, bottom.into());
+        strip_drag_drop(&mut f);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(columns(&f), (vec![vec![c]], vec![vec![a, b]]));
+        assert!(f.manager.geometry(b).unwrap().loc.x >= 1280);
+
+        // And back to a gap on the primary; the source loses no window.
+        start_strip_drag(&mut f, b);
+        strip_drag_to(&mut f, (2.0, 400.0).into());
+        strip_drag_drop(&mut f);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(columns(&f), (vec![vec![b], vec![c]], vec![vec![a]]));
+        assert!(!f.manager.model().window(b).unwrap().on_all_workspaces);
+    }
+
+    // A finger moves a window across too.
+    for only_on_primary in [true, false] {
+        let mut f = two_output_strips();
+        set_only_on_primary(&mut f, only_on_primary);
+        f.manager.reconcile(&mut f.comp.state);
+        let a = f.id_a;
+        strip_touch_move_start(&mut f, a, false);
+        strip_touch_move(&mut f, 1800.0, 400.0, 1030);
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(output_columns(&f, "secondary"), [[a]]);
     }
 }
