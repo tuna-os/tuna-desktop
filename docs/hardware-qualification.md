@@ -210,6 +210,56 @@ card whose driver is not `amdgpu`, when
 `/sys/kernel/debug/dri/N/amdgpu_gpu_recover` does not exist, or when the user
 does not have exactly one running compositor. No other subcommand resets a GPU.
 
+## Cursor under memory pressure (#1931)
+
+An optional, attended run for
+[#1931](https://github.com/tuna-os/tuna-desktop/issues/1931), slice (d)(iii)
+of [ADR 0015](adr/0015-off-main-loop-hardware-cursor.md): does the pointer keep
+following the hand while the compositor's main loop stalls? The proofs on vkms
+and in QEMU cannot answer it, because they have no real memory or I/O
+pressure.
+
+1. Use a machine with a physical GPU and a mouse or touchpad. Log into the
+   installed Tuna Desktop session on the physical seat with `TUNA_HW_CURSOR=1`
+   set for `tuna-compositor`
+   ([where it is read](environment.md)). Save all work first.
+2. Confirm the flag took effect. In a terminal:
+
+   ```sh
+   ps -L -p "$(pidof tuna-compositor)" -o comm= | grep -x tuna-input
+   jq '.cursor_planes' "$(tr '\0' '\n' < /proc/$(pidof tuna-compositor)/environ | sed -n 's/^TUNA_COMPOSITOR_STATE=//p')"
+   ```
+
+   The first command must print `tuna-input`. In the second, at least one
+   entry should have `"in_use": true` while the pointer is over the desktop.
+   An entry with a `fallback` reason is an output that kept the composited
+   cursor; record the reason.
+3. Open several windows, one of them a video or an animation, so a lagging
+   frame is visible.
+4. Put the machine under heavy memory and I/O pressure, for example two
+   parallel `cargo` builds, or `stress-ng --vm 4 --vm-bytes 90% --hdd 2`, until
+   memory PSI (`cat /proc/pressure/memory`) shows `some avg10` above 50. Keep
+   a second machine on ssh to stop the load.
+5. For at least a minute, sweep the pointer across the screen and over the
+   windows. Windows may lag. Record whether the pointer ever stops, jumps
+   back or disappears, and for how long, from a phone video of the screen if
+   needed.
+6. With the load still running, check that the main loop is stalling at all:
+   `ps -L -o tid,stat,comm -p "$(pidof tuna-compositor)"` shows the
+   compositor's main thread in state `D` between frames, and `journalctl -b`
+   shows libinput's `event processing lagging behind` lines. Without them the
+   pressure was too light to count.
+7. Stop the load. Repeat steps 5 and 6 once without `TUNA_HW_CURSOR=1` and
+   note the difference.
+
+Record, for the flag on and off: the `tuna-input` thread (present or not),
+`cursor_planes` (`in_use` and any `fallback`), memory and I/O pressure
+(`/proc/pressure/*`), the longest time the pointer stood still, the longest a
+window lagged, and the machine and image version. Post the result on #1931,
+failures included. It is a **pass** when the pointer follows the hand
+throughout with the flag on while windows lag, and a **fail** when it stops
+for longer than a frame or two while the main thread is in `D`.
+
 ## Record format
 
 `record.json` has `schema: "tuna-hw-qualification/1"`, `environment` (above)
