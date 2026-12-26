@@ -1335,39 +1335,41 @@ class HelpSearchResults(unittest.TestCase):
              'Use an on-screen keyboard', 'Manage repeated key presses', 'Set keyboard shortcuts')
 
     def test_a_result_below_the_window_is_scrolled_into_view(self):
+        import core_apps
         from core_apps_web import _help_reveal, nodes
         names = self.NAMES
 
-        class Desktop:
-            top = 0
-            turns = []
+        class Desktop(core_apps.Desktop):
+            # The real await_state and wheel; only the VM behind them is faked.
+            def __init__(self):
+                self._deadline = self._uncertain = None
+                self.qmp = mock.Mock()
+                self.rested = []
 
             def observe(self, label, actor):
                 rows = [{'name': 'Help', 'role': 'frame', 'path': [0], 'showing': True,
                          'bounds': [0, 0, 960, 630]}]
+                turns = [c for c in self.qmp.cmd.call_args_list
+                         if c.kwargs['events'][0]['data'] == {'down': True, 'button': 'wheel-down'}]
                 for index, name in enumerate(names):
-                    y = 87 + 60 * index - self.top
+                    y = 87 + 60 * index - 50 * len(turns)
                     seen = 0 <= y < 630
                     rows.append({'name': name, 'role': 'link', 'path': [0, index], 'showing': seen,
                                  'bounds': [0, y, 960, 60] if seen else None})
                 return {'nodes': rows}
 
-            def wheel(self, actor, tree, node, button):
-                assert node['showing'] and node['role'] == 'link'
-                self.turns.append(button)
-                self.top += 160
+            def rest_pointer(self, actor, tree, node):
+                self.rested.append(node)
 
-            def await_state(self, label, read, predicate, timeout=10):
-                for _ in range(20):
-                    row = read()
-                    if predicate(row):
-                        return row
-                raise TimeoutError(label)
+            def retain(self, label, value):
+                pass
 
         desktop = Desktop()
-        row = _help_reveal(desktop, {}, 'help-real-installed-search', 'Set keyboard shortcuts')
+        with mock.patch.object(core_apps.time, 'sleep'):
+            row = _help_reveal(desktop, {}, 'help-real-installed-search', 'Set keyboard shortcuts')
         self.assertIn('Set keyboard shortcuts', [n['name'] for n in nodes(row)])
-        self.assertEqual(set(desktop.turns), {'wheel-down'})
+        self.assertTrue(desktop.rested)
+        self.assertTrue(all(n['role'] == 'link' and n['showing'] for n in desktop.rested))
 
 
 class HelpInstalledContent(unittest.TestCase):

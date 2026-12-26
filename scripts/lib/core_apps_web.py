@@ -1537,7 +1537,7 @@ def _help_reveal(desktop, actor, label, title):
         if links:
             desktop.wheel(actor, row, links[len(links) // 2], "wheel-down")
         return False
-    return desktop.await_state(label, lambda: desktop.observe(label, actor), revealed, timeout=60)
+    return desktop.await_state(label, lambda: desktop.observe(label, actor), revealed, timeout=30)
 
 
 def _help(desktop, endpoint):
