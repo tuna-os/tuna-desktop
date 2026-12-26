@@ -31,6 +31,8 @@ PINNED_PLATFORM = 'sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e
 BASE_REPOSITORY = 'ghcr.io/tuna-os/marlin'
 CERTIFICATE_SUBJECT = 'https://github.com/tuna-os/tunaOS/.github/workflows/reusable-build-image.yml@refs/heads/main'
 CERTIFICATE_ISSUER = 'https://token.actions.githubusercontent.com'
+# The one cosign release the workflows may install (#366).
+COSIGN_VERSION = 'v3.1.6'
 BASE_FILES = ('index.json', 'platform-cosign.json', 'platform-verification.json')
 FILE_CHUNK_BYTES = 262144
 
@@ -863,7 +865,7 @@ def validate_platform_verification(cosign_bytes, verification_bytes, platform_di
             'actual successful cosign invocation with exact certificate subject/issuer is missing')
     require(isinstance(tool.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', tool['sha256']) is not None
             and isinstance(tool.get('version'), str)
-            and re.search(r'(?m)^GitVersion:\s+v3\.1\.6\s*$', tool['version']) is not None,
+            and re.search(r'(?m)^GitVersion:\s+' + re.escape(COSIGN_VERSION) + r'\s*$', tool['version']) is not None,
             'verification does not retain the actual pinned native cosign tool')
     require(type(witness.get('begin_host_monotonic_ns')) is int
             and type(witness.get('end_host_monotonic_ns')) is int
@@ -1044,6 +1046,11 @@ def run(qmp, agent, out, record, *, profile, provenance, base_evidence_dir):
         # and the tuna leg's active-clean prepare is unaffected (its
         # overview keeps ACTIVE, so closed-or-open both confirm). The
         # baseline dismiss below stays as the switcher-phase guard.
+        # On a fresh Tuna profile the welcome dialog holds the keyboard and
+        # takes the first Escape, so a second one closes the overview. Both
+        # legs get both; on an open desktop Escape does nothing.
+        physical.tap('esc')
+        time.sleep(2)
         physical.tap('esc')
         _, pre_polls = poll_until_settled(
             lambda: guest_call(agent, 'overview', profile, nonce),
@@ -1290,19 +1297,20 @@ def validate_commands(receipt):
         require(command.get('held_after') == sorted(held), 'fabricated command held-after set')
         previous = command['end_ns']
     require(not held, 'member leaves owned physical keys pressed')
-    # Fixed physical protocol: a pre-prepare Escape dismisses the
-    # login-greeting overview so the fixture can activate, then the pointer
+    # Fixed physical protocol: two pre-prepare Escapes dismiss the welcome
+    # dialog a fresh Tuna profile shows and the login-greeting overview
+    # so the fixture can activate, then the pointer
     # moves outside popups, then the baseline Escape re-verifies the desktop
     # before the switcher actions.
-    require(len(commands) >= 5, 'member physical protocol is incomplete')
-    pointer = commands[2]['events']
+    require(len(commands) >= 7, 'member physical protocol is incomplete')
+    pointer = commands[4]['events']
     require(pointer == [{'type': 'abs', 'data': {'axis': 'x', 'value': 32767}},
                         {'type': 'abs', 'data': {'axis': 'y', 'value': 32767}}], 'pointer was not identically moved outside popup')
     # Reconstruct the exact fixed action sequence rather than accepting arbitrary QMP history.
-    # The leading Escape pair dismisses the login-greeting overview before prepare so the
-    # fixture maps active; the second pair re-verifies the desktop at baseline, without
+    # The two leading Escape taps dismiss the welcome dialog and the login-greeting overview
+    # before prepare so the fixture maps active; the third re-verifies the desktop at baseline, without
     # which switcher commits park and AT-SPI window-active freezes.
-    expected = [('esc', True), ('esc', False), ('esc', True), ('esc', False)]
+    expected = [('esc', True), ('esc', False)] * 3
     for index, action in enumerate(receipt['actions']):
         expected.extend((key, True) for key in action['modifiers'])
         expected.extend(((action['key'], True), (action['key'], False)))
@@ -1312,17 +1320,17 @@ def validate_commands(receipt):
     actual = [(event['data']['key']['data'], event['data']['down'])
               for c in commands for event in c['events'] if event['type'] == 'key']
     require(actual == expected, 'physical action sequence differs from fixed configured protocol')
-    keyed = [command for index, command in enumerate(commands) if index != 2]
+    keyed = [command for index, command in enumerate(commands) if index != 4]
     require(len(commands) == len(expected) + 1
             and all(len(c['events']) == 1 and c['events'][0]['type'] == 'key' for c in keyed),
             'member includes extra pointer commands or combined/unrecorded input')
     app_count = len(receipt['actions'][0]['modifiers'])
     window_count = len(receipt['actions'][1]['modifiers'])
-    # Two Escape taps (pre-prepare, baseline) plus one pointer command precede the baseline.
-    app_trigger_count = 5 + app_count + 2
+    # Three Escape taps (two pre-prepare, one baseline) plus one pointer command precede the baseline.
+    app_trigger_count = 7 + app_count + 2
     app_release_count = app_trigger_count + 2 + app_count
     window_trigger_count = app_release_count + window_count + 2
-    prefixes = [5, app_trigger_count, app_trigger_count + 2,
+    prefixes = [7, app_trigger_count, app_trigger_count + 2,
                 app_release_count, window_trigger_count, window_trigger_count + window_count]
     for index, phase in enumerate(receipt['phases']):
         held_at_frame = set()

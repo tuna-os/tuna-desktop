@@ -1,11 +1,13 @@
 //! What the Cloud Drives toggle does without a toolkit (cloud_drives.rs):
 //! it follows the cloud drive service on the session bus
 //! (`org.tuna.CloudDrive1`, docs/adr/0020-cloud-drive-service.md), says
-//! what the tile and its menu show, pauses and resumes, and posts the two
-//! notifications. The shell draws the tile ([`CloudState::new`]).
+//! what the tile and its menu show, pauses and resumes, and posts the
+//! notifications for conflicts and errors. The shell draws the tile
+//! ([`Ui`]). The rules for held files and for the folder of an account that
+//! is gone are here too; a shell that asks about them does so itself.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -16,9 +18,9 @@ use crate::bus_names::watch_name;
 use crate::notify::NotifyUi;
 use crate::NAME;
 
-const BUS_NAME: &str = "org.tuna.CloudDrive";
-const OBJECT_PATH: &str = "/org/tuna/CloudDrive";
-const IFACE: &str = "org.tuna.CloudDrive1";
+pub const BUS_NAME: &str = "org.tuna.CloudDrive";
+pub const OBJECT_PATH: &str = "/org/tuna/CloudDrive";
+pub const IFACE: &str = "org.tuna.CloudDrive1";
 /// Bound on every D-Bus round trip (ms), as in `services`.
 const CALL_TIMEOUT_MS: i32 = 2000;
 /// Showing files may first start the file manager.
@@ -57,6 +59,8 @@ pub struct Service {
     /// `GetPauseReason` and `PauseReasonChanged`; empty until told. It only
     /// counts while the state is paused.
     pub pause_reason: String,
+    /// `ListHeld` of the listed drives that hold files, by root, as sent.
+    pub held: BTreeMap<PathBuf, Vec<String>>,
 }
 
 /// What the tile shows.
@@ -118,6 +122,23 @@ impl Service {
         }
     }
 
+    /// The listed drives that hold files. One with a path that is not below
+    /// its root is left out: its list could not be shown as it is sent.
+    pub fn reviews(&self) -> Vec<Review> {
+        self.folders
+            .iter()
+            .filter_map(|folder| {
+                let paths = self.held.get(&folder.root)?;
+                let below = |path: &String| below(&folder.root, Path::new(path));
+                (!paths.is_empty() && paths.iter().all(below)).then(|| Review {
+                    name: folder.name.clone(),
+                    root: folder.root.clone(),
+                    paths: paths.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// What a click sends with `SetPaused`; nothing before the status is
     /// known.
     fn click_sends(&self) -> Option<bool> {
@@ -131,6 +152,240 @@ impl Service {
         } else {
             "Pause Syncing"
         }
+    }
+}
+
+/// The held files of one listed drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub name: String,
+    pub root: PathBuf,
+    /// As `ListHeld` sent them.
+    pub paths: Vec<String>,
+}
+
+impl Review {
+    /// What `AcceptLocalFiles` gets: the root and exactly the listed paths.
+    pub fn accept_args(&self) -> (String, Vec<String>) {
+        // The root came as a string, so nothing is lost.
+        (self.root.to_string_lossy().into_owned(), self.paths.clone())
+    }
+}
+
+pub fn review_label(name: &str, files: usize) -> String {
+    let noun = if files == 1 { "File" } else { "Files" };
+    format!("Review {files} Held {noun} in {name}")
+}
+
+/// `path` relative to `root`, as [`one_line`] shows it.
+pub fn shown_path(root: &Path, path: &str) -> String {
+    let path = Path::new(path);
+    one_line(&path.strip_prefix(root).unwrap_or(path).to_string_lossy())
+}
+
+/// `name` on one line: a control character or one that reorders text would
+/// let a file's name pass for something else.
+fn one_line(name: &str) -> String {
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    };
+    name.replace(hides, "\u{fffd}")
+}
+
+/// What tells of the folder of an account that is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsyncedNotice {
+    pub title: String,
+    pub body: String,
+    /// Whether it offers to remove the folder.
+    pub removable: bool,
+}
+
+/// The name of the folder `root`, by its last component, as the drive may be
+/// gone from `ListFolders` by now.
+pub fn root_name(root: &str) -> String {
+    let root = Path::new(root);
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    one_line(&name.to_string_lossy())
+}
+
+/// What tells what `UnsyncedCounted` counted in `root`. `files` is -1 if the
+/// service could not tell, and then it cannot remove the folder either.
+/// Nothing is told for what the service does not send.
+pub fn unsynced_notice(root: &str, files: i64) -> Option<UnsyncedNotice> {
+    if !Path::new(root).is_absolute() {
+        return None;
+    }
+    let name = root_name(root);
+    let (title, body) = match files {
+        0 => (
+            format!("{name} Is No Longer Connected"),
+            "The account is no longer connected. Its folder is still on this device.",
+        ),
+        1 => (
+            format!("1 File in {name} Is Not Synced"),
+            "It stays in the folder on this device.",
+        ),
+        2.. => (
+            format!("{files} Files in {name} Are Not Synced"),
+            "They stay in the folder on this device.",
+        ),
+        -1 => (
+            format!("Could Not Check {name} for Unsynced Files"),
+            "Not everything may have been uploaded. Any such files stay in the folder \
+             on this device.",
+        ),
+        _ => return None,
+    };
+    Some(UnsyncedNotice {
+        title,
+        body: body.to_owned(),
+        removable: files >= 0,
+    })
+}
+
+/// A folder to remove, as the user was asked about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub root: String,
+    /// As `ListUnsynced` sent them.
+    pub paths: Vec<String>,
+}
+
+impl Removal {
+    /// What `RemoveFolder` gets.
+    pub fn args(&self) -> (String, Vec<String>) {
+        (self.root.clone(), self.paths.clone())
+    }
+}
+
+/// A call about a folder that failed. `retry` says whether the same
+/// question, asked again, may get another answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// `ListUnsynced`, which only reads.
+    Listing { retry: bool },
+    /// `RemoveFolder`, with `UnsyncedChanged`.
+    Changed,
+    /// `RemoveFolder`, with any other error.
+    Removing { retry: bool },
+}
+
+/// Whether a call that failed with the D-Bus error `name` may work later. Not
+/// after `InvalidPath`, for a folder the service cannot remove, or without the
+/// service, as a restarted one has forgotten the folder.
+pub fn retry_may_work(name: Option<&str>) -> bool {
+    !matches!(
+        name,
+        Some(
+            "org.tuna.CloudDrive.Error.InvalidPath"
+                | "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        )
+    )
+}
+
+/// What tells of a failed call.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub title: &'static str,
+    pub body: String,
+    /// The button that reads the list again.
+    pub action: Option<&'static str>,
+}
+
+/// After `RemoveFolder` fails with another error than `UnsyncedChanged`, the
+/// folder may be in the Trash all the same, so the text does not say where it
+/// is.
+pub fn refusal(name: &str, failed: Failed) -> Refusal {
+    let (title, body, action) = match failed {
+        Failed::Listing { retry: true } => (
+            "Could Not Check Folder",
+            format!("Could not list the unsynced files in {name}. Nothing was removed."),
+            Some("Try Again"),
+        ),
+        Failed::Listing { retry: false } => (
+            "Could Not Check Folder",
+            format!(
+                "The unsynced files in {name} can no longer be listed, so it cannot be \
+                 removed here. Nothing was removed."
+            ),
+            None,
+        ),
+        Failed::Changed => (
+            "Folder Was Not Removed",
+            format!("The list of unsynced files in {name} changed."),
+            Some("Review Again"),
+        ),
+        Failed::Removing { retry } => (
+            "Could Not Remove Folder",
+            format!("Could not finish removing {name}. Check the folder and the Trash."),
+            retry.then_some("Review Again"),
+        ),
+    };
+    Refusal {
+        title,
+        body,
+        action,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldStep {
+    /// Post the drive's notification, in place of the one with this id.
+    Post(Review, Option<u64>),
+    Withdraw(u64),
+}
+
+/// The held list each drive's notification told of.
+#[derive(Debug, Default)]
+pub struct HeldNotices {
+    told: BTreeMap<PathBuf, (Vec<String>, Option<u64>)>,
+}
+
+impl HeldNotices {
+    /// What to do now that `reviews` are what is held.
+    pub fn step(&mut self, reviews: &[Review]) -> Vec<HeldStep> {
+        let mut steps = Vec::new();
+        self.told.retain(|root, (_, id)| {
+            let held = reviews.iter().any(|review| &review.root == root);
+            if !held {
+                steps.extend(id.map(HeldStep::Withdraw));
+            }
+            held
+        });
+        for review in reviews {
+            let told = self.told.get(&review.root);
+            if told.is_some_and(|(paths, _)| paths == &review.paths) {
+                continue;
+            }
+            let replaces = told.and_then(|(_, id)| *id);
+            self.told
+                .insert(review.root.clone(), (review.paths.clone(), replaces));
+            steps.push(HeldStep::Post(review.clone(), replaces));
+        }
+        steps
+    }
+
+    /// The notification posted for `root`.
+    pub fn posted(&mut self, root: &Path, posted: Option<u64>) {
+        if let Some((_, id)) = self.told.get_mut(root) {
+            *id = posted;
+        }
+    }
+
+    /// The user answered for `root`: the notification to take back. The
+    /// same list is not told again.
+    pub fn answered(&mut self, root: &Path) -> Option<u64> {
+        self.told.get_mut(root).and_then(|(_, id)| id.take())
     }
 }
 
@@ -248,14 +503,36 @@ impl ErrorEpisode {
     }
 }
 
-/// Shows the service; true when its folders may have changed.
-type Shown = dyn Fn(&Service, bool);
+/// The shell's side: the tile, and what else follows the service.
+pub trait Ui {
+    /// Shows the service; true when its folders may have changed.
+    fn show(&self, service: &Service, folders: bool);
+    /// The service is followed on this connection from now on.
+    fn attached(&self, _conn: &gio::DBusConnection) {}
+    /// Another owner has the service's name, or none: nothing holds.
+    fn left(&self) {}
+    /// Whether an account that comes back matters: the next status then has
+    /// the folders read again.
+    fn awaits_account(&self) -> bool {
+        false
+    }
+    /// The folders as just listed, before they count.
+    fn listed(&self, _folders: &[Folder]) {}
+    /// The folders are known, or a status came: read what depends on them.
+    fn follow_up(&self) {}
+}
+
+impl<F: Fn(&Service, bool)> Ui for F {
+    fn show(&self, service: &Service, folders: bool) {
+        self(service, folders)
+    }
+}
 
 /// The cloud drive service as last told, and the shell's word on it.
 pub struct CloudState {
-    shown: Box<Shown>,
-    service: RefCell<Service>,
-    conn: RefCell<Option<gio::DBusConnection>>,
+    ui: Box<dyn Ui>,
+    pub service: RefCell<Service>,
+    pub conn: RefCell<Option<gio::DBusConnection>>,
     /// Bumped on every read of the folders, and on every read or signal of
     /// the status and of the pause reason, so an earlier reply cannot
     /// replace a later word.
@@ -264,7 +541,7 @@ pub struct CloudState {
     reason_generation: Cell<u64>,
     /// A read of the folders is under way.
     reading_folders: Cell<bool>,
-    notify: Rc<NotifyUi>,
+    pub notify: Rc<NotifyUi>,
     /// Conflicts signalled, as sent, until the folders are read again.
     signalled: RefCell<Vec<(String, String)>>,
     conflicts: RefCell<Conflicts>,
@@ -274,10 +551,10 @@ pub struct CloudState {
 }
 
 impl CloudState {
-    /// `shown` runs whenever the service may have changed.
-    pub fn new(notify: Rc<NotifyUi>, shown: impl Fn(&Service, bool) + 'static) -> Rc<Self> {
+    /// A closure is a [`Ui`] that only shows the service.
+    pub fn new(notify: Rc<NotifyUi>, ui: impl Ui + 'static) -> Rc<Self> {
         Rc::new(Self {
-            shown: Box::new(shown),
+            ui: Box::new(ui),
             service: RefCell::default(),
             conn: RefCell::default(),
             folders_generation: Cell::new(0),
@@ -324,9 +601,12 @@ impl CloudState {
                 bump(&this.status_generation);
                 this.set_status(Status { state, files });
                 // No signal tells that the folders changed: a first drive
-                // is noticed by the status it brings.
-                if this.service.borrow().folders.is_empty() {
+                // is noticed by the status it brings, and so is an account
+                // that is back.
+                if this.service.borrow().folders.is_empty() || this.ui.awaits_account() {
                     this.read_folders();
+                } else {
+                    this.ui.follow_up();
                 }
             },
         );
@@ -370,11 +650,13 @@ impl CloudState {
         );
         std::mem::forget(sub);
         let this = self.clone();
+        self.ui.attached(conn);
         watch_name(conn, BUS_NAME, move |owned| {
             // Another owner, or none: nothing the last one said holds.
             bump(&this.folders_generation);
             bump(&this.status_generation);
             bump(&this.reason_generation);
+            this.ui.left();
             this.reading_folders.set(false);
             this.signalled.borrow_mut().clear();
             this.service.replace(Service::default());
@@ -387,7 +669,7 @@ impl CloudState {
         });
     }
 
-    fn call(
+    pub fn call(
         &self,
         method: &str,
         args: Option<&glib::Variant>,
@@ -423,12 +705,14 @@ impl CloudState {
             this.reading_folders.set(false);
             if let Some((listed,)) = reply.and_then(|v| v.get::<(Vec<(String, String)>,)>()) {
                 let folders = folders(listed);
+                this.ui.listed(&folders);
                 // Unchanged items stay, and the keyboard focus with them.
                 if this.service.borrow().folders != folders {
                     this.service.borrow_mut().folders = folders;
                     this.show(true);
                 }
             }
+            this.ui.follow_up();
             this.tell_conflicts();
         });
     }
@@ -539,7 +823,7 @@ impl CloudState {
 
     fn show(&self, folders: bool) {
         let service = self.service.borrow().clone();
-        (self.shown)(&service, folders);
+        self.ui.show(&service, folders);
         self.tell_error();
     }
 
@@ -563,7 +847,7 @@ impl CloudState {
     }
 }
 
-fn bump(generation: &Cell<u64>) -> u64 {
+pub fn bump(generation: &Cell<u64>) -> u64 {
     generation.set(generation.get() + 1);
     generation.get()
 }
@@ -616,6 +900,7 @@ mod tests {
                 files,
             }),
             pause_reason: String::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -887,5 +1172,223 @@ mod tests {
         assert_eq!(episode.step(&service("error", 1)), None);
         assert_eq!(episode.step(&Service::default()), Some(ErrorStep::Withdraw));
         assert_eq!(episode.step(&service("error", 1)), Some(ErrorStep::Post));
+    }
+
+    fn holding(paths: &[&str]) -> Service {
+        let mut held = service("up-to-date", 0);
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        held.held.insert("/home/me/Work".into(), paths);
+        held
+    }
+
+    #[test]
+    fn cloud_drives_held_menu_item_counts_and_names_the_drive() {
+        assert_eq!(review_label("Work", 1), "Review 1 Held File in Work");
+        assert_eq!(review_label("<b>Work", 3), "Review 3 Held Files in <b>Work");
+    }
+
+    #[test]
+    fn cloud_drives_held_files_of_listed_drives_only() {
+        let held = holding(&["/home/me/Work/a.txt", "/home/me/Work/sub/b.txt"]);
+        let reviews = held.reviews();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].name, "Work");
+        assert_eq!(reviews[0].paths.len(), 2);
+        let mut unlisted = held.clone();
+        unlisted.folders.clear();
+        assert!(unlisted.reviews().is_empty());
+        assert!(holding(&[]).reviews().is_empty());
+        // A list that cannot be shown whole is not offered at all.
+        for bad in ["/etc/passwd", "/home/me/Work", "/home/me/Work/../x", "x"] {
+            let held = holding(&["/home/me/Work/a.txt", bad]);
+            assert!(held.reviews().is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_held_paths_show_relative_to_the_root_on_one_line() {
+        let shown = |path: &str| shown_path(Path::new("/home/me/Work"), path);
+        assert_eq!(shown("/home/me/Work/sub/<b> & #1.txt"), "sub/<b> & #1.txt");
+        assert_eq!(shown("/home/me/Work/a\nb\u{202e}c"), "a\u{fffd}b\u{fffd}c");
+        for mark in ['\u{061c}', '\u{200e}', '\u{200f}'] {
+            assert_eq!(shown(&format!("/home/me/Work/a{mark}b")), "a\u{fffd}b");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_tells_only_a_count_or_a_failed_check() {
+        for files in [0, 1, 7, -1, i64::MAX] {
+            assert!(unsynced_notice("/home/me/Work", files).is_some(), "{files}");
+        }
+        for files in [-2, i64::MIN] {
+            assert_eq!(unsynced_notice("/home/me/Work", files), None, "{files}");
+        }
+        for root in ["", "Work", "../Work", "file:///home/me/Work"] {
+            assert_eq!(unsynced_notice(root, 0), None, "{root}");
+            assert_eq!(unsynced_notice(root, 3), None, "{root}");
+            assert_eq!(unsynced_notice(root, -1), None, "{root}");
+        }
+    }
+
+    fn told(title: &str, body: &str, removable: bool) -> Option<UnsyncedNotice> {
+        Some(UnsyncedNotice {
+            title: title.into(),
+            body: body.into(),
+            removable,
+        })
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_count_offers_removal_and_says_the_files_stay() {
+        let notice = |files| unsynced_notice("/home/me/Work", files);
+        assert_eq!(
+            notice(1),
+            told(
+                "1 File in Work Is Not Synced",
+                "It stays in the folder on this device.",
+                true
+            )
+        );
+        assert_eq!(
+            notice(3),
+            told(
+                "3 Files in Work Are Not Synced",
+                "They stay in the folder on this device.",
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_none_tells_of_the_kept_folder() {
+        assert_eq!(
+            unsynced_notice("/home/me/Work", 0),
+            told(
+                "Work Is No Longer Connected",
+                "The account is no longer connected. Its folder is still on this device.",
+                true
+            )
+        );
+    }
+
+    /// Both calls fail when the unsynced files cannot be told.
+    #[test]
+    fn cloud_drives_unsynced_unknown_offers_no_removal() {
+        assert_eq!(
+            unsynced_notice("/home/me/Work", -1),
+            told(
+                "Could Not Check Work for Unsynced Files",
+                "Not everything may have been uploaded. Any such files stay in the folder \
+                 on this device.",
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_names_the_folder_as_one_line_of_plain_text() {
+        let title = |root: &str| unsynced_notice(root, 1).unwrap().title;
+        assert_eq!(
+            title("/home/me/secret/<b>x & #1/"),
+            "1 File in <b>x & #1 Is Not Synced"
+        );
+        assert_eq!(
+            title("/d/a\nb\u{202e}c\u{061c}d\u{200e}e\u{200f}f\u{2066}g"),
+            "1 File in a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}e\u{fffd}f\u{fffd}g Is Not Synced"
+        );
+        // Without a last component, the root itself.
+        assert_eq!(title("/"), "1 File in / Is Not Synced");
+    }
+
+    #[test]
+    fn cloud_drives_removal_sends_back_exactly_the_listed_strings() {
+        let listed = vec![
+            "/home/me/Work/b\nc".to_owned(),
+            "/home/me/Work/a\u{202e}".to_owned(),
+            "/elsewhere".to_owned(),
+        ];
+        let removal = Removal {
+            root: "/home/me/Work/".into(),
+            paths: listed.clone(),
+        };
+        assert_eq!(removal.args(), ("/home/me/Work/".to_owned(), listed));
+    }
+
+    #[test]
+    fn cloud_drives_removal_refusals_say_what_is_known() {
+        let changed = refusal("Work", Failed::Changed);
+        assert_eq!(changed.action, Some("Review Again"));
+        assert_eq!(changed.body, "The list of unsynced files in Work changed.");
+        // The folder may be in the Trash already: nothing says where it is.
+        for (retry, action) in [(true, Some("Review Again")), (false, None)] {
+            let failed = refusal("Work", Failed::Removing { retry });
+            assert_eq!(failed.action, action);
+            assert_eq!(
+                failed.body,
+                "Could not finish removing Work. Check the folder and the Trash."
+            );
+        }
+    }
+
+    /// `ListUnsynced` only reads, so nothing sends the user to the Trash.
+    #[test]
+    fn cloud_drives_removal_failed_list_says_nothing_was_removed() {
+        for (retry, action) in [(true, Some("Try Again")), (false, None)] {
+            let told = refusal("Work", Failed::Listing { retry });
+            assert_eq!(told.action, action);
+            assert!(told.body.contains("Work"), "{}", told.body);
+            assert!(told.body.ends_with("Nothing was removed."), "{}", told.body);
+            assert!(!told.body.contains("Trash"), "{}", told.body);
+        }
+    }
+
+    #[test]
+    fn cloud_drives_removal_retries_only_where_it_can_work() {
+        for name in [
+            "org.tuna.CloudDrive.Error.InvalidPath",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+        ] {
+            assert!(!retry_may_work(Some(name)), "{name}");
+        }
+        for name in [
+            Some("org.tuna.CloudDrive.Error.Failed"),
+            Some("org.freedesktop.DBus.Error.NoReply"),
+            None,
+        ] {
+            assert!(retry_may_work(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_upload_sends_exactly_the_listed_paths() {
+        let paths = ["/home/me/Work/b\nc", "/home/me/Work/a.txt"];
+        let review = holding(&paths).reviews().remove(0);
+        let (root, sent) = review.accept_args();
+        assert_eq!(root, "/home/me/Work");
+        assert_eq!(sent, paths);
+    }
+
+    #[test]
+    fn cloud_drives_held_files_are_told_once_per_list() {
+        let mut told = HeldNotices::default();
+        let one = holding(&["/home/me/Work/a"]).reviews();
+        let two = holding(&["/home/me/Work/a", "/home/me/Work/b"]).reviews();
+        let root = PathBuf::from("/home/me/Work");
+        assert_eq!(told.step(&[]), []);
+        assert_eq!(told.step(&one), [HeldStep::Post(one[0].clone(), None)]);
+        told.posted(&root, Some(7));
+        assert_eq!(told.step(&one), []);
+        assert_eq!(told.step(&two), [HeldStep::Post(two[0].clone(), Some(7))]);
+        told.posted(&root, Some(8));
+        assert_eq!(told.step(&[]), [HeldStep::Withdraw(8)]);
+        assert_eq!(told.step(&[]), []);
+        // Held again, as after the service returns.
+        assert_eq!(told.step(&one), [HeldStep::Post(one[0].clone(), None)]);
+        told.posted(&root, Some(9));
+        // Taken back on Upload, and not posted again for the same list.
+        assert_eq!(told.answered(&root), Some(9));
+        assert_eq!(told.step(&one), []);
+        assert_eq!(told.step(&[]), []);
     }
 }

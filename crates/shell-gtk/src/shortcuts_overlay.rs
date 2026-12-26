@@ -25,6 +25,9 @@
 //! overlay's own key closes it. The surface asks for no output, and the
 //! compositor opens [`NAMESPACE`] on the current monitor (the pointer's,
 //! else the focused window's).
+//!
+//! Footer buttons start the whole tour, or Scrolling's or Mosaic's (#2015). It is an action, not
+//! a shortcut, so it is not an [`Entry`] and stays up through any search.
 
 use gio::prelude::*;
 
@@ -35,6 +38,7 @@ use tuna_shell_control::{
 
 use crate::clipboard;
 use crate::keybindings::{self, Action, Binding, Target};
+use crate::layout_mode::{self, Layout};
 
 /// Tuna's own shell keybindings.
 pub const SCHEMA: &str = "org.tuna.shell.keybindings";
@@ -705,6 +709,8 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     };
     if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
         let mut entry = Entry::new(Category::Overview, "Show the overview");
+        // GNOME 51's default names both Super keys, which is no keysym.
+        let key = if key == "Super" { "Super_L" } else { key };
         entry.accels.push(key.to_owned());
         entry.popular = true;
         add(entry);
@@ -794,6 +800,48 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
             }
         })
         .collect()
+}
+
+/// The footer's tour controls, in the order shown. Scrolling's is last, so
+/// one Shift+Tab from the search entry reaches it.
+pub const TOURS: [(Layout, &str, &str); 3] = [
+    (Layout::Windowed, layout_mode::WHOLE_TOUR_TITLE, "Tuna Tour"),
+    (
+        Layout::Mosaic,
+        layout_mode::MOSAIC_TOUR_TITLE,
+        "Mosaic Tour",
+    ),
+    (Layout::Scrolling, layout_mode::TOUR_TITLE, "Scrolling Tour"),
+];
+
+/// The tours whose footer control the search `query` names, as
+/// `(button, heading)`.
+pub fn finds_tour(query: &str) -> Vec<(&'static str, &'static str)> {
+    let query = query.to_lowercase();
+    TOURS
+        .into_iter()
+        .filter(|(_, button, _)| {
+            let button = button.to_lowercase();
+            let mut words = query.split_whitespace().peekable();
+            words.peek().is_some() && words.all(|word| button.contains(word))
+        })
+        .map(|(_, button, heading)| (button, heading))
+        .collect()
+}
+
+/// What a result list with no rows says, as `(title, description)`; `tours`
+/// is whether the footer has the tours' controls.
+pub fn empty_state(query: &str, tours: bool) -> (&'static str, String) {
+    let found = if tours { finds_tour(query) } else { Vec::new() };
+    match found[..] {
+        [] => ("No Results Found", "Try a different search".to_owned()),
+        [(button, heading)] => (heading, format!("Choose {button} below")),
+        _ => {
+            let buttons: Vec<_> = found.iter().map(|(button, _)| *button).collect();
+            let buttons = buttons.join(" or ");
+            ("Layout Tours", format!("Choose {buttons} below"))
+        }
+    }
 }
 
 /// [`SCHEMA`]'s key that opens the default coding agent (#1912); unbound
@@ -1004,6 +1052,44 @@ fn custom_shortcuts(media: &gio::Settings) -> Vec<Custom> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn searching_for_the_tour_finds_its_control() {
+        for query in [
+            "tour",
+            "Scrolling",
+            " scrolling TOUR ",
+            "take the",
+            "Mosaic",
+            " mosaic tour ",
+        ] {
+            assert!(!finds_tour(query).is_empty(), "{query}");
+        }
+        for query in ["", "  ", "terminal", "tour terminal"] {
+            assert!(finds_tour(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_search_that_finds_only_the_tour_points_to_its_control() {
+        for (query, heading, button) in [
+            ("scrolling", "Scrolling Tour", layout_mode::TOUR_TITLE),
+            ("mosaic", "Mosaic Tour", layout_mode::MOSAIC_TOUR_TITLE),
+        ] {
+            let (title, description) = empty_state(query, true);
+            assert_eq!(title, heading);
+            assert_eq!(description, format!("Choose {button} below"));
+        }
+        // A search that names both points to both.
+        let (title, description) = empty_state("tour", true);
+        assert_eq!(title, "Layout Tours");
+        assert!(description.contains(layout_mode::TOUR_TITLE));
+        assert!(description.contains(layout_mode::MOSAIC_TOUR_TITLE));
+        // Without the control, and for any other search, nothing was found.
+        for (query, tour) in [("tour", false), ("qqq", true)] {
+            assert_eq!(empty_state(query, tour).0, "No Results Found", "{query}");
+        }
+    }
 
     fn binding(action: Action, accelerator: &str) -> Binding {
         Binding {

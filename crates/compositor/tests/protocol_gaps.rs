@@ -13,8 +13,8 @@ use tuna_compositor::control::ControlHub;
 use tuna_compositor::osk::InputPanel;
 use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::windows::{
-    ManagerInput, TileSide, WindowLayout, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE,
-    SUPER_LEFT_KEYCODE,
+    LayoutMode, ManagerInput, TileSide, WindowLayout, WindowManager, ESCAPE_KEYCODE,
+    PAGE_DOWN_KEYCODE, SUPER_LEFT_KEYCODE,
 };
 use tuna_compositor::{TestCompositor, SEAT_NAME};
 use tuna_shell_control::{
@@ -28,6 +28,7 @@ use wayland_client::{
         wl_seat::WlSeat,
         wl_subcompositor::WlSubcompositor,
         wl_surface::WlSurface,
+        wl_touch::{self, WlTouch},
     },
     Connection, Dispatch, EventQueue, QueueHandle,
 };
@@ -2650,6 +2651,8 @@ const BUTTON_LEFT: u32 = 0x110;
 struct DragLog {
     /// Serials of wl_pointer button presses.
     presses: Vec<u32>,
+    /// Serials of wl_touch downs.
+    touch_downs: Vec<u32>,
     /// wl_data_source terminal events, in order.
     source: Vec<&'static str>,
     /// wl_data_device enters: surface, serial and offer.
@@ -2673,6 +2676,21 @@ impl Dispatch<WlPointer, ()> for Client {
         } = event
         {
             state.drag.presses.push(serial);
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.drag.touch_downs.push(serial);
         }
     }
 }
@@ -2807,6 +2825,67 @@ fn button(manager: &mut WindowManager, comp: &mut TestCompositor, pressed: bool)
     );
 }
 
+const FINGER: u32 = 0;
+
+fn touch(manager: &mut WindowManager, comp: &mut TestCompositor, input: ManagerInput) {
+    manager.on_input(&mut comp.state, input);
+    manager.on_input(&mut comp.state, ManagerInput::TouchFrame { time: 22 });
+}
+
+fn finger_down(manager: &mut WindowManager, comp: &mut TestCompositor, x: f64, y: f64) {
+    let input = ManagerInput::TouchDown {
+        slot: FINGER,
+        pos: (x, y).into(),
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+fn finger_to(manager: &mut WindowManager, comp: &mut TestCompositor, x: f64, y: f64) {
+    let input = ManagerInput::TouchMotion {
+        slot: FINGER,
+        pos: (x, y).into(),
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+fn finger_up(manager: &mut WindowManager, comp: &mut TestCompositor) {
+    let input = ManagerInput::TouchUp {
+        slot: FINGER,
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+/// Touch `origin` at (x, y), the mouse left resting at (3, 400), and start
+/// a drag from it as [`start_drag`] does.
+fn start_touch_drag(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    origin: &WlSurface,
+    x: f64,
+    y: f64,
+) -> (WlDataSource, XdgToplevelDragV1) {
+    motion(manager, comp, 3.0, 400.0);
+    manager.set_touch_capability(&mut comp.state, true);
+    let qh = d.peer.qh();
+    let seat: WlSeat = d.peer.bind(5);
+    let _touch = seat.get_touch(&qh, ());
+    pump(comp, manager, &mut [&mut d.peer]);
+    finger_down(manager, comp, x, y);
+    pump(comp, manager, &mut [&mut d.peer]);
+    let serial = *d
+        .peer
+        .client
+        .drag
+        .touch_downs
+        .last()
+        .expect("touch delivered");
+    start_drag_with(comp, manager, d, origin, serial)
+}
+
 fn loc_of(manager: &WindowManager, id: u64) -> (i32, i32) {
     let loc = manager.geometry(id).expect("window managed").loc;
     (loc.x, loc.y)
@@ -2827,6 +2906,17 @@ fn start_drag(
     button(manager, comp, true);
     pump(comp, manager, &mut [&mut d.peer]);
     let serial = *d.peer.client.drag.presses.last().expect("press delivered");
+    start_drag_with(comp, manager, d, origin, serial)
+}
+
+/// [`start_drag`] for the press or touch down that had `serial`.
+fn start_drag_with(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    origin: &WlSurface,
+    serial: u32,
+) -> (WlDataSource, XdgToplevelDragV1) {
     let qh = d.peer.qh();
     let source = d.data.create_data_source(&qh, ());
     source.offer("text/plain".into());
@@ -3744,6 +3834,24 @@ impl ManagedDrag {
         self.travel(x - self.press.0, y - self.press.1);
     }
 
+    /// The window prefers `output`, where it is, so another monitor
+    /// plugged in leaves it there.
+    fn assert_stays_on(&mut self, output: &str, when: &str) {
+        assert_eq!(
+            self.manager.preferred_output(self.id),
+            Some(output),
+            "{when}"
+        );
+        let rect = self.manager.geometry(self.id);
+        let before = self.comp.state.output_slices();
+        self.comp.state.add_output("other-9", None, 512, 600);
+        self.comp.state.set_output_location("other-9", (-512, 0));
+        self.manager
+            .relocate_for_monitors_changed(&self.comp.state, &before);
+        self.manager.reapply_derived_layouts(&mut self.comp.state);
+        assert_eq!(self.manager.geometry(self.id), rect, "{when}");
+    }
+
     /// Floating at its old size, at (`x`, `y`).
     fn assert_floating_at(&self, x: i32, y: i32, when: &str) {
         assert_eq!(
@@ -3860,8 +3968,8 @@ fn toplevel_drag_holds_a_shaken_window_in_the_band_of_its_own_output() {
     case.assert_floating_at(carried.loc.x, carried.loc.y, "moved there maximized");
 }
 
-/// Edge tiling on, a window floating from the start, and one shaken loose
-/// from a tile are not maximized on the other output.
+/// Edge tiling on or a window floating from the start: neither is
+/// maximized on the other output.
 #[test]
 fn toplevel_drag_remaximizes_no_other_window() {
     let top = work_area_of(second_output()).loc.y;
@@ -3881,12 +3989,7 @@ fn toplevel_drag_remaximizes_no_other_window() {
     case.point(1700, top + 10);
     floats(&case.manager, case.id);
 
-    let mut case = ManagedDrag::start_beside(
-        WindowLayout::Tiled(TileSide::Left),
-        (300, 20),
-        &[second_output()],
-    );
-    case.set_edge_tiling(false);
+    let mut case = tiled_beside_second(TileSide::Left);
     case.travel(0, 60);
     case.point(1700, top + 10);
     floats(&case.manager, case.id);
@@ -3918,6 +4021,773 @@ fn toplevel_drag_remaximizes_no_other_window() {
     motion(&mut manager, &mut comp, 1700.0, f64::from(top + 10));
     floats(&manager, id);
     assert_eq!(loc_of(&manager, id), (1600, top - 10));
+}
+
+/// A window tiled on the first output and pressed 20 px below its top,
+/// with the second output beside it.
+fn tiled_beside_second(side: TileSide) -> ManagedDrag {
+    ManagedDrag::start_beside(WindowLayout::Tiled(side), (300, 20), &[second_output()])
+}
+
+/// [`tiled_beside_second`] with edge tiling off, then shaken loose.
+fn shaken_from_tile(side: TileSide) -> ManagedDrag {
+    let mut case = tiled_beside_second(side);
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case
+}
+
+/// update_move's `shaken_loose` covers a tile freed on either axis too:
+/// the top of another output maximizes the window, and a drop keeps it.
+#[test]
+fn toplevel_drag_remaximizes_a_window_shaken_from_a_tile() {
+    for (side, travel) in [
+        (TileSide::Left, (48, 0)),
+        (TileSide::Left, (0, 60)),
+        (TileSide::BottomRight, (-48, 0)),
+    ] {
+        let mut case = tiled_beside_second(side);
+        case.set_edge_tiling(false);
+        case.travel(travel.0, travel.1);
+        case.assert_freed(travel.0, travel.1);
+        case.layout = WindowLayout::Maximized;
+        case.cross(second_output(), 1700);
+        assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+        case.release();
+        case.assert_held("dropped");
+        case.assert_restores();
+    }
+}
+
+/// The motion that frees the tile only restores it: landing in the other
+/// output's band, it floats there, already on that output, until the band
+/// of another one takes it.
+#[test]
+fn toplevel_drag_only_restores_a_tile_on_the_motion_that_frees_it() {
+    let top = work_area_of(second_output()).loc.y;
+    let mut case = tiled_beside_second(TileSide::Right);
+    case.set_edge_tiling(false);
+    for x in [1700, 1701] {
+        case.point(x, top + 10);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating),
+            "{x}"
+        );
+    }
+    case.point(600, top + 10);
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
+    assert_eq!(
+        case.manager.geometry(case.id),
+        Some(work_area_of(first_output()))
+    );
+}
+
+/// Neither its own output's band nor a pointer below the band maximizes a
+/// window shaken from a tile, and a drop leaves it floating.
+#[test]
+fn toplevel_drag_keeps_a_window_shaken_from_a_tile_floating_outside_the_band() {
+    let work = work_area_of(second_output());
+    for (x, y) in [(600, work.loc.y + 10), (1700, work.loc.y + 48)] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        case.point(x, y);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = case.manager.geometry(case.id);
+        case.release();
+        assert_eq!(case.manager.geometry(case.id), rect);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+    }
+}
+
+/// Mutter's Escape restores the initial tile on its own monitor, though
+/// the drag maximized the window on another one meanwhile.
+#[test]
+fn toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was() {
+    let mut case = shaken_from_tile(TileSide::Left);
+    let (layout, managed, floating) = (case.layout, case.managed, case.floating);
+    case.layout = WindowLayout::Maximized;
+    case.cross(second_output(), 1700);
+    case.escape();
+    (case.layout, case.managed, case.floating) = (layout, managed, floating);
+    case.assert_held("after Escape");
+    case.assert_stays_on("tuna-0", "tiled where it was");
+    case.assert_restores();
+}
+
+/// Mutter's Escape maximizes a window still shaken loose, whatever tile it
+/// started in, on the monitor it is on.
+#[test]
+fn toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile() {
+    for (remaximized, x, output) in [
+        (false, 600, first_output()),
+        (false, 1700, second_output()),
+        (true, 1700, second_output()),
+    ] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        if remaximized {
+            case.layout = WindowLayout::Maximized;
+            case.cross(second_output(), x);
+            case.travel(0, 60);
+            case.assert_freed(0, 60);
+        } else {
+            case.point(x, 300);
+        }
+        case.escape();
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Maximized),
+            "{remaximized} {x}"
+        );
+        assert_eq!(case.manager.geometry(case.id), Some(work_area_of(output)));
+        let name = if output == first_output() {
+            "tuna-0"
+        } else {
+            "other-0"
+        };
+        case.assert_stays_on(name, "maximized where it was");
+    }
+
+    // Its client maximized it again meanwhile.
+    let mut case = shaken_from_tile(TileSide::Left);
+    case.relayout(WindowLayout::Maximized);
+    case.escape();
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
+}
+
+/// The output a drag leaves a window on is the one it prefers, however
+/// the drag ends.
+#[test]
+fn toplevel_drag_end_notes_the_output_the_window_is_left_on() {
+    let top = work_area_of(second_output()).loc.y;
+    // Floating, dropped; maximized or tiled by a drop on an edge; or left
+    // there by its toplevel drag going.
+    for (end, x, y, layout) in [
+        ("drop", 1700, 300, WindowLayout::Floating),
+        ("drop on top", 1700, top, WindowLayout::Maximized),
+        (
+            "drop on the side",
+            2303,
+            300,
+            WindowLayout::Tiled(TileSide::Right),
+        ),
+        ("destroy", 1700, 300, WindowLayout::Floating),
+    ] {
+        let mut case = held_beside_second();
+        case.travel(0, 60);
+        case.assert_freed(0, 60);
+        case.point(x, y);
+        if end == "destroy" {
+            case.drag.destroy();
+            case.pump();
+        } else {
+            case.release();
+        }
+        assert_eq!(case.manager.window_layout(case.id), Some(layout), "{end}");
+        case.assert_stays_on("other-0", end);
+    }
+
+    // Escape takes a floating one back to the output it started on.
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.point(1700, 300);
+    case.escape();
+    case.assert_stays_on("tuna-0", "Escape");
+}
+
+type BeginDrag = fn(
+    &mut TestCompositor,
+    &mut WindowManager,
+    &mut Dragger,
+    &WlSurface,
+    f64,
+    f64,
+) -> (WlDataSource, XdgToplevelDragV1);
+
+/// Scroll mode with two columns, "first" then "tabs" (focused), and a
+/// drag from "tabs" pressed 100, 20 inside it.
+struct StripDrag {
+    comp: TestCompositor,
+    manager: WindowManager,
+    d: Dragger,
+    drag: XdgToplevelDragV1,
+    source: WlDataSource,
+    tabs: WlSurface,
+    tabs_role: XdgToplevel,
+    tabs_id: u64,
+    first: WlSurface,
+    first_role: XdgToplevel,
+    first_id: u64,
+}
+
+impl StripDrag {
+    fn start() -> Self {
+        Self::start_with(&[], false)
+    }
+
+    /// The drag is made by a finger, the mouse resting at the left edge.
+    fn touched() -> Self {
+        Self::start_from(&[], false, start_touch_drag)
+    }
+
+    /// With `between` columns after "first", and "tabs" (and them) on the
+    /// second workspace with `below`.
+    fn start_with(between: &[&str], below: bool) -> Self {
+        Self::start_from(between, below, start_drag)
+    }
+
+    fn start_from(between: &[&str], below: bool, begin: BeginDrag) -> Self {
+        let (mut comp, mut manager) = compositor();
+        manager.set_layout_mode(&mut comp.state, LayoutMode::Scrolling);
+        assert_eq!(manager.layout_mode(), LayoutMode::Scrolling);
+        let mut d = dragger(&mut comp, &mut manager);
+        let (first, first_role, first_id) = shown_window(&mut comp, &mut manager, &mut d, "first");
+        if below {
+            assert!(manager.switch_relative(&mut comp.state, 1));
+        }
+        for title in between {
+            shown_window(&mut comp, &mut manager, &mut d, title);
+        }
+        let (tabs, tabs_role, tabs_id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+        // The client draws the size its column gave it.
+        let size = manager.geometry(tabs_id).unwrap().size;
+        show(&mut d, &tabs, size.w, size.h);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert_eq!(manager.window_layout(tabs_id), Some(WindowLayout::Strip));
+        let (x, y) = loc_of(&manager, tabs_id);
+        let (source, drag) = begin(
+            &mut comp,
+            &mut manager,
+            &mut d,
+            &tabs,
+            f64::from(x + 100),
+            f64::from(y + 20),
+        );
+        Self {
+            comp,
+            manager,
+            d,
+            drag,
+            source,
+            tabs,
+            tabs_role,
+            tabs_id,
+            first,
+            first_role,
+            first_id,
+        }
+    }
+
+    fn pump(&mut self) {
+        pump(&mut self.comp, &mut self.manager, &mut [&mut self.d.peer]);
+    }
+
+    fn motion(&mut self, x: i32, y: i32) {
+        motion(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    /// Motion, with nothing reconciled after it.
+    fn drag_to(&mut self, x: i32, y: i32) {
+        motion(&mut self.manager, &mut self.comp, x.into(), y.into());
+    }
+
+    fn release(&mut self) {
+        button(&mut self.manager, &mut self.comp, false);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    fn finger(&mut self, x: i32, y: i32) {
+        finger_to(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    fn lift_finger(&mut self) {
+        finger_up(&mut self.manager, &mut self.comp);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    fn rect(&self, id: u64) -> Rectangle<i32, Logical> {
+        self.manager.geometry(id).unwrap()
+    }
+
+    /// A new toplevel attached to the drag, then shown.
+    fn detach(&mut self) -> (WlSurface, XdgToplevel, u64) {
+        let (surface, role) = window(&mut self.d.peer, "detached");
+        self.drag.attach(&role, 40, 10);
+        self.pump();
+        show(&mut self.d, &surface, 200, 150);
+        self.pump();
+        let id = id_of(&self.manager, "detached");
+        (surface, role, id)
+    }
+
+    /// A dialog of `parent`, shown.
+    fn dialog(&mut self, parent: &XdgToplevel, title: &str) -> (WlSurface, XdgToplevel, u64) {
+        let (surface, role) = window(&mut self.d.peer, title);
+        role.set_parent(Some(parent));
+        self.pump();
+        show(&mut self.d, &surface, 200, 150);
+        self.pump();
+        let id = id_of(&self.manager, title);
+        (surface, role, id)
+    }
+
+    /// Both columns side by side again, "first" to the left.
+    fn assert_two_columns(&self) {
+        assert_eq!(
+            self.manager.window_layout(self.tabs_id),
+            Some(WindowLayout::Strip)
+        );
+        assert!(self.rect(self.first_id).loc.x < self.rect(self.tabs_id).loc.x);
+        assert_eq!(self.manager.render_geometry(self.tabs_id), {
+            Some(self.rect(self.tabs_id))
+        });
+    }
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_follows_a_detached_window_and_drops_it_into_the_strip() {
+    let mut case = StripDrag::start();
+    case.motion(600, 400);
+    let (_surface, _role, id) = case.detach();
+    assert_eq!(case.manager.window_layout(id), Some(WindowLayout::Strip));
+    assert_eq!(loc_of(&case.manager, id), (560, 390), "under the pointer");
+    case.motion(300, 500);
+    assert_eq!(loc_of(&case.manager, id), (260, 490), "follows");
+    assert_eq!(case.manager.render_geometry(id), Some(case.rect(id)));
+    assert_ne!(
+        case.manager.window_at((300.0, 500.0).into()),
+        Some(id),
+        "takes no part in the hit test"
+    );
+
+    // Left of every column: it becomes the first one.
+    case.motion(2, 400);
+    case.release();
+    let dropped = case.rect(id);
+    assert!(
+        dropped.loc.x < case.rect(case.first_id).loc.x,
+        "{dropped:?}"
+    );
+    assert_eq!(case.manager.window_layout(id), Some(WindowLayout::Strip));
+    assert_eq!(case.manager.render_geometry(id), Some(dropped));
+    case.motion(900, 600);
+    assert_eq!(case.rect(id), dropped, "no longer attached");
+    assert!(case.d.peer._conn.protocol_error().is_none());
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_moves_a_shown_column() {
+    let mut case = StripDrag::start();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(600, 400);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (500, 380));
+    case.motion(2, 400);
+    case.release();
+    assert!(case.rect(case.tabs_id).loc.x < case.rect(case.first_id).loc.x);
+    assert_eq!(
+        case.manager.window_layout(case.tabs_id),
+        Some(WindowLayout::Strip)
+    );
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_escape_returns_the_column_and_view() {
+    let mut case = StripDrag::start();
+    let before = (case.rect(case.first_id), case.rect(case.tabs_id));
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(2, 400);
+    assert!(case.comp.cancel_client_dnd(30));
+    case.pump();
+    assert_eq!((case.rect(case.first_id), case.rect(case.tabs_id)), before);
+    case.assert_two_columns();
+    case.motion(700, 300);
+    assert_eq!(case.rect(case.tabs_id), before.1, "no longer attached");
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_moves_a_floating_layer_window_like_gnome() {
+    let mut case = StripDrag::start();
+    assert!(case
+        .manager
+        .toggle_strip_float(&mut case.comp.state, case.tabs_id));
+    case.pump();
+    // Back from its column, the client picks the floating size.
+    show(&mut case.d, &case.tabs, 400, 300);
+    case.pump();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(600, 400);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (500, 380));
+    case.release();
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (500, 380));
+    assert_eq!(
+        case.manager.window_layout(case.tabs_id),
+        Some(WindowLayout::Floating)
+    );
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_follows_the_finger_of_a_touch_drag() {
+    let mut case = StripDrag::touched();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.finger(900, 500);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480), "follows");
+    // The mouse does not take the window over.
+    case.motion(3, 300);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+    case.lift_finger();
+    case.assert_two_columns();
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_drops_a_detached_window_where_the_finger_lifts() {
+    let mut case = StripDrag::touched();
+    case.finger(900, 500);
+    let (_surface, _role, id) = case.detach();
+    assert_eq!(loc_of(&case.manager, id), (860, 490), "under the finger");
+    case.finger(1270, 400);
+    assert_eq!(loc_of(&case.manager, id), (1230, 390), "follows");
+    case.lift_finger();
+    assert!(
+        case.rect(id).loc.x > case.rect(case.tabs_id).loc.x,
+        "{:?}",
+        case.rect(id)
+    );
+    assert_eq!(case.manager.window_layout(id), Some(WindowLayout::Strip));
+}
+
+#[test]
+fn toplevel_drag_moves_a_floating_window_with_the_finger() {
+    for scrolling in [true, false] {
+        let mut case = StripDrag::touched();
+        if scrolling {
+            assert!(case
+                .manager
+                .toggle_strip_float(&mut case.comp.state, case.tabs_id));
+        } else {
+            case.manager
+                .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+        }
+        case.pump();
+        show(&mut case.d, &case.tabs, 400, 300);
+        case.pump();
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(900, 500);
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        case.motion(3, 300);
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        case.lift_finger();
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        assert_eq!(
+            case.manager.window_layout(case.tabs_id),
+            Some(WindowLayout::Floating),
+            "the resting mouse, on the left edge, tiles nothing"
+        );
+    }
+}
+
+/// A drop at the screen edge tiles where the finger lifts.
+#[test]
+fn toplevel_drag_tiles_a_window_dropped_at_the_edge_by_a_finger() {
+    let mut case = StripDrag::touched();
+    case.manager
+        .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+    case.manager.apply_workspace_policy(
+        &mut case.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: true,
+            ..Default::default()
+        },
+    );
+    case.pump();
+    show(&mut case.d, &case.tabs, 400, 300);
+    case.pump();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.finger(1279, 400);
+    case.lift_finger();
+    assert!(matches!(
+        case.manager.window_layout(case.tabs_id),
+        Some(WindowLayout::Tiled(_))
+    ));
+}
+
+/// The device cancels its touches, or a shell gesture claims them.
+const TOUCH_CANCELS: [fn(&mut WindowManager, &mut TestCompositor); 2] = [
+    |manager, comp| touch(manager, comp, ManagerInput::TouchCancel { time: 22 }),
+    |manager, comp| manager.claim_touches(&mut comp.state),
+];
+
+/// A cancelled finger is no drop: the lifted column goes back.
+#[test]
+fn toplevel_drag_in_scroll_mode_returns_the_column_when_the_touch_is_cancelled() {
+    for cancel in TOUCH_CANCELS {
+        let mut case = StripDrag::touched();
+        let start = (case.rect(case.first_id), case.rect(case.tabs_id));
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(2, 400);
+        cancel(&mut case.manager, &mut case.comp);
+        case.pump();
+        assert!(!case.comp.client_dnd_active());
+        case.assert_two_columns();
+        assert_eq!(
+            (case.rect(case.first_id), case.rect(case.tabs_id)),
+            start,
+            "its column and view"
+        );
+    }
+}
+
+/// Nor does it tile at the screen edge.
+#[test]
+fn toplevel_drag_does_not_tile_a_window_when_the_touch_is_cancelled_at_the_edge() {
+    for cancel in TOUCH_CANCELS {
+        let mut case = StripDrag::touched();
+        case.manager
+            .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+        case.manager.apply_workspace_policy(
+            &mut case.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling: true,
+                ..Default::default()
+            },
+        );
+        case.pump();
+        show(&mut case.d, &case.tabs, 400, 300);
+        case.pump();
+        let start = loc_of(&case.manager, case.tabs_id);
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(1279, 400);
+        cancel(&mut case.manager, &mut case.comp);
+        case.pump();
+        assert!(!case.comp.client_dnd_active());
+        assert_eq!(
+            case.manager.window_layout(case.tabs_id),
+            Some(WindowLayout::Floating)
+        );
+        assert_eq!(loc_of(&case.manager, case.tabs_id), start);
+    }
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_ends_cleanly_when_its_source_or_toplevel_goes() {
+    // The source goes: the window joins the strip where the pointer is.
+    let mut case = StripDrag::start();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(2, 400);
+    case.source.destroy();
+    case.pump();
+    assert!(case.rect(case.tabs_id).loc.x < case.rect(case.first_id).loc.x);
+    let dropped = case.rect(case.tabs_id);
+    case.motion(600, 400);
+    assert_eq!(case.rect(case.tabs_id), dropped);
+    case.release();
+
+    // The toplevel goes: the strip closes up.
+    let mut case = StripDrag::start();
+    let first = case.rect(case.first_id);
+    case.motion(600, 400);
+    let (surface, role, id) = case.detach();
+    role.destroy();
+    surface.destroy();
+    case.pump();
+    assert!(case.manager.geometry(id).is_none());
+    case.assert_two_columns();
+    assert_eq!(case.rect(case.first_id).size, first.size);
+    case.release();
+    assert!(case.d.peer._conn.protocol_error().is_none());
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_lets_go_on_a_workspace_or_mode_change() {
+    let mut case = StripDrag::start();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(600, 400);
+    assert!(case.manager.switch_relative(&mut case.comp.state, 1));
+    case.pump();
+    assert!(case.manager.switch_relative(&mut case.comp.state, -1));
+    case.pump();
+    case.assert_two_columns();
+    let rect = case.rect(case.tabs_id);
+    case.motion(700, 420);
+    assert_eq!(case.rect(case.tabs_id), rect, "let go");
+    case.release();
+
+    let mut case = StripDrag::start();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(600, 400);
+    case.manager
+        .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+    case.pump();
+    let rect = case.rect(case.tabs_id);
+    case.motion(700, 420);
+    assert_eq!(case.rect(case.tabs_id), rect, "let go");
+    case.release();
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_drops_nothing_on_another_output() {
+    let mut case = StripDrag::start_with(&["b", "c"], false);
+    case.comp.state.add_output("secondary", None, 1024, 768);
+    case.comp.state.set_output_location("secondary", (1280, 0));
+    case.manager.apply_workspace_policy(
+        &mut case.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    case.pump();
+    let columns = case.manager.strips_summary();
+    case.drag.attach(&case.first_role, 100, 20);
+    case.pump();
+    case.motion(1800, 400);
+    case.release();
+    assert_eq!(case.manager.strips_summary(), columns);
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_keeps_the_window_at_the_pointer_while_the_edge_scrolls() {
+    let mut case = StripDrag::start_with(&["b", "c", "d"], false);
+    let parent = case.tabs_role.clone();
+    let (_surface, _role, dialog) = case.dialog(&parent, "dialog");
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(2, 400);
+    let held = (case.rect(case.tabs_id), case.rect(dialog));
+    let first = case.rect(case.first_id);
+    case.manager.set_client_dnd_edge(&case.comp.state, true);
+    for _ in 0..30 {
+        case.manager.step_strip_view(0.016);
+    }
+    assert!(case.rect(case.first_id).loc.x > first.loc.x, "scrolled");
+    assert_eq!((case.rect(case.tabs_id), case.rect(dialog)), held);
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_passes_over_the_dialogs_of_the_lifted_window() {
+    let mut case = StripDrag::start();
+    let parent = case.tabs_role.clone();
+    let (_surface, _role, dialog) = case.dialog(&parent, "dialog");
+    let rect = case.rect(case.tabs_id);
+    // Attached by its middle, where its dialog is.
+    case.drag
+        .attach(&case.tabs_role, rect.size.w / 2, rect.size.h / 2);
+    case.pump();
+    case.motion(600, 400);
+    let over = case.rect(dialog);
+    assert!(over.contains((600, 400)), "{over:?}");
+    let target = case.manager.window_at((600.0, 400.0).into());
+    assert!(
+        target != Some(dialog) && target != Some(case.tabs_id),
+        "{target:?}"
+    );
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_leaves_a_dialog_on_its_parent() {
+    // Dialogs of a column and of a floated window, shown or still to map.
+    for floated in [false, true] {
+        let mut case = StripDrag::start();
+        if floated {
+            assert!(case
+                .manager
+                .toggle_strip_float(&mut case.comp.state, case.tabs_id));
+            case.pump();
+            show(&mut case.d, &case.tabs, 400, 300);
+            case.pump();
+        }
+        let parent = case.tabs_role.clone();
+        let (_surface, role, dialog) = case.dialog(&parent, "dialog");
+        let before = case.rect(dialog);
+        case.drag.attach(&role, 40, 10);
+        case.pump();
+        case.drag_to(800, 580);
+        assert_eq!(case.rect(dialog), before, "floated: {floated}");
+        case.release();
+
+        let mut case = StripDrag::start();
+        if floated {
+            assert!(case
+                .manager
+                .toggle_strip_float(&mut case.comp.state, case.tabs_id));
+            case.pump();
+            show(&mut case.d, &case.tabs, 400, 300);
+            case.pump();
+        }
+        case.motion(800, 580);
+        let (surface, role) = window(&mut case.d.peer, "late");
+        role.set_parent(Some(&case.tabs_role));
+        case.drag.attach(&role, 40, 10);
+        case.pump();
+        show(&mut case.d, &surface, 200, 150);
+        let late = id_of(&case.manager, "late");
+        case.pump();
+        assert_ne!(loc_of(&case.manager, late), (760, 570), "on its parent");
+        let before = case.rect(late);
+        case.drag_to(300, 100);
+        assert_eq!(case.rect(late), before, "floated: {floated}");
+        case.release();
+    }
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_keeps_hold_while_a_workspace_empties() {
+    let mut case = StripDrag::start_with(&[], true);
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.motion(600, 400);
+    case.first_role.destroy();
+    case.first.destroy();
+    case.pump();
+    let settle = |case: &mut StripDrag| {
+        case.manager.reconcile_dynamic_workspaces(
+            false,
+            std::time::Duration::from_secs(1),
+            (1280, 720),
+            tuna_shell_control::motion::MotionPolicy::default(),
+        );
+        case.pump();
+    };
+    let workspace = |case: &StripDrag| case.manager.model().active_workspace();
+    assert_eq!(workspace(&case), 1);
+    // The workspace just left is kept for a second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    settle(&mut case);
+    case.motion(700, 420);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (600, 400), "follows");
+    case.release();
+    settle(&mut case);
+    assert_eq!(workspace(&case), 0, "compacted after the drop");
+    assert_eq!(
+        case.manager.window_layout(case.tabs_id),
+        Some(WindowLayout::Strip)
+    );
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel

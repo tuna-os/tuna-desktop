@@ -340,3 +340,16 @@ Avoid these mistakes:
 - Enabling observer diagnostics in the stock profile. Per-thread
   diagnostics stalled GNOME sessions (#782).
 - Loosening a budget to make CI green.
+
+## What is draining the battery
+
+`scripts/tuna-redraws` samples every process's GPU time on the running
+session, with no restart, whichever shell is running:
+
+```sh
+scripts/tuna-redraws --delay 60   # then leave the screen alone
+```
+
+To name the surfaces behind the compositor's frames, set
+`TUNA_REDRAW_STATS=1` in the session's environment and log in again. See
+[environment.md](environment.md), also for `TUNA_SDR_SCANOUT`.

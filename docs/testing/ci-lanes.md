@@ -39,11 +39,13 @@ V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
 (`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
-report-only gates, `sound-profile-report`, `settings-network-report` and
-`sound-profile-restart-report`. So the same dispatch also measures
-V-SETTINGS-NETWORK, which switches the wired connection in GNOME Settings.
-V-SOUND-FEEDBACK and V-SOUND-BALANCE are blocking gates: their results show in
-the `marlin-vm` job itself. In this dispatch only, a report whose gate did not
+report-only gates, such as `settings-users-report` and
+`settings-network-report`. So the same
+dispatch also measures V-SETTINGS-USERS, which changes the user's Full Name in
+GNOME Settings, and V-SETTINGS-NETWORK, which switches the wired connection
+there.
+The four sound gates are blocking: their results show in the `marlin-vm` job
+itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a
 measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
 does not wait for the reports, `parity-ledger` is skipped, and a run that
@@ -61,6 +63,10 @@ The `portal-security`, `remote-security`, `niri-parity`, `blur-parity` and
 `package-proofs`: each selected lane is a step with its own time limit and
 artifact, and runs even when an earlier one failed. An edit to that job
 selects all five. The selection:
+
+`check-scripts` runs its slowest suites at the same time, one per CPU, with
+`scripts/ci-side-by-side`. A suite listed there must not share fixed paths or
+ports with another one; each one's output is its own log group.
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
@@ -155,10 +161,10 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](../ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` reports on a merge group. The workflows `ci` calls on a pull
-  request (below) run on pull requests and on `main` only; requiring one of
-  them from the queue without adding `merge_group` holds every queued pull
-  request forever.
+- Only `ci` and `actions-security` report on a merge group. The workflows
+  `ci` calls on a pull request (below), except `ratchet`, run on pull
+  requests and on `main` only; requiring one of them from the queue without
+  running it on `merge_group` holds every queued pull request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
 `scripts/lib/ci-select-lanes-tests.py` fails if the trigger is removed.
@@ -171,7 +177,6 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
-| `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
 | `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
@@ -194,8 +199,12 @@ A called workflow's checks appear under the caller's job name, for example
 `ci / coverage / measured-coverage`. Inside it `github.workflow` is the
 caller's name (`ci`), so its `concurrency` group uses a literal prefix, and
 the caller job grants every permission the called jobs declare.
-`scripts/lib/ci-select-workflows-tests.py` checks both, and that no other
-workflow triggers on `pull_request`.
+`scripts/lib/ci-select-workflows-tests.py` checks both, and which workflows
+trigger on `pull_request`.
+
+`actions-security.yml` is not called by `ci`. It triggers itself on every
+pull request and merge group, with no paths filter, because the organization
+ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
 
 ## Before opening a PR
 
@@ -490,6 +499,10 @@ neighbouring pixels below 16) while beside it they stay sharp (above 128),
 from `background-blur.png` (the rounded regions GTK 4.24 sends, at
 fractional scales and against GNOME 51 itself, are the `blur-parity`
 lane's: [Rounded background blur parity](parity-and-performance.md#rounded-background-blur-parity)).
+G-BACKGROUND-BLUR-CLONE: the overview preview of a clear window over bars (a
+subsurface below it), its left half a blur region, smooths the bars inside
+the region (contrast along a row below 40) and keeps them sharp beside it
+(above 150), from `background-blur-clone.png`.
 G-SYNCOBJ: the nested session's software
 renderer has no timeline syncobjs, so the compositor logs Mutter's reason
 (`explicit sync disabled: …`, one of `meta-wayland-linux-drm-syncobj.c`'s
@@ -542,7 +555,37 @@ one pass or fail line; a missing request, an incomplete manifest or a timeout
 fails the lane. The manifest, browser log, state snapshots and screenshots are
 in the artifact's `toplevel-drag/`. The proof's parsing, geometry and option
 checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`). It
-qualifies nested Chromium, not Firefox or native hardware.
+qualifies nested Chromium, not native hardware.
+
+G-TOPLEVEL-DRAG-SCROLL is the same Chromium journey in scroll mode
+(`run-toplevel-drag.sh ... scroll`, the proof's `--scroll`; artifact
+`toplevel-drag-scroll/`). A real Super+Shift+T enters scroll mode, checked in
+the compositor's state; the tab leaves its column by the side, follows the
+pointer, and dropped over the left of the original column must become the
+column left of it. Reattach, Escape (which brings the column back) and the
+browser exiting mid-drag are checked too.
+
+`scripts/tuna-toplevel-drag-firefox-proof` is its Firefox sibling,
+G-TOPLEVEL-DRAG-FIREFOX, run the same way (`run-toplevel-drag.sh ... firefox`)
+with Fedora's Firefox from the same image, a throwaway profile without
+first-run pages, no `DISPLAY` (so it can only be a Wayland client) and no
+content sandbox (`manifest.json` records it as `no_sandbox`). With pointer and
+keyboard input alone it drags a tab of a two-tab window onto the empty desktop,
+checks that a second window appears and stays mapped, and drags that tab back
+onto the first window's strip. It then presses Escape with the button still
+held in another drag and checks that the drag ends and that clicks and keys
+switch tabs, and does the same after killing Firefox mid-drag and starting it
+again. Each window's tab is read from the titles Firefox sets on its toplevels
+and from captured pixels. The packaged Firefox is not expected to use
+`xdg_toplevel_drag` (162.0.2's libraries do not name it), so the observed
+`trace_counts` are recorded in the pass line and `manifest.json`, not
+required, and no window is expected to follow the pointer. A Wayland client
+sees Escape and a drop on nothing alike (`wl_data_source.cancelled`), so how
+many windows Firefox has after Escape is recorded too, not asserted (162.0.2
+tears the tab off). Its evidence is in the artifact's `toplevel-drag-firefox/`,
+and its parser checks are in
+`scripts/tests/test_toplevel_drag_firefox_proof.py`. It qualifies nested
+Firefox, not native hardware.
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
@@ -650,7 +693,10 @@ mean step between neighbouring pixels inside and beside it
 shell blur off), G-BLUR-APPS (blurred, under 16, once
 `org.tuna.shell.blur enabled` is set, and sharp beside it),
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
-sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+sharp again when blacklisted), G-BLUR-APPS-OVERVIEW (over a striped
+wallpaper, the window's overview preview keeps a contrast over 150 by
+default, under 60 with `blur-on-overview` set live, and over 150 again off
+the whitelist) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
@@ -659,7 +705,10 @@ pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
 refraction alone and raises its strength from 0 to 1, live: the 12 pixels
 inside the window's left edge at mid-height change by more than 40 grey
 levels on average, its centre (60 px or more from every edge) by under 4,
-and the stripes stay sharp.
+and the stripes stay sharp. Then `backdrop_zoom` 2, set live, changes the
+centre by more than 40. Last `fresnel_angle` -90 with `fresnel_width` 6, set
+live, changes the left edge by more than 3 and the centre by under 4. Then
+`reach` 200, set live, changes the left edge by more than 10.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the

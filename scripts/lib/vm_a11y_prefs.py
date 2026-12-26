@@ -32,6 +32,7 @@ import argparse
 import collections
 import json
 import os
+import secrets
 import struct
 import sys
 import time
@@ -233,6 +234,7 @@ class Sequence:
         # V-A11Y-FOCUS' own pointer, framebuffer and guest transport.
         self.gates = Gates(qmp, agent, out, None, read_ppm, name=NAME)
         self.qmp, self.original, self.menu_open, self.super_held = qmp, None, False, False
+        self.client = None  # the nonce of an open client window
         self.observed, self.measured, self.errors = {}, {}, {}
 
     def nodes(self):
@@ -379,8 +381,11 @@ class Sequence:
                  "later_seconds": round(later_at, 3), "onset_levels": sample, "later_levels": final})
 
     def leave_bar(self):
-        """Give the keyboard back from the top bar. Escape may leave GNOME's
-        key focus there when no window can take it; the overview takes it."""
+        """Give the keyboard back from the top bar. On an emptied desktop
+        GNOME's Escape leaves its key focus there (panel.js only focuses the
+        default window), and closing the overview restores it (main.js
+        popModal). A window taking focus drops it (mutter meta_window_focus),
+        so open the input aids' real client and close it again."""
         def free(controls):
             return not any(control["focused"] for control in controls)
         if free(self.bar()):
@@ -388,13 +393,21 @@ class Sequence:
         self.qmp.keys("esc")
         if self.wait(self.bar, free, 4) is not None:
             return "escape"
-        for want in (True, False):
-            self.tap_super()
-            if self.wait(self.nodes, lambda nodes, want=want: overview_open(nodes) is want) is None:
-                raise PrefsError("neither Escape nor the overview took the keyboard from the top bar")
-        if self.wait(self.bar, free, 4) is None:
-            raise PrefsError("the top bar kept the keyboard after the overview")
-        return "overview"
+        self.client = secrets.token_hex(16)  # even a failed start may have opened it
+        try:
+            self.gates.guest("aids-start", self.client, timeout=45)
+        finally:
+            self.close_client()
+        # The fullscreen client hid the bar: it must be back, and unfocused.
+        if self.wait(self.bar, lambda controls: controls and free(controls), 4) is None:
+            raise PrefsError("the top bar kept the keyboard after a client window took it")
+        return "client window"
+
+    def close_client(self):
+        if self.client is None:
+            return
+        self.gates.guest("aids-stop", self.client)
+        self.client = None
 
     # ---- motion -----------------------------------------------------------------
     def tap_super(self):
@@ -489,6 +502,7 @@ class Sequence:
         if self.super_held:
             self.release_super()
             time.sleep(1)  # that release may open or close the overview
+        self.close_client()  # one a failed stop left open hides the top bar
         self.close_menu()
         if overview_open(self.nodes()):
             self.qmp.keys("esc")
@@ -564,7 +578,8 @@ def misbehaved(profile, seen):
             # Tuna Desktop's documented behaviour, whatever GNOME's proves to be.
             if profile == "tuna" and later != ([] if timeout == "2" else focused):
                 problems.append(f"focus {timeout} {step} later: {later} lit")
-    # GNOME's animations may be inhibited (`inhibited`); Tuna Desktop has no such case.
+    # GNOME's animations may be inhibited (`inhibited`); Tuna Desktop's may not, as
+    # the fixture forces them on (Containerfile.reference).
     if profile == "tuna":
         problems += [f"motion {motion} animations is {seen['motion', f'{motion} animations']}"
                      for motion in MOTIONS if seen["motion", f"{motion} animations"] is not True]

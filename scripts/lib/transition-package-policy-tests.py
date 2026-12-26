@@ -30,19 +30,27 @@ _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
 BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter',
-        'tuna-identityd')
+        'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
 INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
 INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
 IDENTITY_UNIT = 'usr/lib/systemd/user/tuna-identityd.service'
 IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
+ASSIST_UNIT = 'usr/lib/systemd/user/tuna-assisted.service'
+ASSIST_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Assist1.service'
+CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
+CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
+CLOUDDRIVE_OPENER = 'usr/share/applications/org.tuna.CloudDrive.Open.desktop'
+CLOUDDRIVE_MIME = 'usr/share/mime/packages/org.tuna.CloudDrive.xml'
+CLOUDDRIVE_PROVIDER = 'usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
 NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
+NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -145,11 +153,19 @@ int main(int argc, char **argv) {
                            (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
                            (IDENTITY_UNIT, (ROOT / 'share/systemd/user/tuna-identityd.service').read_text()),
                            (IDENTITY_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Identity1.service').read_text()),
+                           (ASSIST_UNIT, (ROOT / 'share/systemd/user/tuna-assisted.service').read_text()),
+                           (ASSIST_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Assist1.service').read_text()),
+                           (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
+                           (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
+                           (CLOUDDRIVE_OPENER, (ROOT / 'share/applications/org.tuna.CloudDrive.Open.desktop').read_text()),
+                           (CLOUDDRIVE_MIME, (ROOT / 'share/mime/packages/org.tuna.CloudDrive.xml').read_text()),
+                           (CLOUDDRIVE_PROVIDER, (ROOT / 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
                            (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
+                           (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
@@ -236,13 +252,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd'
+            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -286,6 +302,13 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (INITIAL_SETUP_DROP_IN, 'share/initial-setup/gnome-initial-setup.conf'),
                              (IDENTITY_UNIT, 'share/systemd/user/tuna-identityd.service'),
                              (IDENTITY_ACTIVATION, 'share/dbus-1/services/org.tunaos.Identity1.service'),
+                             (ASSIST_UNIT, 'share/systemd/user/tuna-assisted.service'),
+                             (ASSIST_ACTIVATION, 'share/dbus-1/services/org.tunaos.Assist1.service'),
+                             (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
+                             (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),
+                             (CLOUDDRIVE_OPENER, 'share/applications/org.tuna.CloudDrive.Open.desktop'),
+                             (CLOUDDRIVE_MIME, 'share/mime/packages/org.tuna.CloudDrive.xml'),
+                             (CLOUDDRIVE_PROVIDER, 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                              (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
                              (DICTATION_SCHEMA, 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),
@@ -350,6 +373,16 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                 self.assertEqual(lines.count(line), 1)
                 content = '\n'.join(wrong if text == line else text for text in lines) + '\n'
                 self.reject(data=replace(self.data, path, member(path, content)), reason=reason)
+
+    def test_package_never_enables_or_activates_the_cloud_drive_service(self):
+        for added, reason in (
+                (member('usr/share/dbus-1/services/org.tuna.CloudDrive.service',
+                        '[D-BUS Service]\nName=org.tuna.CloudDrive\nExec=/usr/bin/tuna-clouddrive\n'),
+                 'the package must not activate org.tuna.CloudDrive over D-Bus'),
+                (member('usr/lib/systemd/user/graphical-session.target.wants/tuna-clouddrive.service'),
+                 'the package must not enable tuna-clouddrive.service')):
+            with self.subTest(reason=reason):
+                self.reject(data=self.data + [added], reason=reason)
 
     def test_package_never_enables_initial_setup_itself(self):
         active = 'usr/lib/systemd/user/gnome-session@gnome-initial-setup.target.d/gnome-initial-setup.conf'

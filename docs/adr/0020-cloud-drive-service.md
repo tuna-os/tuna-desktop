@@ -39,8 +39,9 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. So far nothing is discarded at all: the files stay where they are
-  (Accounts, below).
+  asking. Nothing is discarded by itself: the files stay where they are, and
+  the folder goes to the Trash only on request, with unsynced files only if
+  the caller lists them (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -50,13 +51,29 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
+| `ListLocations` | `() → as` | The GVfs URI of each drive's account, ending in `/` (GVFS locations, below) |
+| `GetLocationWebUrl` | `s → s` | `GetWebUrl` of the file at a GVfs URI below one of them |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
+| `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
+| `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
+| `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server that the file's drive is on which match the second argument (at least 2 characters, Share, below): kind (`person` or `group`), id, display name; at most 20, exact matches first (Share, below) |
+| `RequestShare` | `ssss → ()` | Ask for a new share: path, kind, recipient id, access. Always refused so far |
+| `RequestShareChange` | `sss → ()` | Ask to change a share's access: path, share id, access. Always refused so far |
+| `RequestShareRemoval` | `ss → ()` | Ask to remove a share: path, share id. Always refused so far |
+| `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
+| `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
+| `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
+| `ListUnsynced` | `s → as` | The files not known to be on the server, sorted, of the folder with this root, closed for a removed or switched-off account (Accounts, below) |
+| `RemoveFolder` | `sas → ()` | Move that folder to the Trash, if the paths are exactly what `ListUnsynced` returns now, in any order |
+| `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
+| `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
@@ -64,8 +81,19 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
-`FreeUpSpace`, `GetWebUrl` and `ListVersions` take files, not folders. A file
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `NoSharing`, `WebOnly`, `Offline`,
+`HeldChanged`, `UnsyncedChanged`, `Declined`, `Busy`, `NoConfirmation`,
+`Changed`, `UnsupportedShare`, `CheckShare` or `Failed`. Of the last six before
+`Failed`, only `NoConfirmation` and `UnsupportedShare` are returned so far. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+returns; any other, such as that of a closed drive, is `InvalidPath`.
+`HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
+paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
+root of a folder that can be removed; any other is `InvalidPath`.
+`UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
+files, and nothing was moved. `Pin`,
+`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds`,
+`FindRecipients`, the three `Request…` members and `ListShares`
+take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -131,9 +159,42 @@ store or a rejected one, holds new local files.
 - To compare a held file, a sync downloads the remote one without storing it. If
   they differ, it remembers the local digest and the remote revision, in memory
   only, and downloads the file again only after one of them has changed.
-- `Drive::accept_local_files` lifts the hold, once that is saved. The service
-  must ask the user first; nothing asks yet.
-- A drive that starts with an empty folder holds nothing. If the core cannot
+- `Drive::accept_local_files` lifts the hold, once that is saved. The user must
+  be asked first: `ListHeld` gives the files to show, and `AcceptLocalFiles`
+  takes that same list back, so nobody accepts a list they were not shown.
+  - `HeldFilesChanged` tells of a new list, after a sync, an accept, or the
+    removal of a folder that held files. `StatusChanged` is not enough: a first
+    sync that only holds files the remote does not have changes no status.
+  - The held files are those the last completed sync reported as held, and
+    those it could not compare. A sync that a pause cut short, or whose listing
+    failed, leaves the list as it was. The list is in memory only, so after a
+    restart it is empty until a sync completes.
+  - A refused call changes and uploads nothing. If the lifted hold cannot be
+    saved, the call is `Failed` and the files stay held.
+  - After an accept the drive syncs as soon as the schedule allows, and not
+    while paused. A held file that differs from the remote one becomes a
+    conflict, and the next sync uploads the copy.
+  - `AcceptLocalFiles` waits for a running sync, then compares.
+  - Limit: the hold covers the whole drive, so a file saved after the last sync
+    is accepted too, although it was not listed.
+  - *The shell asks* (`crates/shell-gtk/src/cloud_drives.rs`). It reads
+    `ListHeld` of each listed drive when the service appears, when the tile's
+    menu opens, on `StatusChanged` and on `HeldFilesChanged`. A drive with held
+    files gets a menu item, "Review 3 Held Files in …", and one notification
+    with Review for each new list. Both open a dialog that names the drive, says
+    what uploading does (the files go to this account, a differing one is kept
+    in both versions, files saved since the last sync are released too) and
+    lists every path relative to the root. Not Now has the focus and is what
+    Escape does. Only Upload sends `AcceptLocalFiles`, with exactly the listed
+    paths. After an error nothing is retried: the list is read again and a
+    notification says that it changed or could not be accepted.
+  - A drive with a listed path that is not below its root is not offered at all.
+    Control characters and those that reorder text show as `�`.
+  - Proved only against a stand-in service (`G-CLOUD-DRIVES-HELD`, the
+    `cloud_drives_*` tests), and users see nothing until something starts the
+    service.
+- A drive that starts with an empty folder, or one with only stand-ins of
+  web-only items (below), holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
 **Stored records.** `Drive::with_store` keeps what must survive a restart in
@@ -255,6 +316,43 @@ at all.
 - *Disabled or removed.* The account is not opened. Its folder, store and
   remembered name stay, so no local change is lost, and it goes on where it was
   when it is enabled again.
+- *Left unsynced.* When a running service closes a drive because its account is
+  gone from GOA's list or has Files switched off, `UnsyncedCounted` gives the
+  folder's root and a number, with no file names or account details. It deletes,
+  moves and uploads nothing.
+  - Counted are the files whose content differs from the last content both
+    sides agreed on, or that never had one: new and changed files, conflict
+    copies and held files. A change made only on the server does not count,
+    and neither does a stand-in for a web-only item.
+  - The count uses the folder and the drive's records, not the engine. It waits
+    for the drive's running operation and delays no other drive. The account's
+    next drive is opened only after the signal.
+  - It is -1, never 0, if the folder is no longer in its place, the folder or a
+    file in it cannot be read (also a name that is not UTF-8), or the drive's
+    store was rejected when it was opened.
+  - A drive closed for another reason (the account needs attention or accepts
+    any certificate, its address or user name changed) signals nothing, and
+    neither does a restart of GOA or the end of the service.
+- *Removing the folder.* A folder that was closed as under *Left unsynced* can
+  be moved to the Trash with `RemoveFolder`. Nothing does so on its own.
+  - Only those folders can: not one of an open drive, not one closed for another
+    reason, and no other path. The list of them is in memory, so a restart of
+    the service forgets it. So does the end of following.
+  - The unsynced files are those that `UnsyncedCounted` counts. `ListUnsynced`
+    gives them, and `RemoveFolder` takes that list back and compares it with a
+    new one, after the drive's running operation. A difference is
+    `UnsyncedChanged`. If they cannot be told (the cases of -1), both calls are
+    `Failed`.
+  - The folder is moved by `gio trash`, which renames or fails. There is no
+    permanent delete and no copy. If it fails, the call is `Failed`, and the
+    folder, store and remembered name stay. So does a damaged `folders.json`.
+  - After the move the drive's store is deleted and the name forgotten, so the
+    account gets a new, empty drive when it is enabled again, and nothing is
+    deleted on the server. The removal does not call the engine. If forgetting
+    fails, the call is `Failed` although the folder is in the Trash, and the
+    account is skipped as its folder is missing, or gets a new one.
+  - As soon as a listing has the account with Files on, its folder cannot be
+    removed any more. Its new drive waits for a removal that is under way.
 - *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
   that an object, a property or the owner of GOA's name changed only leads to a new
   listing, half a second later for all signals up to then. What it says about an
@@ -280,15 +378,27 @@ at all.
   - A folder added while the service is paused starts paused. The pause is kept
     without any folder too.
 - Limits:
-  - Nothing asks about unsynced changes when an account is disabled or removed. They
-    simply stay on disk.
+  - When an account is disabled or removed, the unsynced changes stay on disk.
+    Only the shell asks what to do with the folder (Shell integration, below), and
+    only if it was running when the service signalled.
+  - The list to remove a folder with does not show what the scan leaves out
+    (symlinks, special and temporary files) or empty folders, which go to the
+    Trash with it. So does a file saved between the comparison and the move.
+    All of it can be restored from the Trash, until that is emptied.
+  - A folder that can be removed keeps its drive, and so the app password, in
+    memory until it is removed, the account is back or the service ends.
+  - Nothing is signalled for an account that changed while the service was not
+    running, or whose drive was already closed, for example because it needed
+    attention, when it was removed. The signal is sent once and not kept.
+  - The number does not say that the folder can be deleted: what the scan leaves
+    out (symlinks, special and temporary files) and empty folders are not in it.
   - No signal tells that the folders changed. `StatusChanged` comes only if the
     overall status is another one then.
   - An account that could not be opened, for example without a password, is tried
     again only at the next change in GOA, not on a timer. So is a failed listing.
   - An account that is added again gets a new ID from GOA, and so a new folder.
   - If the address or user name of an account changes, its store no longer counts
-    as its own, and its local files are held. Nothing asks about them yet.
+    as its own, and its local files are held. The shell asks about them (above).
   - GOA may wait for the user to unlock the keyring. With `open` the other accounts
     wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
@@ -298,9 +408,10 @@ at all.
 all of this for one person on the session bus. Its user unit is
 `share/systemd/user/tuna-clouddrive.service`.
 
-- *Nothing starts it.* The unit has no `[Install]` section, there is no D-Bus
-  activation file, and no package has the binary or the unit. Someone who has
-  installed both by hand runs `systemctl --user start tuna-clouddrive.service`.
+- *Nothing starts it.* The packages ship the binary and the unit, but the unit
+  has no `[Install]` section and there is no D-Bus activation file, so nothing
+  enables or starts it. Someone who wants to try it runs
+  `systemctl --user start tuna-clouddrive.service`.
 - *Folders.* The drives are in `$HOME`, which must be an absolute path. The state
   folder is `tuna-clouddrive` in `$XDG_STATE_HOME`, or in `~/.local/state` if that is
   not an absolute path. It and its missing parents are made with mode 0700. The
@@ -336,8 +447,39 @@ link.
   host, no user name or password, and no whitespace or control characters is
   returned. Anything else is `Failed`, and the address is not in the error or
   logged.
-- GVFS locations are not covered yet: the method takes local paths below a
-  cloud folder.
+- The method takes local paths below a cloud folder. A GVFS location has
+  `GetLocationWebUrl` instead.
+
+**GVFS locations (#3089).** A location is mapped only if the service knows the
+drive of the same account and the same item. The service maps it at the time of
+the call, against the drives open then, so a caller keeps no mapping that an
+account change could turn to another account.
+
+| GVFS location | Mapped |
+| --- | --- |
+| Nextcloud: `davs://` below the address of an account in GOA with its user (`dav://` for a loopback address) | Yes: the path below the address is the path in the account's drive |
+| The same files at another address, such as `remote.php/dav/files/<user id>` when GOA gives `remote.php/webdav` | No: it would need the user id, and the address is not the account's own |
+| A mount without a user in the URI, or with another user, server, port or scheme | No: it may be another account |
+| Nextcloud accounts without a drive: Files switched off, needing attention, accepting any certificate or otherwise skipped | No |
+| Other WebDAV servers, public link mounts | No: there is no account for them |
+| `google-drive://`, `onedrive://` | No: there is no engine for the provider |
+| `smb://`, `sftp://`, `ftp://` and all other schemes | No: there is no engine or account |
+
+- The URI's path is decoded one part at a time. A part that is empty, `.`, `..`,
+  holds an encoded slash or is not UTF-8 is refused, as are a query, a
+  fragment, a password, a backslash and whitespace. A refused or unmapped URI
+  is `InvalidPath`, and is not in the error or logged.
+- `ListLocations` tells the server's address and the user name to any program
+  that may call the service. GOA already tells them to such a program.
+- Only the address of the file's page is offered. Nothing creates, changes or
+  removes a share.
+- The Files plugin offers Open in Browser and Copy Link, and nothing else, for
+  a selection of one file (not a folder) with a `dav` or `davs` URI below a
+  location of `ListLocations`. That check only decides whether the items show;
+  the service decides the mapping.
+- Limits: the locations are read once each time the service appears. Tested
+  only against the mock remote and the stand-in for GOA, **not against a real
+  GVfs mount or inside a running Nautilus**.
 
 **Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
 The engine says which items are like that; the core knows no provider's types.
@@ -356,11 +498,53 @@ The engine says which items are like that; the core knows no provider's types.
   the pin it had before. `FreeUpSpace` drops such an old pin.
 - The store does not hold the kind: the next listing tells it again.
 
+*Stand-ins.* So that Files has something to open, a listing puts a small file
+beside each web-only item, at `<name>.tuna-web`. The item's own path stays as
+above.
+
+- It holds one fixed line, with no address, account or token. It is written to a
+  temporary file and renamed into place without replacing anything, so no
+  symlink is followed. None is made if anything local has the name, the remote
+  has a file or folder of it, or the name would be too long.
+- A file with that suffix that holds exactly that line is a stand-in: it is never
+  uploaded or made into a conflict copy, and it is not on the remote, so neither
+  Recent nor search lists it. With any other content it is an ordinary file.
+  So is a file of the remote that itself holds the line, once it is synced.
+- It is removed only while it still holds the line, after a complete listing in
+  which its item is gone or no longer web-only, or the remote has the stand-in's
+  name. A listing that fails, or that a folder vanished from, removes none.
+- `GetState` of a stand-in is `web-only` and `GetWebUrl` gives the item's
+  address, so Open in Browser and Copy Link work on it. `Pin` and `FreeUpSpace`
+  fail with `WebOnly`.
+- A folder that holds only stand-ins, and folders of them, counts as empty, so it
+  does not make a drive without a store hold local files.
+- So that a folder made for a stand-in does not block a later file of its name, a
+  complete listing removes empty folders: those a removed stand-in leaves where
+  the remote has no folder any more, and any where the remote has a file. Only a
+  folder with nothing but empty folders in it is removed, whoever made it.
+
+*Opening by default.* `share/mime/packages/org.tuna.CloudDrive.xml` names
+`*.tuna-web` as `application/x-tuna-web-item`, and the hidden entry
+`org.tuna.CloudDrive.Open.desktop` handles it with `tuna-clouddrive open %f`.
+That asks the running service for `GetWebUrl`, without starting one, and gives
+the `https` address to `gio open` as one argument, without a shell. On failure it
+exits non-zero and shows one notification with a fixed text, without the path,
+the address or the error. The .deb, Arch and Fedora packages install both files.
+
+- Limits: the only real engine (WebDAV) reports no web-only items yet, so no
+  stand-in appears for a real account. This has **not been tried in a running
+  Nautilus**. Version History and Sharing on a stand-in find no file. A folder
+  made for a stand-in can stay, empty, if the stand-in was removed while the
+  remote still had the folder: a drive that lost its store then holds local
+  files. A copy of a stand-in under
+  another name in the drive is removed by the next complete listing.
+
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
-nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
+nautilus-python plugin, adds Open in Browser, Copy Link, Version History and
+Sharing to Files, and Send to Cloud Drive for local files. The first two use
 `GetWebUrl`, so neither creates a sharing link.
 
-- Both show for exactly one local file strictly below a root from `ListFolders`,
+- The first four show for exactly one local file strictly below a root from `ListFolders`,
   compared by whole path components. Several items, a folder, an address that
   is not `file:` and a path that is not UTF-8 have none.
 - Building the menu makes no call, as it would hold up Files. The plugin watches
@@ -370,19 +554,72 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - A click asks for the address without blocking, for at most 30 seconds. Only an
   `https` address is used. Open in Browser gives it to the default handler, and
   Copy Link puts it on the clipboard as text.
-- A failure is one notification with a fixed text, chosen by the name of the
-  D-Bus error. The address and the error's own text are never shown or logged.
-- No package installs the plugin yet: it ships together with the service.
-- Limits: a placeholder is not a file on disk, so until that slice lands, Files
-  can offer the items only for files with local content. GVFS locations are not
-  covered. The roots have symlinks resolved, so a folder opened through one, such
-  as `/home` where it links to `/var/home`, gets no items. The folders are read
-  once each time the service appears. The plugin has not been tested inside a
-  running Nautilus.
+- Version History calls `ListVersions` without blocking and shows a small GTK 4
+  dialog: the versions in the order returned, each with its local date and time,
+  its size and a Restore button, or a note that there are none. Restore asks
+  first, with Cancel as the default, and only then calls `RestoreVersion`, with
+  no timeout, as it may download the file. The Restore buttons are disabled
+  meanwhile. The outcome is told in the dialog, or in a notification if it has
+  been closed. As a restore can fail after the server has done it, the texts for
+  such failures do not say that nothing was restored.
+- Sharing calls `ListShares` without blocking, for at most 30 seconds, and shows
+  a small GTK 4 dialog that changes nothing: it has only a Close button, and
+  Escape closes it. Each row gives the kind (person, group, anyone with the
+  link, or other), the access (view or edit) and, below, the recipient's name if
+  there is one, as plain text. The dialog always says that only shares of the
+  file itself are listed, so others may still have access, for example through a
+  shared folder; an empty list is worded as none found, never as private or not
+  shared. A failure is one notification with a fixed text for `NoSharing`,
+  `NotFound`, `Offline` or anything else. `ListShares` has no `WebOnly`: it works
+  for a web-only item. Names are never logged.
+- A failure of the first two, or to list or show the versions, is one
+  notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
+  or logged.
+- Send to Cloud Drive shows when every selected item is a local regular file, not
+  a symlink, outside all roots, and there is a root. Building the menu takes one
+  `lstat` for each such file, as Nautilus does not tell an extension what is a
+  symlink. With several drives, the item has one child for each. It opens a GTK 4
+  folder chooser at the drive's root. A folder that, with symlinks resolved, is
+  not a root or below one is refused.
+- The files are copied in a thread. Each is written to a new `.goutputstream-*`
+  file in the folder, which the drive's scan leaves out, and then hard-linked to
+  its name, which never replaces a file; the temporary name is removed, also
+  after a failure. A name is taken if there is a local entry of any kind, or if
+  `GetState` knows a file or folder there, as what is only online has no local
+  entry. If `GetState` fails otherwise, the file is not copied. What a drive
+  never uploads is not copied either and counts as failed: a stand-in, and a
+  `.goutputstream-*` or `.tuna-clouddrive-*.tmp` file. Sources are only read.
+  Nothing is shared.
+- Limit: `GetState` knows what is only online from the listings since the service
+  started. Before the first successful one, as when offline or paused since the
+  start, such a name passes for free. A file copied over an online-only file is
+  then kept as a conflict copy, and one in the place of an online-only folder
+  fails each sync until it is moved. Nothing is lost, but the person was not told
+  that the name was taken.
+- One notification counts the files copied, those whose name is taken and those
+  that failed, and says that the copied ones upload at a later sync unless the
+  drive is holding local files: a drive that does uploads new files only after
+  `AcceptLocalFiles`, and the plugin does not ask whether it does. No file
+  name or path is in it or in the log.
+- The .deb, Arch and Fedora packages install the plugin, in
+  `/usr/share/nautilus-python/extensions/`; nautilus-python stays optional.
+  Nothing starts the service yet, so the items appear only while someone runs
+  it.
+- Limits: a placeholder is not a file on disk, so until placeholders are on disk, Files
+  can offer the items only for files with local content. On GVFS locations
+  there are only Open in Browser and Copy Link (above). The roots have symlinks
+  resolved, so a folder opened through one, such as `/home` where it links to
+  `/var/home`, gets no items. The folders are read
+  once each time the service appears. The dialog does not list the versions
+  again after a restore. No dialog is tied to the Files window. Send to Cloud
+  Drive needs a file system with hard links, cannot send folders, and the chooser
+  shows only folders that are on disk. The plugin, its dialogs and the chooser
+  have not been tested inside a running Nautilus.
 
-**Version history (#1979).** `ListVersions` lists the earlier versions of a file.
+**Version history (#1979).** `ListVersions` lists the earlier versions of a file,
+and `RestoreVersion` restores one.
 
-- It is read-only: asking never creates, restores or deletes a version. It
+- Listing is read-only: asking never creates, restores or deletes a version. It
   downloads nothing, changes no state and does not wait for a transfer.
 - The current version is not in the list. The newest is first, and versions of
   the same time are in the order of their ids.
@@ -426,15 +663,605 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - This has been tested only against the small test server, **not against a real
   Nextcloud**.
 
+*Restoring.* `RestoreVersion` takes an id from `ListVersions`.
+
+- An id that the rules above refuse, or that is not listed, is `NotFound`, and is
+  not in the error or logged. A file without a history is `NoVersions`, and a
+  web-only item `WebOnly`.
+- Nothing local is overwritten or uploaded for it. A file with local content must
+  equal the last synced content, and the remote must still have that revision,
+  else the call is `UnsyncedChanges`. A held file is `Failed`.
+- The engine is given the revision the core expects, and changes nothing if the
+  file has another one.
+- A placeholder stays one and nothing is downloaded. A file with local content is
+  then downloaded as by a sync, so a save made meanwhile becomes a conflict
+  copy. Its pin stays.
+- If that download fails, the call fails although the restore has happened. The
+  old local content and base stay, and a later sync fetches the restored
+  content.
+- It works while syncing is paused.
+- The WebDAV engine sends a `MOVE` of
+  `<server>/remote.php/dav/versions/<user id>/versions/<fileid>/<version id>`
+  with the `Destination` `<server>/remote.php/dav/versions/<user id>/restore/target`,
+  as Nextcloud's `files_versions` app expects. Both addresses are made of the
+  account's own, the user id, the file id and the version id as one path part.
+  An id that is empty, `.`, `..`, has a slash or is not in the listing sends no
+  `MOVE`.
+- Race: a `MOVE` cannot name the revision of the file it replaces. The engine
+  checks the file's ETag right before it, and a change between the two is not
+  noticed. The server saves the content it replaces as a version first, unless
+  it already has one with the same modification time, and then gives the file the
+  time of the restored version. So in that case the replaced content is not kept.
+- The server ignores a failed rollback and can still answer success. So the file
+  is looked up afterwards, and an unchanged ETag is `Failed`.
+- Restore has been tested only against stand-ins, **not against a real
+  Nextcloud**.
+
 Later slices of #1979:
 
-1. Opening a web-only item in the browser by default. This needs placeholders on
-   disk: so far the core only refuses to download it.
-2. Version history: restoring a version, which must go through the sync core so
-   that unsynced local changes are never lost, then an entry in the Files menu.
-3. Share: people, link scope, and view or edit access. This changes who can
-   see a file, so it needs its own design and security review.
-4. Send to a cloud folder from the share portal.
+1. Share: creating, changing and removing shares (Share, below). Listing them
+   is done. The rest changes who can see a file. Its design passed a
+   [security review](#security-review); the code of each slice needs its own.
+2. A Send to target that other apps can use through a share portal. Files can
+   now send into a drive folder. This repository has no share portal; other apps
+   can save into the drive folder with their file chooser.
+
+**Share (#1979).** Only reading is implemented (`ListShares`, `ListShareIds`
+and `FindRecipients`), and the refusal of share requests (below).
+**Creating, changing and removing shares are not implemented**. The design of their confirmation passed
+two [security reviews](#security-review) with required changes; the code needs
+its own. The design is for Nextcloud's OCS Share API, at
+`<server>/ocs/v2.php/apps/files_sharing/api/v1/shares`, the only service with an
+engine. Every request there has the header `OCS-APIRequest: true`, as does the sharee
+search, which is below the same `v1/`.
+
+| What a person does | OCS request | State |
+| --- | --- | --- |
+| See who has a file | `GET shares?path=<path>&reshares=true` | `ListShares`, and Sharing in the Files menu |
+| Share with a person or a group | `POST shares` with `path`, `shareType` 0 (person) or 1 (group), `shareWith`, `permissions` | Not implemented |
+| Make a public link | `POST shares` with `path`, `shareType` 3, `permissions` | Not implemented |
+| Change view or edit access | `PUT shares/<share id>` with `permissions` | Not implemented |
+| Remove a share | `DELETE shares/<share id>` | Not implemented |
+
+- *People.* A recipient is a person or a group of the server, found by the
+  server's sharee search (`GET .../sharees`, `FindRecipients`) and chosen from its
+  answer, so that a typed name never picks somebody by accident. The search asks
+  only for `shareType` 0 and 1, with `lookup=false`, and a recipient is accepted
+  only when both its kind and its id equal those of the request. Sharing with a
+  person on another server and by mail are out of scope at first.
+- *Link scope.* Either named people and groups only, or anybody with the link (a
+  public link). The first is the default.
+- *Access.* View is read (`permissions` 1). Edit of a file adds update (3).
+  Nothing grants the right to share on (16).
+- *Removing.* It removes one share, which takes away neither copies already made
+  nor access given another way. It needs the id of the share, which `ListShares`
+  does not give; `ListShareIds` does.
+
+Security rules, for every slice:
+
+- Nothing widens access without an explicit confirmation by the person that names
+  who will get access: the people, the group, or "anyone with the link". Adding
+  edit access is widening too.
+- Copy Link stays as it is: the file's own page (`GetWebUrl`). It never creates a
+  share.
+- A public link is view-only by default.
+- Link tokens, share URLs and recipient names are never logged or put in errors.
+  Listing gives no token or URL.
+- Answers of the server are untrusted. No request goes to an address from one,
+  and the person is never offered one: the service builds a public link itself
+  (*The link*, below).
+
+*A caller on the session bus.* The service **cannot** tell a person's click from
+any other program that may call it, so no method can prevent silent sharing by
+checking who calls, or by taking a "confirmed" argument. The confirmation must
+not be the caller's: a call only asks, and nothing is sent without the person's
+answer in the design below. If that cannot be built, the service must not create,
+change or remove shares. This protects the service's interface only: a program
+that is not sandboxed can ask GOA for the account's password and call Nextcloud
+itself. A sandboxed app must not be given this bus name.
+
+**Confirming a share change (#3088).** A design that **passed two
+[security reviews](#security-review) with required changes**, which are in the
+text below. Of it, these are implemented: `ListShareIds`, `FindRecipients`, the
+three `Request…` members as far as their arguments and the rules that refuse
+without a dialog, the compositor's `org.tuna.Shell.Identity`, the shell's logic
+(`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
+(`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
+their dialog (`crates/shell-gtk/src/share_prompter.rs`). `ShowLink` and `Warn`
+pass the caller check and then fail as not supported: there is no link offer and
+no warning on screen. Nothing in the service calls the prompter or the identity
+interface yet. **Confirmation and sending are not implemented**: the service has
+no client of the compositor or a prompter, so a request that passes the rules is
+always `NoConfirmation`, and it sends only reading requests. Also missing in the
+service are the busy and pause rules, the checks after a yes and after sending,
+and public links. Limits of the dialog as it is: the accept path is tested only
+with stand-ins, not in a nested shell; a press is dated by its event's time,
+which the compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input
+stamped otherwise, as by the on-screen keyboard or a nested compositor, confirms
+nothing; there is no test yet for the second [condition](#conditions)
+(accessibility through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on
+the smallest screen is refused rather than scrolled; and being covered by a
+surface that does not take the keyboard focus does not restart the delay.
+Code that creates, changes or removes a share needs its own security review, and
+must meet the review's
+[conditions](#conditions), before it merges.
+
+*Requests.* The service has these members. None of them answers a
+confirmation, and no other member or signal does.
+
+| Member | Signature | Meaning |
+| --- | --- | --- |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server of the file at the first argument that match the second: kind, id, display name |
+| `ListShareIds` | `s → a(ssssssx)` | The file's shares: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token |
+| `RequestShare` | `ssss → ()` | Path, `person`, `group` or `public-link`, recipient id (empty for a link), `view` or `edit` |
+| `RequestShareChange` | `sss → ()` | Path, share id, `view` or `edit` |
+| `RequestShareRemoval` | `ss → ()` | Path, share id |
+
+- A `Request…` call returns once the person has answered and the server has, so
+  the caller must allow minutes.
+- All three need the confirmation, also removing and narrowing: another program
+  could otherwise take away access that people rely on.
+- Files only, not folders: a folder share also covers what is added later, and
+  needs its own review. The file must be `synced` or `online-only`, since what is
+  shared is the server's content; otherwise `UnsyncedChanges`.
+- `FindRecipients` tells names from the server's directory to any program that
+  may call the service, and `ListShareIds` tells it share ids, names, labels and
+  times. `FindRecipients` takes at least 2 characters, not counting spaces
+  around them, which the server drops, or control, invisible and combining
+  characters, and gives at most 20, only
+  people and groups of this server (the search asks only for `shareType` 0 and
+  1), and never asks a global lookup server (`lookup=false`).
+  It sends one `GET` with `itemType=file` and `perPage=20`, and returns exact
+  matches first, without duplicates. A name over 1024 bytes or with a control
+  character or line or paragraph separator fails the whole call, as does an id
+  that is empty, over 1024 bytes or holds one of these or a format or
+  default-ignorable character.
+  Whitespace and format and default-ignorable characters around the query do
+  not count and are not sent, as the server trims whitespace before it
+  searches. Such characters inside it do not count either. A query with fewer
+  than 2 characters that count, or with a
+  control character or line or paragraph separator (NUL included, which the
+  server also trims), is `Failed` and nothing is sent.
+  A file that cannot be shared is refused as by `ListShares`; as the request
+  does not name the file, one that the drive does not know is `NotFound`.
+  Neither member gives a link, a token or a share's address.
+- A share id is 1 to 20 ASCII digits; anything else from a caller or the server
+  is refused before it can reach an address. Two shares with one id cannot be
+  told apart, so a list that has them refuses every request. A change or removal takes only a
+  share that the server lists for the file at the path, with that file's id. So
+  the dialog cannot name one file while the request changes a share of another.
+- Changes and removals take only shares with a person or a group of this server
+  and public links (`shareType` 0, 1 and 3). Any other, including a person on
+  another server (6, which `ListShares` gives as `person`), a mail or a chat
+  room, is `UnsupportedShare`: the dialog cannot say who it is for. The person
+  uses the server's own page.
+- Changes and removals also take only a share that the account made (`uid_owner`)
+  or one of a file that the account owns (`uid_file_owner`), both compared with
+  the account's user id, which can differ from the name used to sign in. Any
+  other is `UnsupportedShare`, without a dialog, as is every one if the user id
+  cannot be learned. Nextcloud answers the `DELETE` of a group share by a member
+  of the group who is neither by removing only that member's own access: the
+  group keeps the share, and the answer is a success.
+- A removal also requires the server's `can_delete` on the share, and a change
+  its `can_edit`. A share with a person whose id is the account's own user id is
+  refused. A missing or false field, or such a recipient, is `UnsupportedShare`,
+  without a dialog: deleting a group share that the person received only removes
+  their own access. These rules are for `RequestShareChange` and
+  `RequestShareRemoval`; the removal of a new share after a `POST` follows the
+  rule for new shares, below.
+- New errors: `Declined`, `Busy`, `NoConfirmation`, `Changed`,
+  `UnsupportedShare` and `CheckShare`. `CheckShare` means a request may have
+  reached the server and what the server holds is not known to be what was
+  confirmed.
+
+*The path to the person.* The shell, not the service, shows the dialog. It can
+draw above every client and knows whether the session is locked; a window of the
+service could be covered or imitated. The shell serves (`Confirm` and
+`Cancel` so far)
+`org.tuna.Shell.SharePrompter1` at `/org/tuna/Shell/SharePrompter` under the
+name `org.tuna.Shell.SharePrompter`:
+
+| Member | Signature | Meaning |
+| --- | --- | --- |
+| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button. A `Busy` error while a link offer is open or during a pause (below) |
+| `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
+| `ShowLink` | `s → ()` | Offer to copy a new public link, naming its file and drive; returns once the offer is shown. Fails while the session is locked |
+| `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server. While the session is locked, accepted and held until unlock |
+
+The keys of `Confirm`, each required where listed and unknown elsewhere. `Warn`
+takes only `file-name`.
+
+| Key | Type | Value | Where |
+| --- | --- | --- | --- |
+| `operation` | `s` | `share`, `change` or `remove` | Always |
+| `recipient-kind` | `s` | `person`, `group` or `public-link` | Always |
+| `file-name`, `path`, `drive` | `s` | The file's name, its path in the drive and the drive's name | Always |
+| `host` | `s` | The server's host name in ASCII, with any port | Always |
+| `recipient-name`, `recipient-id` | `s` | Display name and server id | `person`, `group` |
+| `new-access` | `s` | `view` or `edit`: the access asked for | `share`, `change` |
+| `access` | `s` | `view` or `edit`: the share's access now | `change`, `remove` |
+| `creator-name`, `creator-id` | `s` | Who made the share | `change`, `remove` |
+| `can-share-on` | `b` | The share also lets them share the file on | `change`, `remove` of a `person` or `group` share |
+| `link-label` | `s` | The link's label, empty if none | `change`, `remove` of a `public-link` |
+| `created` | `x` | When the link was made, Unix seconds | `change`, `remove` of a `public-link` |
+
+- **`Confirm` fails closed.** The shell refuses a request with a missing, unknown
+  or wrongly typed field, with an error other than `Busy` and without a dialog.
+  The fields carry only values, such as names and ids: the shell writes all
+  fixed text itself.
+- **The answer is the reply to the service's own call.** There is nothing for a
+  bus caller to call or emit to answer it. The service accepts a reply only to
+  its pending call and only from the unique name it sent that call to, and checks
+  both itself.
+- *Which connection is the shell.* The service asks the compositor for the
+  unique names the supervised shell declared to it (`DeclareBusName`,
+  [ADR 0010](0010-same-uid-trusted-identity.md)), and calls the owner of
+  `org.tuna.Shell.SharePrompter` only if it is one of them. It calls that unique
+  name, never the well-known one, and starts no prompter. So a genuine
+  `tuna-shell-gtk` that a program started on a compositor of its own, to press
+  the button there, is not accepted: it declared nothing to the compositor that
+  owns `org.tuna.Shell.Identity`.
+- The compositor serves `org.tuna.Shell.Identity1.ListShellNames` (`() → as`,
+  at `/org/tuna/Shell/Identity`) under the name `org.tuna.Shell.Identity`, held
+  from session start and not replaceable
+  ([#3174](https://github.com/tuna-os/tuna-desktop/issues/3174)). The
+  service would call the unique name that owns it, after checking that it runs the
+  installed `tuna-compositor`.
+- *Only the hardware session.* A compositor takes `org.tuna.Shell.Identity` only
+  when it runs a person's session on its DRM backend: never nested (winit), and
+  never as the greeter. Otherwise, where no Tuna compositor runs (another
+  desktop), a program could start the genuine one nested in a compositor of its
+  own, which would take the name, start the genuine shell and feed it input, and
+  every check would pass. So a nested developer session cannot change shares.
+  This is not proof against a native program: the compositor takes its devices
+  from whatever seat service libseat's environment names (`SEATD_SOCK`), and
+  `LIBSEAT_BACKEND=noop` skips the seat daemon (not tried), so do not rely on
+  its being unable to run on the DRM backend without the real seat.
+- *Executables.* The service checks the compositor and the prompter, and the
+  shell checks that the caller of its four members runs the installed
+  `tuna-clouddrive` and owns `org.tuna.CloudDrive`. Installed means the same
+  file as the one of that name beside the checker's own executable, owned by
+  root and not writable by group or others. Same file means the same device and
+  inode, taken by `stat` of `/proc/<pid>/exe` itself: the text of that link is a
+  path in the process's mount namespace and proves nothing. The process is read
+  through the
+  `ProcessFD` of `GetConnectionCredentials`: it must name the reported PID, and
+  be alive before and after `/proc/<pid>/exe` is read. A bus without
+  `ProcessFD` (dbus-daemon before 1.15.8, dbus-broker before 34) gives only a PID that may have been
+  reused, so there the check fails and no share can be changed. (The capture
+  check, `installed_executable`, compares paths and falls back to the PID, so it
+  cannot be used as it is.)
+- A check that fails means `NoConfirmation` in the service, and a refused call in
+  the shell. Tests replace the checks in code; the binaries have no switch or
+  variable that does.
+- The shell takes `Cancel` only from the connection whose dialog is open, and
+  one `ShowLink` only from the connection whose public link it has just
+  confirmed. It checks the address itself, by the rules of `GetWebUrl`: an
+  absolute `https` address with a host, no user name or password, and no
+  whitespace or control characters.
+- *The link offer* names the file and the drive. The shell takes both from the
+  confirmation it has just answered with `true` for that connection, so
+  `ShowLink` takes only the address. Only a confirmed public link allows one,
+  and the next `Confirm`, or that connection leaving, ends the allowance. The
+  offer stays until the person copies or closes it, at most 2 minutes. While it
+  is open, the shell shows no other share
+  dialog: it refuses `Confirm` with a `Busy` error, which the service returns as
+  `Busy`. This also holds for a restarted service.
+- *Locked session.* `ShowLink` fails. If the session locks after the offer is
+  shown, the offer is hidden and returns after unlock; hidden, it still counts
+  as open, and its 2 minutes run on. The shell accepts and holds a `Warn` and
+  shows it after unlock. Neither the offer, the warning nor the file's name is
+  ever drawn on the lock screen.
+- *Inactive session.* While the person's session is not the active one (logind),
+  or the shell cannot tell whether it is locked or active, it is treated as
+  locked: the bus name may belong to a session nobody is looking at.
+- *A restarted shell.* A request keeps the unique name it sent `Confirm` to.
+  `ShowLink` goes only there. `Warn` may go to a new shell that passes the same
+  checks.
+
+*What the person sees.* A system-modal dialog, titled for the operation (share,
+change access, remove access), with:
+
+- the file's name and its path in the drive, the drive's name and the server's
+  host name;
+- who gets or loses access: whether it is a person or a group, its display name
+  **and** server id, as two people can have one display name and a group can be
+  named like a person, or "Anyone with the link". Name and id are separate,
+  labelled lines, as a name can be written to look like an id. An id, here and
+  below, is always shown in full, never shortened or scrolled out of view. If it
+  does not fit, the request is refused: the shell shows no dialog and answers
+  with an error;
+- for a change or a removal, who made the share (display name and id), as one
+  person can have several shares of a file. For a public link also its label, or
+  that it has none, and when it was made, to the second. If another link of the
+  file has the same label, creator and time, as the dialog would show them, the
+  request is `UnsupportedShare`;
+- for a change or a removal, in fixed text, that those named may still have
+  access, or edit access, another way: a group, a link, a shared folder, another
+  share, or a link or share they made. A removal dialog says that this share
+  ends, and never that access ends. For a removal of a share with a person or a
+  group, it also says that links and shares they made of the file may stay or be
+  removed, depending on the server. Nextcloud 35.0.4 deletes their public links
+  and keeps their further shares
+  ([measured](#measured-against-nextcloud-3504)). Other versions may differ, so
+  the dialog promises neither;
+- the access, "can view" or "can edit"; for a change, both before and after. A
+  share with a person or group that also lets them share the file on says so.
+  A change (`PUT` with 1 or 3) takes that right (16) away, and then the "after"
+  text says so;
+- that the program asking is unknown, so to confirm only what they just asked
+  for;
+- Cancel, which has the focus and is what Escape does, and Share, Change Access
+  or Remove Access. The second button works only once the dialog has been
+  actually on screen with focus for 1 second, so that typing or a click meant for
+  something else does not confirm. The second starts again whenever the dialog
+  was covered or hidden or lost focus. A click or key press that began before the
+  delay ended does not count.
+
+The confirming button has no accelerator and is not an action exported on D-Bus
+(`org.gtk.Actions`), and no bus member, control command, variable or option
+presses it. Nothing shown is cut off in the middle or pushed out of view: long
+text wraps or scrolls, and both buttons stay visible.
+
+All of this comes from the service's own records and the server's answers, not
+from the caller's text. The service looks up the recipient id and the share id on
+the server and refuses one it does not find. Names are plain text, never markup,
+at most 1024 bytes; a control character or a line or paragraph separator (U+2028,
+U+2029) refuses the request, and characters that reorder text or are invisible
+(Unicode format and default-ignorable characters, such as zero-width ones) show
+as `�`. An id with any of
+these refuses the request. A path with such characters shows them as `�`. The
+host name is shown in its ASCII (punycode) form.
+
+*No answer, no share.* Only a `true` reply lets the service send a request.
+
+| Case | Result |
+| --- | --- |
+| Cancel, Escape or the dialog closed | `Declined` |
+| No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
+| The session is locked or inactive, or becomes so while the dialog is open | No dialog or it closes: `Declined` |
+| No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
+| The prompter leaves the bus or replies with another type or an error other than `Busy` | `NoConfirmation` |
+| The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
+| Another request is unfinished, a link offer is open, a dialog closed in the last 10 seconds, or the 10 minute pause (below) is running | `Busy`, without a dialog |
+
+A request is unfinished from the moment the service accepts a `Request…` until
+everything it leads to has ended: the dialog, the server call, the checks, any
+removal, and the replies to `ShowLink` and `Warn` or their timeouts (10 seconds
+each). The caller leaving or the drive closing after the request is sent does
+not end it.
+
+The 10 seconds start after every dialog closes, confirmed or not, whatever
+closed it: the person, the timeout, the lock, the caller leaving, the drive
+closing or an error. Otherwise a program could show one recipient, leave, and at
+once put a dialog for another in the same place, or follow a confirmed request
+with a look-alike. The shell keeps the same pause itself, so restarting the
+service does not end it.
+
+After 3 dialogs in a row close without a confirmation, both the service and the
+shell answer `Busy` for 10 minutes, so that a program cannot keep asking until
+the person gives in. A confirmation resets the count, and it starts again at 0
+when the 10 minutes end. Each keeps its own count and pause, in memory only, so
+a restart of one does not end the other's.
+
+*After a yes.* Just before sending, the service reads the file's id, that it is
+still a file, and the share again, and applies the rules for which shares it
+takes again. Before a `POST` it also lists all the
+account's shares (`GET shares` without a path) and keeps their ids. If it cannot read or list these, it sends
+nothing: `Offline` or `Failed`. If the file, or anything the dialog showed of
+the share or the recipient, is different, it sends nothing and the call is
+`Changed`. Otherwise it sends one request with exactly the confirmed values.
+It sends no `expireDate`, `password` or `attributes`, so that the server's
+defaults for links apply. A server that requires a password refuses a new link,
+which is `Failed`. It does not refuse a change of an older link without one
+([measured](#measured-against-nextcloud-3504)).
+Nothing is queued, retried or stored, so a restart or being offline loses the
+request, never repeats it. A confirmation is used once.
+
+*After sending.* The call succeeds only if the server's state is what was
+confirmed. After a `POST` or a `PUT` the service reads the share by its id and
+compares the file (by file id, not path), the kind, the recipient and the
+permissions (view is 1, edit is 3; the right to share on, which the server may
+give a public link, is not compared for a link). Nothing else is compared: an
+expiry date that the server added is not a difference. After a `DELETE` it asks for the
+share by its id, and only the API's own "no such share" counts as gone. A list by
+path would not do: the file may have been renamed meanwhile.
+
+A share is *new* only if its id was not in the list made before the `POST` and
+the account made it (`uid_owner` is the account's user id, which can differ from
+the name used to sign in). The `POST` is the only request after which the
+service may remove a share, and it removes only a new one. So a server that answers with a
+share that existed before cannot make the service delete something the person
+was never shown, or offer its link.
+
+| What happened | What the service does |
+| --- | --- |
+| The request never left, as the server could not be reached | `Offline`; nothing changed |
+| The server refused it | `Failed` if reading again shows no change, else `CheckShare` |
+| The answer to a `POST` names a share that is not new | `CheckShare`. Nothing is removed and no link is offered |
+| A new share grants more than was confirmed: another file, kind or recipient, or a permission that was not confirmed | Removes that share: `Failed`. If removing fails or is unclear, `CheckShare` |
+| A new share differs in its permissions in any other way, or a changed one differs in file, kind, recipient or permissions | `CheckShare`. It changes nothing more, as that change was not confirmed |
+| No clear answer (timeout, lost connection, server error, unreadable answer), or the check after it cannot be made | `CheckShare`. The request is not sent again |
+| A new public link has no usable token or address, or `ShowLink` fails or does not reply in 10 seconds | Removes the link, as nobody has been given it: `Failed`. If removing fails or is unclear, `CheckShare` |
+
+Once a request is sent, the caller leaving or the drive closing does not stop
+these checks. For every `CheckShare` the service also calls `Warn`, so that the
+person is told even if the caller has gone or ignores the error. If the prompter
+has gone too, only the caller is told.
+
+Limit: nothing is stored, so if the service exits, crashes or is stopped (logout,
+restart) after sending a request, the checks, `ShowLink`, any removal and `Warn`
+that have not happened never do. A share may then be other than confirmed, and a
+new public link may stay on the server without the person having been given it
+or told. It shows in Sharing and on the server's own page. Likewise, a warning
+held for a locked session is lost if the shell exits before unlock.
+
+*The link.* A new public link is never returned to the caller, logged or stored.
+The service does not use the server's `url`. It reads only `token`, requires 1
+to 32 ASCII letters, digits or hyphens, and builds
+`<account's address>/index.php/s/<token>`, where the account's address is taken,
+as by `GetWebUrl` for `/f/<id>`, up to `remote.php`. It gives the link only to
+`ShowLink` of the prompter that confirmed it, and only if it passes the checks
+of `GetWebUrl`, which the shell repeats. Once the
+offer is shown, the link stays on the server, also if the person closes it
+without copying or its 2 minutes end.
+
+*What this does not stop.* A native program of the same user can do without the
+dialog (GOA's password). It can also get around or forge it:
+
+- by injecting code into the shell, the service or the compositor
+  (`LD_PRELOAD`, or `ptrace` where allowed);
+- by pressing the button over AT-SPI;
+- by running the genuine compositor on a seat service of its own, or with none:
+  `libseat` follows `SEATD_SOCK`, and `LIBSEAT_BACKEND=noop` skips the seat
+  daemon (not tried). The rule against nested and greeter compositors stays;
+- by giving a private file a harmless name before asking to share it, which the
+  dialog cannot detect;
+- by passing an executable check: it connects to the bus, hands the connection
+  to a child, and replaces itself with the genuine binary, which `ProcessFD`
+  then truthfully names. While the service is not running, which is the default
+  today, it can so own `org.tuna.CloudDrive`, show a dialog with made-up
+  content and offer any `https` address to copy. That changes no share by
+  itself, but can mislead. The prompter is not open to this, as its name must
+  also be a declared one;
+- while no compositor owns `org.tuna.Shell.Identity` (another desktop, or before
+  or after a Tuna session's compositor holds it), by owning it that way and
+  naming its own prompter. So `NoConfirmation` there holds only against programs
+  that do not do this;
+- by starting a genuine binary with an environment of its choice, which may
+  point the service or the shell at other settings, accounts or a proxy, so that
+  a dialog says something false.
+
+[ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+programs out of scope. The [security reviews](#security-review) accept that for
+this design. Such programs include coding agents that run as the user.
+`tuna-mcp` must not get a tool that requests or confirms shares. A program that controls remote input with the person's consent can
+press the button too. The server can lie about names, ids, labels and what a
+share grants. A program that may call the service can put up a dialog again
+after each pause, at most 3 in a row before the 10 minute pause; it gets nothing
+without a yes. Names that only look alike
+(homoglyphs) are not detected. A copied link is on the clipboard like any other
+text.
+
+*Tests an implementation owes,* against the WebDAV test server, a stand-in
+compositor and a stand-in prompter:
+
+- each row of the first table sends no request, and each row of the second has
+  its stated result, requests and `Warn`;
+- after a yes, a changed file, share or recipient, or a list of shares that
+  cannot be made, sends nothing;
+- a `POST` answered with a share that existed before removes nothing and offers
+  no link;
+- a folder, a file that is not `synced` or `online-only`, a share or recipient id
+  the server does not list, shares of other kinds and indistinguishable links
+  are refused without a dialog;
+- `FindRecipients` refuses one character and gives at most 20;
+- a name from the server with a control character or over 1024 bytes refuses the
+  request, and characters that reorder text, there or in a path, show as `�`;
+- after each way of closing a dialog, confirmed or not, including the caller
+  leaving and the timeout, the next request is `Busy` for 10 seconds, in the
+  service and in the shell;
+- a share id of another file, or one that is not digits, is refused without a
+  dialog; `ListShareIds` gives no link or token;
+- a group share of another person's file that a third person made, with the
+  account in the group, is refused without a dialog and sends no `DELETE` or
+  `PUT`; so is any other share that the account did not make of a file it does
+  not own, and every share when the user id cannot be learned. A share it made,
+  or one of its own file, is accepted, also with a sign-in name that differs from
+  the user id;
+- the dialog of a change or removal says that access may remain another way; that
+  of a removal says that this share ends and never that access ends, and for a
+  person or group promises neither that their links and shares stay nor that they
+  are removed;
+- a file replaced by another or by a folder after the yes sends nothing, and one
+  replaced after the last read gets its new share removed;
+- a removal is confirmed by the share's id, also when the file was renamed;
+- an invisible character or a line separator in a name, id, label or path is
+  treated as above, and links that look the same are refused;
+- a reply or signal from another connection changes nothing;
+- a compositor or prompter that fails the executable check, or a prompter whose
+  name was not declared, gets no call; so does a process whose `exe` link reads
+  as the installed path but is another inode, and every process on a bus without
+  `ProcessFD`, the genuine one too;
+- the shell refuses a caller that fails its check, `Cancel` or `ShowLink` from
+  another connection, a second `ShowLink`, one that follows no confirmation and
+  every address `GetWebUrl` would refuse;
+- the dialog is given what the server and the service's records say, the request
+  sent equals it, and no link or name is returned, stored or in output;
+- when the caller leaves, and separately when the drive closes, after the request
+  reaches the server and before it answers, the check, any removal and `Warn`
+  still happen;
+- a second request is `Busy` while the first is unfinished, and the shell refuses
+  `Confirm` while a link offer is open, also for a restarted service;
+- the link offer names the confirmed file;
+- a removal of a share without `can_delete`, a change of one without `can_edit`
+  (each missing or false) and either of a share whose recipient is the account
+  are `UnsupportedShare`, without a dialog or a request;
+- a public link is built from the account's address and `token`, whatever `url`
+  says, also for a server below a path; a missing token, an empty one, one of 33
+  characters or one with another character removes the new link;
+- no request holds `expireDate`, `password` or `attributes`; a link to which the
+  server added an expiry succeeds, and a server that requires a password gives
+  `Failed`;
+- the sharee search asks only for `shareType` 0 and 1, with `lookup=false`, and a
+  recipient found with another kind or only a similar id is refused;
+- after 3 dialogs in a row without a confirmation, the service and, separately,
+  the shell answer `Busy` for 10 minutes and not after; a confirmation between
+  them resets the count;
+- a `Confirm` with a missing, unknown or wrongly typed field shows no dialog;
+- `tuna-mcp` has no tool that requests or confirms a share;
+- on a locked session `ShowLink` fails and the link is removed, and `Warn` is
+  accepted and shown after unlock; a lock while an offer is open hides it until
+  unlock. Nothing of these is drawn on the lock screen.
+
+The real compositor needs its own tests that `ListShellNames` lists only the
+names of the live supervised shell, that `org.tuna.Shell.Identity` cannot be
+replaced, and that a nested or greeter compositor does not take it. The shell's
+dialog needs tests for what it shows, the focus, Escape, the delay, the timeout
+and the lock, and its link offer for the 2 minute limit. It also needs them for:
+the dialog saying whether the recipient is a person or a group; an id shown in
+full, and one that does not fit refused; a zero-width character shown as `�`; the
+"after" text of a change that takes away the right to share on; the delay
+counting only while the dialog is on screen with focus, starting again after
+focus is lost, and ignoring a click or key press that began before it ended;
+all fixed text being the shell's own;
+the delay starting again after the dialog was covered, long names leaving every
+field and both buttons visible, an inactive session, no exported action that
+presses the button, and a compositor on the headless backend not taking the name.
+
+*Review outcome:* passed with required changes, which are in the text above
+([Security review](#security-review)).
+
+*Listing.* `ListShares` takes the local path of a file and gives, for each share,
+(kind, access, name).
+
+- The kind is `person` (share types 0 and 6), `group` (1), `public-link` (3) or
+  `other`. The access is `edit` if the permissions have update, create or delete,
+  else `view`. The name is the recipient's display name, or empty. A public link
+  has none. A name over 1024 bytes or with a control character fails the whole
+  call.
+- It gives no link, token, recipient id or share id.
+- It tells recipients' names to any program that may call the service.
+- `ListShareIds` takes the same path and gives, for each share, (id, kind,
+  access, name, label, creator's display name, creation time). It sends the same
+  `GET`. An id that is not 1 to 20 ASCII digits or that two shares have, a missing creator or creation
+  time, or a name or label over 1024 bytes or with a control character or line
+  or paragraph separator fails the whole call. Showing invisible characters as
+  `�` is left to the dialog.
+- The WebDAV engine sends one `GET`, to an address made of the account's own and
+  the file's path below the user's files, for both forms of the account's address
+  (`remote.php/webdav` and `remote.php/dav/files/<user id>`).
+- A file that cannot be shared is `NoSharing`: the address is of neither form, or
+  the server answers 404 without the API's own "no such path" (the sharing app is
+  off, or it is not Nextcloud). That answer is `NotFound`.
+- Malformed data fails the whole call.
+- A folder is `NotFound` if the drive knows a file below it or the server says a
+  share is of a folder. Limit: as only the one `GET` is sent, a folder with
+  neither gives an empty list.
+- Limits: only shares of the file itself are listed, not those of a folder above
+  it, so **an empty list does not mean that nobody else can see the file**. With
+  `reshares`, what the server lists of other people's shares is up to it.
+- Tested only against the small test server, **not against a real Nextcloud**.
 
 **Overall status and pause (#1978).**
 
@@ -499,6 +1326,7 @@ Later slices of #1979:
 **When a sync runs.** `service::start_syncing` makes a service sync its drives by
 itself, on a timer. `serve` alone starts nothing. The timer comes before a file
 watch because a watch cannot see remote changes, so a timer is needed anyway.
+The file watch only brings the next sync forward.
 
 - Each drive has a thread of its own, also one that is added later, so a slow drive
   does not delay another and no sync runs on a D-Bus thread. The first sync runs at
@@ -512,6 +1340,18 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   again every 5 minutes. A sync without failures resets it.
 - While paused no sync starts. The end of a pause resets the delay and starts a
   sync at once. If one is still running, one more follows it.
+- **The file watch.** Each drive has an inotify watch on every folder that a
+  sync enters. A file that is closed after writing, moved in or newly created
+  starts a sync once the drive has had no such event, and no further write, for
+  5 seconds (`Schedule::quiet`). Writing that goes on cannot put the sync off
+  past the timer. Deletions and moves out start none, so what deleting does is
+  unchanged. Before an early sync, one of the files reported must differ from
+  what was last synced, so that what a sync downloads starts no other.
+- The watch may shorten the 5 minutes after a short sync, but not the rest of 20
+  times what the last sync took, the wait after a failed one, or a pause.
+- A folder that cannot be watched, for example at the person's limit of
+  watches, is left to the timer. If the kernel drops events, the drive counts as
+  changed. The watches end with the drive's worker.
 - A sync sends the same signals as a call does.
 - Dropping the handle ends the waits and starts no further sync. A running sync
   finishes; the drop does not wait for it. The threads also end when the
@@ -519,14 +1359,17 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   handle must be dropped before a graceful shutdown.
 - Nothing is logged, as paths, accounts and error texts may be private.
 - Limits:
-  - A local or remote change may wait as long as the delay. Coming back online
-    does not shorten it, and time in suspend may not count.
+  - A remote change may wait as long as the delay, and so may a local one that
+    the watch does not see, such as one made by another machine on a shared file
+    system. Coming back online does not shorten it, and time in suspend may not
+    count.
+  - The file watch has been tried only in tests, not with real applications.
   - One file that always fails slows its whole drive to one sync an hour.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 is a
-later slice:
+**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 has
+search and, for the service only, Recent:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -536,12 +1379,48 @@ later slice:
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
 2. Done, except Sign in again, which waits for the next account slice:
-   notifications for conflicts, with Show Conflict, and for errors. Conflicts share one
+   notifications for conflicts, with Show Conflict, for errors and for what was
+   left unsynced. Conflicts share one
    notification that counts the files until the user closes or uses it. The shell
    reads the folders again first and ignores a conflict that is not below one of
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
+   - *Left unsynced.* For `UnsyncedCounted`, a notification gives the number, or
+     says for -1 that it could not be checked, and says that the files stay in
+     the folder on this device. It names the folder by the last part of its
+     root, shown like a held path, because the drive is no longer listed. It
+     shows without a tile and stays when the service leaves. A new signal for
+     the same root replaces it. For 0 it says that the account is no longer
+     connected and that the folder is still on this device.
+     Limit: a count signalled while the shell is not running is not shown.
+     Proved like the tile (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`).
+   - *Remove the folder.* Except for -1, the notification has Remove Folder…,
+     which activating it does too, also from the date menu after its banner
+     timed out, was closed or was taken by the lock screen, where its card then
+     has the button; using it closes the date menu. That only calls
+     `ListUnsynced` and opens a
+     dialog with every path it returns, saying that the whole folder moves to
+     the Trash. Cancel has the focus and is what Escape and closing answer. Only
+     Move to Trash calls `RemoveFolder`, with the strings as `ListUnsynced` sent
+     them, one call for a root at a time. After `UnsyncedChanged` the shell
+     offers to review a new list, and never sends it by itself. After any other
+     `RemoveFolder` error it says to check the folder and the Trash, because the
+     folder may be there although the call failed. A failed `ListUnsynced` says
+     that nothing was removed. Both offer the list again, except after
+     `InvalidPath` or without the service. A dialog that another one replaces
+     leaves its notification again. The notification and dialog go once
+     `ListFolders` lists the root again, and the dialog and any pending reply go
+     when the service leaves or changes. Proved against a stub service
+     (`G-CLOUD-DRIVES-REMOVE`, `cloud_drives_removal_*`).
+   - Limits: a notification that was used or removed from the list does not come
+     back, so after Cancel the shell offers no other way to remove the folder.
+     The list holds 50 notifications, so that many later ones push it out. No signal
+     tells that an account is back: the shell sees it only at its next read of
+     the folders, and until then the service refuses the removal. Notifications
+     are saved, but what their actions do is not: after a shell restart the
+     restored card has no button, and activating it only takes it off the
+     list.
 3. Done: automatic pause on metered connections and in power-saver mode. The
    service has it, with an override and the reason over D-Bus (Overall status and
    pause, above). The unchecked tile shows the reason ("Metered",
@@ -549,11 +1428,65 @@ later slice:
    the pause. A pause by the user, or for a reason the shell does not know, is
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
-4. Remote search and Recent, once a real engine and GOA accounts exist. Search
-   is served as `org.gnome.Shell.SearchProvider2`, which the shell already
-   queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
-   so it cannot hold up local results. No remote request is made for an account
-   whose Files switch is off in GOA.
+4. Search: done in the service for Nextcloud, and the provider is installed (its
+   `.ini` and `org.tuna.CloudDrive.desktop`). Recent is below.
+   - GNOME Shell, and so this shell, ignores a provider whose app entry should not
+     show (`NoDisplay`). So "Cloud Drives" is a visible app, in the Tuna session
+     only, and opens the Online Accounts settings. There is no D-Bus activation
+     file and nothing starts the service. While it does not run, the shell's call
+     fails at once: no results, no row and no delay to other results.
+   - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
+     `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
+     asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
+     so it cannot hold up local results.
+   - `Engine::search` is read-only. An engine without it says "not supported". The
+     WebDAV engine sends Nextcloud's `SEARCH` for files whose name contains every
+     word typed, in any order, below the drive's own root, and drops any result
+     outside it. The words are literal. Other WebDAV servers are not searched.
+   - Only the drives that are open are searched, so no request is made for an
+     account whose Files switch is off in GOA. A search that is waiting, or asking
+     for the user id, when the switch is turned off sends nothing further; a
+     request already sent cannot be taken back. A query below 3 characters is not
+     sent. A pause stops syncing only, not a search.
+   - The drives are searched at the same time, for 3 seconds at most. One that is
+     slow or fails gives nothing. Each drive has at most 3 searches running, and
+     of those that wait only the latest is sent. On a server so slow that all 3
+     are still running, the last query typed can get no results. Each drive gives
+     5 results at most, and they take turns, because the shell shows only the
+     first 3.
+   - A result's description is the drive's name. Activating it opens the file's web
+     address through the desktop portal (`OpenURI`), if it has one, and downloads
+     nothing. `LaunchSearch` does nothing.
+   - Limits: results appear only when a person has started the service by hand
+     (`systemctl --user start tuna-clouddrive.service`). Not tested against a real
+     Nextcloud or portal.
+
+**Recent (#2940).** What Recent lists depends on what each service knows:
+
+| Service | Recent lists | State |
+| --- | --- | --- |
+| Nextcloud | The files modified last. It has no equivalent of a "viewed by me" time. | `ListRecent` |
+| Google Drive | The files the person viewed last (`viewedByMeTime`). | Deferred until there is an engine |
+| OneDrive | Undecided. Graph's own list, `/me/drive/recent`, is [deprecated](https://learn.microsoft.com/en-us/graph/api/drive-recent) and stops returning data after November 2026. | Decide with its engine |
+
+A cloud-only entry opens at its web address (`GetWebUrl`, through the desktop
+portal) until placeholders are on disk, and as the local file after that. A file
+that is on this device opens as that file.
+
+- `ListRecent` returns `(path, modified in Unix seconds)` for the open drives,
+  the newest first, at most 20 for each drive. It downloads and changes nothing.
+  `Engine::recent` is read-only; the WebDAV engine sends Nextcloud's `SEARCH`
+  below the drive's own root, ordered by `getlastmodified`. Results outside the
+  drive or without a valid time are dropped. Other WebDAV servers are not asked.
+- It honors `org.gnome.desktop.privacy remember-recent-files`, read with
+  `gsettings` at each call. Unless that says `true`, the list is empty and no
+  request is sent; so too if it cannot be read.
+- As for search, only open drives are asked, so none for an account whose Files
+  switch is off, the drives have 3 seconds together, and each has at most 3
+  requests running. A pause does not stop it.
+- Limits: nothing calls `ListRecent` yet. Showing the entries in the file chooser
+  needs placeholders on disk and the document portal. Not tested against a real
+  Nextcloud.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
@@ -561,21 +1494,427 @@ that syncs the drives, the automatic pause, the WebDAV engine, and the drives fo
 Nextcloud accounts, which follow GOA while the service runs, and the service binary
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
-The Files menu plugin has Open in Browser and Copy Link.
-No package has any of it, and nothing starts the service. A placeholder is a record and an explicit
+The Files menu plugin has Open in Browser, Copy Link, Version History and a
+read-only Sharing view. Shares can be listed, but not created, changed or
+removed.
+The packages ship the service binary and its user unit, but nothing enables or
+starts it. The packages install the plugin too, so its items appear only while
+someone runs the service, and it has not been tested inside a running Nautilus.
+A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Packaging the service binary and its user unit, still not enabled.
-2. Asking about unsynced changes when an account is disabled, and about held local
-   files.
-3. A file watch that wakes the timer, so that a local change syncs soon.
-4. Placeholders on disk, and the document portal.
-5. Installing the Files menu plugin with the service, emblems and conflict
-   notifications.
-6. OneDrive and Google Drive. rclone is still the candidate, and its open
+1. Done: the choice to remove the folder of an account that was disabled or
+   removed. The service has `ListUnsynced` and `RemoveFolder`, and the shell's
+   dialog lists the unsynced files and asks for a clear yes (Shell integration,
+   above).
+2. Done: a file watch that wakes the timer, so that a local change syncs soon
+   (When a sync runs, above).
+3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a
+   and 3a-2b are done, of the sub-slices 3a to 3g under
+   [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
+   folders read-only, and only with `--placeholders`.
+4. Emblems and conflict notifications in Files.
+5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
+
+## Placeholders on disk
+
+**Decided; only sub-slices 3a-1, 3a-2a and 3a-2b are implemented.** This is the design
+of next slice 3. Of what follows, only the public root and content folder apart,
+size and time in listings, the catalogue in memory, a read-only mount of them
+([`mount`](../../crates/clouddrive/src/mount.rs)) and the service's use of it for
+new folders under `--placeholders` exist. The packaged unit does not pass that
+option, so by default a placeholder is not on disk for anyone. Where it says
+*unverified*, it is a reading of source or documentation, or an expectation,
+that nobody has tried.
+
+The mount of 3a-2a differs from the design below in this. It is mounted
+read-only (`ro`), so the kernel refuses every change with `EROFS`, the `EPERM`
+cases of [Operations](#operations) too. It shows no extended attributes, and a
+download does not set the content file's time to the remote one. The core does
+not yet leave open files alone (3d). A process waiting for a download cannot
+interrupt it.
+
+3a-2b differs from the design below, or does not yet have it, in this:
+
+- `folders.json` records a layout only for `mounted` accounts, and is then
+  version 2; an account without one has a real folder. `entering` and `leaving`
+  refuse the whole file, as an unknown version does.
+- Nothing leaves the `mounted` state. Without the option, the account has an
+  empty folder and no drive; its files stay in the content folder.
+- Nothing unmounts when the process ends, and no dead mount is detached. After
+  the service stops or crashes, the account has no drive until
+  `fusermount3 -u` of its folder, or a reboot.
+- A failure is told on stderr only. There is no notification.
+- A new folder whose content folder is not empty, left from before, stays a
+  real folder.
+
+### Mechanism
+
+Placeholders are provided by a per-user FUSE file system mounted at the drive's
+root. `tuna-clouddrive` serves it over the existing sync core. Downloaded
+content is kept in a backing folder (the *content folder*) outside the mount.
+It is opt-in, off by default until it is proven, and the real folder of today
+stays the default and the fallback when FUSE is not available.
+
+Reasons:
+
+- Apps get an ordinary path, and every access to a file that is not downloaded
+  reaches the service, which can download it or fail. No app can mistake a
+  placeholder for empty content.
+- It needs no privilege of the service: the kernel's FUSE driver and the
+  setuid helper `fusermount3`.
+- The sync core keeps working on real files, in the content folder. Its scan
+  and the file watch never go through the mount.
+
+The alternatives are under [Alternatives](#alternatives).
+
+**One drive, two places.** The *public root* (such as `~/Nextcloud`) is what
+D-Bus, `ListFolders`, the shell and apps see. The content folder is where the
+core's files are: `tuna-clouddrive/<account id>/files` in `$XDG_DATA_HOME` or
+`~/.local/share`, mode 0700 up to the account's folder. It holds only downloaded
+and local files. The store keeps naming the public root, as a store for another
+root is rejected and the drive would then hold every local file. What checks
+that the drive's folder is still in its place, as before counting unsynced
+files, checks where the content is: the content folder while mounted. The
+service never opens anything below its own mount, as it could wait for itself.
+
+### The catalogue
+
+The mount answers `stat` and `readdir` from a catalogue, never from the network.
+
+- A listing gives each file's size and modification time, where the service
+  tells them (`RemoteItem`). The catalogue keeps them, with the folders, in
+  memory and, from 3b, in its own file
+  beside the store, written like the store, so that they are known offline and
+  after a restart. Its loss costs no local content: online-only files are then
+  not shown until the next listing.
+- It also keeps an inode number for each path. A number is never reused, stays
+  through a download and follows a rename. The kernel builds a FUSE file handle
+  from this number and a generation
+  ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
+  and the document portal stores the handle of a document's folder, so numbers
+  that change at a restart would break stored documents (*unverified*).
+- A file whose size is not known fails `stat` with an I/O error. It is never
+  shown with size 0: the kernel then reads nothing and reports the end of the
+  file.
+- A folder shows the entries of the content folder and, where it has none of
+  the name, those of the catalogue. Names that the core rejects are not shown.
+  Until the first listing, only the content folder is shown.
+- Web-only items are left out of the catalogue: they have no bytes and no size.
+  Only their `.tuna-web` stand-ins show, which the core puts in the content
+  folder ([`place_stand_ins`](../../crates/clouddrive/src/drive.rs)).
+- A new remote file appears at the next sync, not when a folder is listed.
+
+### Operations
+
+*Online-only* is a file in the catalogue only. *Local* is a file in the content
+folder, whether downloaded, pinned or new. The table is about files; folders
+are below it.
+
+| Operation | Online-only, online | Online-only, offline | Local, online or offline |
+| --- | --- | --- | --- |
+| `stat`, `access` | The catalogue's size and time; no download | The same | The content file's |
+| `readdir` | No download | The same | No download |
+| Extended attributes | None; setting one is refused | The same | Those of the content file (`user.*`) |
+| `open` | Downloads the whole file, then opens it | Fails with `ENETUNREACH` | Opens the content file |
+| `read` | After `open` | No handle to read | Reads the content file |
+| `write` | After `open` has downloaded | Cannot be opened | Writes the content file; a later sync uploads it |
+| `truncate`, `O_TRUNC` | Downloads first, then truncates | Fails as `open` | Truncates the content file |
+| `chmod`, `chown`, times | Refused, no download | The same | On the content file (`chown` as usual for a user) |
+| `rename` of it | `EPERM` | `EPERM` | See below |
+| `rename` onto it | Replaces it locally, no download | The same | An ordinary replace |
+| `unlink` | `EPERM` | `EPERM` | See below |
+| `link` to it | `EPERM` | `EPERM` | A hard link |
+| `mmap` | After `open`, so it maps the whole content | Cannot be opened | Read and write mappings |
+
+- A download goes to a temporary file and is renamed into place, as in a sync,
+  so a failed or partial one is never visible. A failure fails the `open`; no
+  empty or short file is created.
+- An `open` downloads also while syncing is paused: the person or their app
+  asked for this file. It uploads nothing.
+- Truncating downloads first so that the file keeps its base, and the upload of
+  the new content names the revision it replaces.
+- The download sets the content file's time to the remote one, so that
+  downloading does not look like a change.
+- The base is in the path's record in the store, which the mount does not
+  change. A file made or renamed to a path whose record has no base has none:
+  if the remote has other content there, the next sync keeps both. A record can
+  still have a base when its local file has gone since the last sync, as after
+  `unlink` or `rename`. A new file at such a name takes that base, and replaces
+  the remote file without a conflict copy if that file has not changed. This is
+  accepted, as it is what the real folder does today. Clearing the base instead
+  would make a conflict of every editor that saves by renaming the old file to
+  a backup and writing a new one.
+- The mount uses cached mode with write-through, without the writeback cache,
+  which the
+  [kernel documentation](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/fuse/fuse-io.rst)
+  calls unsuitable for network file systems. `direct_io` is not used, as it
+  turns shared `mmap` off.
+- **The core does not replace, remove or free up a file while the mount has it
+  open.** The sync leaves it for later, and `FreeUpSpace` is refused. Otherwise a
+  write through the old handle would be lost, and old and new content could mix
+  in the kernel's cache. An `open` of that path waits while the core replaces
+  it. A file that stays open is not updated until it is closed.
+- `RENAME_EXCHANGE` is refused.
+- Symbolic links of the content folder are shown and can be made; they are not
+  synced, as today. Hard links of local files work, as Send to Cloud Drive needs
+  them. Pipes, sockets and devices cannot be made.
+- An `open` that downloads waits for the drive's running operation, so it can
+  wait for a whole sync. Reading a local file does not wait.
+
+**Delete and rename.** Whether a local deletion should delete the remote file is
+still open. Until it is answered nothing is deleted or renamed on the server,
+and:
+
+- `unlink` or `rename` of a local file does to the content folder what it does
+  to the real folder today. The core treats the old name as today: its
+  placeholder remains, a new file uploads, a pinned file is downloaded again.
+- So that the old name does not come back at once as online-only, the catalogue
+  marks it hidden: it is not shown, and a new file may take the name. The mark
+  goes when the remote revision changes, the file is pinned or downloaded, or
+  a file is made there. A lost catalogue shows the name again.
+- `unlink` and `rename` of an online-only file are refused: nothing local would
+  change, and the person would believe the cloud file was gone or moved.
+- A *server folder* is one that the catalogue has, from a listing or as the
+  parent of a file that the core has since uploaded. `rmdir` of it, `rename` of
+  it and `rename` onto it are `EPERM`, also when it shows nothing: nothing is
+  removed or renamed on the server, so it would come back, or stay behind empty
+  under its old name. So `rm -r` removes the local files and then fails on the
+  folder. This differs from the real folder of today, where such a folder can
+  be removed. It can be once a listing no longer has it.
+- Any other folder is removed and renamed as usual.
+- Making a file or folder in a server folder that the content folder does not
+  have yet makes that folder there first. Until then, its mode and times cannot
+  be changed.
+- A stand-in is a local file: it opens, renames and is removed as in the real
+  folder today, so a removed one is put back at the next listing. The path of a
+  web-only item itself does not show (`ENOENT`). A file made there is a local
+  file, which the sync reports as an error, as today.
+- `.Trash` and `.Trash-<uid>` cannot be made at the root of the mount, or trashed
+  files would be uploaded from there. Files should then offer only permanent
+  deletion, which is the `unlink` above (*unverified*).
+
+**Offline** changes nothing for local files, pinned or not: they open, change,
+rename and delete as above, and the changes upload later.
+
+### Keeping programs from downloading everything
+
+`stat`, `readdir` and extended attributes never download, and the sync's scan and
+the file watch read the content folder. But any program that *opens* files
+downloads them: thumbnailers, indexers, content search, `grep -r`, a backup or a
+virus scanner. GLib counts only NFS, CIFS, SMB and `fuse.sshfs` as remote
+([`is_remote_fs_type`](https://github.com/GNOME/glib/blob/main/gio/glocalfile.c)),
+so this mount looks local and Files will try to make thumbnails. Calling the
+mount `sshfs` to change that is not done: it would mislead other software and
+stops no program that opens files anyway. Instead:
+
+1. **A limit in the service**, which holds for every program. Opens may start at
+   most 20 downloads, or 1 GiB, in 60 seconds, over all drives; one larger file
+   is let through when nothing else was in that time. Further opens of
+   online-only files fail with `EAGAIN` and one notification says why. Local
+   files, `Pin` and syncing pinned files are not limited. So copying or searching
+   a large online-only folder fails part way, loudly; "Always keep on this
+   device" is the way to get it all. The numbers may change with use.
+2. **Known background readers** are refused downloads: the programs named by the
+   installed `.thumbnailer` files, and LocalSearch's extractor, by the
+   requesting process. A program can pass for another, so this only saves
+   traffic (*unverified*: what a sandboxed thumbnailer's process looks like).
+3. **A `.nomedia` file** at the root that exists only in the mount, never
+   uploaded, and only where the drive has no file of that name, asks
+   LocalSearch to skip the tree (*unverified*, as is whether its default
+   settings would index a drive folder at all).
+
+A VM test must record what Files, its thumbnailers, its search and LocalSearch
+open in a mounted drive of a stock session.
+
+### Moving between a real folder and the mount
+
+The folder is moved by one `rename`, never copied, so every file in it, synced or
+not, held or not, and all that the scan leaves out, moves unchanged. Nothing is
+uploaded, overwritten or deleted by the move. The content folder must be on the
+same file system, else the drive stays a real folder.
+
+`folders.json` records each account's layout and the inode number of its
+folder: `folder`, `entering`, `mounted` or `leaving`. It gets a new format
+version only once an account is not `folder`. It is written and synced to disk
+before each step. A move runs with no operation of the drive under way.
+
+- *Entering:* record `entering`; rename the public root to the content folder,
+  without replacing; make an empty public root; mount; record `mounted`.
+- *Leaving*: record `leaving`; unmount, lazily if the mount is busy; remove the
+  empty mount point, which fails if anything is in it; rename the content folder
+  to the public root, without replacing; record `folder`. It is for the option
+  being off and for every account without an open drive: disabled, removed,
+  needing attention, without a password, or about to reopen at a new address.
+  That includes one found so at start, once the try to open it has ended: an
+  account that waits for the keyring to be unlocked is not moved meanwhile.
+  While Online Accounts cannot list the accounts, no account is moved for want
+  of a drive, as today. If a step fails, the record stays `leaving`, no drive is
+  opened, and it is tried again at the next listing of the accounts or start.
+- *A lazy unmount* takes the drive out of its path at once, but open files and
+  working directories in it stay. The service goes on serving them from the
+  content folder, through the descriptors it holds, until the last one is gone
+  (the *old mount*; how the service learns that is *unverified*) or the service
+  stops, when they fail as after a crash. What they write lands in the moved
+  folder. Opens of online-only files through them fail. If the account is
+  mounted again meanwhile, the core also leaves alone what is open in an old
+  mount.
+- *After a crash*, the recorded inode tells where the folder is, and the service
+  finishes or undoes the step. In the states where it expects an empty mount
+  point but finds files there, or finds the recorded folder in neither place, it
+  changes nothing, opens no drive for the account and says so. Both places are
+  left as they are.
+- The service reads the layout on every start, with or without the option. It
+  never takes an empty mount point for the drive's folder.
+- A file that a program has open from the real folder while it is entered stays
+  the same file, so what it writes lands in the content folder. The mount does
+  not know that it is open, so the core treats it as it does today.
+- An older service that does not know the layout refuses the newer
+  `folders.json` and opens no drive. The files stay in the content folder.
+- The only thing ever removed is an empty directory.
+
+### When the service stops or crashes
+
+- The underlying mount point is mode 0500, so while nothing is mounted a save
+  there fails instead of landing in a folder that the next mount would hide. It
+  is 0700 only while mounting, as `fusermount3` requires write access; the
+  service changes it back through a descriptor opened before the mount
+  (*unverified*).
+- **Stopped** (logout, `systemctl stop`): the service handles `SIGTERM`, which it
+  does not today, and unmounts, lazily if the mount is busy. The person sees an
+  empty folder that cannot be written. The files are safe in the content folder
+  and on the server, and return when the service runs. Turning the option off
+  and starting the service moves them back.
+- **Crashed or killed:** every access fails with "Transport endpoint is not
+  connected". At start the service looks in `/proc/self/mountinfo` for a mount of
+  its own type at the public root that is dead, detaches it with
+  `fusermount3 -u -z` and mounts again. It detaches no other file system.
+  `Restart=on-failure` already starts it again.
+- Every write that returned is in the content file, as writes go through. Pages
+  of a shared writable mapping that the kernel had not sent yet are lost with
+  the service (*unverified*).
+- If the mount fails (no `/dev/fuse`, no helper, refused), the drive stays a
+  real folder, or becomes one by *Leaving*, and the service says so.
+
+### What stays of the data-safety rules
+
+All of the rules under [Decision](#decision) hold, as the core does not change
+for them: it works on the content folder as it did on the real one.
+
+- *Conflicts* keep both versions; the copy appears in the mount.
+- *Held files* are local files and stay held. They show and open as any other.
+- *Remote deletion:* none. An unchanged local copy of a remotely deleted file
+  goes, once it is not open; a changed one is uploaded again.
+- *Temporary files* of the core are never deleted and are not shown in the mount.
+- *The scan* gains one name to leave out: `.xdp-*`, the document portal's
+  temporary files (below). Today's real folder has this gap too.
+- *The file watch* watches the content folder, so it sees what apps write through
+  the mount. Changes that a sync makes there send no `inotify` event to a
+  program watching the mount, so an open Files window may not refresh by itself
+  (*unverified*).
+- *`RemoveFolder`* and `ListUnsynced` list as today. A closed account's folder
+  has been moved back (*Leaving*) and is trashed as today, so restoring it from
+  the Trash gives a real folder at the old place; its online-only files are only
+  on the server. `RemoveFolder` is `Failed`, and nothing moves, while the folder
+  is not yet `folder` or an old mount of it is still in use: a program could
+  otherwise go on writing into the Trash.
+- *`FreeUpSpace`* keeps its checks, and is refused for an open file.
+
+### Flatpak
+
+Read from the main branches of xdg-desktop-portal on 2026-12-25. None of this has
+been run.
+
+- An app without access to the home folder gets a chosen file through the
+  document portal, with no extra permission. The portal runs as the same user,
+  so it can reach a FUSE mount without `allow_other` (*unverified*).
+- To register a chosen file the portal frontend *opens* it
+  ([`xdp-documents.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/desktop-portal/xdp-documents.c)).
+  So choosing an online-only file downloads it, and offline the choice fails.
+  For a new file it opens the folder, which downloads nothing. How the chooser
+  behaves during a long download is *unverified*.
+- The portal checks that the descriptor and the path are the same inode
+  ([`validate_fd`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal.c)),
+  which the numbers of the catalogue provide.
+- A save through the document portal writes `.xdp-<name>-XXXXXX` in the real
+  folder and renames it over the file
+  ([`document-portal-fuse.c`](https://github.com/flatpak/xdg-desktop-portal/blob/main/document-portal/document-portal-fuse.c)).
+  The mount allows both, and the scan leaves the temporary file out.
+- Persistent documents and recent files after a restart of the service depend on
+  stable file handles (*unverified*).
+- An app with home access gets the real path. Whether its sandbox sees a mount
+  made or remade while it runs is *unverified*.
+- Whether a download on the document portal's thread stalls other documents is
+  *unverified*.
+
+*VM test that settles these* (a stock session, packaged service): a Flatpak app
+without filesystem permissions opens an online-only file through the chooser,
+saves it, saves a new file, and after a restart of the service opens both from
+its recent list; the contents reach the mock server and no `.xdp-` file does. The
+same offline fails at the choice. A second app with `--filesystem=home`, already
+running, reads a file after the service was killed and restarted.
+
+### Crate, runtime and packages
+
+- [`fuser`](https://github.com/cberner/fuser), MIT. Version 0.23.0 needs Rust
+  1.85 and links no libfuse, so building needs no new system package. It speaks
+  the protocol in Rust and mounts through `fusermount3` (or with `mount(2)`
+  where the process may). Its README says that it is now developed mainly by a
+  coding agent, so the version is pinned in `Cargo.lock` and updates are
+  reviewed. Without default features it adds `fuser`, `nix` 0.32 and their
+  `log`, `parking_lot`, `smallvec`, `zerocopy`, `bitflags`, `libc` and
+  `memoffset`, of which `nix` and `fuser` are new to the lockfile. It answers
+  requests on one thread, so the mount downloads on another. Its interrupt
+  behaviour is *unverified*. It logs through `log`, and may log names at debug
+  level: the service installs no logger, and must not without filtering it.
+- Runtime: `/dev/fuse` and `fusermount3` (package `fuse3`). Since FUSE is
+  optional, the .deb and Fedora packages add `fuse3` to `Recommends`, and Arch
+  to `optdepends` (package names on Fedora and Arch *unverified*).
+- **The unit.** `NoNewPrivileges=yes` stops the setuid helper, and in a user
+  unit `LockPersonality=` and `RestrictRealtime=` imply it (*unverified*). The
+  packaged unit stays as it is. The opt-in is a drop-in, shipped as an example
+  that nothing installs into place, which sets those three to `no` and starts the
+  service with `--placeholders`. So turning placeholders on lowers the hardening
+  of a process that holds app passwords.
+- AppArmor's profile for `fusermount3` in newer Ubuntu releases may limit where
+  and how it mounts (*unverified*).
+
+### Sub-slices
+
+Each is one pull request, leaves the default unchanged, and adds its gate to
+the parity ledger. Tests of a real mount need `/dev/fuse` and `fusermount3`, so
+they are in a test target of their own, `crates/clouddrive/tests/mount.rs`,
+built only with the `mount-tests` feature. A plain `cargo test` or `cargo
+clippy --all-targets` leaves it out without saying so. Run it with `cargo test
+-p tuna-clouddrive --features mount-tests --test mount`. They are not marked
+`#[ignore]`: the `ratchet` check counts those against a budget. The
+`clouddrive-mount` job of the `desktop-proofs` lane lints the target and runs
+it, on a hosted `ubuntu-24.04` runner with `fuse3` installed, where the mounts
+work and a missing `/dev/fuse` fails the job.
+
+| # | Scope | Named cargo tests | Gate |
+| --- | --- | --- | --- |
+| 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
+| 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
+| 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
+| 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
+| 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
+
+Until 3e, no existing folder is moved, and nothing moves a `mounted` one back.
+Without the option, or if the mount fails, the service opens no drive for it and
+says so. `RemoveFolder` of it is `Failed`. The files of a disabled account's
+drive stay in the content folder, out of view, until the account is back. A
+dead mount after a crash is left for the person to detach, and its account is
+skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
+and is a real one. Making placeholders the default is not part of these, and
+needs 3g first.
 
 ## Alternatives
 
@@ -598,6 +1937,20 @@ open call, not a file on disk.
 - **Choosing the engine before the contract.** Rejected: its model would leak
   into the interface the shell and apps depend on.
 
+For placeholders on disk, instead of the FUSE mount:
+
+- **Stub or sparse files** in the real folder. Rejected: an app, or the sync's
+  own scan, could read one as real empty or zero content, and upload it over the
+  file.
+- **fanotify pre-content hooks**, which hold an access to a real file until it
+  is filled. Rejected for a user service: the pre-content class needs
+  `CAP_SYS_ADMIN` according to
+  [fanotify_init(2)](https://man7.org/linux/man-pages/man2/fanotify_init.2.html),
+  so it would take a privileged helper. The kernel version that its access
+  events need was not checked.
+- **GVfs.** Rejected: it gives apps no guaranteed `path()`, and has no offline
+  files.
+
 ## Open questions
 
 None of these has been verified. For the rclone slice:
@@ -609,8 +1962,6 @@ None of these has been verified. For the rclone slice:
 - How do short-lived GOA tokens reach rclone without being written to disk?
 - Do bisync and the VFS mount give per-file placeholders and pinning, or must
   the core keep them and use rclone only for transfers?
-- How does the document portal see a FUSE mount, so that Flatpak apps can open
-  and save these files?
 
 For the WebDAV engine:
 
@@ -618,10 +1969,20 @@ For the WebDAV engine:
   brute-force protection, and names that it changes, for example to another
   Unicode form.
 
+For placeholders on disk:
+
+- What the [Placeholders on disk](#placeholders-on-disk) design marks as
+  *unverified*, above all whether Flatpak apps can open and save through the
+  document portal, whether the unit drop-in lets `fusermount3` mount, and what a
+  stock session opens by itself.
+- Is it acceptable that turning placeholders on lowers the unit's hardening, or
+  should a separate process without app passwords do the mounting?
+
 For the service itself:
 
-- How long must a file be left alone before a watch starts its sync, so that one
-  saved in parts is not uploaded half-written?
+- Is the watch's quiet period of 5 seconds long enough that a file saved in
+  parts is not uploaded half-written? It has not been tried with real
+  applications.
 - Should deleting a local file delete the remote one, and how is that told
   apart from a lost or unmounted folder?
 
@@ -646,7 +2007,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  earlier versions, web-only items, the overall status and pausing.
+  earlier versions and restoring them, shares, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -657,14 +2018,20 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
-  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
-  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-STATUS`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-GVFS-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
+  `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
+  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
+  `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
-  `G-CLOUDDRIVE-ACCOUNT-LIVE` and `G-CLOUDDRIVE-SERVICE` for ledger row
-  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
-  plugin's own functions with PyGObject; only the launcher and the clipboard are
-  stand-ins.
+  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE`, `G-CLOUDDRIVE-HELD`
+  (listing and accepting held files) and `G-CLOUDDRIVE-CLOSED-UNSYNCED` for ledger row
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
+  plugin's own functions with PyGObject; only the launcher, the clipboard, the two
+  dialogs, the folder chooser and, for Sharing and Send to Cloud Drive, the
+  notification are stand-ins. `the_files_menu_sends_a_file_into_a_drive_over_the_bus`
+  sends a file and syncs it to the mock remote.
 - `crates/clouddrive/src/process.rs`: which folders the process uses, and the checks of
   its state folder.
 - `crates/clouddrive/tests/process.rs`: the arguments, failed starts, and that the unit
@@ -674,7 +2041,9 @@ For the service itself:
   `G-QS-CLOUD-DRIVES-REASON`, `G-QS-CLOUD-DRIVES-ABSENT` and
   `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
-  building the menu calls nothing, refused addresses, and each failure message.
+  building the menu calls nothing, refused addresses, each failure message, the
+  rows and caveat of Sharing, its dialog's widgets with a stand-in for GTK, and
+  what Send to Cloud Drive copies, refuses and leaves behind.
 - `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
   across restarts, refusals and failures, and that nothing private is told,
   against the stand-in for GOA in
@@ -686,3 +2055,173 @@ For the service itself:
   the test server.
 - Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a
   running Files and the Flatpak portal journey.
+
+## Security review
+
+The design had two reviews, both by an AI agent. The first is below, the second
+under [Second review](#second-review).
+
+An AI agent (Claude) did the first review on 2026-12-25, on the maintainer's delegated
+authority. It is **not an independent audit by a person**. It reviewed the design
+under *Confirming a share change (#3088)* as merged at
+[`88e1358d4`](https://github.com/tuna-os/tuna-desktop/commit/88e1358d409c199dc7282a92be548728d701dbea),
+and records the result for
+[#3088](https://github.com/tuna-os/tuna-desktop/issues/3088).
+
+**Verdict: passed with required changes.** The changes are made in the design
+above. The pass covers the design only. Each pull request that adds code to
+create, change or remove shares needs its own security review before it merges,
+and must meet the conditions below. It does not change the status of ADR 0010.
+
+### What was covered
+
+- The design, against `crates/compositor/src/capture_security.rs`, `DeclareBusName`
+  in the control protocol and the GTK shell, the DRM backend's use of libseat,
+  the share listing of the WebDAV engine, the service's user unit and ADR 0010.
+- Flatpak's accessibility bus proxy
+  ([`flatpak-run-dbus.c`](https://github.com/flatpak/flatpak/blob/main/common/flatpak-run-dbus.c))
+  and Nextcloud's
+  [`ShareAPIController.php`](https://github.com/nextcloud/server/blob/master/apps/files_sharing/lib/Controller/ShareAPIController.php),
+  with what removing a share does in its
+  [share manager](https://github.com/nextcloud/server/blob/master/lib/private/Share20/Manager.php)
+  and
+  [share provider](https://github.com/nextcloud/server/blob/master/lib/private/Share20/DefaultShareProvider.php),
+  all read from their main branches on the review date, not from a pinned or
+  shipped version.
+
+**Not covered:** any share-changing code (there is none); any run against a real
+Nextcloud, Flatpak, GOA or session; Nextcloud's link password and expiry rules;
+team folders and other share providers than the default one; Flatpak portals'
+remote-desktop permissions; other sandboxes than Flatpak.
+
+### Accepted: native programs of the same user
+
+For this design only, they are out of scope. Such a program gets the account's
+app password from GOA and calls Nextcloud itself, so no dialog of this service
+can stop it from sharing. That reason holds whatever is decided about ADR 0010.
+The forgeries listed above can also mislead the person; a program that can do
+that can already draw its own window. The dialog is for everyone else: it keeps a
+sandboxed app that was allowed to call the service, and a mistaken program, from
+changing shares without the person's yes. This relies on no sandboxed app having
+the bus name by default, and nothing in the repository grants it. An app with the
+whole session bus or with GOA counts as a native program.
+
+### Findings
+
+| # | Finding in the reviewed design | Disposition |
+| --- | --- | --- |
+| 1 | Nothing required a share id to belong to the file in the request, so the dialog could name one file while another's share was changed or removed | Fixed in the design |
+| 2 | A share id from a caller could reach the request address unchecked | Fixed: digits only |
+| 3 | "The same file" could be met by comparing the text of `/proc/<pid>/exe`, which another mount namespace can fake; the existing capture check does compare paths and falls back to the PID | Fixed: device and inode, and no fallback |
+| 4 | A removal was checked by listing shares, which by path reports "gone" after a rename | Fixed: asked by share id |
+| 5 | The 10 second pause did not follow a confirmed dialog, so a look-alike could appear right after a yes | Fixed |
+| 6 | The 1 second delay did not start again after the dialog was covered | Fixed |
+| 7 | Line separators and invisible characters were neither refused nor marked; long or look-alike text could hide or imitate an id | Fixed in the design; homoglyphs are accepted |
+| 8 | Nothing kept the button from being an exported D-Bus action or having a test switch | Fixed |
+| 9 | The session bus name can belong to a session that is not on screen | Fixed: treated as locked |
+| 10 | It was open whether a fake seat service can run the genuine compositor | Not verified; assumed possible. Only a native program can, so it is accepted |
+| 11 | A stale `ShowLink` allowance, and which shell gets `ShowLink` and `Warn` after a restart, were unspecified | Fixed |
+| 12 | `FindRecipients` and `ListShareIds` disclose directory and share data to any caller | Accepted: the bus name is not given to sandboxed apps. The search is limited to this server |
+| 13 | A file replaced between the last read and the `POST` is shared until the check removes it, and the server may already have notified the recipient | Accepted: the API has no condition to send. A public link is not offered |
+| 14 | A service that exits after sending leaves the checks, a removal or `Warn` undone | Accepted as the stated limit: a link nobody was given stays visible in Sharing |
+| 15 | A program may repeat dialogs after each pause | Accepted: nothing is shared without a yes. The second review added a 10 minute pause after 3 in a row |
+| 16 | A member of a group who neither made its share nor owns the file could confirm "remove access: group", and Nextcloud would remove only the member's own access | Fixed: only shares the account made or of its own files are changed or removed |
+| 17 | Removing a share with a person or a group also deletes public links made through it, and keeps what they shared with people or groups, which the dialog did not say | Fixed: said in the dialog. Accepted: the service cannot tell which are affected. The second review read the server differently, so the dialog now promises neither |
+
+No change was needed for these:
+
+- **Who answers.** Only the reply to the service's own call, from the unique name
+  it called, counts. That name must be one the supervised shell declared, and the
+  GTK shell already declares the connection it would serve the prompter on.
+- **Accessibility.** The Flatpak proxy lets a sandboxed app embed its own tree and
+  query or notify the registry. It has no rule that calls another app's widgets
+  or generates input (condition 2).
+- **Remote input.** A sandboxed app that the person gave control of the desktop
+  can press the button. It could as well share in a browser.
+- **Busy and lock handling.** Every unclear case ends without a request.
+
+### Answers to "open for the review"
+
+- **The 1 and 10 second delays** are accepted, with findings 5 and 6.
+- **Nextcloud permissions and link defaults.** As read, a public link gets the
+  requested permissions, plus the share bit on some servers, which the design
+  already leaves out of the comparison. For a person or group share the
+  controller forces read and adds no share bit. It adds no password or
+  expiry; what the share manager adds is **not verified**. The design fails closed
+  if the server does otherwise (condition 4), except that an added expiry is
+  accepted (second review).
+- **The race** between the last read and the request cannot be closed with this
+  API. Finding 13; a permission change replaces only the permissions, with the
+  confirmed value.
+
+### Conditions
+
+Share-changing code does not merge until each is met by a test. Where one cannot
+be met, the code must refuse the change.
+
+1. Every test under *Tests an implementation owes*, and those for the compositor
+   and shell after it.
+2. A client behind `xdg-dbus-proxy` with Flatpak's accessibility rules cannot
+   find and press the confirming button, and X11 test input (XTEST) from an X
+   client does not reach the dialog.
+3. A compositor takes `org.tuna.Shell.Identity` only on the DRM backend in a
+   person's session: not nested, headless or as the greeter.
+4. Against a real Nextcloud, with its version recorded: each kind of share at
+   view and edit, a server that enforces a link password and one that enforces
+   expiry, the answer for a removed share id, and `uid_owner` with a sign-in name
+   that differs from the user id. Also a group share that someone else made of
+   someone else's file, with the account in the group (no `DELETE` is sent and
+   the account keeps its access), and the removal of a share whose recipient made
+   a public link and a further share. Any difference from the design ends in no
+   share, a removed share or `CheckShare`, never in success. Also a server with a
+   default link expiry and one that requires link passwords, each run for create,
+   change and remove before share changes are turned on for people; the added
+   expiry is not a difference. Record what removing a share does to the links and
+   shares its recipient made.
+5. Its own security review of the code.
+
+### Measured against Nextcloud 35.0.4
+
+`scripts/tuna-nextcloud-share-probe` sends the requests of condition 4 to a real
+Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
+the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
+pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
+only: there is no share code yet, so what the service does with these answers is
+still untested, and condition 4 is **not yet met**.
+
+| Case | Answer |
+| --- | --- |
+| Person and group share at view (1) and edit (3), changed to the other | As requested; no password or expiry |
+| Public link at view and edit, changed to the other | 17 and 19: the server adds the right to share on (16) |
+| A removed share id, or one that never existed | `GET` and `DELETE`: 404, `Wrong share ID, share does not exist` |
+| Signed in with the e-mail address | `uid_owner`, `uid_file_owner` and the principal give the user id, not the address |
+| A group share a third person made of another's file, seen by a member | `can_edit` and `can_delete` false |
+| That member's `DELETE` | Success. The member loses the share and the file (404); the group share stays |
+| Removing a person or group share whose recipient made a public link and a further share | The link is deleted; the further share stays and its `uid_owner` becomes the file's owner |
+| Default or enforced link expiry: new link | The server adds an expiry, about 7 days ahead |
+| Enforced link password: new link without one | 403, `Passwords are enforced for link and mail shares` |
+| Enforced link password: new link with one | `share_with` is `redacted`, not empty |
+| Any of the three policies: person share | Unaffected |
+| Any of the three policies: an older link without expiry or password, changed to edit | **Success, and it still has neither** |
+| Any of the three policies: change or removal of a link | Succeeds |
+| More than 20 new shares by one account in 10 minutes | 429 with an empty body, not an OCS answer |
+
+For the code that changes shares:
+
+- Widening an older link on a server that enforces passwords or expiry is a
+  **difference from the design**, which expects such a server to refuse. By
+  condition 4 it must not end in success, so that code has to refuse the change.
+- It must not compare `share_with` of a public link.
+- It must take a 429 without a body as a refusal.
+
+### Second review
+
+Claude did this review on 2026-12-25 at the request of the repository owner. It
+is **not an independent audit by a person**. It checked the design as it was at
+[`c196ff3cf`](https://github.com/tuna-os/tuna-desktop/commit/c196ff3cf), and is
+recorded on [#3088](https://github.com/tuna-os/tuna-desktop/issues/3088). It read
+Nextcloud's source (`master`), Flatpak's accessibility bus filter, `dbus-broker`
+and `libseat`; no real Nextcloud server was used.
+
+**Outcome: passed with required changes**, which are now in the design above.
+The conditions above stay, and ADR 0010 stays Proposed.

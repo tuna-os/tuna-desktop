@@ -1,4 +1,4 @@
-# ADR 0023: Build the shell on Rune as a proof of concept, on a branch
+# ADR 0029: Build the shell on Rune as a proof of concept, on a branch
 
 - Status: Accepted by the owner for a proof of concept only; continues as an experiment on this
   branch ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569)). [0018](0018-rune-ui-framework-evaluation.md) and
@@ -10,8 +10,7 @@
   [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569) (what happens next),
   epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
 
-`main` has a different ADR 0023 (remote assistance), so this record must take a free number if the
-branch ever takes in `main`.
+This was ADR 0023 on the branch until it took in `main`, whose ADR 0023 is about remote assistance.
 
 ## Context
 

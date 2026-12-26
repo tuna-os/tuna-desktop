@@ -172,21 +172,32 @@ a11y_shell_pid() {
 
 # G-A11Y-HIGH-CONTRAST: the open surface's frames with high-contrast off, on
 # and off again (high-contrast-$1-{off,on,again}.png), the shell running on.
+# $2, if given, runs while the key is on.
 a11y_high_contrast_frames() {
     scrot -o "$ARTIFACTS/high-contrast-$1-off.png" >/dev/null
     tuna_gsettings_set "$A11Y_INTERFACE" high-contrast true
     # Past the menu's 400 ms background transition.
     sleep 2
     scrot -o "$ARTIFACTS/high-contrast-$1-on.png" >/dev/null
+    ${2:-:}
     tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
     sleep 2
     scrot -o "$ARTIFACTS/high-contrast-$1-again.png" >/dev/null
 }
 
+# Quick settings changes size with high contrast, so its buttons' bounds are
+# read again while the key is on (#2980).
+a11y_high_contrast_qs_on() {
+    a11y_focus_dump high-contrast-qs-on "$hc_shell" G-A11Y-HIGH-CONTRAST
+    cstate "$hc_popups == 1" "quick settings popup with high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast closed quick settings"
+    cp "$CSTATE" "$ARTIFACTS/high-contrast-qs-on-state.json"
+}
+
 # high-contrast restyles the shell's open surfaces live and reversibly, read
 # from pixels inside the accessible tree's rectangles: quick settings' system
-# buttons gain an outline on a darker menu, and the Run a Command dialog's
-# hint gains contrast on a darker card.
+# buttons gain an outline on a darker menu, the Run a Command dialog's hint
+# gains contrast on a darker card, and the overview's dash gains an outline.
 a11y_high_contrast_proof() {
     tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
     # The pointer rests on the system indicators throughout, outside the
@@ -204,9 +215,10 @@ a11y_high_contrast_proof() {
     sleep 2
     a11y_focus_dump high-contrast-qs "$hc_shell" G-A11Y-HIGH-CONTRAST
     cp "$CSTATE" "$ARTIFACTS/high-contrast-qs-state.json"
-    a11y_high_contrast_frames qs
+    a11y_high_contrast_frames qs a11y_high_contrast_qs_on
     "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" controls \
         "$ARTIFACTS/a11y-focus-high-contrast-qs.json" "$ARTIFACTS/high-contrast-qs-state.json" \
+        "$ARTIFACTS/a11y-focus-high-contrast-qs-on.json" "$ARTIFACTS/high-contrast-qs-on-state.json" \
         "$ARTIFACTS/high-contrast-qs-off.png" "$ARTIFACTS/high-contrast-qs-on.png" \
         "$ARTIFACTS/high-contrast-qs-again.png" "Settings" "Lock Screen" >&2 ||
         fail G-A11Y-HIGH-CONTRAST "high-contrast did not outline quick settings' buttons live, or did not go away again"
@@ -226,9 +238,72 @@ a11y_high_contrast_proof() {
         fail G-A11Y-HIGH-CONTRAST "high-contrast did not raise the Run a Command dialog's contrast live, or did not go away again"
     xdotool key Escape
     a11y_layer "$RUN_DIALOG_LAYER" " | not" || fail G-A11Y-HIGH-CONTRAST "Escape did not close the dialog"
+
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1' "overview for high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "Super opened no overview"
+    sleep 1.5
+    cp "$CSTATE" "$ARTIFACTS/high-contrast-overview-state.json"
+    a11y_high_contrast_frames overview
+    "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" dash \
+        "$ARTIFACTS/high-contrast-overview-state.json" \
+        "$ARTIFACTS/high-contrast-overview-off.png" "$ARTIFACTS/high-contrast-overview-on.png" \
+        "$ARTIFACTS/high-contrast-overview-again.png" >&2 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast did not outline the overview's dash live, or did not go away again"
+    xdotool key Super_L
+    cstate '(.overview_open | not) and .overview_progress == 0' "overview closed after high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "Super did not close the overview"
     [ "$(a11y_shell_pid || true)" = "$hc_shell" ] ||
         fail G-A11Y-HIGH-CONTRAST "the shell restarted while high-contrast was switched"
-    pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu and raises the Run a Command dialog's text contrast; off again, both look as before"
+    pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu, raises the Run a Command dialog's text contrast and outlines the overview's dash; off again, all look as before"
+}
+
+# Every exit from G-A11Y-TEXT-SIZE with the key changed goes through here.
+a11y_text_size_fail() {
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    fail G-A11Y-TEXT-SIZE "$1"
+}
+
+# The height and width the accessible tree gives the open dialog's hint.
+# $1 label of the dump. The dump tool reports its node count on stdout,
+# which must not become part of the size.
+a11y_text_size_read() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-focus-text-size-$1.json" 20 \
+        --pid "$text_shell" >&2 || return 1
+    jq -er '[.[] | select(.name == "Press ESC to close" and .showing and .bounds != null)][0].bounds
+        | select(. != null) | "\(.[2]) \(.[3])"' "$ARTIFACTS/a11y-focus-text-size-$1.json"
+}
+
+# Large Text reaches an open shell dialog live: the Run a Command dialog,
+# opened with real keys, at text-scaling-factor 1.0, 1.5 and reset.
+a11y_text_size_proof() {
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    cstate '(.overview_open | not) and (.locked | not)' "desktop for text size" ||
+        fail G-A11Y-TEXT-SIZE "the overview or lock screen was still up"
+    text_shell="$(a11y_shell_pid)" || fail G-A11Y-TEXT-SIZE "expected exactly one owned shell"
+    xdotool key alt+F2
+    a11y_layer "$RUN_DIALOG_LAYER" "" || fail G-A11Y-TEXT-SIZE "Alt+F2 opened no dialog"
+    sleep 1.5
+    text_before="$(a11y_text_size_read before)" || fail G-A11Y-TEXT-SIZE "no hint in the open dialog"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.5
+    sleep 2
+    text_large="$(a11y_text_size_read large)" || a11y_text_size_fail "no hint at text 1.5"
+    scrot -o "$ARTIFACTS/text-size-large.png" >/dev/null || a11y_text_size_fail "no frame at text 1.5"
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    sleep 2
+    text_again="$(a11y_text_size_read again)" || fail G-A11Y-TEXT-SIZE "no hint after the reset"
+    # The line is half as high again, give or take hinting: at least a
+    # quarter higher. Its width may be the card's, so it only must not shrink.
+    echo "$text_before $text_large" |
+        awk '{ exit !($3 >= $1 && $4 * 4 >= $2 * 5) }' ||
+        fail G-A11Y-TEXT-SIZE "the open dialog's text did not grow at 1.5 ($text_before then $text_large)"
+    [ "$text_again" = "$text_before" ] ||
+        fail G-A11Y-TEXT-SIZE "the reset did not restore the text ($text_before then $text_again)"
+    xdotool key Escape
+    a11y_layer "$RUN_DIALOG_LAYER" " | not" || fail G-A11Y-TEXT-SIZE "Escape did not close the dialog"
+    [ "$(a11y_shell_pid || true)" = "$text_shell" ] ||
+        fail G-A11Y-TEXT-SIZE "the shell restarted while the text size was switched"
+    pass G-A11Y-TEXT-SIZE "the open Run a Command dialog's text grows live at text-scaling-factor 1.5 ($text_before to $text_large) and returns on reset"
 }
 
 # The accessibility menu across one deliberate shell restart: a row

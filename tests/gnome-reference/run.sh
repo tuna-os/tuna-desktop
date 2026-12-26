@@ -54,9 +54,13 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | shield-motion.js | overview-transitions.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
+case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-hover-panel.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
 export GREF_TIMEOUT=240
+# settings-scenes.js locks twice and waits out every provider and crossfade.
+if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+    GREF_TIMEOUT=600
+fi
 # orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
 # autospawns, gets one generic module whose "synthesis" appends the
 # utterance to /out/spoken.log (the configuration of
@@ -99,16 +103,32 @@ fi
 if [ "$GREF_SCRIPT" = desktop-motion.js ] || [ "$GREF_SCRIPT" = shield-motion.js ]; then
     rm -f /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gnome.service
 fi
+# settings-scenes.js: the providers, apps and icon theme its scenes use, where
+# GNOME Shell reads them.
+if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+    python3 -I /gref/settings-fixtures.py install
+fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
 dbus-run-session -- sh -c '
-  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | shield-motion.js | overview-transitions.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-hover-panel.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
   # Search shows apps only: the host and the image have different
   # search providers installed.
   gsettings set org.gnome.desktop.search-providers disable-external true
+  # Date-menu frames are checked in pixels (tuna-menu-close-pixels.py
+  # check-gnome), which needs a flat background unlike the menu.
+  if [ "$GREF_SCRIPT" = transient-motion.js ]; then
+      gsettings set org.gnome.desktop.background picture-options none
+      gsettings set org.gnome.desktop.background color-shading-type solid
+      gsettings set org.gnome.desktop.background primary-color "#3584e4"
+  fi
+  if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+      python3 -I /gref/settings-fixtures.py serve >/out/settings-fixtures.log 2>&1 &
+      sleep 1
+  fi
   timeout "$GREF_TIMEOUT" gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
       --automation-script "/gref/$GREF_SCRIPT"
 ' || status=$?

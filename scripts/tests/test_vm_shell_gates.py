@@ -22,6 +22,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import time
@@ -620,6 +621,28 @@ def network_panel(title="Connected", checked=True, focused=None, switch=True, ex
              "extents": list(extents) if role == "switch" else [0, 0, 0, 0]} for role, name, depth in rows]
 
 
+NAME_EXTENTS = [400, 270, 480, 24]
+POWER_ROWS = ("Suspend", "Restart\u2026", "Power Off\u2026", "Log Out\u2026")
+
+
+def users_reading(real_name=""):
+    return {"user_name": "tuna-test", "real_name": real_name}
+
+
+def node(role, name, depth, extents=(0, 0, 0, 0)):
+    return {"role": role, "name": name, "depth": depth, "checked": False, "focused": False, "extents": list(extents)}
+
+
+# Settings' Region page, its Formats chooser and its printers panel as the
+# settings probe recorded them (ci run 51728625142), trimmed.
+FORMATS_ROW_EXTENTS, GERMANY_EXTENTS, SELECT_EXTENTS = [333, 231, 558, 54], [129, 294, 133, 18], [800, 10, 60, 34]
+UNLOCK_EXTENTS, ADD_PRINTER_EXTENTS = [869, 46, 30, 34], [533, 460, 159, 44]
+REGION_NAMES = {"": "United States", "de_DE.UTF-8": "Germany"}
+# The Add Printer dialog as ci run 51782434998 dumped it, trimmed; its own window.
+SEARCH_EXTENTS, PAGE_EXTENTS, ADD_EXTENTS = [0, 432, 456, 34], [0, 46, 480, 386], [382, 0, 85, 34]
+FAKE_ADDRESS, FAKE_QUEUE = "127.0.0.1:8631", "tuna-loopback"
+
+
 class SettingsNetwork(unittest.TestCase):
     def test_the_switch_is_the_one_in_the_wired_group_whatever_its_name(self):
         for title in ("Connected", "another title"):
@@ -729,6 +752,7 @@ class World:
         self.profile_tree = sorted(self.profiles, key=lambda p: p["name"], reverse=True) \
             if "profile-tree-order" in self.quirks else self.profiles
         self.arrows, self.arrows_due, self.focus_blink, self.profile_picks = [], [], False, []
+        self.plugs = 0
         self.sound_menu = False
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
@@ -744,6 +768,126 @@ class World:
         self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
         self.switch_reverts = False
         self.accent, self.accents = "purple", []
+        # AccountsService RealName (useradd without -c leaves it empty), Settings' Name entry, the dialogs.
+        self.real_name, self.users_saved, self.entry, self.entry_focused = "", None, "", False
+        self.power_menu = self.end_session = self.auth_dialog = self.logged_out = False
+        self.log_outs = []
+        # org.gnome.system.locale region, Settings' Formats chooser and its printers panel.
+        self.region, self.region_saved, self.chooser, self.picked, self.row_clicks = "", None, False, "", 0
+        self.unlocked, self.add_dialog, self.password, self.printer_clicks = False, False, "", []
+        self.entry_active, self.address, self.row_selected, self.queues = False, "", False, {}
+
+    def region_probe(self, sub):
+        if sub == "start":
+            self.region_saved = self.region
+        elif sub == "release":
+            saved, self.region_saved = self.region_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "region-not-restored" not in self.quirks:
+                self.region = saved
+            return {"released": True, "restored": {"region": self.region}}
+        elif sub == "settings":
+            self.open_settings("region")
+            self.chooser, self.picked = False, self.region
+            return {"pid": 900}
+        else:
+            assert sub == "read", sub
+        return {"region": self.region, "locale1": ["LANG=en_US.UTF-8"], "formats_locale": None}
+
+    def printers_probe(self, sub):
+        if sub == "release":
+            self.close_settings()
+            if "printers-queue-stuck" not in self.quirks:
+                self.queues = {}
+            return {"released": True, "queues_left": sorted(self.queues)}
+        if sub == "settings":
+            self.open_settings("printers")
+            return {"pid": 900}
+        if sub == "journal":
+            return {"lines": ["polkit: x"]}
+        if sub == "queue":
+            return {"queues": dict(self.queues)}
+        assert sub == "start", sub
+        return {"since": 1, "address": FAKE_ADDRESS}
+
+    def click_formats(self):
+        self.row_clicks += 1
+        dead = "region-dead-row" in self.quirks or ("region-click-lost" in self.quirks and self.row_clicks == 1)
+        self.chooser = not dead
+
+    def click_germany(self):
+        self.picked = "de_DE.UTF-8"
+
+    def click_select(self):
+        self.chooser = False
+        if "region-select-ignored" not in self.quirks:
+            self.region = self.picked
+
+    def click_unlock(self):
+        self.printer_clicks.append("unlock")
+        self.auth_dialog, self.password = "printers-no-polkit" not in self.quirks, ""
+
+    def click_add_printer(self):
+        self.printer_clicks.append("add")
+        self.add_dialog = self.unlocked
+
+    def found(self):
+        return self.address == FAKE_ADDRESS and "printers-no-device" not in self.quirks
+
+    def click_search(self):
+        self.entry_active = True
+
+    def click_row(self):
+        self.row_selected = self.found()
+
+    def click_add(self):
+        if not self.row_selected:
+            return
+        self.printer_clicks.append("queue")
+        self.add_dialog = self.entry_active = False
+        if "printers-second-prompt" in self.quirks:
+            self.auth_dialog, self.password = True, ""
+        else:
+            self.queue_added()
+
+    def queue_added(self):
+        if "printers-add-fails" not in self.quirks:
+            self.queues = {FAKE_QUEUE: f"ipp://{FAKE_ADDRESS}/printers/{FAKE_QUEUE}"}
+
+    def printers_targets(self):
+        if self.add_dialog:
+            return [(SEARCH_EXTENTS, self.click_search), (PAGE_EXTENTS[:3] + [48], self.click_row),
+                    (ADD_EXTENTS, self.click_add)]
+        return [(UNLOCK_EXTENTS, self.click_unlock), (ADD_PRINTER_EXTENTS, self.click_add_printer)]
+
+    def region_targets(self):
+        if self.chooser:
+            return [(GERMANY_EXTENTS, self.click_germany), (SELECT_EXTENTS, self.click_select)]
+        return [(FORMATS_ROW_EXTENTS, self.click_formats)]
+
+    def region_nodes(self):
+        shown = REGION_NAMES[self.region]
+        nodes = [node("button", "Formats", 21, FORMATS_ROW_EXTENTS), node("label", "Formats", 24),
+                 node("label", shown, 24)]
+        if self.chooser:
+            nodes += [node("dialog", "Formats", 3, [0, 0, 900, 600]), node("list item", "", 23),
+                      node("label", "Germany (German)", 25, GERMANY_EXTENTS), node("button", "Select", 17, SELECT_EXTENTS)]
+        return nodes
+
+    def printers_nodes(self):
+        nodes = [node("grouping", "Printers", 9), node("button", "Add Printer\u2026", 20, ADD_PRINTER_EXTENTS)]
+        if not self.unlocked:
+            nodes.append(node("button", "Unlock\u2026", 18, UNLOCK_EXTENTS))
+        if self.add_dialog:
+            dialog = [node("frame", "Add Printer", 1, [0, 0, 480, 490]), node("button", "Cancel", 9),
+                      node("button", "Add", 9, ADD_EXTENTS), node("entry", "", 9, SEARCH_EXTENTS)]
+            if not self.found():
+                dialog += [node("grouping", "No Printers Found", 9, PAGE_EXTENTS),
+                           node("label", "No Printers Found", 12)]
+            nodes += [{**n, "toplevel": "Add Printer"} for n in dialog]
+        return nodes
 
     def appearance(self, sub, key=None, value=None):
         if sub == "set":
@@ -813,9 +957,62 @@ class World:
             assert sub == "read", sub
         return network_reading(self.wired)
 
+    def shown_name(self):
+        return self.real_name or "tuna-test"
+
+    def users(self, sub):
+        if sub == "start":
+            self.users_saved = self.real_name
+        elif sub == "release":
+            saved, self.users_saved = self.users_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "users-not-restored" not in self.quirks:
+                self.real_name = saved
+            return {"released": True, "restored": users_reading(self.real_name)}
+        elif sub == "settings":
+            self.open_settings("users")
+            self.entry, self.entry_focused = self.shown_name(), False
+            return {"pid": 900}
+        elif sub in ("settings-log", "journal"):
+            lines = [f"{sub} {n} " + "x" * 280 for n in range(15)]
+            if sub == "journal" and "users-refused" in self.quirks:
+                lines.append("accounts-daemon[700]: Not authorized")
+            return {"lines": lines}
+        else:
+            assert sub == "read", sub
+        return users_reading(self.real_name)
+
+    def click_name(self):
+        self.entry_focused = "users-no-focus" not in self.quirks
+
+    def users_key(self, names):
+        if not self.entry_focused:
+            return
+        if names == ("ctrl", "a"):
+            self.entry = ""
+        elif names == ("spc",):
+            self.entry += " "
+        elif names == ("ret",):
+            if "users-authentication" in self.quirks:
+                self.auth_dialog = True
+            elif not self.quirks & {"users-ignored", "users-refused"}:
+                self.real_name = self.entry
+        else:
+            self.entry += names[-1].upper() if names[0] == "shift" else names[-1]
+
     def settings_nodes(self):
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
+        if self.panel == "region":
+            return self.region_nodes()
+        if self.panel == "printers":
+            return self.printers_nodes()
+        if self.panel == "users":
+            return [{"role": "list item", "name": "Name Name", "depth": 22, "focused": False, "extents": [0, 0, 0, 0]},
+                    {"role": "text", "name": "Name", "depth": 25, "focused": self.entry_focused,
+                     "extents": list(NAME_EXTENTS)}]
         if self.panel == "network":
             x, y, w, h = SWITCH_EXTENTS
             if self.late_layout:  # the panel is still moving into place on this read
@@ -857,6 +1054,8 @@ class World:
                 self.profile_item, self.focus_blink = item, "profile-focus-blinks" in self.quirks
 
     def settings_key(self, names):
+        if self.panel == "users":
+            return self.users_key(names)
         self.land_arrows()
         if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
@@ -923,11 +1122,16 @@ class World:
         return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
 
     def profile(self, sub, *args):
+        if sub == "tree" and self.panel == "region" and "settings-a11y-late" in self.quirks:
+            self.quirks.discard("settings-a11y-late")
+            return {"gates_error": "RuntimeError: the application's accessibility root is not unique (0 roots)"}
         if sub == "stored":
             assert self.card is None and args == (CARD,), "read before the card is back, by its name"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": "RuntimeError: no state file"}
             if "profile-lost" in self.quirks:
                 self.stored = None
-            return {"stored": self.stored}
+            return {"stored": STEREO["name"] if "profile-store-changed" in self.quirks else self.stored}
         if sub in ("settings-log", "journal", "boot-journal"):
             assert sub != "boot-journal" or self.card is not None, "read before the card is unplugged"
             if "diagnosis-fails" in self.quirks:
@@ -954,13 +1158,25 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        unread = self.quirks & {"profile-await-fails", "profile-card-gone", "profile-inactive", "profile-unread"}
+        if unread and self.plugs > 1:  # after the reboot
+            if sub == "await":
+                return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
+            if "profile-unread" in unread:
+                return {"gates_error": "RuntimeError: pw-dump failed"}
+            if "profile-card-gone" in unread:
+                return {"card": None, "default": SINK, "default_device": 40, "stored": None, "outputs": [HDA_OUTPUT]}
+            if "profile-inactive" in unread:
+                return {"card": {"id": 70, "name": CARD, "active": None, "profiles": list(self.profiles)},
+                        "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         if sub == "await" and "profile-no-output" in self.quirks:
             self.card = {"name": "off", "description": "Off"}
             return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
         if self.card is None:
             return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
-        return {"card": {"id": 70, "name": CARD, "active": self.card, "profiles": list(self.profiles)},
+        name = CARD + ".2" if "profile-renamed" in self.quirks and self.plugs > 1 else CARD
+        return {"card": {"id": 70, "name": name, "active": self.card, "profiles": list(self.profiles)},
                 "default": "usb", "default_device": 70, "stored": self.stored, "outputs": outputs}
 
     def logical_width(self):
@@ -1142,6 +1358,19 @@ class World:
             else:
                 self.overview, self.prev_focus = True, self.focused
             return
+        if self.auth_dialog and self.panel == "printers" and names != ("esc",):
+            return self.password_key(names)
+        if self.entry_active and self.panel == "printers" and self.focused == 90 and names[0] != "meta_l" \
+                and names != ("esc",):
+            keys = {("dot",): ".", ("shift", "semicolon"): ":"}
+            self.address += keys.get(names, names[-1])
+            return
+        if self.auth_dialog or self.end_session:
+            if names == ("esc",):
+                self.auth_dialog = self.end_session = False
+            elif names == ("ret",) and self.end_session:
+                self.end_session = False  # Cancel holds the focus
+            return
         if self.qs or self.date or self.banner_focus:
             return self.ui_key(names)
         if self.focused == 90 and names[0] != "meta_l":
@@ -1199,6 +1428,18 @@ class World:
             if inside(point, grown):
                 return ident
         return None
+
+    def password_key(self, names):
+        if names == ("ctrl", "a"):
+            self.password = ""
+        elif names == ("ret",):
+            if self.password == "tuna" and "printers-bad-password" not in self.quirks:
+                self.auth_dialog = False
+                if self.unlocked:
+                    self.queue_added()
+                self.unlocked = True
+        else:
+            self.password += names[-1]
 
     def press(self):
         self.down = True
@@ -1274,6 +1515,13 @@ class World:
         if self.panel == "network" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
             rows.append(([left + x, top + y, w, h], self.click_switch))
+        if self.panel in ("region", "printers") and self.focused == 90 and not self.auth_dialog:
+            left, top = self.windows[90]["rect"][:2]
+            wanted = self.region_targets() if self.panel == "region" else self.printers_targets()
+            rows += [([left + x, top + y, w, h], action) for (x, y, w, h), action in wanted]
+        if self.panel == "users" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], NAME_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_name))
         for note in self.banners():
             if note.get("title") == "Sign in to Network":
                 rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
@@ -1428,6 +1676,8 @@ class World:
         return items
 
     def qs_items(self):
+        if self.power_menu:
+            return list(POWER_ROWS)
         return [line.split(": ", 1)[1] for line in golden_lines("quick-settings", "Top Bar")[6:]
                 if not any(line.split(": ", 1)[1].startswith(a) for a in ABSENT)]
 
@@ -1448,7 +1698,13 @@ class World:
             self.shell_volume_key(names)
         elif names == ("ret",):
             item = items[self.ui_focus]
-            if item == "Do Not Disturb":
+            if item == "Power Off Menu" and "users-no-power-menu" not in self.quirks:
+                self.power_menu, self.ui_focus = True, 0
+            elif item == "Log Out\u2026":
+                self.qs = self.power_menu = False
+                self.end_session = True
+                self.log_outs.append("Tuna Renamed" if "users-shell-stale" not in self.quirks else "")
+            elif item == "Do Not Disturb":
                 self.dnd = not self.dnd
             elif item == "Open sound output menu":
                 self.sound_menu = not self.sound_menu
@@ -1463,6 +1719,8 @@ class World:
             if self.date and self.expanded:
                 self.expanded = False
                 self.ui_focus = self.date_items().index(self.APP)
+            elif self.power_menu:
+                self.power_menu, self.ui_focus = False, 0
             elif self.sound_menu:
                 self.sound_menu = False
             else:
@@ -1488,6 +1746,19 @@ class World:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
         else:
             lines("panel", "Top Bar")
+        if self.power_menu:
+            for row in POWER_ROWS:
+                add("Top Bar", "button", row, focused=POWER_ROWS[self.ui_focus] == row)
+        if self.auth_dialog:
+            add("Authentication Required", "label", "Authentication Required")
+            add("Authentication Required", "text", "Password")
+        if self.end_session:
+            name = "tuna-test" if "users-shell-stale" in self.quirks else self.shown_name()
+            add("End Session", "label", f"Log Out {name}")
+            add("End Session", "label", f"{name} will be logged out automatically in 60 seconds")
+        if self.qs and "printers-shell-stale" not in self.quirks:
+            for name in self.queues:
+                add("Top Bar", "label", name)
         if self.sound_menu:
             for name in self.shell_outputs():
                 add("Top Bar", "button", name)
@@ -1586,8 +1857,11 @@ class FakeQmp:
             return [{"name": mouse, "index": index, "absolute": index == 2, "current": mouse == self.mouse}
                     for index, mouse in ((2, "QEMU HID Tablet"), (3, "QEMU Virtio Mouse"))]
         if name == "device_add":
-            assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
-            forgot = "profile-forgotten" in self.world.quirks
+            assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True,
+                            "port": "4"}
+            self.world.plugs += 1
+            forgot = self.world.plugs > 1 and self.world.quirks & {
+                "profile-forgotten", "profile-store-changed", "profile-renamed"}
             self.world.card = next((p for p in self.world.profiles if p["name"] == self.world.stored and not forgot),
                                    STEREO)
             return {}
@@ -1678,6 +1952,15 @@ class FakeAgent:
         if action == "gates-network":
             assert args[1] and timeout >= 60
             return w.network(args[0])
+        if action == "gates-users":
+            assert args[1] and timeout >= 60
+            return w.users(args[0])
+        if action == "gates-region":
+            assert args[1] and timeout >= 60
+            return w.region_probe(args[0])
+        if action == "gates-printers":
+            assert args[1] and timeout >= 60
+            return w.printers_probe(args[0])
         if action == "gates-touchpad":
             assert timeout >= 60
             return w.touchpad(*args)
@@ -1712,7 +1995,7 @@ def run_world(quirks=(), results=None):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "sound-profile-result.json")
+        result = Path(out, "shell-gates", "settings-users-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -1721,7 +2004,8 @@ def run_world(quirks=(), results=None):
 class EndToEnd(unittest.TestCase):
     def test_every_gate_passes_on_a_session_that_behaves(self):
         records, world, steps = run_world()
-        self.assertEqual(set(records), set(shell.GATES))
+        # The restart half records after the reboot, not here.
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
         failed = {name: detail for name, (ok, detail) in records.items() if not ok}
         self.assertEqual(failed, {})
         self.assertFalse(world.dnd, "banners are back on at the end")
@@ -1798,6 +2082,8 @@ class EndToEnd(unittest.TestCase):
             "balance-settings-dead": ("V-SOUND-BALANCE", "Balance slider"),
             "balance-not-hda": ("V-SOUND-BALANCE", "not the ALSA HDA device"),
             "balance-node-stale": ("V-SOUND-BALANCE", "sink node"),
+            "profile-ignored": ("V-SOUND-PROFILE", "active profile"),
+            "profile-shell-stale": ("V-SOUND-PROFILE", "output list"),
         }
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
@@ -1810,13 +2096,15 @@ class EndToEnd(unittest.TestCase):
                 also = ["V-ACCENT-COLOR"] if quirk == "no-edge-preview" else []
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate, *also])
                 self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
+                self.assertIsNone(world.card, "the USB card is unplugged")
+                self.assertNotIn(90, world.windows, "Settings is closed")
 
     def test_report_only_gate_survives_unexpected_exceptions(self):
         good, _, _ = run_world()
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "sound_profile", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "settings_users", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
@@ -1857,32 +2145,39 @@ class EndToEnd(unittest.TestCase):
                 self.assertTrue(bad_world.sound_stopped)
 
     def profile_outcome(self, *quirks):
-        """The profile and restart results and the profile evidence; the blocking gates all pass."""
+        """The two profile gates' records and the profile evidence; every other blocking gate passes."""
         world, clock, records = World(quirks), Clock(), {}
         self.world = world
+
+        def record(name, ok, detail):
+            self.assertNotIn(name, records, "one verdict per gate")
+            records[name] = (ok, detail)
         with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                 mock.patch("time.monotonic", clock.monotonic):
             qmp, agent = FakeQmp(world), FakeAgent(world)
-            shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
-                      lambda _path: accent(world))
-            shell.run_sound_profile_restart(qmp, agent, out)
-            profile, restart = (json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
-                                for name in ("sound-profile", "sound-profile-restart"))
+            shell.run(qmp, agent, out, record, lambda _path: accent(world))
+            self.assertNotIn(shell.RESTART_GATE, records, "not judged before the reboot")
+            shell.run_sound_profile_restart(qmp, agent, out, record)
             text = Path(out, "shell-gates", "sound-profile.json").read_text()
             path = Path(out, "shell-gates", "sound-profile-restart.json")
             restarted = path.read_text() if path.exists() else "null"
-        self.assertLess(len(restarted), 8192, "the report prints only the last 8 KB")
+        self.assertLess(len(restarted), 8192)
         self.restarted = json.loads(restarted)
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertEqual(set(records), set(shell.GATES))
+        profile, restart = ({"passed": records[name][0], "detail": records[name][1]}
+                            for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"))
+        self.assertEqual({name: ok for name, (ok, _) in records.items() if name not in
+                          ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")},
+                         dict.fromkeys(set(shell.GATES) - {"V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"}, True))
         self.assertIsNone(world.card, "the card is unplugged")
         self.assertNotIn(90, world.windows, "Settings is closed")
-        self.assertLess(len(text), 8192, "the report prints only the last 8 KB")
+        self.assertLess(len(text), 8192)
         return profile, restart, json.loads(text)
 
-    def test_sound_profile_is_report_only_and_survives_a_restart(self):
+    def test_sound_profile_is_blocking_and_survives_a_restart(self):
         for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"):
-            self.assertIn(name, shell.REPORT_ONLY_GATES)
-            self.assertNotIn(name, shell.GATES)
+            self.assertIn(name, shell.GATES)
+            self.assertNotIn(name, shell.REPORT_ONLY_GATES)
         profile, restart, evidence = self.profile_outcome()
         self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
         self.assertIn("output:analog-surround-51", restart["detail"])
@@ -1895,6 +2190,90 @@ class EndToEnd(unittest.TestCase):
                 results = self.profile_outcome(quirk)[:2]
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
+
+    def test_both_profile_halves_plug_the_card_into_the_same_usb_port(self):
+        """The guest names a USB card after its port, so a free-port replug renames it."""
+        added, cmd = [], FakeQmp.cmd
+
+        def spy(qmp, name, **args):
+            if name == "device_add":
+                added.append(args.get("port"))
+            return cmd(qmp, name, **args)
+
+        with mock.patch.object(FakeQmp, "cmd", spy):
+            self.profile_outcome()
+        self.assertEqual(added, ["4", "4"])
+
+    def restart_outcome(self, *quirks):
+        """The restart result file, and the guest actions from the restart half on."""
+        world, clock = World(quirks), Clock()
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            qmp, agent = FakeQmp(world), FakeAgent(world)
+            shell.run(qmp, agent, out, lambda *_: None, lambda _path: accent(world))
+            start, record = len(agent.calls), mock.Mock()
+            passed = shell.run_sound_profile_restart(qmp, agent, out, record)
+            text = Path(out, "shell-gates", "sound-profile-restart-result.json").read_text()
+        result = json.loads(text)
+        self.assertIs(result["passed"], passed)
+        record.assert_called_once_with("V-SOUND-PROFILE-RESTART", passed, result["detail"])
+        self.assertLess(len(text), 8192, "the result stays bounded")
+        self.assertIsNone(world.card, "the card is unplugged")
+        return result, [(args[0], args[2:]) for action, args in agent.calls[start:] if action == "gates-profile"]
+
+    def test_a_restart_failure_starts_with_what_happened_to_the_stored_choice(self):
+        for quirk, fact in (
+                ("profile-forgotten", "the stored entry was right before the plug and WirePlumber did not apply it"),
+                ("profile-lost", "the stored entry was already missing before the plug"),
+                ("profile-store-changed",
+                 f"the stored entry was already {STEREO['name']!r} before the plug"),
+                ("profile-renamed", f"the card name is {CARD + '.2'!r}, not {CARD!r} as before the reboot")):
+            with self.subTest(quirk):
+                result, actions = self.restart_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertTrue(result["detail"].startswith(f"GateError: {fact}"), result["detail"])
+                self.assertIn(f"runs {STEREO['name']}, not the chosen {SURROUND['name']}", result["detail"])
+                self.assertEqual(result["card"], CARD + ".2" if quirk == "profile-renamed" else CARD)
+                self.assertEqual((result["card_before_reboot"], result["chosen"], result["active"]),
+                                 (CARD, SURROUND["name"], STEREO["name"]))
+                self.assertEqual(result["stored_before_plug"],
+                                 {"profile-lost": None, "profile-store-changed": STEREO["name"]}
+                                 .get(quirk, SURROUND["name"]))
+                self.assertIn("stored", result)
+                self.assertTrue(result["journal"])
+                # The state file is read before the plug.
+                self.assertEqual(actions[0][0], "stored")
+
+    def test_a_restart_failure_blames_wireplumber_only_for_a_card_read_with_another_profile(self):
+        right = "GateError: the stored entry was right before the plug and "
+        for quirk, fact, active in (
+                ("profile-card-gone", "the card was not in PipeWire when last read", None),
+                ("profile-unread", "the card could not be read", None),
+                ("profile-inactive", "no active profile was read from the card", None),
+                ("profile-await-fails", "the card ran the chosen profile, so the failure is something else",
+                 SURROUND["name"])):
+            with self.subTest(quirk):
+                result, _ = self.restart_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertTrue(result["detail"].startswith(right + fact), result["detail"])
+                self.assertNotIn("WirePlumber did not apply", result["detail"])
+                self.assertIn("never came up", result["detail"])
+                self.assertEqual(result.get("active"), active)
+
+    def test_a_restart_pass_records_the_card_and_no_journal(self):
+        result, _ = self.restart_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertEqual((result["card"], result["active"], result["stored"], result["stored_before_plug"]),
+                         (CARD, SURROUND["name"], SURROUND["name"], SURROUND["name"]))
+        self.assertNotIn("journal", result)
+
+    def test_failing_restart_diagnostics_neither_raise_nor_change_the_verdict(self):
+        result, _ = self.restart_outcome("diagnosis-fails")
+        self.assertIs(result["passed"], True, result)
+        result, _ = self.restart_outcome("diagnosis-fails", "profile-forgotten")
+        self.assertTrue(result["detail"].startswith("GateError: the stored entry could not be read before the plug"),
+                        result["detail"])
+        self.assertIn("no boot-journal", result["journal_error"])
 
     def test_the_restart_evidence_tells_the_causes_of_a_lost_profile_apart(self):
         """Not stored or lost over the reboot, or stored and not applied; a pass saves the same reading."""
@@ -1948,6 +2327,7 @@ class EndToEnd(unittest.TestCase):
             _, restart, _ = self.profile_outcome()
         self.assertIs(restart["passed"], False)
         self.assertIn("still present", restart["detail"])
+        self.assertNotIn("WirePlumber did not apply", restart["detail"])
         self.assertEqual(self.restarted["after"]["card"]["active"], SURROUND)
 
     def test_the_configuration_target_is_surround_51_or_else_the_first_other_profile(self):
@@ -2097,7 +2477,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual((world.volumes, world.muted), initial, "the level and mute state are back, balanced")
             self.assertFalse(world.qs, "quick settings is closed")
             self.assertNotIn(90, world.windows, "Settings is closed")
-            # The report-only gate's USB card is plugged in only after the blocking gate is done.
+            # V-SOUND-PROFILE's USB card is plugged in only after this gate is done.
             actions = [(action, *args[:1]) for action, args in agent.calls]
             self.assertLess(actions.index(("gates-balance", "release")), actions.index(("gates-profile", "attach")))
             return records["V-SOUND-BALANCE"], evidence
@@ -2126,8 +2506,9 @@ class EndToEnd(unittest.TestCase):
             result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
                                 for name in ("settings-network-result.json", "settings-network.json"))
             frames = sorted(path.stem for path in Path(out, "shell-gates").glob("settings-network*.png"))
-            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out), "the restart half still works")
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out, mock.Mock()),
+                            "the restart half still works")
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
         self.assertFalse(world.qs, "quick settings is closed")
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertIsNone(world.wired_saved, "the release action ran")
@@ -2248,22 +2629,178 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("the saved connection was not restored", result["detail"])
         self.assertIn("not the saved", evidence["failure"], "the first failure stays in the evidence")
 
+    def users_outcome(self, *quirks, real_name=""):
+        """V-SETTINGS-USERS' result and evidence; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        world.real_name = real_name
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            agent = FakeAgent(world)
+            shell.run(FakeQmp(world), agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in ("settings-users-result.json", "settings-users.json"))
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
+        self.assertFalse(world.qs or world.power_menu or world.end_session or world.auth_dialog, "all closed")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertIsNone(world.users_saved, "the release action ran")
+        return world, result, evidence, [(action, *args[:1]) for action, args in agent.calls]
+
+    def test_settings_users_renames_by_the_name_row_and_the_log_out_dialog_follows(self):
+        self.assertIn("V-SETTINGS-USERS", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-USERS", shell.GATES)
+        for original in ("", "Test User"):
+            with self.subTest(original):
+                world, result, evidence, actions = self.users_outcome(real_name=original)
+                self.assertIs(result["passed"], True, result)
+                self.assertEqual(evidence["renamed"]["real_name"], "Tuna Renamed")
+                self.assertEqual(evidence["dialog"], "Log Out Tuna Renamed")
+                self.assertEqual(world.log_outs, ["Tuna Renamed"], "one dialog, cancelled")
+                self.assertEqual(world.real_name, original, "the original name is back")
+                self.assertLess(actions.index(("gates-users", "release")), actions.index(("gates-network", "start")))
+
+    def test_settings_users_names_each_breakage_and_restores_the_name(self):
+        for quirk, message in (
+                ("users-authentication", "could not be edited without authentication"),
+                ("users-refused", "refused: accounts-daemon[700]: Not authorized"),
+                ("users-ignored", "RealName stayed '' after Return"),
+                ("users-no-focus", "did not take the keyboard focus"),
+                ("users-no-power-menu", "Power Off Menu did not open"),
+                ("users-shell-stale", "did not name 'Tuna Renamed'; it shows ['Log Out tuna-test']")):
+            with self.subTest(quirk):
+                world, result, evidence, _ = self.users_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertIn(message, evidence["failure"])
+                self.assertEqual(world.real_name, "")
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+
+    def test_a_name_that_does_not_come_back_fails_the_gate(self):
+        _, result, _, _ = self.users_outcome("users-not-restored")
+        self.assertIs(result["passed"], False)
+        self.assertIn("the original name was not restored", result["detail"])
+
+    def settings_outcome(self, report, *quirks, region=""):
+        """A report-only Settings gate's result, evidence and dumps; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        world.region = region
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            agent = FakeAgent(world)
+            shell.run(FakeQmp(world), agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in (f"{report}-result.json", f"{report}.json"))
+            dumps = {path.name: json.loads(path.read_text())
+                     for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
+        self.assertFalse(world.auth_dialog, "the prompt is cancelled")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        order = [(action, *args[:1]) for action, args in agent.calls]
+        self.assertLess(order.index((f"gates-{report.split('-')[1].replace('printer', 'printers')}", "release")),
+                        order.index(("gates-network", "start")), "Network stays last")
+        return world, result, evidence, dumps
+
+    def test_settings_region_picks_a_format_and_restores_it(self):
+        self.assertIn("V-SETTINGS-REGION", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-REGION", shell.GATES)
+        for quirks, clicks in (((), 1), (("region-click-lost",), 2)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-region", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn("next login", result["detail"])
+                self.assertEqual(evidence["chosen"]["region"], "de_DE.UTF-8")
+                self.assertIn("Germany", evidence["page"])
+                self.assertEqual((world.region, world.row_clicks), ("", clicks))
+
+    def test_settings_region_names_each_breakage_and_restores_the_format(self):
+        for quirk, message in (("region-dead-row", "never opened after 3 clicks"),
+                               ("region-select-ignored", "region stayed ''"),
+                               ("region-not-restored", "was not restored")):
+            with self.subTest(quirk):
+                world, result, _, dumps = self.settings_outcome("settings-region", quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                if quirk != "region-not-restored":
+                    self.assertEqual(world.region, "")
+                    self.assertTrue(dumps["settings-region-tree.json"]["settings"]["nodes"])
+
+    def test_settings_printer_add_adds_the_loopback_queue_and_removes_it(self):
+        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        for quirks in ((), ("printers-second-prompt",)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-printer-add", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn(FAKE_QUEUE, result["detail"])
+                self.assertEqual(world.printer_clicks, ["unlock", "add", "queue"])
+                self.assertEqual(world.address, FAKE_ADDRESS)
+                self.assertEqual(list(evidence["added"]), [FAKE_QUEUE])
+                self.assertEqual(evidence["released"]["queues_left"], [])
+                self.assertEqual(world.queues, {})
+
+    def test_settings_printer_add_names_each_breakage_and_removes_the_queue(self):
+        for quirk, message in (("printers-no-device", "showed no printer"),
+                               ("printers-add-fails", "CUPS has no queue"),
+                               ("printers-shell-stale", "Printers tile never named"),
+                               ("printers-queue-stuck", "was not removed")):
+            with self.subTest(quirk):
+                world, result, evidence, dumps = self.settings_outcome("settings-printer-add", quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                if quirk != "printers-queue-stuck":
+                    self.assertEqual(world.queues, {})
+                    self.assertIn("settings-printer-add-tree.json", dumps)
+
+    def test_settings_printer_add_names_a_failed_unlock(self):
+        for quirk, message in (("printers-no-polkit", "showed no Authentication Required"),
+                               ("printers-bad-password", "stayed up after the password")):
+            with self.subTest(quirk):
+                world, result, evidence, dumps = self.settings_outcome("settings-printer-add", quirk)
+                self.assertIn(message, result["detail"])
+                self.assertNotIn("unlocked", evidence)
+                self.assertEqual(world.printer_clicks, ["unlock"])
+                self.assertIn("settings-printer-add-tree.json", dumps)
+
+    def test_settings_region_waits_for_settings_to_join_the_accessibility_bus(self):
+        world, result, _, _ = self.settings_outcome("settings-region", "settings-a11y-late")
+        self.assertIs(result["passed"], True, result)
+
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
         self.assertEqual(shell.report_only_verdicts(),
                          [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
-        run_world({"profile-ignored"})
+        run_world({"printers-add-fails"})
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-PROFILE": False, "V-SETTINGS-NETWORK": True, "V-SOUND-PROFILE-RESTART": False})
-        self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
-        self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
+                         {"V-SETTINGS-USERS": True, "V-SETTINGS-REGION": True,
+                          "V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-NETWORK": True})
+        self.assertIn("CUPS has no queue", verdicts["V-SETTINGS-PRINTER-ADD"][1])
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
-            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out))
+            record = mock.Mock()
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out, record))
+        name, passed, detail = record.call_args.args
+        self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
+        self.assertIn("not run", detail)
+
+    def test_the_restart_half_records_when_its_result_file_cannot_be_written(self):
+        write_text = Path.write_text
+
+        def refuse(path, *args, **kwargs):
+            if path.name == "sound-profile-restart-result.json":
+                raise OSError("disk full")
+            return write_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(Path, "write_text", refuse):
+            record = mock.Mock()
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out, record))
+        name, passed, detail = record.call_args.args
+        self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
+        self.assertIn("result file not written: disk full", detail)
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
         records, world, _ = run_world({"sound-silent-on-wayland"})
@@ -2285,7 +2822,7 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                 mock.patch("time.monotonic", clock.monotonic):
             shell.run(FakeQmp(world), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), None)
-        self.assertEqual(set(records), set(shell.GATES))
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
         self.assertTrue(all(not ok and "no map" in detail for ok, detail in records.values()))
         self.assertEqual([a for a, _ in agent.calls][-2:], ["gates-banners", "gates-stop"])
 
@@ -2300,10 +2837,17 @@ class EndToEnd(unittest.TestCase):
                 mock.patch("time.monotonic", clock.monotonic), self.assertRaises(RuntimeError) as raised:
             shell.run(FakeQmp(world), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), None)
         self.assertIn("windows remain", str(raised.exception))
-        self.assertEqual(set(records), set(shell.GATES))
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
 
 
 # ---- the guest probe's new actions -------------------------------------------
+
+def guest_constant(name):
+    """A module-level literal of the guest probe."""
+    tree = ast.parse((ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text())
+    return next(ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name)
+
 
 def guest_scope(*names, **extra):
     source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
@@ -2313,6 +2857,89 @@ def guest_scope(*names, **extra):
              "SCENE_KEYS": ("layers",), **extra}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
     return scope
+
+
+class PrintersGuest(unittest.TestCase):
+    """The guest's printers action itself, with its commands stubbed."""
+
+    def test_release_removes_only_the_loopback_queue_and_stops_the_server(self):
+        source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_guest_printers", str(source))
+        guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch("pwd.getpwnam"):  # the image's tuna-test account
+            loader.exec_module(guest)
+        queues = {"office": "ipp://printer.example/ipp/print"}
+        ran = []
+
+        def command(argv, **_kwargs):
+            ran.append(argv)
+            if argv[0] == "lpadmin":
+                del queues[argv[2]]
+            listed = "".join(f"device for {name}: {uri}\n" for name, uri in queues.items())
+            return mock.Mock(stdout=listed)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(guest.pathlib, "Path", lambda path: Path(directory, Path(path).name)), \
+                mock.patch.object(guest.subprocess, "run", command), \
+                mock.patch.object(guest.subprocess, "Popen") as server, \
+                mock.patch("socket.create_connection"), \
+                mock.patch.object(guest, "close_unit_settings"), \
+                mock.patch.object(guest, "fake_cups_pids", lambda _key: [42]), \
+                mock.patch.object(guest, "terminate") as terminate:
+            self.assertEqual(guest.printers("start", "k")["address"], FAKE_ADDRESS)
+            self.assertIn("--fake-cups", server.call_args.args[0])
+            self.assertEqual(guest.printers("queue", "k"), {"queues": {}})
+            queues[FAKE_QUEUE] = f"ipp://{FAKE_ADDRESS}/printers/{FAKE_QUEUE}"
+            self.assertEqual(list(guest.printers("queue", "k")["queues"]), [FAKE_QUEUE])
+            self.assertEqual(guest.printers("release", "k"), {"released": True, "queues_left": []})
+        self.assertEqual(list(queues), ["office"])
+        self.assertIn(["lpadmin", "-x", FAKE_QUEUE], ran)
+        terminate.assert_called_once_with([42], "loopback print server")
+
+
+class FakeCups(unittest.TestCase):
+    """The guest's loopback print server, as CUPS' client library asks it."""
+
+    def setUp(self):
+        import http.client
+        import http.server
+        scope = guest_scope("fake_cups_server", "ipp_attribute", "ipp_reply", http=http, struct=struct,
+                            FAKE_CUPS_PORT=0, FAKE_QUEUE=FAKE_QUEUE, FAKE_PPD=guest_constant("FAKE_PPD"))
+        server = scope["fake_cups_server"]()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        self.connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(self.connection.close)
+
+    def ask(self, operation):
+        self.connection.request("POST", "/", struct.pack(">BBHI", 2, 0, operation, 7) + b"\x01\x03")
+        body = self.connection.getresponse().read()
+        self.assertEqual(body[:2] + body[4:8] + body[-1:], struct.pack(">BBIB", 2, 0, 7, 3))
+        return struct.unpack(">H", body[2:4])[0], body
+
+    def test_it_lists_one_queue_and_has_no_default(self):
+        uri = f"ipp://127.0.0.1:{self.port}/printers/{FAKE_QUEUE}".encode()
+        for operation in (0x4002, 0x000B):  # CUPS-Get-Printers, Get-Printer-Attributes
+            status, body = self.ask(operation)
+            self.assertEqual(status, 0)
+            self.assertIn(b"printer-uri-supported" + struct.pack(">H", len(uri)) + uri, body)
+            # libcups refuses the whole reply over an enum of 0 ("Bad enum value"), and lists nothing.
+            self.assertNotIn(b"printer-type", body)
+        status, body = self.ask(0x4001)  # CUPS-Get-Default
+        self.assertEqual(status, 0x0406)
+        self.assertNotIn(b"printer-name", body)
+
+    def test_it_serves_the_queues_ppd_and_nothing_else(self):
+        for path, status in ((f"/printers/{FAKE_QUEUE}.ppd", 200), ("/printers/other.ppd", 404)):
+            self.connection.request("GET", path)
+            response = self.connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, status)
+            self.assertEqual(body.startswith(b"*PPD-Adobe"), status == 200)
 
 
 class Scripted:
@@ -2355,6 +2982,20 @@ class Guest(unittest.TestCase):
         self.assertTrue(re.fullmatch(text, "Tuna VM Gates first banner 0123abcd"))
         self.assertIsNone(re.fullmatch(text, "-u critical"))
         self.assertIsNone(re.fullmatch(text, "x" * 80))
+
+    def test_the_region_release_resets_an_unset_format_and_sets_a_chosen_one(self):
+        for saved_region, call in (("", ("reset", "org.gnome.system.locale", "region")),
+                                   ("fr_FR.UTF-8", ("set", "org.gnome.system.locale", "region", "fr_FR.UTF-8"))):
+            with self.subTest(saved_region), tempfile.TemporaryDirectory() as directory:
+                saved, calls = Path(directory, "saved.json"), []
+                saved.write_text(json.dumps({"region": saved_region, "formats_locale": None}))
+                scope = guest_scope("region", region_saved=lambda _key: saved, nm_system_bus=lambda: None,
+                                    close_unit_settings=lambda _key: None,
+                                    call_user=lambda *argv: calls.append(argv),
+                                    region_reading=lambda _bus: {"region": saved_region, "formats_locale": None})
+                self.assertEqual(scope["region"]("release", "k")["restored"]["region"], saved_region)
+                self.assertEqual(calls, [("gsettings", *call)])
+                self.assertFalse(saved.exists())
 
     def test_every_shell_gate_is_defaulted_by_the_lane(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
@@ -2696,7 +3337,8 @@ class NetworkGuest(unittest.TestCase):
                 raise RuntimeError(message)
             return value
         self.scope = guest_scope(
-            "wired_reading", "wired_up", "network", "network_unit", "start_network_settings", "network_session",
+            "wired_reading", "wired_up", "network", "settings_unit", "start_unit_settings", "close_unit_settings",
+            "network_session",
             "tail_lines", "journal_lines", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
             nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
             network_saved=lambda _key: self.saved,
@@ -2813,6 +3455,76 @@ class NetworkGuest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not exit"):
             self.scope["network"]("release", "k")
         self.assertEqual(self.active, WIRED)
+
+
+class UsersGuest(unittest.TestCase):
+    """The guest's gates-users action, on a stand-in AccountsService."""
+
+    def setUp(self):
+        self.name, self.sets, self.running, self.user_calls = "Original", [], [], []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name, "saved.json")
+
+        def set_name(_bus, path, name):
+            self.sets.append((path, name))
+            self.name = name
+
+        def wait_for(predicate, timeout, message):
+            value = predicate()
+            if not value:
+                raise RuntimeError(message)
+            return value
+        self.scope = guest_scope(
+            "users", "settings_unit", "start_unit_settings", "close_unit_settings", nm_system_bus=lambda: None,
+            accounts_user=lambda _bus: ("/user1000", users_reading(self.name)), accounts_set_real_name=set_name,
+            users_saved=lambda _key: self.saved, wait_for=wait_for, session_env=lambda: ["WAYLAND_DISPLAY=w"],
+            call_user=self.call_user, owned_processes=lambda _name: self.running, settings_pid=lambda: 900,
+            terminate=lambda pids, _what: pids, OWNER=mock.Mock(pw_uid=1000),
+            journal_lines=lambda since, *matches, width: list(matches))
+
+    def call_user(self, *command, timeout=15):
+        self.user_calls.append(command)
+        if command[0] == "systemd-run":
+            self.running = [900]
+        return "not-found" if command[0] == "systemctl" else ""
+
+    def test_settings_opens_on_users_in_the_session_users_own_manager(self):
+        self.assertEqual(self.scope["users"]("settings", "k"), {"pid": 900})
+        command = self.user_calls[0]
+        self.assertEqual(command[:2], ("systemd-run", "--user"))
+        self.assertEqual(command[-3:], ("gnome-control-center", "system", "users"))
+
+    def test_release_puts_the_saved_name_back_only_when_it_changed(self):
+        self.assertEqual(self.scope["users"]("release", "k"), {"released": True, "restored": None})
+        self.assertEqual(self.scope["users"]("start", "k"), users_reading("Original"))
+        with self.assertRaisesRegex(RuntimeError, "already exists"):
+            self.scope["users"]("start", "k")
+        self.name = "Tuna Renamed"
+        self.assertEqual(self.scope["users"]("release", "k")["restored"], users_reading("Original"))
+        self.assertEqual(self.sets, [("/user1000", "Original")])
+        self.assertFalse(self.saved.exists())
+        self.scope["users"]("start", "k")
+        self.scope["users"]("release", "k")
+        self.assertEqual(len(self.sets), 1, "an unchanged name is not written")
+
+    def test_the_name_is_put_back_even_when_settings_does_not_close(self):
+        self.scope["users"]("start", "k")
+        self.name, self.running = "Tuna Renamed", [900]
+
+        def stuck(*_):
+            raise RuntimeError("Settings did not exit")
+        self.scope["terminate"] = stuck
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            self.scope["users"]("release", "k")
+        self.assertEqual(self.name, "Original")
+
+    def test_the_guest_never_sets_the_name_under_test(self):
+        for action in ("read", "start", "settings"):
+            self.scope["users"](action, "k")
+        self.assertEqual(self.sets, [])
+        with self.assertRaises(ValueError):
+            self.scope["users"]("set", "k")
 
 
 class ProfileGuest(unittest.TestCase):

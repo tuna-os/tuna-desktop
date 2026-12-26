@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use support::webdav::{
-    dav_root, entry, file_entry, multistatus, respond, status, DavServer, ACCOUNT_COLLECTION,
-    COLLECTION, DAV_ROOT, PASSWORD, USER, VERSIONS,
+    dav_root, entry, file_entry, multistatus, ocs, respond, status, DavServer, ACCOUNT_COLLECTION,
+    COLLECTION, DAV_ROOT, PASSWORD, SHAREES, SHARES, USER, VERSIONS,
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision, Version};
+use tuna_clouddrive::engine::{
+    Access, Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version,
+};
 use tuna_clouddrive::webdav::WebDav;
 
 struct Fixture {
@@ -1180,4 +1182,495 @@ fn a_webdav_file_without_a_valid_time_works_but_its_versions_fail() {
         let result = engine.versions("docs/a.txt");
         assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
     }
+}
+
+/// [`versioned`] with content for the newer of [`EARLIER`].
+fn restorable() -> DavServer {
+    let server = versioned(&EARLIER);
+    server.set_version_content("1445412480", "old");
+    server
+}
+
+fn moves(server: &DavServer) -> usize {
+    let requests = server.requests();
+    requests.iter().filter(|r| r.starts_with("MOVE ")).count()
+}
+
+#[test]
+fn a_webdav_version_is_restored_with_a_move_into_restore_target() {
+    for account in [false, true] {
+        let server = restorable();
+        let engine = match account {
+            true => server.account_engine(),
+            false => server.engine(),
+        };
+        let revision = engine.revision("docs/a.txt").unwrap();
+        let restored = engine.restore("docs/a.txt", "1445412480", &revision);
+        assert_eq!(restored.unwrap(), Some(()));
+        assert_eq!(server.read("docs/a.txt").unwrap(), "old");
+        let mut destination = None;
+        server.each_request(|request| {
+            if request.method == "MOVE" {
+                assert_eq!(request.target, format!("{VERSIONS}/4711/1445412480"));
+                destination = request.header("destination").map(str::to_owned);
+            }
+        });
+        let root = VERSIONS.strip_suffix("/versions").unwrap();
+        let origin = server.url().replace(COLLECTION, "");
+        assert_eq!(destination, Some(format!("{origin}{root}/restore/target")));
+        assert_eq!(moves(&server), 1);
+        // The replaced content is an earlier version now.
+        let versions = engine.versions("docs/a.txt").unwrap().unwrap();
+        assert!(versions.iter().any(|v| v.size == 7), "{versions:?}");
+    }
+}
+
+#[test]
+fn a_webdav_restore_of_an_unsafe_or_unlisted_id_sends_no_move() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    // `current` is listed, but it is the current version.
+    for id in ["", ".", "..", "a/b", "../../x", "current", "999"] {
+        let result = engine.restore("docs/a.txt", id, &revision);
+        assert!(
+            matches!(result, Err(EngineError::NotFound)),
+            "{id}: {result:?}"
+        );
+    }
+    assert_eq!(moves(&server), 0);
+}
+
+#[test]
+fn a_webdav_restore_of_a_changed_file_sends_no_move() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    server.write("docs/a.txt", "newer");
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(matches!(result, Err(EngineError::RevisionMismatch)));
+    // And one that changes while its versions are listed.
+    let revision = engine.revision("docs/a.txt").unwrap();
+    let file = format!("{COLLECTION}/docs/a.txt");
+    let mut seen = 0;
+    let state = server.writer();
+    server.answer(move |request| {
+        if request.method == "PROPFIND" && request.target == file {
+            seen += 1;
+            if seen == 2 {
+                state("docs/a.txt", "newest");
+            }
+        }
+        None
+    });
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(
+        matches!(result, Err(EngineError::RevisionMismatch)),
+        "{result:?}"
+    );
+    assert_eq!(moves(&server), 0);
+    assert_eq!(server.read("docs/a.txt").unwrap(), "newest");
+}
+
+#[test]
+fn a_webdav_restore_that_changes_nothing_fails() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    server.answer(|request| (request.method == "MOVE").then(|| status("201 Created")));
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    assert_eq!(server.read("docs/a.txt").unwrap(), "current");
+}
+
+#[test]
+fn a_refused_webdav_restore_keeps_the_error_mapping() {
+    for (line, offline) in [
+        ("404 Not Found", false),
+        ("403 Forbidden", false),
+        ("302 Found", false),
+        ("503 Service Unavailable", true),
+    ] {
+        let server = restorable();
+        let engine = server.engine();
+        let revision = engine.revision("docs/a.txt").unwrap();
+        server.answer(move |request| (request.method == "MOVE").then(|| status(line)));
+        let result = engine.restore("docs/a.txt", "1445412480", &revision);
+        match offline {
+            true => assert!(matches!(result, Err(EngineError::Offline)), "{result:?}"),
+            false => assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}"),
+        }
+        assert_eq!(moves(&server), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_webdav_server_without_a_history_restores_nothing() {
+    let server = DavServer::with(&[("a.txt", "current")]);
+    let engine = server.engine();
+    let revision = engine.revision("a.txt").unwrap();
+    for file_id in [None, Some("4711")] {
+        if let Some(id) = file_id {
+            server.set_file_id(id);
+        }
+        let result = engine.restore("a.txt", "1", &revision);
+        assert_eq!(result.unwrap(), None);
+    }
+    assert_eq!(moves(&server), 0);
+}
+
+/// A server with the sharing app and one shared file.
+fn shared(shares: &[(u32, u32, &str)]) -> DavServer {
+    let server = DavServer::with(&[("docs/a b&c.txt", "one")]);
+    server.set_shares("docs/a b&c.txt", shares);
+    server
+}
+
+fn a_share(kind: ShareKind, access: Access, name: Option<&str>) -> Share {
+    Share {
+        kind,
+        access,
+        name: name.map(str::to_owned),
+    }
+}
+
+#[test]
+fn webdav_shares_are_listed_without_their_links_and_tokens() {
+    let server = shared(&[
+        (0, 1, "Bob"),
+        (6, 3, "carol@other.example"),
+        (1, 17, "Staff"),
+        (3, 1, "s3cret"),
+        (3, 15, ""),
+        (4, 9, "dan@mail.example"),
+        (10, 5, ""),
+    ]);
+    let shares = server.engine().shares("docs/a b&c.txt").unwrap().unwrap();
+    let expected = [
+        a_share(ShareKind::Person, Access::View, Some("Bob")),
+        a_share(ShareKind::Person, Access::Edit, Some("carol@other.example")),
+        a_share(ShareKind::Group, Access::View, Some("Staff")),
+        a_share(ShareKind::PublicLink, Access::View, None),
+        a_share(ShareKind::PublicLink, Access::Edit, None),
+        a_share(ShareKind::Other, Access::Edit, Some("dan@mail.example")),
+        a_share(ShareKind::Other, Access::Edit, None),
+    ];
+    assert_eq!(shares, expected);
+    assert!(!format!("{shares:?}").contains("s3cret"));
+}
+
+#[test]
+fn listing_webdav_shares_only_sends_get() {
+    // Both addresses of an account, neither of which needs the user id.
+    let request = format!("GET {SHARES}?path=/docs/a%20b%26c.txt&reshares=true");
+    for account in [false, true] {
+        let server = shared(&[(0, 1, "Bob")]);
+        let engine = match account {
+            true => server.account_engine(),
+            false => server.engine(),
+        };
+        engine.shares("docs/a b&c.txt").unwrap();
+        assert_eq!(server.requests(), [request.as_str()]);
+        server.each_request(|request| {
+            assert_eq!(request.header("ocs-apirequest"), Some("true"));
+        });
+    }
+}
+
+#[test]
+fn webdav_shares_of_a_folder_below_the_user_files_use_the_path_from_there() {
+    let server = DavServer::with(&[]);
+    server.answer(|_| Some(ocs("200 OK", 200, "")));
+    let url = format!("{}/My%20Folder", server.url());
+    let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+    assert_eq!(engine.shares("a.txt").unwrap(), Some(Vec::new()));
+    let request = format!("GET {SHARES}?path=/My%20Folder/a.txt&reshares=true");
+    assert_eq!(server.requests(), [request]);
+}
+
+#[test]
+fn a_webdav_server_without_the_sharing_api_has_no_sharing() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    assert_eq!(server.engine().shares("a.txt").unwrap(), None);
+    server.answer(|_| Some(status("404 Not Found")));
+    assert_eq!(server.engine().shares("a.txt").unwrap(), None);
+}
+
+#[test]
+fn a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids() {
+    let element = |id: &str, name: &str, label: &str, creator: &str, time: &str| {
+        format!(
+            "<element><id>{id}</id><share_type>0</share_type><permissions>1</permissions>\
+             <item_type>file</item_type><share_with_displayname>{name}</share_with_displayname>\
+             <label>{label}</label><displayname_owner>{creator}</displayname_owner>\
+             <stime>{time}</stime></element>"
+        )
+    };
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let drive_dir = tempfile::tempdir().unwrap();
+    let drive = Drive::new(drive_dir.path(), Arc::new(server.account_engine())).unwrap();
+    let listed = |element: String| {
+        let answer = ocs("200 OK", 200, &element);
+        server.answer(move |_| Some(answer.clone()));
+        drive.share_ids("a.txt")
+    };
+
+    let longest = "9".repeat(20);
+    let shares = listed(element(&longest, "Bob", "", "Alice", "1")).unwrap();
+    assert_eq!(
+        (shares[0].id.as_str(), &shares[0].label),
+        (&*longest, &None)
+    );
+
+    let long = "n".repeat(1025);
+    let bad = [
+        element("", "Bob", "", "Alice", "1"),
+        element(&"9".repeat(21), "Bob", "", "Alice", "1"),
+        element("7/s3cret", "Bob", "", "Alice", "1"),
+        element("7", "s3cret&#10;", "", "Alice", "1"),
+        element("7", "s3cret\u{2028}", "", "Alice", "1"),
+        element("7", "Bob", "s3cret\u{2029}", "Alice", "1"),
+        element("7", "Bob", &long, "Alice", "1"),
+        element("7", "Bob", "", "s3cret&#9;", "1"),
+        element("7", "Bob", "", "", "1"),
+        element("7", "Bob", "", "Alice", "s3cret"),
+        // Two shares with one id cannot be told apart.
+        element("7", "Bob", "", "Alice", "1").repeat(2),
+    ];
+    for element in bad {
+        let result = listed(element.clone());
+        let error = result.expect_err(&element);
+        assert!(!format!("{error} {error:?}").contains("Bob"), "{error:?}");
+    }
+}
+
+#[test]
+fn a_webdav_server_that_is_not_nextcloud_is_not_asked_for_shares() {
+    for collection in ["/dav", "/webdav", "/remote.php/dav/files"] {
+        let server = DavServer::with(&[]);
+        let url = server.url().replace(COLLECTION, collection);
+        let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+        assert_eq!(engine.shares("a.txt").unwrap(), None, "{collection}");
+        assert!(server.requests().is_empty(), "{collection}");
+    }
+}
+
+#[test]
+fn webdav_shares_of_a_missing_file_or_a_folder_are_not_found() {
+    let server = shared(&[(0, 1, "Bob")]);
+    server.set_shares("docs", &[(0, 1, "Bob")]);
+    let engine = server.engine();
+    // These name no file, so nothing is asked.
+    for path in ["", "..", "docs/../.."] {
+        let result = engine.shares(path);
+        assert!(result.is_err(), "{path}: {result:?}");
+    }
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+    for path in ["missing", "docs"] {
+        let result = engine.shares(path);
+        assert!(
+            matches!(result, Err(EngineError::NotFound)),
+            "{path}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_webdav_shares_fail_the_whole_list() {
+    let element = |kind: &str, permissions: &str, item: &str| {
+        format!(
+            "<element><share_type>{kind}</share_type><permissions>{permissions}</permissions>\
+             <item_type>{item}</item_type></element>"
+        )
+    };
+    let good = element("0", "1", "file");
+    let server = DavServer::with(&[]);
+    let listed = |answer: Vec<u8>| {
+        server.answer(move |_| Some(answer.clone()));
+        server.engine().shares("a.txt")
+    };
+    // Nextcloud indents its answers.
+    let answer = ocs("200 OK", 200, &format!("\n  {good}\n  {good}\n "));
+    assert_eq!(listed(answer).unwrap().unwrap().len(), 2);
+
+    let mut bad: Vec<Vec<u8>> = [
+        element("", "1", "file"),
+        element("s3cret", "1", "file"),
+        element("0", "", "file"),
+        element("0", "-1", "file"),
+        element("0", "1", "s3cret"),
+        "<element/>".to_owned(),
+        "<s3cret/>".to_owned(),
+        good.replace("element>", "s3cret>"),
+    ]
+    .iter()
+    .map(|bad| ocs("200 OK", 200, &format!("{good}{bad}")))
+    .collect();
+    bad.extend([
+        ocs("200 OK", 997, &good),
+        respond("200 OK", "", "s3cret"),
+        respond(
+            "200 OK",
+            "",
+            "<ocs><meta><statuscode>200</statuscode></meta></ocs>",
+        ),
+        respond(
+            "200 OK",
+            "",
+            "<s3cret><meta><statuscode>200</statuscode></meta><data/></s3cret>",
+        ),
+        respond("200 OK", "", "<!DOCTYPE ocs [<!ENTITY a \"b\">]><ocs/>"),
+        status("403 Forbidden"),
+        status("302 Found"),
+    ]);
+    for answer in bad {
+        let shown = String::from_utf8_lossy(&answer).into_owned();
+        let result = listed(answer);
+        let Err(EngineError::Other(text)) = &result else {
+            panic!("{shown}: {result:?}");
+        };
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+    let result = listed(status("503 Service Unavailable"));
+    assert!(matches!(result, Err(EngineError::Offline)), "{result:?}");
+}
+
+/// A drive at the account's address over a server with `a.txt` and a folder.
+fn searching(sharees: &[(u32, &str, &str, bool)]) -> (tempfile::TempDir, DavServer, Drive) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = DavServer::with(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+    server.set_sharees(sharees);
+    let drive = Drive::new(dir.path(), Arc::new(server.account_engine())).unwrap();
+    drive.refresh(&|_| {}).unwrap();
+    (dir, server, drive)
+}
+
+fn found(drive: &Drive) -> Result<Vec<(ShareKind, String, String)>, DriveError> {
+    let found = drive.recipients("a.txt", "s3")?.into_iter();
+    Ok(found.map(|r| (r.kind, r.id, r.name)).collect())
+}
+
+#[test]
+fn a_recipient_search_sends_one_get_with_exactly_these_parameters() {
+    let (_dir, server, drive) = searching(&[]);
+    let before = server.requests().len();
+    assert!(drive.recipients("a.txt", "a b&c=+é").unwrap().is_empty());
+    let expected = format!(
+        "GET {SHAREES}?search=a%20b%26c%3D%2B%C3%A9&itemType=file\
+         &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20"
+    );
+    assert_eq!(server.requests().split_off(before), [expected]);
+}
+
+#[test]
+fn a_recipient_search_needs_two_characters_and_a_file() {
+    let (_dir, server, drive) = searching(&[(0, "bob", "Bob", true)]);
+    let before = server.requests().len();
+    for query in ["", "a", "é"] {
+        let error = drive.recipients("a.txt", query).unwrap_err();
+        assert!(matches!(error, DriveError::BadQuery), "{error:?}");
+    }
+    for path in ["docs", "missing"] {
+        let error = drive.recipients(path, "bo").unwrap_err();
+        assert!(matches!(error, DriveError::NotFound), "{error:?}");
+    }
+    let error = drive.recipients("../a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::InvalidPath), "{error:?}");
+    assert_eq!(server.requests().len(), before);
+    assert_eq!(drive.recipients("a.txt", "éé").unwrap().len(), 1);
+}
+
+#[test]
+fn a_recipient_search_does_not_count_what_the_server_or_the_eye_drops() {
+    let (_dir, server, drive) = searching(&[]);
+    let before = server.requests().len();
+    // Nextcloud trims the query before it searches, NUL included.
+    let padded = [
+        "  ", "a ", " a", "\t\n", "\u{a0}a", "a\0", "\0\0", "bo\0", "a\tb",
+    ];
+    let unseen = ["a\u{200b}", "\u{200b}\u{200b}", "a\u{fe0f}", "a \u{feff}"];
+    for query in padded.into_iter().chain(unseen) {
+        let result = drive.recipients("a.txt", query);
+        assert!(matches!(result, Err(DriveError::BadQuery)), "{query:?}");
+    }
+    assert_eq!(server.requests().len(), before);
+    // What is around a long enough query is not sent.
+    drive.recipients("a.txt", " bo\n").unwrap();
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("?search=bo&"), "{sent:?}");
+}
+
+#[test]
+fn a_recipient_search_gives_at_most_20_people_and_groups() {
+    let ids: Vec<String> = (0..30).map(|n| format!("user{n}")).collect();
+    let mut sharees: Vec<(u32, &str, &str, bool)> = ids
+        .iter()
+        .map(|id| (0, id.as_str(), "Somebody", false))
+        .collect();
+    // A repeat, other kinds, and exact matches, which come first.
+    sharees.extend([
+        (0, "user0", "Somebody", false),
+        (4, "mail@example.test", "Mail", false),
+        (6, "far@elsewhere", "Far", true),
+        (0, "staff", "A person", true),
+        (1, "staff", "A group", true),
+    ]);
+    let (_dir, _server, drive) = searching(&sharees);
+    let found = found(&drive).unwrap();
+    assert_eq!(found.len(), 20);
+    let row = |kind, id: &str, name: &str| (kind, id.to_owned(), name.to_owned());
+    assert_eq!(found[0], row(ShareKind::Person, "staff", "A person"));
+    assert_eq!(found[1], row(ShareKind::Group, "staff", "A group"));
+    assert_eq!(found[2], row(ShareKind::Person, "user0", "Somebody"));
+    assert_eq!(found[3], row(ShareKind::Person, "user1", "Somebody"));
+}
+
+#[test]
+fn a_recipient_with_an_unusable_id_or_name_fails_the_search() {
+    let long = "x".repeat(1025);
+    let longest = "x".repeat(1024);
+    let refused = [
+        ("", "Name"),
+        (long.as_str(), "Name"),
+        ("s3cret&#10;", "Name"),
+        ("s3cret&#x2028;", "Name"),
+        ("s3cret&#x200B;", "Name"),
+        ("s3cret&#xAD;", "Name"),
+        ("s3cret&#x3164;", "Name"),
+        ("s3cret&#xE0041;", "Name"),
+        ("id", long.as_str()),
+        ("id", "s3cret&#9;"),
+        ("id", "s3cret&#x2029;"),
+    ];
+    for (id, name) in refused {
+        let (_dir, _server, drive) = searching(&[(0, id, name, false)]);
+        let error = found(&drive).unwrap_err();
+        assert!(matches!(error, DriveError::Engine(_)), "{error:?}");
+        assert!(!format!("{error}").contains("s3"), "{error}");
+    }
+    // The longest, and invisible characters in a name, which a dialog marks.
+    for (id, name) in [(longest.as_str(), longest.as_str()), ("id", "a&#x200B;b")] {
+        let (_dir, _server, drive) = searching(&[(0, id, name, false)]);
+        assert_eq!(found(&drive).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_refused_or_impossible_recipient_search_is_told_apart() {
+    let (_dir, server, drive) = searching(&[]);
+    server.answer(|_| Some(status("429 Too Many Requests")));
+    let error = drive.recipients("a.txt", "s3cret").unwrap_err();
+    assert!(
+        matches!(error, DriveError::Engine(EngineError::Other(_))),
+        "{error:?}"
+    );
+    assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
+    // Without the sharing app.
+    server.answer(|_| Some(ocs("404 Not Found", 998, "")));
+    let error = drive.recipients("a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::NoSharing), "{error:?}");
+    server.answer(|_| Some(ocs("200 OK", 200, "<users/>")));
+    let error = drive.recipients("a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::Engine(_)), "{error:?}");
 }

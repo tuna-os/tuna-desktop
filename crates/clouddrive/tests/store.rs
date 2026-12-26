@@ -518,7 +518,27 @@ fn a_web_only_item_is_not_stored_as_a_file_to_upload() {
     ));
     f.sync();
     assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
-    assert!(f.names().is_empty());
+    assert_eq!(f.names(), ["a.gdoc.tuna-web"]);
+}
+
+/// Without a trusted store, stand-ins are no sign of another account's files,
+/// and a restart adds no second one.
+#[test]
+fn a_folder_of_stand_ins_is_not_held_after_the_store_is_lost() {
+    let mut f = Fixture::new(&[("a.gdoc", "bytes"), ("docs/b.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_only("docs/b.gdoc");
+    f.sync();
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    assert!(!f.drive().local_files_held());
+    f.sync();
+    assert_eq!(f.names(), ["a.gdoc.tuna-web", "docs"]);
+    f.write("new.txt", "new");
+    f.sync();
+    assert_eq!(f.remote.read("new.txt").unwrap(), "new");
+    assert_eq!(f.remote.paths(), ["a.gdoc", "docs/b.gdoc", "new.txt"]);
 }
 
 #[test]
@@ -536,7 +556,7 @@ fn a_local_file_in_the_place_of_a_web_only_item_survives_a_restart() {
                 report.failed
             );
             assert_eq!(f.state("a.gdoc"), ItemState::Error);
-            assert_eq!(f.names(), ["a.gdoc"]);
+            assert_eq!(f.names(), ["a.gdoc", "a.gdoc.tuna-web"]);
             assert_eq!(f.read("a.gdoc"), content);
             assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
             f.restart();
@@ -646,6 +666,63 @@ fn a_failed_save_leaves_local_files_held() {
     f.drive().accept_local_files().unwrap();
     f.sync();
     assert_eq!(f.remote.paths(), ["a.txt"]);
+}
+
+#[test]
+fn held_files_of_the_last_sync_are_accepted_only_as_listed() {
+    let mut f = Fixture::new(&[("a.txt", "theirs")]);
+    f.write("a.txt", "mine");
+    f.write("b.txt", "mine");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    assert_eq!(f.drive().held_files(), None);
+    // The comparison fails, so the sync reports `a.txt` as failed, not as
+    // held. It is held all the same.
+    f.remote.during_next_fetch({
+        let remote = f.remote.clone();
+        move || remote.set_offline(true)
+    });
+    let report = f.drive().sync(&|_| {}).unwrap();
+    f.remote.set_offline(false);
+    assert_eq!(report.held, ["b.txt"]);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    let held = ["a.txt".to_owned(), "b.txt".to_owned()];
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    assert!(matches!(
+        f.drive().accept_held_files(&held[1..]),
+        Err(DriveError::HeldChanged)
+    ));
+    f.break_store();
+    assert!(matches!(
+        f.drive().accept_held_files(&held),
+        Err(DriveError::Local(_))
+    ));
+    assert!(f.drive().local_files_held());
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    f.mend_store();
+    f.drive().accept_held_files(&held).unwrap();
+    assert!(!f.drive().local_files_held());
+    assert!(f.drive().held_files().unwrap().is_empty());
+}
+
+#[test]
+fn only_local_regular_files_that_failed_are_held() {
+    // A local file where the remote has a folder, and a local folder where
+    // the remote has a file.
+    let mut f = Fixture::new(&[("x/y.txt", "theirs"), ("d.txt", "theirs")]);
+    f.write("x", "mine");
+    fs::create_dir(f.local("d.txt")).unwrap();
+    f.write("d.txt/inner", "mine");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    let report = f.drive().sync(&|_| {}).unwrap();
+    assert!(!report.failed.is_empty());
+    let held = ["d.txt/inner".to_owned(), "x".to_owned()];
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    f.drive().accept_held_files(&held).unwrap();
+    assert!(!f.drive().local_files_held());
 }
 
 /// A restarted drive that lost its store, so that it holds `files`.
@@ -815,7 +892,7 @@ fn a_held_file_in_the_place_of_a_web_only_item_is_left_alone() {
             );
             assert!(report.held.is_empty(), "{:?}", report.held);
             assert_eq!(f.state("a.gdoc"), ItemState::Error);
-            assert_eq!(f.names(), ["a.gdoc"]);
+            assert_eq!(f.names(), ["a.gdoc", "a.gdoc.tuna-web"]);
             assert_eq!(f.read("a.gdoc"), "mine");
             assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
             f.restart();

@@ -1,20 +1,18 @@
-//! When GNOME Shell's welcome dialog ("Welcome to <OS>", Skip / Take Tour)
-//! is due and what it says:
+//! When GNOME Shell's welcome dialog ("Welcome to <OS>") is due, and the
+//! system it names:
 //! gnome-shell `js/ui/welcomeDialog.js`, opened at startup by
 //! `main.js` `_handleShowWelcomeScreen` (#1196).
 //!
 //! The session shows it once: when `org.gnome.shell
 //! welcome-dialog-last-shown-version` predates `40.beta`, the key is set to
-//! the shell's version and the dialog opens, if `org.gnome.Tour.desktop`
-//! (gnome-tour) is installed. Without the tour GNOME's `open()` does
-//! nothing, but the key is still written, so installing the tour later does
-//! not bring the dialog back.
+//! the shell's version and the dialog opens, if it has something to offer:
+//! the key is written either way, so installing an offer later does not
+//! bring the dialog back. A live medium is left alone: the installer is
+//! what belongs on screen there.
 
 use std::cmp::Ordering;
-use std::path::PathBuf;
 
 use gio::prelude::*;
-use tuna_shell_host::apps::AppEntry;
 
 use crate::i18n::tr;
 
@@ -23,10 +21,6 @@ pub const KEY: &str = "welcome-dialog-last-shown-version";
 /// `WELCOME_DIALOG_LAST_TOUR_CHANGE`: shown again for any version of the
 /// tour older than this.
 pub const LAST_TOUR_CHANGE: &str = "40.beta";
-/// gnome-tour's desktop entry, as `WelcomeDialog._init` looks it up.
-pub const TOUR_DESKTOP_ID: &str = "org.gnome.Tour.desktop";
-/// Dialog description (`_buildLayout`), GNOME's msgid.
-pub const DESCRIPTION: &str = "If you want to learn your way around, check out the tour";
 /// The dialog's image is 300 px square (`.welcome-dialog-image`).
 pub const IMAGE_SIZE: i32 = 300;
 
@@ -112,6 +106,16 @@ pub fn os_name(os_release: &str, shell_version: &str) -> String {
     format!("GNOME {major}")
 }
 
+/// Whether the kernel command line says this is a live medium.
+pub fn live_medium(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|arg| {
+        let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
+        // tunaOS's media, and dracut's live boot.
+        matches!(key, "tunaos.live" | "rd.live.image")
+            || (key == "root" && value.starts_with("live:"))
+    })
+}
+
 /// The dialog's title.
 pub fn title(os_name: &str) -> String {
     tr("Welcome to %s").replacen("%s", os_name, 1)
@@ -125,29 +129,25 @@ pub fn os_release() -> String {
         .unwrap_or_default()
 }
 
-/// `appSystem.lookup_app('org.gnome.Tour.desktop')`: the tour's entry
-/// from any application directory, NoDisplay included.
-pub fn tour_entry() -> Option<AppEntry> {
-    tuna_shell_host::apps::default_app_dirs()
-        .into_iter()
-        .map(|dir| -> PathBuf { dir.join(TOUR_DESKTOP_ID) })
-        .find(|path| path.is_file())
-        .and_then(|path| tuna_shell_host::apps::handler_entry_from_file(&path))
-}
-
 /// The icon `os-release` names as the OS logo.
 pub fn logo(os_release: &str) -> Option<String> {
     os_release_value(os_release, "LOGO").filter(|logo| !logo.is_empty())
 }
 
-/// Whether this session has to show the dialog.
-pub fn wanted(settings: &gio::Settings) -> bool {
+/// Whether this session may show the dialog at all.
+pub fn allowed(settings: &gio::Settings) -> bool {
     // GNOME shows a privileged-user warning instead of the welcome.
     rustix::process::geteuid().as_raw() != 0
+        // Nothing over the installer, and nothing recorded for the medium's user.
+        && !std::fs::read_to_string("/proc/cmdline").is_ok_and(|cmdline| live_medium(&cmdline))
         && settings
             .settings_schema()
             .is_some_and(|schema| schema.has_key(KEY))
-        && due(settings.string(KEY).as_str())
+}
+
+/// Whether this session has to show the dialog.
+pub fn wanted(settings: &gio::Settings) -> bool {
+    allowed(settings) && due(settings.string(KEY).as_str())
 }
 
 /// Records that the dialog was shown, which GNOME does whether or not it
@@ -190,6 +190,16 @@ mod tests {
         assert!(!due("40.0"));
         // "A huge number disables the dialog" (the key's description).
         assert!(!due("99999"));
+    }
+
+    #[test]
+    fn welcome_stays_off_a_live_medium() {
+        assert!(live_medium("BOOT_IMAGE=/vmlinuz quiet tunaos.live\n"));
+        assert!(live_medium("tunaos.live=1 quiet"));
+        assert!(live_medium("root=live:CDLABEL=Tuna rd.live.image quiet"));
+        assert!(live_medium("root=live:CDLABEL=Tuna"));
+        assert!(!live_medium("root=UUID=abc ro quiet tunaos.liveness"));
+        assert!(!live_medium(""));
     }
 
     #[test]

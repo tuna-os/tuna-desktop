@@ -2,16 +2,19 @@
 //! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
+//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS, G-CLOUDDRIVE-SHARES,
+//! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
+//! G-CLOUDDRIVE-FILES-VERSIONS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE), and the built `tuna-clouddrive` as a child
+//! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD), and the built `tuna-clouddrive` as a child
 //! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
 //! with PyGObject, and fails without.
 
 mod support;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -23,11 +26,11 @@ use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
-use support::webdav::DavServer;
+use support::webdav::{ocs, status as dav_status, DavServer, DAV_ROOT, SHAREES, SHARES};
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
-use tuna_clouddrive::engine::Engine;
+use tuna_clouddrive::engine::{Access, Engine, ShareKind};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Folder, Following, Syncing};
 use zbus::Connection;
@@ -52,9 +55,18 @@ impl Session {
 
 impl<E: Engine + 'static> Session<E> {
     fn over(remote: Arc<E>) -> Self {
+        Self::holding(remote, &[])
+    }
+
+    /// As `over`, with files in the folder before the drive opens it for the
+    /// first time, so that it holds them.
+    fn holding(remote: Arc<E>, local: &[(&str, &str)]) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("root")).unwrap();
+        for (name, content) in local {
+            std::fs::write(dir.path().join("root").join(name), content).unwrap();
+        }
         let client = zbus::block_on(connect(&bus.address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
@@ -86,7 +98,10 @@ impl<E: Engine + 'static> Session<E> {
     fn serve(&mut self, drive: Drive) {
         // Served before the connection is built: an object added afterwards
         // could miss the first call.
-        let folder = Folder::new("Mock Drive", drive);
+        self.serve_folder(Folder::new("Mock Drive", drive));
+    }
+
+    fn serve_folder(&mut self, folder: Folder) {
         let builder = service::serve(connect(&self.bus.address), vec![folder]);
         self.server = Some(zbus::block_on(builder.build()).unwrap());
     }
@@ -325,6 +340,71 @@ fn a_web_address_is_returned_without_a_download_over_the_bus() {
 }
 
 #[test]
+fn a_gvfs_location_of_the_account_has_the_web_address_over_the_bus() {
+    let mut session = Session::start(&[("docs/a b.txt", "one"), ("c.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a b.txt", url);
+    let locations = |session: &Session| session.call::<_, Vec<String>>("ListLocations", &());
+    // A drive without an account has none.
+    assert_eq!(locations(&session).unwrap(), [""; 0]);
+
+    session.stop();
+    let address = "https://cloud.example/remote.php/webdav";
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    let folder = Folder::new("Mock Drive", drive);
+    session.serve_folder(folder.with_location(address, "ada@example.com"));
+    let base = "davs://ada%40example.com@cloud.example/remote.php/webdav/";
+    assert_eq!(locations(&session).unwrap(), [base]);
+
+    let web_url = |uri: &str| session.call::<_, String>("GetLocationWebUrl", &(uri,));
+    assert_eq!(web_url(&format!("{base}docs/a%20b.txt")).unwrap(), url);
+    // The same location, written another way.
+    let other = "davs://ada%40example.com@CLOUD.example:443/remote.php/webdav/docs/a%20b.txt";
+    assert_eq!(web_url(other).unwrap(), url);
+    assert_eq!(session.state("docs/a b.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a b.txt")).exists());
+
+    let refused = |uri: &str, name: &str| {
+        let error = web_url(uri).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{uri}: {error}");
+        assert!(!error.contains("ada"), "{error}");
+    };
+    refused(&format!("{base}c.txt"), "NoWebUrl");
+    refused(&format!("{base}missing"), "NotFound");
+    let user = "ada%40example.com";
+    let file = "cloud.example/remote.php/webdav/c.txt";
+    for uri in [
+        // Another account, server, protocol or part of the server.
+        format!("davs://bob@{file}"),
+        format!("davs://{file}"),
+        format!("davs://{user}:secret@{file}"),
+        format!("davs://{user}@other.example/remote.php/webdav/c.txt"),
+        format!("davs://{user}@cloud.example:8443/remote.php/webdav/c.txt"),
+        format!("dav://{user}@{file}"),
+        format!("davs://{user}@cloud.example/remote.php/webdav2/c.txt"),
+        format!("davs://{user}@cloud.example/remote.php/dav/files/ada/c.txt"),
+        // Not one plain file below the location.
+        base.to_owned(),
+        format!("{base}docs/"),
+        format!("{base}docs/../c.txt"),
+        format!("{base}docs/%2E%2e/c.txt"),
+        format!("{base}docs%2Fa%20b.txt"),
+        format!("{base}docs\\c.txt"),
+        format!("{base}c.txt?x=1"),
+        format!("{base}c.txt#x"),
+        format!("{base}%FF"),
+        // Providers without an engine.
+        "google-drive://ada@gmail.com/abc".to_owned(),
+        "onedrive://ada@example.com/c.txt".to_owned(),
+        "smb://cloud.example/share/c.txt".to_owned(),
+    ] {
+        refused(&uri, "InvalidPath");
+    }
+}
+
+#[test]
 fn the_versions_of_a_file_are_listed_without_a_download_over_the_bus() {
     let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two"), ("c.gdoc", "x")]);
     let (old, new) = (
@@ -377,8 +457,130 @@ fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
         "{refused}"
     );
     assert_eq!(session.state("docs/a.gdoc"), "web-only");
-    // Not even the folder a download would create.
-    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    // Nothing but the stand-in.
+    assert_eq!(names(&session.path("docs")), ["a.gdoc.tuna-web"]);
+}
+
+fn names(folder: &str) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Keeps what it is asked to show.
+struct Notifications(mpsc::Sender<String>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Notifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app: &str,
+        _replaces: u32,
+        _icon: &str,
+        summary: &str,
+        body: &str,
+        _actions: Vec<String>,
+        _hints: HashMap<String, zbus::OwnedVariant>,
+        _timeout: i32,
+    ) -> u32 {
+        let _ = self.0.send(format!("{app}|{summary}|{body}"));
+        1
+    }
+}
+
+/// Runs `tuna-clouddrive open` with a `gio` of the test's own, and returns how
+/// it ended, what it wrote to stderr and the arguments `gio` got.
+fn open_with_fake_gio(session: &Session, path: &str) -> (ExitStatus, String, Option<String>) {
+    let bin = session.dir.path().join("bin");
+    let log = session.dir.path().join("gio.log");
+    let _ = std::fs::remove_file(&log);
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display());
+    std::fs::write(bin.join("gio"), script).unwrap();
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(bin.join("gio"), executable).unwrap();
+    let search = std::env::var("PATH").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+        .args(["open", path])
+        .current_dir(&session.root)
+        .env("PATH", format!("{}:{search}", bin.display()))
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    (output.status, errors, std::fs::read_to_string(log).ok())
+}
+
+/// A service whose drive has listed `docs/a.gdoc`, with a web address, and
+/// `docs/b.gdoc`, without one, both web-only.
+fn with_web_only_items(url: &str) -> Session {
+    let mut session = Session::start(&[("docs/a.gdoc", "bytes"), ("docs/b.gdoc", "bytes")]);
+    session.remote.set_web_url("docs/a.gdoc", url);
+    for path in ["docs/a.gdoc", "docs/b.gdoc"] {
+        session.remote.set_web_only(path);
+    }
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+    session
+}
+
+#[test]
+fn a_stand_in_opens_in_the_browser_over_the_bus() {
+    let url = "https://drive.example/document/d/1/edit?a=1&b=$(id)";
+    let session = with_web_only_items(url);
+    let path = session.path("docs/a.gdoc.tuna-web");
+    let (status, errors, opened) = open_with_fake_gio(&session, &path);
+    assert!(status.success(), "{errors}");
+    assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
+    assert_eq!(errors, "");
+    // A path relative to the current folder names the same file.
+    let (status, errors, opened) = open_with_fake_gio(&session, "docs/a.gdoc.tuna-web");
+    assert!(status.success(), "{errors}");
+    assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
+    // Nothing was downloaded.
+    assert_eq!(session.remote.fetches(), 0);
+    assert_eq!(
+        names(&session.path("docs")),
+        ["a.gdoc.tuna-web", "b.gdoc.tuna-web"]
+    );
+}
+
+#[test]
+fn a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus() {
+    let mut session = with_web_only_items("https://drive.example/a");
+    let (shown, notifications) = mpsc::channel();
+    let _server = zbus::block_on(
+        connect(&session.bus.address)
+            .name("org.freedesktop.Notifications")
+            .serve_at("/org/freedesktop/Notifications", Notifications(shown))
+            .build(),
+    )
+    .unwrap();
+    let told =
+        "Cloud Drives|Cannot open this item|Its page on the storage service could not be opened.";
+    // No web address, and then no service, which is not started.
+    for (name, stop) in [
+        ("docs/b.gdoc.tuna-web", false),
+        ("docs/a.gdoc.tuna-web", true),
+    ] {
+        let path = session.path(name);
+        if stop {
+            session.stop();
+        }
+        let (status, errors, opened) = open_with_fake_gio(&session, &path);
+        assert_eq!(status.code(), Some(1), "{errors}");
+        assert_eq!(opened, None);
+        assert_eq!(errors, "tuna-clouddrive: cannot open this item\n");
+        let notification = notifications.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(notification, told);
+    }
 }
 
 #[test]
@@ -423,7 +625,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     assert_eq!(seen["outside"], serde_json::json!([]));
     for (name, url) in urls {
         let expected = serde_json::json!({
-            "labels": ["Open in Browser", "Copy Link"],
+            "labels": ["Open in Browser", "Copy Link", "Version History…", "Sharing…"],
             "used": [["launch", url], ["copy", url]],
         });
         assert_eq!(seen["items"][session.path(name)], expected, "{name}");
@@ -433,7 +635,194 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
 
     // Nothing was downloaded.
     assert_eq!(states(), before);
+    assert_eq!(names(&session.root), ["b.gdoc.tuna-web"]);
+}
+
+#[test]
+fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus() {
+    let mut session = Session::start(&[("docs/a b.txt", "one"), ("c.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a b.txt", url);
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    let folder = Folder::new("Mock Drive", drive);
+    let address = "https://cloud.example/remote.php/webdav";
+    session.serve_folder(folder.with_location(address, "ada@example.com"));
+
+    let server = "cloud.example/remote.php/webdav";
+    let item = format!("davs://ada%40example.com@{server}/docs/a%20b.txt");
+    let outside = format!("davs://bob@{server}/docs/a%20b.txt");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_menu.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&session.path("c.txt"), &outside, &item])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen["outside"], serde_json::json!([]));
+    let expected = serde_json::json!({
+        "labels": ["Open in Browser", "Copy Link"],
+        "used": [["launch", url], ["copy", url]],
+    });
+    assert_eq!(seen["items"][&item], expected);
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(session.state("docs/a b.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a b.txt")).exists());
+}
+
+#[test]
+fn the_files_menu_lists_and_restores_versions_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "two")]);
+    for name in ["a.txt", "b.txt"] {
+        session.remote.add_version(name, "v1", 1_700_000_000, "one");
+        session.pin(name).unwrap();
+    }
+    let (synced, unsynced) = (session.path("a.txt"), session.path("b.txt"));
+    std::fs::write(&unsynced, "edited").unwrap();
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/version_history.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&synced, &unsynced])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen[&synced]["versions"], 1);
+    let said = |path: &str| seen[path]["said"].as_str().unwrap().to_owned();
+    assert!(said(&synced).contains("was restored"), "{seen}");
+    assert!(said(&unsynced).contains("not synced"), "{seen}");
+    assert_eq!(errors, "");
+
+    assert_eq!(std::fs::read_to_string(&synced).unwrap(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(&unsynced).unwrap(), "edited");
+    assert_eq!(session.remote.read("b.txt").unwrap(), "two");
+}
+
+#[test]
+fn the_files_menu_lists_shares_over_the_bus() {
+    let session = Session::start(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
+    session.remote.set_shares(
+        "a.txt",
+        &[
+            (ShareKind::Person, Access::Edit, Some("<b>Bob</b>")),
+            (ShareKind::PublicLink, Access::View, None),
+        ],
+    );
+    session.remote.set_shares("b.txt", &[]);
+    let (shared, empty, unshareable) = (
+        session.path("a.txt"),
+        session.path("b.txt"),
+        session.path("c.txt"),
+    );
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/sharing.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&shared, &empty, &unshareable])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(
+        seen[&shared]["rows"],
+        serde_json::json!([
+            ["Person — can edit", "<b>Bob</b>"],
+            ["Anyone with the link — can view", ""],
+        ])
+    );
+    assert_eq!(seen[&empty]["rows"], serde_json::json!([]));
+    for path in [&shared, &empty] {
+        let summary = seen[path]["summary"].as_str().unwrap();
+        assert!(summary.contains("Others may still have access"), "{seen}");
+    }
+    assert_eq!(
+        seen[&unshareable],
+        serde_json::json!({"failed": "Sharing is not available for this file."})
+    );
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(session.state("a.txt"), "online-only");
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
+    let session = Session::start(&[("taken.txt", "theirs"), ("photos/a.jpg", "theirs")]);
+    let outside = tempfile::tempdir().unwrap();
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let send = |name: &str| {
+        let source = outside.path().join(name);
+        std::fs::write(&source, "mine").unwrap();
+        let output = Command::new("/usr/bin/python3")
+            .arg(format!("{manifest}/tests/send.py"))
+            .arg(format!(
+                "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+            ))
+            .arg(&source)
+            .arg(&session.root)
+            .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "needs PyGObject: {errors}");
+        assert_eq!(errors, "");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+        let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            seen["labels"],
+            serde_json::json!(["Send to Cloud Drive…"]),
+            "{seen}"
+        );
+        seen["said"].as_str().unwrap().to_owned()
+    };
+
+    // Only on the remote, so no file in the folder shows that the name is used.
+    let refused = send("taken.txt");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
+    // So is the name of a folder that is only online.
+    assert_eq!(session.state("photos"), "folder");
+    let refused = send("photos");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
+
+    let said = send("new.txt");
+    assert!(said.contains("uploads at a later sync"), "{said}");
+    assert_eq!(session.remote.read("new.txt"), None);
+    assert_eq!(entries(Path::new(&session.root)), 1);
+
+    let _syncing = session.start_syncing(FAST);
+    session.wait_for_upload("new.txt", "mine");
+    assert_eq!(session.remote.read("taken.txt").unwrap(), "theirs");
 }
 
 #[test]
@@ -480,6 +869,200 @@ fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
     server.each_request(|request| assert_eq!(request.method, "PROPFIND"));
 }
 
+type Shares = Vec<(String, String, String)>;
+
+fn wire_shares(shares: &[(&str, &str, &str)]) -> Shares {
+    let owned = |&(kind, access, name): &(&str, &str, &str)| {
+        (kind.to_owned(), access.to_owned(), name.to_owned())
+    };
+    shares.iter().map(owned).collect()
+}
+
+#[test]
+fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares(
+        "docs/a.txt",
+        &[
+            (0, 19, "Bob"),
+            (1, 1, "Staff"),
+            (3, 1, "s3cret"),
+            (4, 1, ""),
+        ],
+    );
+    let session = Session::over(Arc::new(server.account_engine()));
+    // The drive lists the folder when it opens.
+    let before = server.requests().len();
+
+    let path = session.path("docs/a.txt");
+    let shares: Shares = session.call("ListShares", &(path,)).unwrap();
+    let expected = wire_shares(&[
+        ("person", "edit", "Bob"),
+        ("group", "view", "Staff"),
+        ("public-link", "view", ""),
+        ("other", "view", ""),
+    ]);
+    assert_eq!(shares, expected);
+
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    // The folder has no share, so the server would answer with an empty list.
+    let before = server.requests().len();
+    let error = session
+        .call::<_, Shares>("ListShares", &(session.path("docs"),))
+        .unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.NotFound: "),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), before);
+}
+
+type ShareIds = Vec<(String, String, String, String, String, String, i64)>;
+
+#[test]
+fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares("docs/a.txt", &[(1, 3, "Staff"), (3, 1, "s3cret")]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let path = session.path("docs/a.txt");
+
+    let shares: ShareIds = session.call("ListShareIds", &(path,)).unwrap();
+    let row = |id: &str, kind: &str, access: &str, name: &str, label: &str| {
+        let text = |text: &str| text.to_owned();
+        (
+            text(id),
+            text(kind),
+            text(access),
+            text(name),
+            text(label),
+            text("Alice"),
+            784_111_777,
+        )
+    };
+    let expected = [
+        row("7", "group", "edit", "Staff", "for 7"),
+        row("8", "public-link", "view", "", "for 8"),
+    ];
+    assert_eq!(shares, expected);
+    assert!(!format!("{shares:?}").contains("s3cret"));
+    server.each_request(|request| assert!(matches!(&*request.method, "GET" | "PROPFIND")));
+}
+
+#[test]
+fn recipients_of_a_webdav_drive_are_found_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_sharees(&[(1, "staff", "Staff", false), (0, "bob", "Bob", true)]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let path = session.path("docs/a.txt");
+    let before = server.requests().len();
+
+    let found: Shares = session
+        .call("FindRecipients", &(path.clone(), "bo"))
+        .unwrap();
+    let expected = wire_shares(&[("person", "bob", "Bob"), ("group", "staff", "Staff")]);
+    assert_eq!(found, expected);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    for query in ["b", "b "] {
+        let error = session
+            .call::<_, Shares>("FindRecipients", &(path.clone(), query))
+            .unwrap_err();
+        assert!(
+            error.starts_with("org.tuna.CloudDrive.Error.Failed: "),
+            "{error}"
+        );
+    }
+    assert_eq!(server.requests().len(), before + 1);
+}
+
+#[test]
+fn a_refused_listing_of_shares_is_named_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
+    session.remote.set_shares(
+        "docs/a.txt",
+        &[(ShareKind::Person, Access::View, Some("s3cret\n"))],
+    );
+    let refused = |path: String, name: &str| {
+        let error = session
+            .call::<_, Shares>("ListShares", &(path,))
+            .unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    refused(session.path("docs/a.txt"), "Failed");
+    refused(session.path("b.txt"), "NoSharing");
+    refused(session.path("docs"), "NotFound");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn a_version_is_restored_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "other"), ("c.gdoc", "x")]);
+    session
+        .remote
+        .add_version("a.txt", "v1", 1_700_000_000, "one");
+    session.remote.set_web_only("c.gdoc");
+    let restore = |path: String, id: &str| session.call::<_, ()>("RestoreVersion", &(path, id));
+    let refused = |path: String, id: &str, name: &str| {
+        let error = restore(path, id).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    let file = session.path("a.txt");
+    let local = || std::fs::read_to_string(&file).unwrap();
+
+    refused(file.clone(), "s3cret", "NotFound");
+    refused(session.path("b.txt"), "v1", "NoVersions");
+    refused(session.path("c.gdoc"), "v1", "WebOnly");
+    refused(session.path("missing"), "v1", "NotFound");
+    refused("/etc/passwd".to_owned(), "v1", "InvalidPath");
+    session.pin("a.txt").unwrap();
+    std::fs::write(&file, "edited").unwrap();
+    refused(file.clone(), "v1", "UnsyncedChanges");
+    std::fs::write(&file, "two").unwrap();
+    session.remote.set_offline(true);
+    refused(file.clone(), "v1", "Offline");
+    session.remote.set_offline(false);
+    assert_eq!(local(), "two");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "two");
+
+    restore(file.clone(), "v1").unwrap();
+    assert_eq!(local(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(session.state("a.txt"), "synced");
+}
+
+#[test]
+fn a_webdav_version_is_restored_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    let old = ("784111777", "Sun, 06 Nov 1994 08:49:37 GMT", 3);
+    server.set_versions("docs/a.txt", &[old]);
+    server.set_version_content("784111777", "old");
+    let session = Session::over(Arc::new(server.account_engine()));
+    session.pin("docs/a.txt").unwrap();
+
+    let path = session.path("docs/a.txt");
+    let body = (path.clone(), "784111777");
+    session.call::<_, ()>("RestoreVersion", &body).unwrap();
+
+    assert_eq!(server.read("docs/a.txt").unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+    assert_eq!(session.state("docs/a.txt"), "synced");
+}
+
 #[test]
 fn an_engine_error_text_never_reaches_the_bus() {
     let session = Session::start(&[("a.txt", "one")]);
@@ -493,6 +1076,129 @@ fn an_engine_error_text_never_reaches_the_bus() {
     );
     assert!(!error.contains("s3cret"), "{error}");
     assert_eq!(session.state("a.txt"), "error");
+}
+
+impl Session {
+    fn held(&self) -> Vec<String> {
+        self.call("ListHeld", &(self.root.as_str(),)).unwrap()
+    }
+
+    fn accept(&self, paths: &[String]) -> Result<(), String> {
+        self.call("AcceptLocalFiles", &(self.root.as_str(), paths))
+    }
+}
+
+const COPY: &str = "a (conflicted copy).txt";
+
+/// The `HeldFilesChanged` signals of the service, from now on.
+fn held_stream<E: Engine + 'static>(session: &Session<E>) -> zbus::MessageStream {
+    signals_of(&session.client, "HeldFilesChanged")
+}
+
+/// The signals of the service with this name.
+fn signals_of(client: &Connection, member: &'static str) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member(member)
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, client, None);
+    zbus::block_on(stream).unwrap()
+}
+
+/// The roots of the `HeldFilesChanged` signals not read yet.
+fn held_signals(stream: &mut zbus::MessageStream) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
+#[test]
+fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
+    let remote = MockRemote::with(&[("a.txt", "theirs"), ("same.txt", "same")]);
+    let local = [("new.txt", "new"), ("a.txt", "mine"), ("same.txt", "same")];
+    let session = Session::holding(remote, &local);
+    let mut changed = held_stream(&session);
+    // No later sync but the one that accepting asks for.
+    let _syncing = session.start_syncing(ONCE);
+    let held = [session.path("a.txt"), session.path("new.txt")];
+    wait_until("the held files", || session.held() == held);
+    // The first sync tells of them, once.
+    give_it_time();
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
+    assert_eq!(session.remote.paths(), ["a.txt", "same.txt"]);
+
+    session.accept(&held).unwrap();
+    assert!(session.held().is_empty());
+    // Told before the call is answered.
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
+    session.wait_for_upload("new.txt", "new");
+    let copy = session.path(COPY);
+    wait_until("the conflict copy", || Path::new(&copy).exists());
+    let read = |name| std::fs::read_to_string(session.path(name)).unwrap();
+    assert_eq!(read("a.txt"), "theirs");
+    assert_eq!(read(COPY), "mine");
+    // The next sync uploads the copy.
+    session.set_paused(true);
+    session.set_paused(false);
+    session.wait_for_upload(COPY, "mine");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "theirs");
+    // Neither the later syncs nor their events changed what is held.
+    assert_eq!(held_signals(&mut changed), Vec::<String>::new());
+}
+
+#[test]
+fn a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus() {
+    let remote = MockRemote::with(&[]);
+    let session = Session::holding(remote, &[("a.txt", "one"), ("b.txt", "two")]);
+    let held = [session.path("a.txt"), session.path("b.txt")];
+    let refused = |result: Result<(), String>, name: &str| {
+        let error = result.unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}:");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+
+    for root in [session.path("missing"), "/nowhere".to_owned()] {
+        let listed = session.call::<_, Vec<String>>("ListHeld", &(&root,));
+        refused(listed.map(drop), "InvalidPath");
+        refused(
+            session.call("AcceptLocalFiles", &(&root, &held[..])),
+            "InvalidPath",
+        );
+    }
+
+    // Not synced yet, so which files are held is not known.
+    assert!(session.held().is_empty());
+    refused(session.accept(&[]), "HeldChanged");
+    refused(session.accept(&held), "HeldChanged");
+
+    let _syncing = session.start_syncing(ONCE);
+    wait_until("the held files", || session.held() == held);
+    let extra = [held[0].clone(), held[1].clone(), session.path("c.txt")];
+    let relative = ["a.txt".to_owned(), "b.txt".to_owned()];
+    for paths in [&[][..], &held[..1], &extra, &relative] {
+        refused(session.accept(paths), "HeldChanged");
+    }
+    assert_eq!(session.held(), held);
+    // Also not by the sync that a resume starts.
+    session.set_paused(true);
+    session.set_paused(false);
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+
+    // Accepted while paused, nothing is transferred until resumed. The order
+    // of the list does not matter.
+    session.set_paused(true);
+    session.accept(&[held[1].clone(), held[0].clone()]).unwrap();
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+    session.set_paused(false);
+    session.wait_for_upload("a.txt", "one");
+    session.wait_for_upload("b.txt", "two");
 }
 
 /// The StatusChanged signals not read yet. The service sends them before it
@@ -1185,6 +1891,132 @@ fn an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus() {
     assert_eq!(server.paths(), ["a.txt"]);
 }
 
+/// The `UnsyncedCounted` signals that came and were not read yet: (root, files).
+fn counted(stream: &mut zbus::MessageStream) -> Vec<(String, i64)> {
+    let mut all = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        all.push(message.body().deserialize().unwrap());
+    }
+    all
+}
+
+#[test]
+fn an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let account = Account::nextcloud("account_1", &server);
+    let goa = Goa::start(&bus.address, std::slice::from_ref(&account));
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let mut signals = signals_of(&client, "UnsyncedCounted");
+    let builder = service::serve(connect(&bus.address), Vec::new());
+    let service = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+    let following = accounts::follow(&service, &home, &state, Duration::from_millis(20));
+    let _following = zbus::block_on(following).unwrap();
+
+    let root = home.canonicalize().unwrap().join("Nextcloud");
+    let text = root.to_str().unwrap().to_owned();
+    let listed = [("Nextcloud".to_owned(), text.clone())];
+    let folders = || call::<_, Vec<Listed>>(&client, "ListFolders", &()).unwrap();
+    let opened = || wait_until("the folder", || folders() == listed);
+    let closed = || wait_until("no folder", || folders().is_empty());
+    let paused = |paused: bool| call::<_, ()>(&client, "SetPaused", &(paused,)).unwrap();
+    let write = |name: &str, content: &str| std::fs::write(root.join(name), content).unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let mut told = |files: i64| {
+        let mut all = Vec::new();
+        wait_until("the count", || {
+            all.extend(counted(&mut signals));
+            !all.is_empty()
+        });
+        assert_eq!(all, [(text.clone(), files)]);
+    };
+
+    // All synced.
+    opened();
+    write("a.txt", "one");
+    let file = root.join("a.txt");
+    wait_until("synced", || {
+        call::<_, String>(&client, "GetState", &(file.to_str().unwrap(),)).unwrap() == "synced"
+    });
+    goa.switch_files("account_1", false);
+    closed();
+    told(0);
+
+    // A changed file and a new one.
+    paused(true);
+    goa.switch_files("account_1", true);
+    opened();
+    write("a.txt", "edited");
+    write("b.txt", "new");
+    goa.remove("account_1");
+    closed();
+    told(2);
+
+    // Held files: without a store, what differs may be another account's.
+    std::fs::remove_file(state.join("drive-account_1.json")).unwrap();
+    let mut held = signals_of(&client, "HeldFilesChanged");
+    paused(false);
+    goa.add(&account);
+    opened();
+    wait_until("held", || !held_signals(&mut held).is_empty());
+    goa.switch_files("account_1", false);
+    closed();
+    told(2);
+
+    // A damaged store: what is on the remote is not known.
+    std::fs::write(state.join("drive-account_1.json"), "{").unwrap();
+    paused(true);
+    goa.switch_files("account_1", true);
+    opened();
+    goa.switch_files("account_1", false);
+    closed();
+    told(-1);
+
+    // A file that cannot be synced or counted.
+    goa.switch_files("account_1", true);
+    opened();
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    std::fs::write(&odd, "odd").unwrap();
+    goa.switch_files("account_1", false);
+    closed();
+    told(-1);
+
+    // Other reasons to close a drive, and removing one that is closed.
+    paused(false);
+    goa.switch_files("account_1", true);
+    opened();
+    goa.change("account_1", |account| account.attention_needed = true);
+    closed();
+    goa.switch_files("account_1", false);
+    give_it_time();
+    goa.change("account_1", |account| account.attention_needed = false);
+    goa.switch_files("account_1", true);
+    opened();
+    let elsewhere = DavServer::with(&[]);
+    let uri = Account::nextcloud("account_1", &elsewhere).uri;
+    goa.change("account_1", |account| account.uri = uri);
+    wait_until("the new server", || !elsewhere.requests().is_empty());
+    opened();
+    drop(goa);
+    give_it_time();
+    assert_eq!(counted(&mut signals), []);
+
+    assert_eq!(read("a.txt"), "edited");
+    assert_eq!(read("b.txt"), "new");
+    assert_eq!(std::fs::read(&odd).unwrap(), b"odd");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+    assert_eq!(server.read("a.txt").unwrap(), "one");
+    assert_eq!(server.paths(), ["a.txt"]);
+}
+
 /// The home folder and `XDG_STATE_HOME` of a service process. Only the home
 /// folder exists before the first start.
 struct Person {
@@ -1393,4 +2225,438 @@ fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
     wait_for_folder(&client, &root);
     assert_eq!(reason(), "");
     wait_until("the first sync", || !server.requests().is_empty());
+}
+
+#[test]
+fn the_adr_contract_names_every_member_and_error_of_the_interface() {
+    let adr = include_str!("../../../docs/adr/0020-cloud-drive-service.md");
+    let (_, contract) = adr.split_once("\n**Contract.**").unwrap();
+    let (contract, _) = contract.split_once("\n**Data safety").unwrap();
+
+    let session = Session::start(&[]);
+    let reply = zbus::block_on(session.client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.freedesktop.DBus.Introspectable"),
+        "Introspect",
+        &(),
+    ))
+    .unwrap();
+    let xml: String = reply.body().deserialize().unwrap();
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(&xml, options).unwrap();
+    let interface = document
+        .descendants()
+        .find(|node| node.attribute("name") == Some("org.tuna.CloudDrive1"))
+        .unwrap();
+    for member in interface.children().filter(|node| node.is_element()) {
+        let name = member.attribute("name").unwrap();
+        let types = |direction: Option<&str>| -> String {
+            member
+                .children()
+                .filter(|node| node.has_tag_name("arg"))
+                .filter(|node| direction.is_none() || node.attribute("direction") == direction)
+                .map(|node| node.attribute("type").unwrap())
+                .collect()
+        };
+        let row = match member.tag_name().name() {
+            "signal" => format!("| `{name}` (signal) | `{}` |", types(None)),
+            _ => {
+                let or_unit = |types: String| match types.as_str() {
+                    "" => "()".to_owned(),
+                    _ => types,
+                };
+                let (input, output) = (or_unit(types(Some("in"))), or_unit(types(Some("out"))));
+                format!("| `{name}` | `{input} → {output}` |")
+            }
+        };
+        assert!(contract.contains(&row), "the contract lacks the row {row}");
+    }
+
+    // Errors are not part of introspection, so they are read from the source.
+    let source = include_str!("../src/service.rs");
+    let (_, errors) = source.split_once("pub enum Error {").unwrap();
+    let (errors, _) = errors.split_once('}').unwrap();
+    let (_, listed) = contract.split_once("Errors are").unwrap();
+    let (listed, _) = listed.split_once("`ListHeld`").unwrap();
+    for name in errors
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix("(String),"))
+    {
+        assert!(
+            listed.contains(&format!("`{name}`")),
+            "the contract lacks the error {name}"
+        );
+    }
+}
+
+type Recipients = Vec<(String, String, String)>;
+
+/// A drive on a WebDAV test server with the file `docs/a.txt`, of id 4711.
+fn sharing_session() -> (DavServer, Session<tuna_clouddrive::webdav::WebDav>) {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    server.set_folder("hollow");
+    server.set_shares("docs/a.txt", &[]);
+    server.set_sharees(&[(0, "bob", "Bob", true), (1, "staff", "Staff", true)]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    (server, session)
+}
+
+fn only_reads(server: &DavServer) {
+    server.each_request(|request| {
+        assert!(
+            matches!(&*request.method, "GET" | "PROPFIND"),
+            "{}",
+            request.method
+        );
+    });
+}
+
+#[track_caller]
+fn refused_as<T: std::fmt::Debug>(result: Result<T, String>, name: &str) {
+    let error = result.unwrap_err();
+    let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+    assert!(error.starts_with(&expected), "{error}");
+    for secret in ["s3cret", "bob", "Bob", "for 7"] {
+        assert!(!error.contains(secret), "{error}");
+    }
+}
+
+#[test]
+fn a_recipient_search_counts_only_what_is_searched_for_over_the_bus() {
+    let (server, session) = sharing_session();
+    let path = session.path("docs/a.txt");
+    let find = |query: &str| session.call::<_, Recipients>("FindRecipients", &(&path, query));
+
+    let before = server.requests().len();
+    // A mark only changes another character, so it does not count.
+    for query in ["e\u{301}", "\u{3000}\u{a0}", "b \u{200b}", "\u{1}b"] {
+        refused_as(find(query), "Failed");
+    }
+    assert_eq!(server.requests().len(), before);
+
+    // The search text cannot add to the address.
+    find("a&lookup=true").unwrap();
+    let asked = server.requests().pop().unwrap();
+    assert!(asked.contains("?search=a%26lookup%3Dtrue&"), "{asked}");
+
+    for folder in ["docs", "hollow"] {
+        let asked = server.requests().len();
+        let path = session.path(folder);
+        refused_as(
+            session.call::<_, Recipients>("FindRecipients", &(path, "bo")),
+            "NotFound",
+        );
+        assert_eq!(server.requests().len(), asked);
+    }
+    refused_as(
+        session.call::<_, Recipients>("FindRecipients", &("/etc/passwd", "bo")),
+        "InvalidPath",
+    );
+
+    // An answer that is no search result, or a server without the search,
+    // refuses a request for a new share too.
+    let answers = [
+        (ocs("200 OK", 200, ""), "Failed"),
+        (dav_status("404 Not Found"), "NoSharing"),
+    ];
+    for (answer, error) in answers {
+        server.answer(move |request| {
+            let searched = request.target.starts_with(SHAREES);
+            searched.then(|| answer.clone())
+        });
+        refused_as(find("bo"), error);
+        let share = (&path, "person", "bob", "view");
+        refused_as(session.call::<_, ()>("RequestShare", &share), error);
+    }
+    only_reads(&server);
+}
+
+#[test]
+fn a_valid_share_request_ends_in_no_confirmation_over_the_bus() {
+    let (server, session) = sharing_session();
+    server.set_shares("docs/a.txt", &[(0, 1, "Bob"), (1, 1, "Staff"), (3, 1, "")]);
+    let path = session.path("docs/a.txt");
+    let share = |kind: &str, id: &str, access: &str| {
+        session.call::<_, ()>("RequestShare", &(&path, kind, id, access))
+    };
+    refused_as(share("person", "bob", "view"), "NoConfirmation");
+    refused_as(share("group", "staff", "edit"), "NoConfirmation");
+    refused_as(share("public-link", "", "view"), "NoConfirmation");
+    for id in ["7", "8", "9"] {
+        let change = session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+        refused_as(change, "NoConfirmation");
+        let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+        refused_as(removal, "NoConfirmation");
+    }
+
+    // The account made it, or owns the file, and need not do both.
+    for other in ["<uid_owner>", "<uid_file_owner>"] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares(
+            "docs/a.txt",
+            &format!("{other}alice-id"),
+            &format!("{other}carol"),
+        );
+        let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+        refused_as(removal, "NoConfirmation");
+    }
+
+    // Only a person's id can be the account's own, and a link is told apart
+    // from a share that is not a link.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", ">s3cret-id<", ">alice-id<");
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+    server.set_shares("docs/a.txt", &[(3, 1, ""), (1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", "for 8", "for 7");
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+
+    // Links that differ in any one thing that the dialog shows of them.
+    let second = "<id>8</id><share_type>3</share_type>\
+                  <stime>784111777</stime><displayname_owner>Alice</displayname_owner>\
+                  <label>for 8</label>";
+    let same = second.replace("for 8", "for 7");
+    for differs in [
+        second.to_owned(),
+        same.replace("784111777", "784111778"),
+        same.replace(">Alice<", ">Carol<"),
+        // The first of two elements counts.
+        same.replace("<id>8</id>", "<id>8</id><uid_owner>carol</uid_owner>"),
+    ] {
+        server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
+        server.edit_shares("docs/a.txt", second, &differs);
+        for id in ["7", "8"] {
+            let change = session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+            refused_as(change, "NoConfirmation");
+            let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+            refused_as(removal, "NoConfirmation");
+        }
+    }
+
+    // A name of 1024 bytes is not too long.
+    server.set_shares("docs/a.txt", &[(1, 1, &"x".repeat(1024))]);
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+
+    // The engine does not take what a link has in place of a recipient.
+    server.set_shares("docs/a.txt", &[(3, 1, ""), (1, 1, "Staff")]);
+    let details = server.account_engine().share_details("docs/a.txt");
+    let recipients: Vec<_> = details.unwrap().unwrap();
+    let recipients: Vec<_> = recipients.iter().map(|s| s.recipient.as_deref()).collect();
+    assert_eq!(recipients, [None, Some("s3cret-id")]);
+
+    // A synced file is as good as one that is only online.
+    session.pin("docs/a.txt").unwrap();
+    refused_as(share("public-link", "", "edit"), "NoConfirmation");
+    only_reads(&server);
+}
+
+#[test]
+fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
+    let (server, session) = sharing_session();
+    let path = session.path("docs/a.txt");
+    let share = |path: &str, kind: &str, id: &str, access: &str| {
+        session.call::<_, ()>("RequestShare", &(path, kind, id, access))
+    };
+    let change = |id: &str| session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+    let remove = |id: &str| session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+
+    // Arguments, refused without asking the server.
+    let before = server.requests().len();
+    refused_as(share(&path, "other", "bob", "view"), "Failed");
+    refused_as(share(&path, "person", "bob", "share"), "Failed");
+    refused_as(share(&path, "person", "", "view"), "Failed");
+    refused_as(share(&path, "public-link", "bob", "view"), "Failed");
+    refused_as(
+        share(&path, "person", "b\u{200b}ob", "view"),
+        "UnsupportedShare",
+    );
+    refused_as(share(&path, "person", "b\nob", "view"), "UnsupportedShare");
+    // A blank id would be an empty search, which the server answers with anyone.
+    for id in [" ", "  ", "\u{3000}"] {
+        refused_as(share(&path, "person", id, "view"), "UnsupportedShare");
+        refused_as(share(&path, "group", id, "view"), "UnsupportedShare");
+    }
+    refused_as(
+        session.call::<_, ()>("RequestShareChange", &(&path, "7", "none")),
+        "Failed",
+    );
+    for id in ["", "7/..", "-7", "७", "123456789012345678901"] {
+        refused_as(change(id), "NotFound");
+        refused_as(remove(id), "NotFound");
+    }
+    refused_as(
+        share("/etc/passwd", "public-link", "", "view"),
+        "InvalidPath",
+    );
+    assert_eq!(server.requests().len(), before);
+
+    for folder in ["docs", "hollow"] {
+        let folder = session.path(folder);
+        let asked = server.requests().len();
+        refused_as(share(&folder, "public-link", "", "view"), "NotFound");
+        refused_as(
+            session.call::<_, ()>("RequestShareRemoval", &(&folder, "7")),
+            "NotFound",
+        );
+        assert_eq!(server.requests().len(), asked);
+    }
+
+    // Recipients that the server does not list as asked.
+    for (kind, id) in [("person", "carol"), ("group", "bob"), ("person", "bo")] {
+        refused_as(share(&path, kind, id, "view"), "UnsupportedShare");
+    }
+
+    // A share that the server does not list, or lists for another file.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    refused_as(change("8"), "NotFound");
+    server.edit_shares("docs/a.txt", "<file_source>4711", "<file_source>4712");
+    refused_as(change("7"), "NotFound");
+    refused_as(remove("7"), "NotFound");
+
+    for kind in [4, 6, 10] {
+        server.set_shares("docs/a.txt", &[(kind, 1, "Far")]);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "UnsupportedShare");
+    }
+
+    // Neither made by the account nor of a file it owns.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", ">alice-id<", ">carol<");
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+
+    // `can_edit` is for a change and `can_delete` for a removal.
+    for to in ["<can_edit/>", "<can_edit>0</can_edit>", ""] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares("docs/a.txt", "<can_edit>1</can_edit>", to);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "NoConfirmation");
+    }
+    for to in ["<can_delete/>", "<can_delete>0</can_delete>", ""] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares("docs/a.txt", "<can_delete>1</can_delete>", to);
+        refused_as(remove("7"), "UnsupportedShare");
+        refused_as(change("7"), "NoConfirmation");
+    }
+
+    // The account's own user id as the recipient, or none.
+    for to in ["<share_with>alice-id</share_with>", ""] {
+        server.set_shares("docs/a.txt", &[(0, 1, "Alice")]);
+        server.edit_shares("docs/a.txt", "<share_with>s3cret-id</share_with>", to);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "UnsupportedShare");
+    }
+
+    // A share that the server does not say is of this file.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", "<file_source>4711</file_source>", "");
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+
+    // A creator or recipient whose id cannot be shown as it is. The file is
+    // the account's, so the rule of ownership passes.
+    let long = "x".repeat(1025);
+    for id in ["", "al\u{200b}ice", "al&#10;ice", "al\u{2028}ice", &long] {
+        for (kind, from) in [
+            (1, "<uid_owner>alice-id<"),
+            (0, "<share_with>s3cret-id<"),
+            (1, "<share_with>s3cret-id<"),
+        ] {
+            server.set_shares("docs/a.txt", &[(kind, 1, "Staff")]);
+            let to = from.replace("alice-id", id).replace("s3cret-id", id);
+            server.edit_shares("docs/a.txt", from, &to);
+            refused_as(change("7"), "UnsupportedShare");
+            refused_as(remove("7"), "UnsupportedShare");
+        }
+    }
+
+    // An unusable id or name of any share refuses every request, also one
+    // that does not concern that share.
+    let unusable = |from: &str, to: &str| {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff"), (1, 1, "Other")]);
+        server.edit_shares("docs/a.txt", from, to);
+        refused_as(share(&path, "public-link", "", "view"), "Failed");
+        refused_as(share(&path, "person", "bob", "view"), "Failed");
+        refused_as(change("7"), "Failed");
+        refused_as(remove("7"), "Failed");
+    };
+    for text in ["a&#10;b", "a\u{2028}b", "a\u{2029}b", &long] {
+        unusable(">Other<", &format!(">{text}<"));
+        unusable(">for 8<", &format!(">{text}<"));
+        unusable(
+            "<displayname_owner>Alice</displayname_owner><label>for 8",
+            &format!("<displayname_owner>{text}</displayname_owner><label>for 8"),
+        );
+    }
+    for id in ["8/..", "-8", "123456789012345678901"] {
+        unusable("<id>8<", &format!("<id>{id}<"));
+    }
+    // Two shares with one id cannot be told apart.
+    unusable("<id>8<", "<id>7<");
+
+    // The same for what the sharee search gives.
+    server.set_shares("docs/a.txt", &[]);
+    for (id, name) in [
+        ("bobby", "B&#10;b"),
+        ("bobby", "B\u{2028}b"),
+        ("bobby", &*long),
+        ("b&#10;bob", "Bob"),
+    ] {
+        server.set_sharees(&[(0, "bob", "Bob", true), (0, id, name, false)]);
+        refused_as(share(&path, "person", "bob", "view"), "Failed");
+    }
+
+    // A server without the sharing app.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.answer(|request| {
+        (request.target.starts_with(SHARES)).then(|| dav_status("404 Not Found"))
+    });
+    refused_as(share(&path, "public-link", "", "view"), "NoSharing");
+    refused_as(change("7"), "NoSharing");
+    server.answer_normally();
+
+    // Links that the dialog could not tell apart.
+    for (first, second) in [
+        ("same", "same"),
+        ("x\u{200b}", "x\u{200c}"),
+        ("same", " same "),
+        ("", "  "),
+    ] {
+        server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
+        server.edit_shares("docs/a.txt", "for 7", first);
+        server.edit_shares("docs/a.txt", "for 8", second);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("8"), "UnsupportedShare");
+    }
+
+    // The user id cannot be learned.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.answer(|request| {
+        (request.method == "PROPFIND" && request.target == DAV_ROOT)
+            .then(|| dav_status("403 Forbidden"))
+    });
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+    server.answer_normally();
+
+    // Content that is not the server's.
+    session.pin("docs/a.txt").unwrap();
+    std::fs::write(&path, "mine").unwrap();
+    refused_as(share(&path, "public-link", "", "view"), "UnsyncedChanges");
+    refused_as(change("7"), "UnsyncedChanges");
+    refused_as(remove("7"), "UnsyncedChanges");
+
+    // The server has a folder where the drive knows a file.
+    std::fs::write(&path, "current").unwrap();
+    server.set_folder("docs/a.txt");
+    refused_as(share(&path, "public-link", "", "view"), "NotFound");
+    refused_as(change("7"), "NotFound");
+    only_reads(&server);
 }

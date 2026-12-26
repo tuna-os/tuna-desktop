@@ -1,0 +1,1362 @@
+//! `org.tunaos.Assist1` on the session bus: both sides of attended remote
+//! help (ADR 0023, step 3b-ii, and ADR 0028, step 2). `tuna-assisted` serves
+//! it. It pairs and holds the session; nothing is captured or shared.
+//!
+//! The person who wants help uses these:
+//!
+//! - `StartInvitation() -> (s code, s label)`: makes an invitation for the
+//!   person's p2panda identity, listens on the local network and announces it
+//!   there. The code and the label go to the caller only. Fails with
+//!   `…Error.NoAccount` when `org.tunaos.Identity1` has no account,
+//!   `…Error.Busy` while an invitation waits (anyone's), `…Error.NoNetwork`
+//!   with no local-network address, and `…Error.Failed` otherwise.
+//! - `CancelInvitation()`: ends the caller's invitation, if it still waits.
+//!   A helper in a run is sent the refusal. An invitation that a helper has
+//!   already claimed stays paired, and `StateChanged` follows.
+//! - `GetState() -> (s state, s peer_key, s user_id)`: `state` is `waiting`,
+//!   `paired`, `ended` (the session is over), `cancelled`, `expired`,
+//!   `too-many-attempts` or `failed`. When paired or ended, `peer_key` is the
+//!   helper's identity key in hex and `user_id` its Matrix ID, only if
+//!   `ResolveKey` verifies it.
+//! - `StateChanged(s state, s peer_key, s user_id)`: sent to the caller that
+//!   started the invitation, and to nobody else.
+//! - `Allow()`: records the person's yes to the paired helper. It grants
+//!   nothing yet: there are no frames, so the helper is not told that it is
+//!   viewing. It fails with `…Error.Failed` until `paired` has been reported,
+//!   after an earlier answer, and once the session is over. A session that
+//!   ends first cuts the Matrix ID lookup short, on both sides: `paired` and
+//!   `Pair` then come with no `user_id`.
+//! - `Refuse()`: ends the session. It may come before `paired` is reported.
+//!   It fails with `…Error.Failed` with no session that waits for an answer.
+//!
+//! With neither within 60 s of the claim, the session ends.
+//!
+//! `CancelInvitation`, `GetState`, `Allow` and `Refuse` fail with
+//! `…Error.AccessDenied` for any other connection. An invitation, and the
+//! session it leads to, also end when its caller leaves the bus or the service
+//! stops.
+//!
+//! The helper uses these:
+//!
+//! - `StartBrowsing()`: looks for waiting invitations on the local network,
+//!   for the caller, and announces nothing. Fails with `…Error.NoAccount` or
+//!   `…Error.NoNetwork` as `StartInvitation` does, `…Error.Busy` while anyone
+//!   browses, and `…Error.Failed` otherwise.
+//! - `StopBrowsing()`: ends that, and a pairing in progress. It returns once
+//!   the pairing is over: the host is sent the refusal. After the helper's
+//!   last message the host may claim, so the run is waited for instead, and
+//!   `Pair` reports its result, with no `user_id`; that session is ended at
+//!   once. It ends a live session too, and returns once it is closed.
+//! - `ListHosts() -> a(ssb)`: each host's id (its endpoint key in hex), its
+//!   label, and whether it is contested: another key announces the same
+//!   invitation, so the person is to be warned.
+//! - `HostsChanged(a(ssb))`: that list, sent to the browsing caller alone.
+//! - `Pair(s id, s code) -> (s peer_key, s user_id)`: one run against the host
+//!   the person chose, with the code they typed; the service never chooses
+//!   and never retries. Before anything is sent, it fails with `…Error.Busy`
+//!   while a pairing runs, `…Error.UnknownHost`, `…Error.InvalidCode`,
+//!   `…Error.NoAccount` as `StartInvitation` does, or `…Error.NoNetwork` with
+//!   no local network, or none that holds an address of the host.
+//!   `…Error.Failed`, with no detail about the host's side, means the run did
+//!   not pair or was stopped, or the identity service or the endpoint failed.
+//!
+//! `StopBrowsing`, `ListHosts` and `Pair` fail with `…Error.AccessDenied` for
+//! any other connection. Browsing, pairing and the session also end when their
+//! caller leaves the bus or the service stops.
+//!
+//! The helper's session belongs to its search: the pairing's slot holds the
+//! run and then the session, so `Pair` is `…Error.Busy` until both are over,
+//! and whatever ends the search ends the session.
+//!
+//! Sessions, on both sides:
+//!
+//! - `End()`: ends the caller's live sessions, and returns once they are
+//!   closed. It does nothing to one already over. It fails with
+//!   `…Error.Failed` when the caller has an invitation or a search but no
+//!   session, and `…Error.AccessDenied` when it has neither.
+//! - `SessionEnded(s side, s reason)`: sent once, to the session's caller
+//!   alone, if it is still on the bus. `side` is `host` or `helper`. `reason`
+//!   is `ended` (this side's `End` or `StopBrowsing`, or the service
+//!   stopping), `refused`, `no-answer`, `ended-by-peer` (the other side said
+//!   so: the helper is not told a refusal from any other choice), `silence`,
+//!   `lifetime`, `protocol`, `flood`, `lost` or `off-subnet`. It comes after
+//!   the host's `StateChanged("paired", …)`, but may come before `Pair`
+//!   returns, so subscribe first.
+//!
+//! A pairing is not consent: nothing is shared or controlled. The code is not
+//! logged, kept or put in an error. It is wiped from the service's own
+//! buffers; the D-Bus library's copies of the messages are not.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iroh::Endpoint;
+use n0_future::StreamExt;
+use p2panda_core::{Signature, VerifyingKey};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tokio::runtime::Handle;
+use tokio::sync::{oneshot, watch, Mutex};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, timeout, Instant as Deadline};
+use tuna_assist::{EndReason, Invitation, InvitationCode, SigningRequest};
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::message::Header;
+use zbus::names::{BusName, OwnedUniqueName};
+use zbus::object_server::SignalEmitter;
+use zeroize::Zeroizing;
+
+use crate::discovery::{label, FoundHost, Subnet};
+use crate::helper::pair_session_until;
+use crate::host::{HostError, PairingHost};
+use crate::interfaces::lan_subnets;
+use crate::mdns::LanBrowser;
+use crate::session::{Cause, Session, SessionEnd, SessionEvent, Timing};
+use crate::signer::{IdentitySigner, SignError};
+use crate::wire::{self, RunError};
+
+pub const BUS_NAME: &str = "org.tunaos.Assist1";
+pub const OBJECT_PATH: &str = "/org/tunaos/Assist1";
+pub const INTERFACE: &str = "org.tunaos.Assist1";
+
+const IDENTITY_NAME: &str = "org.tunaos.Identity1";
+const IDENTITY_PATH: &str = "/org/tunaos/Identity1";
+
+/// How long the helper's Matrix ID is looked for before the pairing is
+/// reported without one.
+const RESOLVE: Duration = Duration::from_secs(10);
+
+/// How long the host's person has to answer, from the claim (ADR 0028).
+const ANSWER: Duration = Duration::from_secs(60);
+
+/// Where the service listens, how it announces and browses, and how long it
+/// waits for an answer. The shipped binary has only [`Lan::installed`]; tests
+/// have their own.
+struct Lan {
+    answer: Duration,
+    /// The limits of each session.
+    timing: Timing,
+    addresses: Box<dyn Fn() -> Vec<Subnet> + Send + Sync>,
+    announce: Box<Announce>,
+    browse: Box<Browse>,
+}
+
+type Announce =
+    dyn Fn(&Endpoint, [u8; 16]) -> Result<Box<dyn Send>, RunError> + Send + Sync + 'static;
+
+type Browse = dyn Fn(Vec<Subnet>) -> Pin<Box<dyn Future<Output = Result<LanBrowser, RunError>> + Send>>
+    + Send
+    + Sync
+    + 'static;
+
+impl Lan {
+    fn installed() -> Self {
+        Self {
+            answer: ANSWER,
+            timing: Timing::default(),
+            addresses: Box::new(lan_subnets),
+            announce: Box::new(|endpoint, invitation| {
+                Ok(Box::new(crate::mdns::announce(endpoint, invitation)?))
+            }),
+            browse: Box::new(|subnets| Box::pin(LanBrowser::start(subnets))),
+        }
+    }
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.tunaos.Assist1.Error")]
+enum Error {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    NoAccount(String),
+    Busy(String),
+    NoNetwork(String),
+    AccessDenied(String),
+    UnknownHost(String),
+    InvalidCode(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    Waiting,
+    Paired {
+        peer: String,
+        user_id: String,
+    },
+    /// Paired, and the session is over.
+    Ended {
+        peer: String,
+        user_id: String,
+    },
+    Cancelled,
+    Expired,
+    TooManyAttempts,
+    Failed,
+}
+
+impl Status {
+    /// The state, the peer's key and its Matrix ID, as D-Bus gives them.
+    fn fields(&self) -> (&str, &str, &str) {
+        match self {
+            Self::Waiting => ("waiting", "", ""),
+            Self::Paired { peer, user_id } => ("paired", peer, user_id),
+            Self::Ended { peer, user_id } => ("ended", peer, user_id),
+            Self::Cancelled => ("cancelled", "", ""),
+            Self::Expired => ("expired", "", ""),
+            Self::TooManyAttempts => ("too-many-attempts", "", ""),
+            Self::Failed => ("failed", "", ""),
+        }
+    }
+}
+
+/// What this side's caller has said about a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Say {
+    Nothing,
+    /// The host's person allows. It grants nothing yet.
+    Allow,
+    /// End it, for this reason.
+    End(&'static str),
+}
+
+/// Tells a run, or the session it led to, what the caller says. Whoever runs
+/// it holds the receiver until it is over, and the connection closed.
+type Control = watch::Sender<Say>;
+
+/// Returns once the caller has said to end. Also when the slot is dropped, and
+/// the sender with it.
+async fn ending(say: &mut watch::Receiver<Say>) -> &'static str {
+    match say.wait_for(|say| matches!(say, Say::End(_))).await {
+        Ok(say) => match *say {
+            Say::End(why) => why,
+            Say::Nothing | Say::Allow => "ended",
+        },
+        Err(_) => "ended",
+    }
+}
+
+/// Holds `session` until this side's caller, the peer, a limit or `answer`
+/// ends it. Returns why. The session may still be closing: see
+/// [`Session::closed`].
+async fn keep(
+    session: &mut Session,
+    say: &mut watch::Receiver<Say>,
+    mut answer: Option<Deadline>,
+) -> &'static str {
+    loop {
+        let waiting = answer.is_some();
+        let due = answer.unwrap_or_else(Deadline::now);
+        let said = async {
+            let wanted = move |said: &Say| match said {
+                Say::End(_) => true,
+                Say::Allow => waiting,
+                Say::Nothing => false,
+            };
+            say.wait_for(wanted).await.map_or(Say::End("ended"), |s| *s)
+        };
+        tokio::select! {
+            // The deadline first: a late answer is not taken.
+            biased;
+            () = sleep_until(due), if waiting => {
+                session.end();
+                return "no-answer";
+            }
+            said = said => match said {
+                Say::End(why) => {
+                    session.end();
+                    return why;
+                }
+                Say::Allow | Say::Nothing => answer = None,
+            },
+            event = session.event() => if let SessionEvent::Ended(end) = event {
+                return reason(end);
+            }
+        }
+    }
+}
+
+/// How an end that this side's caller did not ask for is named.
+fn reason(end: SessionEnd) -> &'static str {
+    let cause = match end {
+        SessionEnd::There(Cause::Stopped) => return "ended-by-peer",
+        SessionEnd::Here(cause) | SessionEnd::There(cause) => cause,
+    };
+    match cause {
+        Cause::Stopped => "ended",
+        Cause::Silence => "silence",
+        Cause::Lifetime => "lifetime",
+        Cause::Protocol => "protocol",
+        Cause::Flood => "flood",
+        Cause::Lost => "lost",
+        Cause::OffSubnet => "off-subnet",
+    }
+}
+
+/// The last invitation and whose it is.
+struct Slot {
+    id: u64,
+    owner: OwnedUniqueName,
+    status: Status,
+    /// Dropped to cancel the invitation.
+    cancel: Option<oneshot::Sender<()>>,
+    /// How the invitation ended, set as soon as the host is done with it. A
+    /// pairing has no Matrix ID yet.
+    ran: watch::Receiver<Option<Status>>,
+    /// To the session, once the invitation is claimed.
+    say: Control,
+    /// Runs the invitation, then waits for the owner to leave.
+    task: Option<JoinHandle<()>>,
+}
+
+impl Slot {
+    /// Cancels the invitation and returns how it ended, once helpers in a run
+    /// have been refused and the announcement has stopped. One already claimed
+    /// stays so.
+    async fn cancel(&mut self) -> Status {
+        self.cancel = None;
+        let ran = self.ran.wait_for(Option::is_some).await;
+        // It fails only if the task is gone.
+        ran.ok()
+            .and_then(|status| status.clone())
+            .unwrap_or(Status::Failed)
+    }
+
+    /// Whether the invitation was claimed and its session is not over.
+    fn live(&self) -> bool {
+        matches!(*self.ran.borrow(), Some(Status::Paired { .. })) && !self.say.is_closed()
+    }
+
+    /// Ends the task, which is to have no run or session left.
+    async fn end(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+/// A search for hosts and whose it is.
+struct Browsing {
+    id: u64,
+    owner: OwnedUniqueName,
+    hosts: Vec<FoundHost>,
+    /// Reads discovery's events, then waits for the owner to leave.
+    task: Option<JoinHandle<()>>,
+}
+
+/// A pairing run and then its session, and whose they are.
+struct Pairing {
+    owner: OwnedUniqueName,
+    say: Control,
+    /// Set once the run has paired: there is a session from then on.
+    paired: Arc<AtomicBool>,
+}
+
+impl Pairing {
+    fn live(&self) -> bool {
+        self.paired.load(Ordering::SeqCst) && !self.say.is_closed()
+    }
+}
+
+/// Returns once a run or session that was told to end is over, and so has told
+/// the peer.
+async fn over(run: Option<Control>) {
+    if let Some(run) = run {
+        run.closed().await;
+    }
+}
+
+#[derive(Default)]
+struct Slots {
+    last: u64,
+    slot: Option<Slot>,
+    browsing: Option<Browsing>,
+    /// The latest pairing. It can outlast its search, while it ends.
+    pairing: Option<Pairing>,
+}
+
+impl Slots {
+    /// The slot of invitation `id`, if no other has taken its place.
+    fn of(&mut self, id: u64) -> Option<&mut Slot> {
+        self.slot.as_mut().filter(|slot| slot.id == id)
+    }
+
+    fn owned_by(&mut self, header: &Header<'_>) -> Result<&mut Slot, Error> {
+        self.slot
+            .as_mut()
+            .filter(|slot| header.sender().is_some_and(|s| *s == slot.owner.as_ref()))
+            .ok_or_else(|| Error::AccessDenied("you have no invitation".into()))
+    }
+
+    /// Browsing number `id`, if it has not ended.
+    fn browsing_of(&mut self, id: u64) -> Option<&mut Browsing> {
+        self.browsing.as_mut().filter(|browsing| browsing.id == id)
+    }
+
+    fn end_browsing(&mut self, id: u64) {
+        if self.browsing_of(id).is_some() {
+            self.browsing = None;
+        }
+    }
+
+    /// Ends the search, if any, and tells its pairing and session to end. The
+    /// caller is to wait for what is returned with [`over`], after giving the
+    /// lock up.
+    async fn stop_search(&mut self) -> Option<Control> {
+        if let Some(task) = self.browsing.take().and_then(|b| b.task) {
+            task.abort();
+            let _ = task.await;
+        }
+        let run = self.pairing.as_ref().map(|pairing| pairing.say.clone());
+        if let Some(run) = &run {
+            run.send_replace(Say::End("ended"));
+        }
+        run
+    }
+
+    fn browsed_by(&mut self, header: &Header<'_>) -> Result<&mut Browsing, Error> {
+        self.browsing
+            .as_mut()
+            .filter(|b| header.sender().is_some_and(|s| *s == b.owner.as_ref()))
+            .ok_or_else(|| Error::AccessDenied("you are not browsing".into()))
+    }
+}
+
+struct Shared {
+    connection: zbus::Connection,
+    /// The interface's methods run on zbus's own executor; iroh needs tokio.
+    runtime: Handle,
+    lan: Lan,
+    slots: Mutex<Slots>,
+}
+
+/// The invitation code on its way to the caller, wiped when dropped.
+struct Code(Zeroizing<String>);
+
+impl Serialize for Code {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl zbus::zvariant::Type for Code {
+    const SIGNATURE: &'static zbus::Signature = <str as zbus::zvariant::Type>::SIGNATURE;
+}
+
+/// The code as the helper typed it, wiped when dropped.
+struct TypedCode(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for TypedCode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|text| Self(Zeroizing::new(text)))
+    }
+}
+
+impl zbus::zvariant::Type for TypedCode {
+    const SIGNATURE: &'static zbus::Signature = <str as zbus::zvariant::Type>::SIGNATURE;
+}
+
+type Started = Result<(Code, String), Error>;
+
+/// A host's id, label and contested flag, as D-Bus gives them.
+type Listed = (String, String, bool);
+
+fn host_id(host: &FoundHost) -> String {
+    host.endpoint_key()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn listed(hosts: &[FoundHost]) -> Vec<Listed> {
+    hosts
+        .iter()
+        .map(|host| (host_id(host), host.label(), host.is_contested()))
+        .collect()
+}
+
+fn caller(header: &Header<'_>) -> Result<OwnedUniqueName, Error> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| Error::AccessDenied("the caller has no name".into()))?;
+    Ok(sender.to_owned().into())
+}
+
+struct Assist1 {
+    shared: Arc<Shared>,
+}
+
+#[zbus::interface(name = "org.tunaos.Assist1")]
+impl Assist1 {
+    async fn start_invitation(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(Code, String), Error> {
+        let owner = caller(&header)?;
+        let (reply, started) = oneshot::channel();
+        {
+            let mut slots = self.shared.slots.lock().await;
+            if let Some(slot) = &mut slots.slot {
+                if slot.status == Status::Waiting {
+                    return Err(Error::Busy("an invitation is already waiting".into()));
+                }
+                if slot.live() {
+                    return Err(Error::Busy("a session is live".into()));
+                }
+                slot.end().await;
+            }
+            slots.last += 1;
+            let id = slots.last;
+            let (cancel, cancelled) = oneshot::channel();
+            let (ran_send, ran) = watch::channel(None);
+            let (say, said) = watch::channel(Say::Nothing);
+            let task = invitation(
+                Arc::clone(&self.shared),
+                id,
+                owner.clone(),
+                reply,
+                cancelled,
+                ran_send,
+                said,
+            );
+            slots.slot = Some(Slot {
+                id,
+                owner,
+                status: Status::Waiting,
+                cancel: Some(cancel),
+                ran,
+                say,
+                task: Some(self.shared.runtime.spawn(task)),
+            });
+        }
+        started
+            .await
+            .unwrap_or_else(|_| Err(Error::Failed("the invitation was cancelled".into())))
+    }
+
+    async fn cancel_invitation(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<(), Error> {
+        let owner = {
+            let mut slots = self.shared.slots.lock().await;
+            let slot = slots.owned_by(&header)?;
+            if slot.status != Status::Waiting {
+                return Ok(());
+            }
+            // Stopped before the lock is given up, so that no other
+            // invitation is announced beside this one.
+            let ended = slot.cancel().await;
+            if matches!(ended, Status::Paired { .. }) {
+                // Claimed first. The task goes on to report it.
+                return Ok(());
+            }
+            slot.end().await;
+            slot.status = Status::Cancelled;
+            slot.owner.clone()
+        };
+        tell(connection, &owner, &Status::Cancelled).await;
+        Ok(())
+    }
+
+    async fn get_state(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(String, String, String), Error> {
+        let mut slots = self.shared.slots.lock().await;
+        let (state, peer, user_id) = slots.owned_by(&header)?.status.fields();
+        Ok((state.into(), peer.into(), user_id.into()))
+    }
+
+    async fn allow(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let mut slots = self.shared.slots.lock().await;
+        let slot = slots.owned_by(&header)?;
+        let reported = matches!(slot.status, Status::Paired { .. });
+        if !reported || !slot.live() || *slot.say.borrow() != Say::Nothing {
+            return Err(Error::Failed("no session waits for an answer".into()));
+        }
+        slot.say.send_replace(Say::Allow);
+        Ok(())
+    }
+
+    async fn refuse(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let say = {
+            let mut slots = self.shared.slots.lock().await;
+            let slot = slots.owned_by(&header)?;
+            if !slot.live() || *slot.say.borrow() != Say::Nothing {
+                return Err(Error::Failed("no session waits for an answer".into()));
+            }
+            slot.say.send_replace(Say::End("refused"));
+            slot.say.clone()
+        };
+        say.closed().await;
+        Ok(())
+    }
+
+    async fn end(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let owner = caller(&header)?;
+        let mut live = Vec::new();
+        {
+            let slots = self.shared.slots.lock().await;
+            let hosted = slots.slot.as_ref().filter(|slot| slot.owner == owner);
+            let helped = slots.pairing.as_ref().filter(|p| p.owner == owner);
+            let browsing = slots.browsing.as_ref().filter(|b| b.owner == owner);
+            if hosted.is_none() && helped.is_none() && browsing.is_none() {
+                return Err(Error::AccessDenied("you have no session".into()));
+            }
+            let claimed = |slot: &Slot| matches!(*slot.ran.borrow(), Some(Status::Paired { .. }));
+            let had_one = hosted.is_some_and(claimed)
+                || helped.is_some_and(|p| p.paired.load(Ordering::SeqCst));
+            if !had_one {
+                return Err(Error::Failed("there is no session".into()));
+            }
+            live.extend(hosted.filter(|slot| slot.live()).map(|s| s.say.clone()));
+            live.extend(helped.filter(|p| p.live()).map(|p| p.say.clone()));
+        }
+        for say in &live {
+            say.send_replace(Say::End("ended"));
+        }
+        for say in live {
+            say.closed().await;
+        }
+        Ok(())
+    }
+
+    async fn start_browsing(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let owner = caller(&header)?;
+        let (reply, started) = oneshot::channel();
+        {
+            let mut slots = self.shared.slots.lock().await;
+            if slots.browsing.is_some() {
+                return Err(Error::Busy("a search is already on".into()));
+            }
+            slots.last += 1;
+            let id = slots.last;
+            let task = browsing(Arc::clone(&self.shared), id, owner.clone(), reply);
+            slots.browsing = Some(Browsing {
+                id,
+                owner,
+                hosts: Vec::new(),
+                task: Some(self.shared.runtime.spawn(task)),
+            });
+        }
+        started
+            .await
+            .unwrap_or_else(|_| Err(Error::Failed("the search was stopped".into())))
+    }
+
+    async fn stop_browsing(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let run = {
+            let mut slots = self.shared.slots.lock().await;
+            slots.browsed_by(&header)?;
+            // The search is stopped before the lock is given up, so that no
+            // other runs beside it. `Pair` is Busy until the pairing is over.
+            slots.stop_search().await
+        };
+        over(run).await;
+        Ok(())
+    }
+
+    async fn list_hosts(&self, #[zbus(header)] header: Header<'_>) -> Result<Vec<Listed>, Error> {
+        let mut slots = self.shared.slots.lock().await;
+        Ok(listed(&slots.browsed_by(&header)?.hosts))
+    }
+
+    async fn pair(
+        &self,
+        id: String,
+        code: TypedCode,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(String, String), Error> {
+        let run = {
+            let mut slots = self.shared.slots.lock().await;
+            slots.browsed_by(&header)?;
+            if slots.pairing.as_ref().is_some_and(|p| !p.say.is_closed()) {
+                return Err(Error::Busy(
+                    "a pairing is running or its session is live".into(),
+                ));
+            }
+            let host = slots
+                .browsed_by(&header)?
+                .hosts
+                .iter()
+                .find(|host| host_id(host) == id)
+                .cloned()
+                .ok_or_else(|| Error::UnknownHost("no listed host has this id".into()))?;
+            let code: InvitationCode = code
+                .0
+                .parse()
+                .map_err(|_| Error::InvalidCode("this is not an invitation code".into()))?;
+            let owner = caller(&header)?;
+            let (say, said) = watch::channel(Say::Nothing);
+            let paired = Arc::new(AtomicBool::new(false));
+            slots.pairing = Some(Pairing {
+                owner: owner.clone(),
+                say,
+                paired: Arc::clone(&paired),
+            });
+            let (reply, run) = oneshot::channel();
+            let run_of = Run {
+                owner,
+                host,
+                code,
+                paired,
+            };
+            self.shared
+                .runtime
+                .spawn(one_run(Arc::clone(&self.shared), run_of, said, reply));
+            run
+        };
+        run.await.unwrap_or_else(|_| Err(not_paired()))
+    }
+
+    #[zbus(signal)]
+    async fn hosts_changed(emitter: &SignalEmitter<'_>, hosts: &[Listed]) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn state_changed(
+        emitter: &SignalEmitter<'_>,
+        state: &str,
+        peer_key: &str,
+        user_id: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn session_ended(
+        emitter: &SignalEmitter<'_>,
+        side: &str,
+        reason: &str,
+    ) -> zbus::Result<()>;
+}
+
+/// Signals to `owner` alone.
+fn to<'a>(
+    connection: &'a zbus::Connection,
+    owner: &'a OwnedUniqueName,
+) -> Option<SignalEmitter<'a>> {
+    let emitter = SignalEmitter::new(connection, OBJECT_PATH).ok()?;
+    Some(emitter.set_destination(BusName::Unique(owner.as_ref())))
+}
+
+/// Sends `StateChanged` to `owner` alone.
+async fn tell(connection: &zbus::Connection, owner: &OwnedUniqueName, status: &Status) {
+    let (state, peer, user_id) = status.fields();
+    let Some(emitter) = to(connection, owner) else {
+        return;
+    };
+    // It fails only when the connection is gone, and the service with it.
+    let _ = Assist1::state_changed(&emitter, state, peer, user_id).await;
+}
+
+/// Sends `SessionEnded` to `owner` alone.
+async fn tell_ended(connection: &zbus::Connection, owner: &OwnedUniqueName, side: &str, why: &str) {
+    let Some(emitter) = to(connection, owner) else {
+        return;
+    };
+    // It fails only when the connection is gone.
+    let _ = Assist1::session_ended(&emitter, side, why).await;
+}
+
+/// Returns once `owner` has left the bus, or that can no longer be watched.
+async fn left(connection: &zbus::Connection, owner: &OwnedUniqueName) {
+    let watch = async {
+        let bus = zbus::fdo::DBusProxy::new(connection).await?;
+        let mut changes = bus
+            .receive_name_owner_changed_with_args(&[(0, owner.as_str())])
+            .await?;
+        // After subscribing, so that leaving cannot fall in between.
+        if bus.name_has_owner(BusName::Unique(owner.as_ref())).await? {
+            // A unique name changes owner once: when it leaves.
+            changes.next().await;
+        }
+        zbus::Result::Ok(())
+    };
+    let _ = watch.await;
+}
+
+/// One invitation, from its start until its caller leaves the bus.
+async fn invitation(
+    shared: Arc<Shared>,
+    id: u64,
+    owner: OwnedUniqueName,
+    reply: oneshot::Sender<Started>,
+    cancelled: oneshot::Receiver<()>,
+    ran: watch::Sender<Option<Status>>,
+    said: watch::Receiver<Say>,
+) {
+    {
+        let mut left = pin!(left(&shared.connection, &owner));
+        let (leave, gone) = watch::channel(false);
+        let mut serve = pin!(async {
+            let mut stop = pin!({
+                let mut gone = gone.clone();
+                async move {
+                    tokio::select! {
+                        _ = cancelled => {}
+                        _ = gone.wait_for(|gone| *gone) => {}
+                    }
+                }
+            });
+            let opened = tokio::select! {
+                biased;
+                () = &mut stop => Err(Error::Failed("the invitation was cancelled".into())),
+                opened = open(&shared) => opened,
+            };
+            let (code, label, host) = match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    ran.send_replace(Some(Status::Failed));
+                    // Freed before the answer, so that trying again is not
+                    // refused.
+                    if let Some(slot) = shared.slots.lock().await.of(id) {
+                        slot.status = Status::Failed;
+                    }
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            };
+            let _ = reply.send(Ok((code, label)));
+            // What goes wrong with one helper's run is not reported: the
+            // invitation goes on waiting.
+            let timing = shared.lan.timing;
+            let status = match host.run_session_until(stop, timing, |_| {}).await {
+                Ok((paired, session)) => {
+                    let peer = paired.peer().to_hex();
+                    ran.send_replace(Some(Status::Paired {
+                        peer: peer.clone(),
+                        user_id: String::new(),
+                    }));
+                    let caller = Caller {
+                        shared: &shared,
+                        id,
+                        owner: &owner,
+                    };
+                    caller.hold(session, peer, said, gone.clone()).await;
+                    return;
+                }
+                Err(HostError::Ended(EndReason::Expired)) => Status::Expired,
+                Err(HostError::Ended(EndReason::TooManyWrongCodes)) => Status::TooManyAttempts,
+                Err(HostError::Ended(EndReason::Cancelled)) => Status::Cancelled,
+                Err(_) => Status::Failed,
+            };
+            // There is no session.
+            drop(said);
+            ran.send_replace(Some(status.clone()));
+            match shared.slots.lock().await.of(id) {
+                Some(slot) => slot.status = status.clone(),
+                None => return,
+            }
+            tell(&shared.connection, &owner, &status).await;
+        });
+        tokio::select! {
+            biased;
+            // The run is finished, not dropped: its helpers are refused.
+            () = &mut left => {
+                leave.send_replace(true);
+                serve.await;
+            }
+            // The invitation is over; its state is the caller's until it
+            // leaves.
+            () = &mut serve => left.await,
+        }
+    }
+    // The host is gone by now, so another invitation may take its place.
+    let mut slots = shared.slots.lock().await;
+    if slots.of(id).is_some() {
+        slots.slot = None;
+    }
+}
+
+/// Runs `kept` and `report` together, and returns what `kept` did once both
+/// are done.
+async fn together<T>(kept: impl Future<Output = T>, report: impl Future<Output = ()>) -> T {
+    let mut kept = pin!(kept);
+    let mut report = pin!(report);
+    tokio::select! {
+        ended = &mut kept => {
+            report.await;
+            ended
+        }
+        () = &mut report => kept.await,
+    }
+}
+
+/// The caller of invitation `id`.
+struct Caller<'a> {
+    shared: &'a Shared,
+    id: u64,
+    owner: &'a OwnedUniqueName,
+}
+
+impl Caller<'_> {
+    /// Reports the pairing with `peer`, and holds its session until it ends.
+    /// `gone` is set when the caller has left the bus.
+    async fn hold(
+        &self,
+        mut session: Session,
+        peer: String,
+        mut said: watch::Receiver<Say>,
+        mut gone: watch::Receiver<bool>,
+    ) {
+        let answer = Some(session.started() + self.shared.lan.answer);
+        // The lookup neither holds up the session nor extends the deadline,
+        // and is given up when the session is over, whoever ended it.
+        let (over, cut) = oneshot::channel::<()>();
+        let mut lookup_said = said.clone();
+        let mut lookup_gone = gone.clone();
+        let report = async {
+            let user_id = tokio::select! {
+                found = verified_user(&self.shared.connection, &peer) => found,
+                // The session is over, or nobody is left to tell.
+                _ = cut => String::new(),
+                _ = ending(&mut lookup_said) => String::new(),
+                _ = lookup_gone.wait_for(|gone| *gone) => String::new(),
+            };
+            let status = Status::Paired {
+                peer: peer.clone(),
+                user_id,
+            };
+            if let Some(slot) = self.shared.slots.lock().await.of(self.id) {
+                slot.status = status.clone();
+                tell(&self.shared.connection, self.owner, &status).await;
+            }
+            // A receiver held on would look like a live session.
+            drop(lookup_said);
+        };
+        let kept = async {
+            let why = tokio::select! {
+                biased;
+                _ = gone.wait_for(|gone| *gone) => None,
+                why = keep(&mut session, &mut said, answer) => Some(why),
+            };
+            drop(over);
+            why
+        };
+        // The end is told after the pairing it ends.
+        match together(kept, report).await {
+            Some(why) => {
+                if let Some(slot) = self.shared.slots.lock().await.of(self.id) {
+                    if let Status::Paired { peer, user_id } = slot.status.clone() {
+                        slot.status = Status::Ended { peer, user_id };
+                    }
+                }
+                tell_ended(&self.shared.connection, self.owner, "host", why).await;
+            }
+            // The caller has left, so nobody is told.
+            None => session.end(),
+        }
+        session.closed().await;
+    }
+}
+
+/// One search, from its start until its caller stops it or leaves the bus.
+async fn browsing(
+    shared: Arc<Shared>,
+    id: u64,
+    owner: OwnedUniqueName,
+    reply: oneshot::Sender<Result<(), Error>>,
+) {
+    {
+        let mut left = pin!(left(&shared.connection, &owner));
+        // Whether the search is still on when it returns.
+        let mut serve = pin!(async {
+            let mut browser = match look(&shared).await {
+                Ok(browser) => browser,
+                Err(error) => {
+                    // Freed before the answer, as for an invitation.
+                    shared.slots.lock().await.end_browsing(id);
+                    let _ = reply.send(Err(error));
+                    return false;
+                }
+            };
+            let _ = reply.send(Ok(()));
+            // Read for as long as the search is on: the mDNS crate drops
+            // events that are not.
+            loop {
+                let changed = browser.changed().await.map(<[FoundHost]>::to_vec);
+                let stopped = changed.is_none();
+                let hosts = changed.unwrap_or_default();
+                let list = listed(&hosts);
+                match shared.slots.lock().await.browsing_of(id) {
+                    Some(browsing) => browsing.hosts = hosts,
+                    None => return false,
+                }
+                if let Some(emitter) = to(&shared.connection, &owner) {
+                    // It fails only when the connection is gone.
+                    let _ = Assist1::hosts_changed(&emitter, &list).await;
+                }
+                if stopped {
+                    return true;
+                }
+            }
+        });
+        tokio::select! {
+            biased;
+            () = &mut left => {}
+            on = &mut serve => if on {
+                left.await;
+            },
+        }
+    }
+    let run = {
+        let mut slots = shared.slots.lock().await;
+        match slots.browsing_of(id) {
+            Some(browsing) => {
+                // This task, which is not to abort itself.
+                browsing.task = None;
+                slots.stop_search().await
+            }
+            None => None,
+        }
+    };
+    over(run).await;
+}
+
+/// Starts to listen for hosts, if this person can pair with one.
+async fn look(shared: &Shared) -> Result<LanBrowser, Error> {
+    who_am_i(&shared.connection).await?;
+    let subnets = local_network(shared)?;
+    (shared.lan.browse)(subnets)
+        .await
+        .map_err(|error| Error::Failed(error.to_string()))
+}
+
+fn local_network(shared: &Shared) -> Result<Vec<Subnet>, Error> {
+    let subnets = (shared.lan.addresses)();
+    if subnets.is_empty() {
+        return Err(no_network());
+    }
+    Ok(subnets)
+}
+
+fn no_network() -> Error {
+    Error::NoNetwork("there is no local network to listen on".into())
+}
+
+/// A run the person asked for.
+struct Run {
+    owner: OwnedUniqueName,
+    host: FoundHost,
+    code: InvitationCode,
+    paired: Arc<AtomicBool>,
+}
+
+type Ran = Result<(String, String), Error>;
+
+/// One run against `host`, answered on `reply` with the host's key and its
+/// Matrix ID, then its session, until that ends.
+async fn one_run(
+    shared: Arc<Shared>,
+    run: Run,
+    mut said: watch::Receiver<Say>,
+    reply: oneshot::Sender<Ran>,
+) {
+    let Run {
+        owner,
+        host,
+        code,
+        paired,
+    } = run;
+    let (mut session, peer) = match dialled(&shared, host, code, &mut said).await {
+        Ok(dialled) => dialled,
+        Err(error) => {
+            // Over before the answer, so that trying again is not refused.
+            drop(said);
+            let _ = reply.send(Err(error));
+            return;
+        }
+    };
+    paired.store(true, Ordering::SeqCst);
+    // The host has claimed: stopping now only cuts the lookup short. A stop
+    // that came after the last message is still there to be seen.
+    let mut lookup_said = said.clone();
+    // Given up also when the session is over before it answers.
+    let (over, cut) = oneshot::channel::<()>();
+    let report = async {
+        let user_id = tokio::select! {
+            biased;
+            _ = cut => String::new(),
+            _ = ending(&mut lookup_said) => String::new(),
+            user_id = verified_user(&shared.connection, &peer) => user_id,
+        };
+        drop(lookup_said);
+        let _ = reply.send(Ok((peer.clone(), user_id)));
+    };
+    let kept = async {
+        let why = keep(&mut session, &mut said, None).await;
+        drop(over);
+        why
+    };
+    let why = together(kept, report).await;
+    tell_ended(&shared.connection, &owner, "helper", why).await;
+    session.closed().await;
+}
+
+/// The run itself. Returns the session and the host's identity key.
+async fn dialled(
+    shared: &Shared,
+    host: FoundHost,
+    code: InvitationCode,
+    said: &mut watch::Receiver<Say>,
+) -> Result<(Session, String), Error> {
+    let mut stop = pin!(async {
+        ending(said).await;
+    });
+    let identity = tokio::select! {
+        biased;
+        () = &mut stop => return Err(stopped_pairing()),
+        identity = who_am_i(&shared.connection) => identity?,
+    };
+    let (subnets, endpoint) = helper_endpoint(&host, &local_network(shared)?)?;
+    let signer = BusSigner {
+        connection: shared.connection.clone(),
+        identity,
+    };
+    // Why it failed is not passed on: a wrong code and any other refusal look
+    // alike.
+    let timing = shared.lan.timing;
+    let local = Some(subnets);
+    let (paired, session) =
+        pair_session_until(&host, code, &signer, endpoint, &mut stop, timing, local)
+            .await
+            .map_err(|error| match error {
+                RunError::Stopped => stopped_pairing(),
+                _ => not_paired(),
+            })?;
+    Ok((session, paired.peer().to_hex()))
+}
+
+fn not_paired() -> Error {
+    Error::Failed("the pairing did not succeed".into())
+}
+
+fn stopped_pairing() -> Error {
+    Error::Failed("the pairing was stopped".into())
+}
+
+/// The subnets and endpoint for a run against `host`. It listens on each local subnet
+/// that holds one of the host's addresses, and nowhere else: a subnet that
+/// both machines have but do not share, as a container bridge, must not keep
+/// it from the one they do.
+fn helper_endpoint(
+    host: &FoundHost,
+    local: &[Subnet],
+) -> Result<
+    (
+        Vec<Subnet>,
+        impl Future<Output = Result<Endpoint, RunError>>,
+    ),
+    Error,
+> {
+    let holds_one = |subnet: &&Subnet| host.addresses().iter().any(|a| subnet.contains(a.ip()));
+    let shared: Vec<Subnet> = local.iter().filter(holds_one).copied().collect();
+    if shared.is_empty() {
+        return Err(no_network());
+    }
+    let bound = shared.clone();
+    Ok((shared, async move {
+        wire::endpoint_on(&bound, Vec::new()).await
+    }))
+}
+
+/// Makes, binds and announces an invitation. Returns its code, its label and
+/// the host that is to wait for a helper.
+async fn open(shared: &Shared) -> Result<(Code, String, PairingHost<BusSigner>), Error> {
+    let identity = who_am_i(&shared.connection).await?;
+    let addresses = local_network(shared)?;
+    let failed = |error: &dyn fmt::Display| Error::Failed(error.to_string());
+    let now = Instant::now();
+    let mut invitation = Invitation::new(identity, now).map_err(|e| failed(&e))?;
+    let id = invitation.id();
+    let code = invitation
+        .code(now)
+        .map(|code| Code(code.reveal()))
+        .ok_or_else(|| Error::Failed("the invitation is over".into()))?;
+    let signer = BusSigner {
+        connection: shared.connection.clone(),
+        identity,
+    };
+    let mut host = PairingHost::bind_on(invitation, signer, &addresses)
+        .await
+        .map_err(|e| failed(&e))?;
+    let label = label(id, host.endpoint_key());
+    host.announce_with(&shared.lan.announce)
+        .map_err(|e| failed(&e))?;
+    Ok((code, label, host))
+}
+
+/// Calls `org.tunaos.Identity1` on the connection that owns [`BUS_NAME`],
+/// which its caller check asks for.
+async fn identity<B>(
+    connection: &zbus::Connection,
+    method: &str,
+    body: &B,
+) -> zbus::Result<zbus::Message>
+where
+    B: Serialize + zbus::zvariant::DynamicType,
+{
+    connection
+        .call_method(
+            Some(IDENTITY_NAME),
+            IDENTITY_PATH,
+            Some(IDENTITY_NAME),
+            method,
+            body,
+        )
+        .await
+}
+
+/// The person's p2panda identity key.
+async fn who_am_i(connection: &zbus::Connection) -> Result<VerifyingKey, Error> {
+    let reply = identity(connection, "WhoAmI", &())
+        .await
+        .map_err(|error| match &error {
+            zbus::Error::MethodError(name, ..)
+                if name.as_str() == "org.tunaos.Identity1.Error.NoAccount" =>
+            {
+                Error::NoAccount("add a Matrix account in Online Accounts first".into())
+            }
+            _ => Error::Failed(format!("the identity service: {error}")),
+        })?;
+    let answer: HashMap<String, zbus::OwnedVariant> = reply.body().deserialize()?;
+    answer
+        .get("p2panda-key")
+        .and_then(|value| <&str>::try_from(&**value).ok())
+        .and_then(|key| key.parse().ok())
+        .ok_or_else(|| Error::Failed("the identity service gave no key".into()))
+}
+
+/// The Matrix ID of `peer`, or nothing when it cannot be verified.
+async fn verified_user(connection: &zbus::Connection, peer: &str) -> String {
+    let resolve = async {
+        let reply = identity(connection, "ResolveKey", &(peer,)).await.ok()?;
+        let (user_id, verified): (String, bool) = reply.body().deserialize().ok()?;
+        verified.then_some(user_id)
+    };
+    timeout(RESOLVE, resolve)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Signs through `SignAssistPairing`. The handshake verifies what it returns
+/// before it is used.
+struct BusSigner {
+    connection: zbus::Connection,
+    identity: VerifyingKey,
+}
+
+impl IdentitySigner for BusSigner {
+    fn identity(&self) -> VerifyingKey {
+        self.identity
+    }
+
+    async fn sign(&self, request: &SigningRequest) -> Result<Signature, SignError> {
+        let fields = (
+            request.role.as_str(),
+            &request.invitation[..],
+            &request.host_endpoint[..],
+            &request.helper_endpoint[..],
+            &request.handshake_hash[..],
+            request.peer_identity.to_hex(),
+        );
+        let reply = identity(&self.connection, "SignAssistPairing", &fields)
+            .await
+            .map_err(|_| SignError)?;
+        let signature: Vec<u8> = reply.body().deserialize().map_err(|_| SignError)?;
+        Signature::try_from(signature.as_slice()).map_err(|_| SignError)
+    }
+}
+
+/// Why the service could not serve.
+#[derive(Debug)]
+pub enum ServeError {
+    Bus(zbus::Error),
+    /// Another instance owns `org.tunaos.Assist1`.
+    AlreadyRunning,
+}
+
+impl fmt::Display for ServeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "D-Bus: {error}"),
+            Self::AlreadyRunning => write!(f, "{BUS_NAME} is already owned"),
+        }
+    }
+}
+
+impl std::error::Error for ServeError {}
+
+impl From<zbus::Error> for ServeError {
+    fn from(error: zbus::Error) -> Self {
+        Self::Bus(error)
+    }
+}
+
+impl From<zbus::fdo::Error> for ServeError {
+    fn from(error: zbus::fdo::Error) -> Self {
+        Self::Bus(error.into())
+    }
+}
+
+/// Serves `org.tunaos.Assist1` on `connection` until the bus goes away. It
+/// must be called inside a tokio runtime.
+pub async fn serve(connection: zbus::Connection) -> Result<(), ServeError> {
+    serve_on(connection, Lan::installed()).await
+}
+
+async fn serve_on(connection: zbus::Connection, lan: Lan) -> Result<(), ServeError> {
+    let shared = Arc::new(Shared {
+        connection: connection.clone(),
+        runtime: Handle::current(),
+        lan,
+        slots: Mutex::default(),
+    });
+    let object = Assist1 {
+        shared: Arc::clone(&shared),
+    };
+    connection.object_server().at(OBJECT_PATH, object).await?;
+    // Its stream ends with the connection.
+    let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+    let mut changes = bus
+        .receive_name_owner_changed_with_args(&[(0, BUS_NAME)])
+        .await?;
+    match connection
+        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner) => {}
+        Ok(_) | Err(zbus::Error::NameTaken) => return Err(ServeError::AlreadyRunning),
+        Err(error) => return Err(error.into()),
+    }
+    while changes.next().await.is_some() {}
+    let mut slots = shared.slots.lock().await;
+    let mut hosted = None;
+    if let Some(slot) = &mut slots.slot {
+        slot.cancel().await;
+        // A claimed one has a session, which is ended and waited for below.
+        if slot.live() {
+            slot.say.send_replace(Say::End("ended"));
+            hosted = Some(slot.say.clone());
+        }
+    }
+    let run = slots.stop_search().await;
+    // Its task needs the lock to end.
+    drop(slots);
+    over(hosted).await;
+    if let Some(slot) = &mut shared.slots.lock().await.slot {
+        slot.end().await;
+    }
+    over(run).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

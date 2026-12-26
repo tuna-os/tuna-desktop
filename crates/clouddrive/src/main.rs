@@ -1,16 +1,21 @@
 //! `tuna-clouddrive`: owns `org.tuna.CloudDrive` on the session bus and keeps
-//! the drives of the person's Nextcloud accounts in sync (ADR 0020). No package
-//! has it yet, and nothing starts it (tuna-clouddrive.service).
+//! the drives of the person's Nextcloud accounts in sync (ADR 0020). The
+//! packages ship it, but nothing enables or starts it
+//! (tuna-clouddrive.service).
 //!
 //! What it writes to stderr are fixed texts: a path, an account or the text of
 //! an error may be private. It installs no logger for the same reason.
+//!
+//! `tuna-clouddrive open <file>` is another program: it asks the running
+//! service for the page of a web-only item and opens it.
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use tuna_clouddrive::process::{prepare_state, Folders};
 use tuna_clouddrive::schedule::Schedule;
-use tuna_clouddrive::{accounts, service};
+use tuna_clouddrive::{accounts, open, service};
 use zbus::connection::Builder;
 use zbus::Connection;
 
@@ -47,7 +52,7 @@ async fn follow_conditions(connection: &Connection) -> Option<service::Following
 
 /// Returns when the session bus goes away, which is the normal end of a
 /// session. An error is the text to show.
-async fn serve() -> Result<(), &'static str> {
+async fn serve(placeholders: bool) -> Result<(), &'static str> {
     let folders = Folders::from_environment(|name| std::env::var_os(name))
         .ok_or("HOME is not an absolute path")?;
     // First of all: two processes must never share a drive or its records, and
@@ -62,9 +67,13 @@ async fn serve() -> Result<(), &'static str> {
         .await
         .map_err(|_| "cannot start syncing")?;
     let (home, state) = (&folders.home, &folders.state);
-    let _accounts = accounts::follow(&connection, home, state, accounts::SETTLE)
-        .await
-        .map_err(|_| "cannot follow the accounts")?;
+    let _accounts = if placeholders {
+        let data = &folders.data;
+        accounts::follow_with_placeholders(&connection, home, state, accounts::SETTLE, data).await
+    } else {
+        accounts::follow(&connection, home, state, accounts::SETTLE).await
+    }
+    .map_err(|_| "cannot follow the accounts")?;
     connection.closed().await;
     Ok(())
 }
@@ -72,25 +81,38 @@ async fn serve() -> Result<(), &'static str> {
 fn main() -> ExitCode {
     // `args` would panic, and repeat an argument that is not UTF-8.
     let argument = std::env::args_os().nth(1);
+    let mut placeholders = false;
     match argument.as_ref().map(|argument| argument.to_str()) {
         None => {}
+        Some(Some("--placeholders")) if std::env::args_os().len() == 2 => placeholders = true,
         Some(Some("--version")) => {
             println!("{NAME} {}", release_version());
             return ExitCode::SUCCESS;
         }
         Some(Some("--help" | "-h")) => {
             println!(
-                "Usage: {NAME} [--version]\n\nServes {} on the session bus.",
+                "Usage: {NAME} [--placeholders | --version]\n       {NAME} open FILE\n\n\
+                 Serves {} on the session bus, or opens the page of a web-only item.",
                 service::NAME
             );
             return ExitCode::SUCCESS;
+        }
+        Some(Some("open")) if std::env::args_os().len() == 3 => {
+            let file = std::env::args_os().nth(2).unwrap_or_default();
+            return match futures_lite::future::block_on(open::open(Path::new(&file))) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(open::NotOpened) => {
+                    eprintln!("{NAME}: cannot open this item");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some(_) => {
             eprintln!("{NAME}: unknown argument");
             return ExitCode::from(2);
         }
     }
-    match futures_lite::future::block_on(serve()) {
+    match futures_lite::future::block_on(serve(placeholders)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(text) => {
             eprintln!("{NAME}: {text}");

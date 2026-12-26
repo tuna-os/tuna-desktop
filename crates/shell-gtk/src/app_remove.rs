@@ -150,7 +150,12 @@ fn data_row(title: &str, subtitle: &str, group: Option<&gtk::CheckButton>) -> gt
 /// a description. With `on_confirm` it lists Keep Data and Delete Data
 /// and offers Cancel (Escape) and a destructive Uninstall, which is
 /// called with whether Delete Data was chosen; without, only OK.
-fn dialog(app: &gtk::Application, title: &str, body: &str, on_confirm: Option<Rc<dyn Fn(bool)>>) {
+pub(crate) fn dialog(
+    app: &gtk::Application,
+    title: &str,
+    body: &str,
+    on_confirm: Option<Rc<dyn Fn(bool)>>,
+) {
     let window = gtk::Window::new();
     window.set_application(Some(app));
     // The end-session dialog's lightbox and card (style.css).

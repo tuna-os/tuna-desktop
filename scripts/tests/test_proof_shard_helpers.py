@@ -45,6 +45,51 @@ def function(name, path=MAIN):
     return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", path.read_text(), re.M | re.S).group(0)
 
 
+class TourFromOverlay(unittest.TestCase):
+    """G-SCROLL-TOUR's failure says what was missing (#3084)."""
+
+    def failure(self, mapped):
+        """What the gate fails with, and the key's trail it keeps."""
+        with tempfile.TemporaryDirectory() as artifacts:
+            log = Path(artifacts) / "nested.log"
+            log.write_text("tuna-compositor: accelerator 7 fired, mode 1\n"
+                           "tuna-compositor: phase=render_end monotonic_us=1\n"
+                           "tuna-shell-gtk: show-keyboard-shortcuts key: mode=1 panel_held=false\n"
+                           "tuna-shell-gtk: accelerator 7 dropped: in no grab table\n")
+            script = f"""
+ARTIFACTS={artifacts}
+LOG={log}
+log_mark() {{ echo 0; }}
+xdotool() {{ :; }}
+scrot() {{ echo "scrot $*" >&2; }}
+cstate() {{ {"true" if mapped else "false"}; }}
+a11y_until() {{ false; }}
+notify_fail() {{ echo "$1: $2"; exit 1; }}
+{function("tour_from_overlay", PARTS[3])}
+tour_from_overlay
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("scrot ", run.stderr, "a failure keeps a screenshot")
+            trail = (Path(artifacts) / "scroll-tour-overlay-keys.log").read_text()
+            self.assertIn("accelerator 7 fired", trail)
+            self.assertIn("accelerator 7 dropped", trail)
+            self.assertIn("show-keyboard-shortcuts key", trail)
+            self.assertNotIn("phase=", trail)
+            self.assertIn("accelerator 7 dropped", run.stderr, "the job log shows it too")
+        return run.stdout.strip()
+
+    def test_an_overlay_that_never_opens(self):
+        self.assertEqual(self.failure(mapped=False),
+                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay "
+                         "(since Super+?: key lines 1, open lines 0)")
+
+    def test_an_open_overlay_without_the_button(self):
+        self.assertEqual(self.failure(mapped=True),
+                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour "
+                         "(since Super+?: key lines 1, open lines 0, Keyboard Shortcuts showing , button showing )")
+
+
 class CastPointer(unittest.TestCase):
     """G-SCREENCAST-POINTER's and G-SCREENSHOT-POINTER's comparison (#590)."""
 
@@ -69,6 +114,112 @@ class CastPointer(unittest.TestCase):
         still = [111] * 2304
         for one, other in (([], []), (still, []), ([], still), (still, still[:100])):
             self.assertEqual(self.differing(one, other), "unreadable")
+
+    def test_a_region_is_the_last_frame_alone(self):
+        # uutils tail (Ubuntu 26.04) can give more than asked from a pipe:
+        # three frames for one, which compared as "unreadable" (#3146).
+        with tempfile.TemporaryDirectory() as td:
+            script = function("cast_region", PARTS[3]) + f"""
+ffmpeg() {{
+    for out; do :; done
+    [ "$out" != - ] || out=/dev/stdout
+    printf 'aaaabbbbcccc' >"$out"
+}}
+tail() {{
+    if [ $# = 2 ]; then cat; else command tail "$@"; fi
+}}
+cast_region video 2 2 0 0 {td}/out
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual((Path(td) / "out").read_text(), "cccc")
+            self.assertEqual([f.name for f in Path(td).iterdir()], ["out"])
+
+    def compare(self, on_bytes):
+        """pointer_compare with the crop at the pointer of the "on" recording that long."""
+        with tempfile.TemporaryDirectory() as td:
+            script = function("cast_differing", PARTS[3]) + function("pointer_compare", PARTS[3]) + f"""
+cast_w=96 cast_h=80
+fail() {{ echo "$1: $2"; exit 1; }}
+ffprobe() {{ case "$*" in *nb_read_frames*) echo 7 ;; *) echo 96,80 ;; esac; }}
+cast_region() {{
+    n=$(($2 * $3))
+    case "$6" in *-on-at.gray) n={on_bytes} ;; esac
+    head -c "$n" /dev/zero >"$6"
+}}
+pointer_compare G-X {td}/cast webm
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            return run.stdout.strip().replace(td, "")
+
+    def test_a_recording_without_a_picture_says_so(self):
+        self.assertEqual(self.compare(0),
+                         "G-X: no picture to compare: /cast-on-at.gray holds 0 of 2304 bytes "
+                         "(/cast-on.webm has 7 decoded frames)")
+        self.assertEqual(self.compare(2304),
+                         "G-X: Show Pointer on and off look the same at the pointer (0 pixels differ)")
+
+
+class PreviewHoverLeave(unittest.TestCase):
+    """G-OVERVIEW-HOVER-FADE's early-hide failure says what it saw (#3146)."""
+
+    def leave(self, hovered, on_leave="", on_hover=""):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "state.json"
+            state.write_text('{"previews": [{"id": 4, "rect": [0, 0, 100, 100]}], "preview_hovered": %s}' % hovered)
+            (Path(td) / "log").write_text("")
+            script = f""". {ROOT}/scripts/lib/tuna-preview-close-proof.sh
+CSTATE={state} LOG={td}/log WIDTH=1280 HEIGHT=800 WID=1
+fail() {{ echo "$1: $2"; exit 1; }}
+pass() {{ echo "$1 pass"; }}
+pc_glide() {{ :; }}
+pc_log_wait() {{ :; }}
+cstate() {{ :; }}
+xdotool() {{
+    if [ -z "${{hovered_once:-}}" ]; then hovered_once=1; printf '%b' '{on_hover}' >>"$LOG"
+    else printf '%b' '{on_leave}' >>"$LOG"; fi
+}}
+pc_hover_fade 4
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            return re.sub(r"\d+ ms after", "N ms after", run.stdout.strip())
+
+    def test_the_failure_names_what_was_early(self):
+        early = ("G-OVERVIEW-HOVER-FADE: leaving a preview hid its overlay before the 750 ms idle timeout "
+                 "(read N ms after the pointer left: the window is 4, hovered preview %s, fade-outs traced %s; "
+                 "overlay trace since the hover began: %s)")
+        out = "tuna-shell-gtk: grid-anim preview-overlay out start from=1.0000 ms=200 window=4\\n"
+        self.assertEqual(self.leave("null"), early % ("null", 0, "none"))
+        self.assertEqual(self.leave(4, out),
+                         early % (4, 1, "out start from=1.0000 ms=200 window=4"))
+        self.assertEqual(self.leave(4), "G-OVERVIEW-HOVER-FADE pass")
+
+    def test_the_failure_shows_the_overlays_hovered_before_the_leave(self):
+        said = "tuna-shell-gtk: grid-anim preview-overlay %s\\n"
+        message = self.leave(4, said % "out start from=1.0000 ms=200 window=9",
+                             said % "in done window=9" + "unrelated\\n")
+        self.assertTrue(message.endswith(
+            "overlay trace since the hover began: in done window=9 | out start from=1.0000 ms=200 window=9)"),
+            message)
+
+
+class TextSizeRead(unittest.TestCase):
+    """G-A11Y-TEXT-SIZE compares the hint's bounds, taken with $(...) (#3146)."""
+
+    def test_the_bounds_are_all_the_function_prints(self):
+        with tempfile.TemporaryDirectory() as td:
+            dump = Path(td) / "python"
+            dump.write_text("""#!/bin/sh
+echo "tuna-a11y-dump: 32 nodes from tuna-shell-gtk"
+echo '[{"name": "Press ESC to close", "showing": true, "bounds": [464, 420, 352, 15]}]' >"$3"
+""")
+            dump.chmod(0o755)
+            script = f"PY={dump} ROOT={ROOT} ARTIFACTS={td} text_shell=1\n"
+            script += function("a11y_text_size_read", ROOT / "scripts/lib/tuna-a11y-focus-proof.sh")
+            script += 'printf %s "$(a11y_text_size_read before)"'
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.stdout, "352 15", run.stderr)
 
 
 class FailureEvidence(unittest.TestCase):

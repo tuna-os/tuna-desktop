@@ -155,6 +155,7 @@ pub mod menu_close;
 pub mod minimize;
 pub mod modal_dim;
 pub mod monitors;
+pub mod mosaic_events;
 pub mod mosaic_layout;
 pub mod motion_coalesce;
 pub mod mutter;
@@ -176,6 +177,7 @@ pub mod osk_text;
 mod output_constraints;
 pub mod overlay;
 pub mod overview;
+mod overview_card;
 pub mod pam;
 pub mod pam_backend;
 pub mod pam_cancel;
@@ -192,6 +194,7 @@ pub mod privacy_screen;
 #[cfg(feature = "drm")]
 pub(crate) mod privacy_screen_settings;
 pub mod protocols;
+mod redraw_stats;
 pub mod runtime;
 mod runtime_signal;
 mod sandbox_identity;
@@ -204,7 +207,9 @@ pub mod session_lock;
 pub mod session_manager;
 pub mod session_services;
 pub mod session_system_inhibitor;
+mod settings_backend;
 pub mod shake;
+pub(crate) mod shell_identity_dbus;
 mod shell_turn;
 pub mod size_change;
 #[cfg(feature = "drm")]
@@ -391,6 +396,9 @@ pub struct State {
         wl_surface::WlSurface,
         smithay::utils::Point<i32, smithay::utils::Logical>,
     >,
+    /// Toplevels of strip columns and their dialogs, whose popups are
+    /// constrained to their strip's output.
+    pub(crate) strip_popup_parents: std::collections::HashSet<wl_surface::WlSurface>,
     /// Output inventory: one entry per connected output, fed by the
     /// standard global add/remove flow. Empty until the runtime (or a
     /// test) registers the first entry; readers fall back to zero
@@ -1068,6 +1076,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &wl_surface::WlSurface) {
         crate::grid_trace::commit(self, surface, false);
+        crate::redraw_stats::commit(&self.panel_surfaces, surface);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
         self.shell_turn.committed(surface);
@@ -1332,12 +1341,22 @@ impl State {
     /// Fit a popup onto the output under its parent using the client's
     /// positioner constraint adjustments (flip, slide, resize in protocol
     /// order). Parents are toplevels (positioned relative to their window
-    /// geometry) or layer surfaces (relative to the surface); nested
-    /// popups keep their positioner geometry.
+    /// geometry) or layer surfaces (relative to the surface). Nested
+    /// popups keep their positioner geometry, except a strip window's:
+    /// those are fitted to the primary too, measured from the toplevel.
     pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
         use smithay::utils::{Logical, Point, Rectangle};
         let Some(parent) = popup.get_parent_surface() else {
             return;
+        };
+        // A submenu of a strip window is clipped with it, so it is
+        // constrained from the toplevel its menus hang off.
+        let (root, offset) = self.popup_root(parent.clone());
+        let strip = self.strip_popup_parents.contains(&root);
+        let (parent, offset) = if strip {
+            (root, offset)
+        } else {
+            (parent, Point::default())
         };
         let base: Point<i32, Logical> = if let Some(window_loc) = self.window_origins.get(&parent) {
             // Positioners are relative to the parent's window geometry,
@@ -1352,7 +1371,7 @@ impl State {
             .outputs
             .iter()
             .map(|e| Rectangle::<i32, Logical>::new(e.loc.into(), e.size))
-            .find(|r| r.contains(base))
+            .find(|r| !strip && r.contains(base))
             .or_else(|| {
                 self.outputs
                     .iter()
@@ -1362,10 +1381,30 @@ impl State {
         let Some(output) = output else {
             return;
         };
-        let target = Rectangle::new(output.loc - base, output.size);
+        let target = Rectangle::new(output.loc - base - offset, output.size);
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
+    }
+
+    /// The surface the popups above `surface` hang off, and where
+    /// `surface` is from its window geometry.
+    fn popup_root(
+        &self,
+        mut surface: wl_surface::WlSurface,
+    ) -> (
+        wl_surface::WlSurface,
+        smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) {
+        let mut offset = smithay::utils::Point::default();
+        while let Some(smithay::desktop::PopupKind::Xdg(popup)) = self.popups.find_popup(&surface) {
+            let Some(parent) = popup.get_parent_surface() else {
+                break;
+            };
+            offset += popup.with_pending_state(|state| state.geometry.loc);
+            surface = parent;
+        }
+        (surface, offset)
     }
 
     /// Dismiss every grabbed popup (outside click): `popup_done` to each,
@@ -1664,6 +1703,7 @@ impl State {
             touch_presses: std::collections::HashMap::new(),
             held_focus: None,
             window_origins: std::collections::HashMap::new(),
+            strip_popup_parents: std::collections::HashSet::new(),
             pointer_scene_dirty: true,
             commit_count: 0,
             shell_turn: Default::default(),
@@ -1967,11 +2007,11 @@ impl State {
             .collect()
     }
 
-    /// Each output's name and logical width.
-    pub fn output_logical_widths(&self) -> Vec<(String, i32)> {
+    /// Each output's name and logical `(width, height)`.
+    pub fn output_logical_sizes(&self) -> Vec<(String, (i32, i32))> {
         self.outputs
             .iter()
-            .map(|entry| (entry.name.clone(), entry.size.w))
+            .map(|entry| (entry.name.clone(), (entry.size.w, entry.size.h)))
             .collect()
     }
 

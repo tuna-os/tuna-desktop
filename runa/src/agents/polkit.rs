@@ -156,8 +156,8 @@ pub fn pick_identity(identities: &[u32], own_uid: u32) -> Option<u32> {
 
 /// (login name, display name) for `uid`.
 fn user_names(uid: u32) -> Option<(String, String)> {
-    let (login, gecos) = crate::logic::account(uid)?;
-    let display = crate::logic::display_name(&gecos, &login);
+    let (login, gecos) = tuna_shell_agents::account::account(uid)?;
+    let display = tuna_shell_agents::account::display_name(&gecos, &login);
     Some((login, display))
 }
 

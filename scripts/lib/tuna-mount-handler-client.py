@@ -20,6 +20,8 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 NAME = "org.gtk.MountOperationHandler"
 PATH = "/org/gtk/MountOperationHandler"
+# As GTK spells it (gtkdbusinterfaces.xml).
+INTERFACE = "org.Gtk.MountOperationHandler"
 SIGNATURES = {
     "AskPassword": "(sssssu)",
     "AskQuestion": "(sssas)",
@@ -53,7 +55,7 @@ def follow():
     for line in lines:
         tag, method, arguments = line.split("\t")
         parameters = GLib.Variant(SIGNATURES[method], tuple(json.loads(arguments)))
-        bus.call(NAME, PATH, NAME, method, parameters, None,
+        bus.call(NAME, PATH, INTERFACE, method, parameters, None,
                  Gio.DBusCallFlags.NONE, GLib.MAXINT, None, answered, tag)
     return GLib.SOURCE_CONTINUE
 

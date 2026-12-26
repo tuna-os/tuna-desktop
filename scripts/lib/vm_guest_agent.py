@@ -172,10 +172,36 @@ def valid_probe_frames(frames):
         and type(frame[1]) is int and 0 < frame[1] <= 1000000 for frame in frames)
 
 
+def valid_map_tiles_record(value):
+    """web map-tiles' failure record: the failed requirement, up to four cache
+    rows, and the size and digest of the cached and fetched tile."""
+    def text(item, limit):
+        return item is None or (type(item) is str and len(item) <= limit)
+
+    def number(item):
+        return item is None or (type(item) is int and 0 <= item < 2 ** 63)
+
+    def fields(item, checks, required=()):
+        return (type(item) is dict and set(required) <= set(item) <= set(checks)
+                and all(checks[key](item[key]) for key in item))
+
+    tile = {'bytes': number, 'sha256': lambda item: text(item, 64)}
+    response = dict(tile, status=number, encoding=lambda item: text(item, 20),
+                    etag=lambda item: text(item, 80), age=lambda item: text(item, 20))
+    row = {'file': lambda item: text(item, 120), 'etag': lambda item: text(item, 80), 'mtime_ns': number}
+    record = {'failed': lambda item: text(item, 160), 'listed': number, 'started_ns': number,
+              'rows': lambda item: type(item) is list and len(item) <= 4 and all(fields(x, row, row) for x in item),
+              'cached': lambda item: item is None or fields(item, tile, tile),
+              'network': lambda item: item is None or fields(item, response)}
+    return fields(value, record, record)
+
+
 def valid_core_apps_error(value):
     if (type(value) is not dict or not {'domain', 'operation', 'exception_type', 'sites'} <= set(value)
             or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno',
-                                  'stderr'}):
+                                  'stderr', 'map_tiles'}):
+        return False
+    if 'map_tiles' in value and not valid_map_tiles_record(value['map_tiles']):
         return False
     if 'stderr' in value and (type(value['stderr']) is not str or not 0 < len(value['stderr']) <= 2000):
         return False
@@ -646,7 +672,8 @@ class GuestAgent:
                         diagnostic = speech_failure_diagnostic(status.get("out-data", ""))
                         if diagnostic is not None:
                             raise RuntimeError(f"guest lifecycle {action} failed: {json.dumps(diagnostic)}")
-                    if action in {"orca-shell-focus", "orca-disks-focus"} and not status.get("out-truncated"):
+                    if (action in {"orca-shell-focus", "orca-disks-focus", "orca-unlock-focus"}
+                            and not status.get("out-truncated")):
                         diagnostic = focus_failure_diagnostic(status.get("out-data", ""))
                         if diagnostic is not None:
                             raise RuntimeError(f"guest lifecycle {action} failed (exit={status.get('exitcode')}): {json.dumps(diagnostic)}")

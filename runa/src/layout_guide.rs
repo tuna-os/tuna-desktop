@@ -1,6 +1,6 @@
 //! The card of the scrolling layout's tour: the one offer of it, or what to try next on the user's
-//! own windows. When it comes and what it asks for is the GTK shell's [`layout_tour`], which has
-//! steps for the scrolling layout only.
+//! own windows. When it comes and what it asks for is the GTK shell's [`layout_tour`]. That has
+//! tours of the desktop and of Mosaic too, which are not drawn here and so are not offered.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,8 +10,8 @@ use gio::prelude::*;
 use rune::{Cx, El, col, el};
 use tuna_shell_control::gsettings::settings;
 
-use crate::layout_mode;
-use crate::layout_tour::{Event, Guide, Swipes, may_offer};
+use crate::layout_mode::{self, Layout};
+use crate::layout_tour::{Guide, Reported, Swipes, may_offer};
 use crate::popups::Popup;
 use crate::session::Cmd;
 use crate::shortcuts_overlay::Entry;
@@ -80,9 +80,11 @@ impl Tour {
             welcoming: Cell::default(),
         });
         let (weak, again) = (Rc::downgrade(&tour), changed.clone());
-        layout.connect_changed(Some(layout_mode::KEY), move |_, _| {
+        layout.connect_changed(Some(layout_mode::KEY), move |layout, _| {
             if let Some(tour) = weak.upgrade() {
-                let may = may_offer(tour.welcoming.get(), class.as_deref());
+                // One held back stays to be made later.
+                let may = layout_mode::scrolling(layout)
+                    && may_offer(tour.welcoming.get(), class.as_deref());
                 tour.guide.layout_changed(may);
                 again();
             }
@@ -97,14 +99,14 @@ impl Tour {
 
     pub fn answer(&self, answer: Answer) {
         match answer {
-            Answer::Take => self.guide.start(),
+            Answer::Take => self.guide.start(Layout::Scrolling),
             Answer::Decline => self.guide.decline(),
             Answer::Skip => self.guide.skip(),
         }
     }
 
     /// The user did something the compositor tells of.
-    pub fn did(&self, event: Event) {
+    pub fn did(&self, event: impl Into<Reported>) {
         self.guide.handle(event);
     }
 
@@ -117,7 +119,7 @@ impl Tour {
     ) -> Option<Card> {
         self.welcoming.set(welcoming);
         self.guide.set_locked(locked);
-        if self.guide.offering() {
+        if self.guide.offering().is_some() {
             return Some(Card::Offer);
         }
         let (step, total) = self.guide.step()?;
@@ -175,6 +177,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout_tour::Event;
     use crate::session::Session;
     use crate::test_settings::SettingsFixture;
     use crate::tests::Surface;

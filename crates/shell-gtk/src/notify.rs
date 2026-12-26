@@ -27,6 +27,8 @@
 //! timeout re-armed after every update, and a banner waiting for an away
 //! user wakes on the IdleMonitor's user-active watch.
 
+#[cfg(test)]
+use crate::card_expand::EXPANDED_LINES;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -486,6 +488,8 @@ struct Shown {
     /// Each notification's actions not yet used: a card's button goes once
     /// its action is spent from the banner.
     pending: Vec<(u64, usize)>,
+    /// The shell's own notices whose cards have buttons, as they keep them.
+    kept: HashSet<u64>,
     expanded: Vec<GroupKey>,
     dnd: bool,
 }
@@ -507,12 +511,16 @@ struct Shown {
 /// therefore retires: a successful dispatch retires all sibling keys
 /// at once (first press wins), and banner close, body click, timeout
 /// expiry, list removal, and programmatic dismiss retire without
-/// firing. Unregistered ids behave exactly as before. Pure and
+/// firing. A `lasting` resident is the exception: its banner ending
+/// retires nothing, as its listed card is where it is still to be used.
+/// Unregistered ids behave exactly as before. Pure and
 /// headless-testable; the UI owns one.
 #[derive(Default)]
 struct ActionDispatch {
     handlers: HashMap<(u64, String), Rc<dyn Fn()>>,
     live: HashSet<u64>,
+    /// The residents whose banner ending retires nothing.
+    lasting: HashSet<u64>,
 }
 
 impl ActionDispatch {
@@ -528,6 +536,19 @@ impl ActionDispatch {
     fn drop_notice(&mut self, id: u64) {
         self.handlers.retain(|(known, _), _| *known != id);
         self.live.remove(&id);
+        self.lasting.remove(&id);
+    }
+
+    /// Keep this resident's callbacks when its banner ends.
+    fn keep(&mut self, id: u64) {
+        self.lasting.insert(id);
+    }
+
+    /// The banner of `id` ended without an action being used.
+    fn banner_ended(&mut self, id: u64) {
+        if !self.lasting.contains(&id) {
+            self.drop_notice(id);
+        }
     }
 
     /// Release callbacks whose center entries were removed or history-pruned.
@@ -542,23 +563,22 @@ impl ActionDispatch {
             .collect();
         self.handlers.retain(|(id, _), _| present.contains(id));
         self.live.retain(|id| present.contains(id));
+        self.lasting.retain(|id| present.contains(id));
     }
 
-    /// Run one registered callback, then retire the whole resident so no
-    /// sibling key can fire afterwards. False when unadmitted: unknown
+    /// Hand out one registered callback and retire the whole resident, so
+    /// no sibling key can fire afterwards. `None` when unadmitted: unknown
     /// ids, retired residents, and unregistered keys never fire.
-    fn dispatch(&mut self, id: u64, action: &str) -> bool {
+    ///
+    /// The caller runs it once the dispatch is no longer borrowed: it may
+    /// close the date menu or post, which comes back here.
+    fn take(&mut self, id: u64, action: &str) -> Option<Rc<dyn Fn()>> {
         if !self.live.contains(&id) {
-            return false;
+            return None;
         }
-        match self.handlers.get(&(id, action.to_owned())) {
-            Some(handler) => {
-                handler();
-                self.drop_notice(id);
-                true
-            }
-            None => false,
-        }
+        let handler = self.handlers.get(&(id, action.to_owned())).cloned()?;
+        self.drop_notice(id);
+        Some(handler)
     }
 }
 
@@ -694,10 +714,11 @@ fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
 
 /// The action buttons a date-menu card shows expanded: those still to be
 /// used, but for the default (a press on the message itself) and a typed
-/// reply, which only the banner takes. None for the shell's own notices, whose actions
-/// are spent with their banner ([`ActionDispatch`]).
-fn list_buttons(n: &Notification) -> Vec<&NotificationAction> {
-    if n.shell_owned() {
+/// reply, which only the banner takes. None for the shell's own notices, whose
+/// actions are spent with their banner ([`ActionDispatch`]), unless they are
+/// `kept`.
+fn list_buttons(n: &Notification, kept: bool) -> Vec<&NotificationAction> {
+    if n.shell_owned() && !kept {
         return Vec::new();
     }
     let pending = n.pending_actions();
@@ -719,10 +740,6 @@ type GtkActivated = Rc<dyn Fn(&str, bool)>;
 
 /// Sets a card expanded or not; the second argument animates it.
 type Expander = Rc<dyn Fn(bool, bool)>;
-
-/// How many body lines an expanded message shows (messageList.js
-/// `DEFAULT_EXPAND_LINES`).
-const EXPANDED_LINES: i32 = 6;
 
 /// A notification card's widgets.
 struct Card {
@@ -825,7 +842,7 @@ fn card(n: &Notification) -> Card {
         body.set_wrap(true);
         body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         body.set_max_width_chars(48);
-        content.append(&body);
+        content.append(&crate::transient::MotionBin::wrapped(&body));
         body
     });
     match image {
@@ -884,7 +901,11 @@ fn collapsible(
     if let Some(body) = &card.body {
         body.set_ellipsize(gtk::pango::EllipsizeMode::End);
     }
-    let expand = gtk::Button::from_icon_name("notification-expand-symbolic");
+    let arrow = crate::transient::MotionBin::new(&gtk::Image::from_icon_name(
+        "notification-expand-symbolic",
+    ));
+    let expand = gtk::Button::builder().child(&arrow).build();
+    expand.add_css_class("image-button");
     expand.add_css_class("message-expand-button");
     expand.set_valign(gtk::Align::Center);
     expand.update_property(&[gtk::accessible::Property::Label("Expand")]);
@@ -892,15 +913,23 @@ fn collapsible(
     if let Some(header) = card.close.parent() {
         expand.insert_before(&header, Some(&card.close));
     }
+    // The body eases its height inside the bin that clips it.
+    let body_bin = card
+        .body
+        .as_ref()
+        .and_then(|b| b.parent().and_downcast::<crate::transient::MotionBin>());
     // GNOME's action bin scales in under the body as it expands.
-    let revealer = actions.map(|area| {
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .child(area)
-            .build();
-        card.widget.append(&revealer);
-        revealer.downgrade()
+    let action_bin = actions.map(|area| {
+        let bin = crate::transient::MotionBin::new(area);
+        card.widget.append(&bin);
+        bin
     });
+    let has_actions = action_bin.is_some();
+    let expansion = crate::card_expand::CardExpansion::new(
+        card.body.as_ref().zip(body_bin.as_ref()),
+        action_bin.as_ref(),
+        &arrow,
+    );
     let (widget, button, body) = (
         card.widget.downgrade(),
         expand.downgrade(),
@@ -915,36 +944,27 @@ fn collapsible(
         } else {
             widget.remove_css_class("expanded");
         }
-        let body = body.as_ref().and_then(|b| b.upgrade());
-        if let Some(body) = &body {
-            // LabelExpanderLayout: one line, or up to six.
-            body.set_lines(if on { EXPANDED_LINES } else { 1 });
-        }
-        let actions = revealer.as_ref().and_then(|r| r.upgrade());
-        if let Some(actions) = &actions {
-            let ms = if animate && crate::transient::motion_allowed() {
-                crate::transient::BANNER_MS as u32
-            } else {
-                0
-            };
-            actions.set_transition_duration(ms);
-            actions.set_reveal_child(on);
-        }
         expand.update_state(&[gtk::accessible::State::Expanded(Some(on))]);
         // `_updateExpandButton`: shown while there is more to see (an
         // ellipsized body or actions) or it is expanded; it keeps its
         // place either way. The body's layout is known once laid out, on
-        // the next frame.
-        let has_actions = actions.is_some();
-        expand.add_tick_callback(move |expand, _| {
-            if body.as_ref().is_some_and(|b| b.width() == 0) {
-                return glib::ControlFlow::Continue;
-            }
-            let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
-            let can = has_actions || on || ellipsized;
-            expand.set_opacity(if can { 1.0 } else { 0.0 });
-            expand.set_focusable(keyboard && can);
-            glib::ControlFlow::Break
+        // the next frame, and a collapsing one only once it has shrunk.
+        let (body, expand) = (body.clone(), expand.downgrade());
+        expansion.set(on, animate, move || {
+            let Some(expand) = expand.upgrade() else {
+                return;
+            };
+            let body = body.and_then(|b| b.upgrade());
+            expand.add_tick_callback(move |expand, _| {
+                if body.as_ref().is_some_and(|b| b.width() == 0) {
+                    return glib::ControlFlow::Continue;
+                }
+                let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
+                let can = has_actions || on || ellipsized;
+                expand.set_opacity(if can { 1.0 } else { 0.0 });
+                expand.set_focusable(keyboard && can);
+                glib::ControlFlow::Break
+            });
         });
         changed(on);
     });
@@ -1061,7 +1081,7 @@ impl NotifyUi {
     // Tests use an in-memory center and ordinary GTK window. Production
     // always retains the layer-shell surface, persisted notification store
     // and GNOME's notification policy.
-    fn build(
+    pub(crate) fn build(
         app: &gtk::Application,
         center: Arc<Mutex<NotificationCenter>>,
         layered: bool,
@@ -1410,6 +1430,15 @@ impl NotifyUi {
         *self.gtk_activated.borrow_mut() = Some(f);
     }
 
+    /// Hide the overview and close the calendar, as a notification's action
+    /// that opens something of the shell's own does.
+    pub fn close_calendar(&self) {
+        self.gtk_followup(&Invoked::Gtk {
+            app_id: String::new(),
+            open_app: false,
+        });
+    }
+
     /// Follow up a bus invocation that reached an app's notification.
     fn gtk_followup(&self, invoked: &Invoked) {
         if let Invoked::Gtk { app_id, open_app } = invoked {
@@ -1591,20 +1620,38 @@ impl NotifyUi {
         self.local_actions.borrow_mut().drop_notice(id);
     }
 
+    /// Keep a shell-own notice's callbacks when its banner times out, is
+    /// closed or is taken away by the lock screen, so that its listed card,
+    /// which then shows its buttons, still works. For an offer that is made
+    /// nowhere else. Call it after registering; replacing or removing the
+    /// notice ends it.
+    pub fn keep_notification_actions(self: &Rc<Self>, id: u64) {
+        self.local_actions.borrow_mut().keep(id);
+        self.refresh();
+    }
+
+    /// Whether the notification `id` keeps its callbacks.
+    fn keeps(&self, id: u64) -> bool {
+        self.local_actions.borrow().lasting.contains(&id)
+    }
+
     /// Run one registered local callback; false when unadmitted. Only
     /// called after a successful bus invoke (per-key replay guard). A
     /// successful dispatch retires the whole resident, so sibling keys
     /// captured before the press can never fire afterwards.
     fn dispatch_local_action(&self, id: u64, action: &str) -> bool {
-        self.local_actions.borrow_mut().dispatch(id, action)
+        // Its own statement, so that the borrow ends before the call.
+        let handler = self.local_actions.borrow_mut().take(id, action);
+        handler.inspect(|handler| handler()).is_some()
     }
 
-    /// Retire one resident's local callbacks without firing (banner
-    /// close, body click, timeout expiry, list removal, programmatic
-    /// dismiss). History entries are untouched; unregistered ids are a
-    /// no-op, so external notices behave exactly as before.
-    fn retire_local_actions(&self, id: u64) {
-        self.local_actions.borrow_mut().drop_notice(id);
+    /// The banner of `id` ended without an action being used (close
+    /// button, timeout, lock screen): its callbacks are retired without
+    /// firing, unless they are [kept](Self::keep_notification_actions).
+    /// History entries are untouched; unregistered ids are a no-op, so
+    /// external notices behave exactly as before.
+    fn banner_ended(&self, id: u64) {
+        self.local_actions.borrow_mut().banner_ended(id);
     }
 
     /// The calendar popover's notification pane.
@@ -1985,7 +2032,7 @@ impl NotifyUi {
     fn expire(self: &Rc<Self>, id: u64) {
         self.expired.set(Some(id));
         let _ = self.bus.borrow().dismiss_banner(id as u32, REASON_EXPIRED);
-        self.retire_local_actions(id);
+        self.banner_ended(id);
     }
 
     /// Escape in the date menu while a group is expanded collapses it and
@@ -2170,7 +2217,7 @@ impl NotifyUi {
         );
     }
 
-    fn refresh(self: &Rc<Self>) {
+    pub(crate) fn refresh(self: &Rc<Self>) {
         self.refresh_list();
         self.sync_banner();
         self.watch_policy();
@@ -2214,6 +2261,7 @@ impl NotifyUi {
                 .iter()
                 .map(|n| (n.id, n.pending_actions().len()))
                 .collect(),
+            kept: self.local_actions.borrow().lasting.clone(),
             expanded,
             dnd: center.dnd(),
         };
@@ -2252,7 +2300,7 @@ impl NotifyUi {
                     if let Ok(mut center) = self.center.lock() {
                         let _ = center.dismiss(id);
                     }
-                    self.retire_local_actions(id);
+                    self.banner_ended(id);
                 }
                 self.leave_banner(false);
             }
@@ -2493,7 +2541,7 @@ impl NotifyUi {
             close.connect_clicked(move |_| {
                 let _ = me.bus.borrow().dismiss_banner(id as u32, REASON_DISMISSED);
                 me.closed.borrow_mut().insert(id);
-                me.retire_local_actions(id);
+                me.banner_ended(id);
                 me.refresh();
             });
         }
@@ -2582,7 +2630,8 @@ impl NotifyUi {
                     let (me, id, weak) = (self.clone(), n.id, item.downgrade());
                     close.connect_clicked(move |_| {
                         if let Some(item) = weak.upgrade() {
-                            me.remove_item(&item, vec![id]);
+                            let leave = crate::transient::message_removed_with_group;
+                            me.remove_item(&item, vec![id], leave);
                         }
                     });
                     self.add_item(&item, !listed.contains(&n.id));
@@ -2599,7 +2648,9 @@ impl NotifyUi {
                     let ids: Vec<u64> = members.iter().map(|n| n.id).collect();
                     close.connect_clicked(move |_| {
                         if let Some(item) = weak.upgrade() {
-                            me.remove_item(&item, ids.clone());
+                            me.remove_item(&item, ids.clone(), |t| {
+                                crate::transient::message(t, false)
+                            });
                         }
                     });
                     // A group is new when none of its cards were listed.
@@ -2625,15 +2676,15 @@ impl NotifyUi {
                     let Some(me) = me.upgrade() else {
                         return;
                     };
-                    if !me.activate(id) {
+                    if me.activate(id) {
+                        me.leave_list(&close, id);
+                    } else {
                         me.refresh();
-                    } else if let Some(close) = close.upgrade() {
-                        close.emit_clicked();
                     }
                 }),
             );
         }
-        let buttons = list_buttons(n);
+        let buttons = list_buttons(n, self.keeps(n.id));
         let actions = (!buttons.is_empty()).then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             for action in buttons {
@@ -2641,9 +2692,10 @@ impl NotifyUi {
                 let (me, close) = (Rc::downgrade(self), card.close.downgrade());
                 let (id, key) = (n.id, action.id.clone());
                 button.connect_clicked(move |_| {
-                    let goes = me.upgrade().is_some_and(|me| me.press(id, &key));
-                    if let Some(close) = close.upgrade().filter(|_| goes) {
-                        close.emit_clicked();
+                    if let Some(me) = me.upgrade() {
+                        if me.press(id, &key) {
+                            me.leave_list(&close, id);
+                        }
                     }
                 });
                 row.append(&button);
@@ -2676,6 +2728,17 @@ impl NotifyUi {
         card
     }
 
+    /// Take the used notification `id` off the list, by its card's `close`
+    /// button so that it zooms out. What the action ran may have redrawn
+    /// the list and dropped that card: it goes all the same.
+    fn leave_list(self: &Rc<Self>, close: &glib::WeakRef<gtk::Button>, id: u64) {
+        let listed = close.upgrade().filter(|c| c.is_ancestor(&self.list));
+        match listed {
+            Some(close) => close.emit_clicked(),
+            None => self.remove(&[id]),
+        }
+    }
+
     /// Append a list item, below every player's message, zooming it in
     /// when it is new (`_addMessage`).
     fn add_item(&self, item: &crate::transient::MotionBin, new: bool) {
@@ -2690,7 +2753,12 @@ impl NotifyUi {
     /// the notification and only its message lingers: a list rebuilt or
     /// closed meanwhile takes the item, and its animation, with it. Like
     /// `add_item`, animate only an item on screen.
-    fn remove_item(self: &Rc<Self>, item: &crate::transient::MotionBin, ids: Vec<u64>) {
+    fn remove_item(
+        self: &Rc<Self>,
+        item: &crate::transient::MotionBin,
+        ids: Vec<u64>,
+        leave: fn(f64) -> crate::transient::Frame,
+    ) {
         if !item.is_mapped() {
             self.remove(&ids);
             return;
@@ -2713,7 +2781,7 @@ impl NotifyUi {
         item.animate(
             &crate::transient::Player::new("message"),
             crate::transient::MESSAGE_MS,
-            |_, t| crate::transient::message(t, false),
+            move |_, t| leave(t),
             move || {
                 me.sync_notification_placeholder();
                 me.sync_history();
@@ -3011,7 +3079,7 @@ impl NotifyUi {
                 .bus
                 .borrow()
                 .dismiss_banner(id as u32, REASON_DISMISSED);
-            self.retire_local_actions(id);
+            self.local_actions.borrow_mut().drop_notice(id);
             if let Ok(mut center) = self.center.lock() {
                 center.remove(id);
             }
@@ -3063,7 +3131,7 @@ impl NotifyUi {
         let card = card(members[0]);
         // The top card's expand button expands the group and that card
         // (NotificationMessageGroup's `expanded` handler).
-        let actions = (!list_buttons(members[0]).is_empty())
+        let actions = (!list_buttons(members[0], self.keeps(members[0].id)).is_empty())
             .then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
         let (expand, set_expanded) = collapsible(&card, actions.as_ref(), false, |_| {});
         set_expanded(false, false);
@@ -3204,7 +3272,7 @@ impl NotifyUi {
             let (me, id, weak) = (self.clone(), n.id, item.downgrade());
             close.connect_clicked(move |_| {
                 if let Some(item) = weak.upgrade() {
-                    me.remove_item(&item, vec![id]);
+                    me.remove_item(&item, vec![id], |t| crate::transient::message(t, false));
                 }
             });
             group.append(&item);
@@ -3423,7 +3491,10 @@ mod group_tests {
         ];
         let buttons = |center: &NotificationCenter, id: u64| -> Vec<String> {
             let n = center.history().iter().find(|n| n.id == id).unwrap();
-            list_buttons(n).iter().map(|a| a.id.clone()).collect()
+            list_buttons(n, false)
+                .iter()
+                .map(|a| a.id.clone())
+                .collect()
         };
         let mut center = NotificationCenter::new();
         let sent = center.deliver(Incoming {
@@ -3604,6 +3675,12 @@ mod action_dispatch_tests {
         Rc::new(move || flag.set(true))
     }
 
+    /// As the UI does: take the callback, then call it.
+    fn run(dispatch: &mut ActionDispatch, id: u64, action: &str) -> bool {
+        let handler = dispatch.take(id, action);
+        handler.inspect(|handler| handler()).is_some()
+    }
+
     #[test]
     fn removed_history_releases_callbacks_without_invocation() {
         let mut center = NotificationCenter::new();
@@ -3634,7 +3711,7 @@ mod action_dispatch_tests {
         );
         assert!(!dispatch.live.contains(&old));
         assert_eq!(dispatch.handlers.len(), 1);
-        assert!(!dispatch.dispatch(old, "take"));
+        assert!(!run(&mut dispatch, old, "take"));
         center.clear_history();
         dispatch.retain_history(&center);
         assert!(dispatch.handlers.is_empty() && dispatch.live.is_empty());
@@ -3655,7 +3732,7 @@ mod action_dispatch_tests {
         dispatch.retain_history(&center);
         assert!(!dispatch.live.contains(&old));
         assert_eq!(dispatch.handlers.len(), 1);
-        assert!(!dispatch.dispatch(old, "take"));
+        assert!(!run(&mut dispatch, old, "take"));
         assert!(!fired.get());
         assert!(dispatch.live.contains(&last));
     }
@@ -3666,13 +3743,13 @@ mod action_dispatch_tests {
         let fired = Rc::new(Cell::new(false));
         dispatch.register(7, "delay", counting(&fired));
         // Denied: unknown key on a known notice never fires.
-        assert!(!dispatch.dispatch(7, "snooze"));
+        assert!(!run(&mut dispatch, 7, "snooze"));
         assert!(!fired.get());
         // Denied: unknown notice never fires.
-        assert!(!dispatch.dispatch(8, "delay"));
+        assert!(!run(&mut dispatch, 8, "delay"));
         assert!(!fired.get());
         // Registered pair fires exactly.
-        assert!(dispatch.dispatch(7, "delay"));
+        assert!(run(&mut dispatch, 7, "delay"));
         assert!(fired.get());
     }
 
@@ -3682,8 +3759,29 @@ mod action_dispatch_tests {
         let fired = Rc::new(Cell::new(false));
         dispatch.register(7, "take", counting(&fired));
         dispatch.drop_notice(7);
-        assert!(!dispatch.dispatch(7, "take"));
+        assert!(!run(&mut dispatch, 7, "take"));
         assert!(!fired.get());
+    }
+
+    #[test]
+    fn a_banner_ending_retires_only_what_is_not_kept() {
+        let mut dispatch = ActionDispatch::default();
+        let plain = Rc::new(Cell::new(false));
+        let kept = Rc::new(Cell::new(false));
+        dispatch.register(7, "take", counting(&plain));
+        dispatch.register(9, "take", counting(&kept));
+        dispatch.keep(9);
+        dispatch.banner_ended(7);
+        dispatch.banner_ended(9);
+        assert!(!run(&mut dispatch, 7, "take"));
+        assert!(run(&mut dispatch, 9, "take"));
+        assert!(!plain.get());
+        assert!(kept.get());
+        // Used or dropped, it is kept no longer.
+        assert!(!run(&mut dispatch, 9, "take"));
+        dispatch.register(9, "take", counting(&plain));
+        dispatch.banner_ended(9);
+        assert!(!run(&mut dispatch, 9, "take"));
     }
 
     #[test]
@@ -3694,8 +3792,8 @@ mod action_dispatch_tests {
         dispatch.register(7, "skip", counting(&old));
         dispatch.register(9, "skip", counting(&new));
         dispatch.drop_notice(7);
-        assert!(!dispatch.dispatch(7, "skip"));
-        assert!(dispatch.dispatch(9, "skip"));
+        assert!(!run(&mut dispatch, 7, "skip"));
+        assert!(run(&mut dispatch, 9, "skip"));
         assert!(!old.get());
         assert!(new.get());
     }
@@ -3707,7 +3805,7 @@ mod action_dispatch_tests {
         let second = Rc::new(Cell::new(false));
         dispatch.register(7, "delay", counting(&first));
         dispatch.register(7, "delay", counting(&second));
-        assert!(dispatch.dispatch(7, "delay"));
+        assert!(run(&mut dispatch, 7, "delay"));
         assert!(!first.get());
         assert!(second.get());
     }
@@ -3720,12 +3818,12 @@ mod action_dispatch_tests {
         dispatch.register(7, "take", counting(&take));
         dispatch.register(7, "delay", counting(&delay));
         // First press wins...
-        assert!(dispatch.dispatch(7, "take"));
+        assert!(run(&mut dispatch, 7, "take"));
         assert!(take.get());
         // ...then the sibling key captured before the press is dead, as
         // is a replay of the fired key: the resident is retired.
-        assert!(!dispatch.dispatch(7, "delay"));
-        assert!(!dispatch.dispatch(7, "take"));
+        assert!(!run(&mut dispatch, 7, "delay"));
+        assert!(!run(&mut dispatch, 7, "take"));
         assert!(!delay.get());
     }
 
@@ -3740,11 +3838,11 @@ mod action_dispatch_tests {
         // Same call the banner-close, body-click, expiry, removal, and
         // programmatic-dismiss paths make: retire without firing.
         dispatch.drop_notice(7);
-        assert!(!dispatch.dispatch(7, "take"));
-        assert!(!dispatch.dispatch(7, "skip"));
+        assert!(!run(&mut dispatch, 7, "take"));
+        assert!(!run(&mut dispatch, 7, "skip"));
         assert!(!take.get());
         // A different live resident is unaffected.
-        assert!(dispatch.dispatch(9, "take"));
+        assert!(run(&mut dispatch, 9, "take"));
         assert!(other.get());
     }
 
@@ -3753,13 +3851,13 @@ mod action_dispatch_tests {
         let mut dispatch = ActionDispatch::default();
         let fired = Rc::new(Cell::new(false));
         dispatch.register(7, "take", counting(&fired));
-        assert!(dispatch.dispatch(7, "take"));
+        assert!(run(&mut dispatch, 7, "take"));
         // Retired by the dispatch above; no re-fire without a fresh post.
-        assert!(!dispatch.dispatch(7, "take"));
+        assert!(!run(&mut dispatch, 7, "take"));
         // A fresh post for the same id re-admits exactly its new keys.
         dispatch.register(7, "take", counting(&fired));
         fired.set(false);
-        assert!(dispatch.dispatch(7, "take"));
+        assert!(run(&mut dispatch, 7, "take"));
         assert!(fired.get());
     }
 }
@@ -4656,6 +4754,153 @@ mod gtk_action_lifecycle_tests {
         }
     }
 
+    /// A card's expand and collapse (`Message.expand`/`unexpand`): the
+    /// body's height and the action area ease and the button turns, a
+    /// reversal carries on from what is drawn, and Reduced Motion or
+    /// animations off land at once. The gtk-shell job runs this under
+    /// private Xvfb/D-Bus with `TUNA_REQUIRE_CARD_EXPAND=1`; else it skips.
+    #[test]
+    fn actual_gtk_cards_expand_and_collapse_with_motion() {
+        use crate::transient::MotionBin;
+        use tuna_shell_control::{MotionLevel, MotionPolicy};
+        if std::env::var("TUNA_REQUIRE_CARD_EXPAND").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_cards_expand_and_collapse_with_motion: needs TUNA_REQUIRE_CARD_EXPAND=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(MotionPolicy::default());
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.CardExpandProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(&app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        let window = gtk::Window::builder()
+            .application(&app)
+            .default_width(380)
+            .default_height(600)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        let long = "A body that runs on past one line of the list. ".repeat(12);
+        // The body alone first: without actions nothing else can ease.
+        let alone = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                actions: Vec::new(),
+                ..sent("Long", &long, Urgency::Normal)
+            });
+        ui.refresh();
+        let list = ui.list.clone().upcast::<gtk::Widget>();
+        wait_for("the card is laid out", || {
+            ui.list.is_mapped() && body_label(&list).height() > 0
+        });
+        let card = card_titled(&list, "Long").expect("the card");
+        let expand = button(&list, "expand");
+        wait_for("there is more to see", || expand.opacity() > 0.0);
+        run_for(300);
+        let collapsed = card.height();
+        let started = Instant::now();
+        expand.emit_clicked();
+        let mut heights = Vec::new();
+        while started.elapsed() < Duration::from_millis(600) {
+            glib::MainContext::default().iteration(false);
+            heights.push(card.height());
+        }
+        let expanded = card.height();
+        assert!(expanded > collapsed, "{collapsed} {expanded}");
+        assert!(
+            heights.iter().any(|&h| h > collapsed && h < expanded),
+            "the card jumped from {collapsed} to {expanded}"
+        );
+        // Then a card with actions under its body.
+        ui.remove(&[alone]);
+        wait_for("the list empties", || ui.empty.is_mapped());
+        center
+            .lock()
+            .unwrap()
+            .deliver(sent("Long", &long, Urgency::Normal));
+        ui.refresh();
+        wait_for("the second card is laid out", || {
+            card_titled(&list, "Long").is_some_and(|card| card.height() > 0)
+        });
+        let card = card_titled(&list, "Long").expect("the card");
+        let expand = button(&list, "expand");
+        wait_for("there is more to see", || expand.opacity() > 0.0);
+        run_for(300);
+        let collapsed = card.height();
+        expand.emit_clicked();
+        wait_for("expanded", || {
+            card.height() > collapsed
+                && expand
+                    .child()
+                    .and_downcast::<MotionBin>()
+                    .is_some_and(|a| a.rotation() == 180.0)
+        });
+        run_for(100);
+        let body = body_label(&list);
+        let bin = body.parent().and_downcast::<MotionBin>().expect("body bin");
+        let arrow = expand.child().and_downcast::<MotionBin>().expect("arrow");
+        let open = button(&list, "Open");
+        let actions = open
+            .ancestor(MotionBin::static_type())
+            .and_downcast::<MotionBin>()
+            .expect("action bin");
+        assert_eq!(arrow.rotation(), 180.0);
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert!(open.is_mapped());
+
+        // Collapsing keeps the expanded lines until it ends.
+        expand.emit_clicked();
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert!(!card.has_css_class("expanded"));
+        wait_for("part way shut", || {
+            let angle = arrow.rotation();
+            angle > 0.0 && angle < 180.0 && bin.frame().extent < 0.9
+        });
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert_eq!(expand.opacity(), 1.0, "the button stays while it shrinks");
+        // Reversed mid-way: on from the drawn height and angle.
+        let (extent, angle) = (bin.frame().extent, arrow.rotation());
+        expand.emit_clicked();
+        assert!(card.has_css_class("expanded"));
+        assert!((bin.frame().extent - extent).abs() < 0.01, "height jumped");
+        assert!((arrow.rotation() - angle).abs() < 1e-6, "angle jumped");
+        wait_for("open again", || {
+            arrow.rotation() == 180.0 && bin.frame().extent == 1.0
+        });
+        assert!(open.is_mapped() && body.lines() == EXPANDED_LINES);
+        expand.emit_clicked();
+        wait_for("collapsed", || {
+            body.lines() == 1 && !open.is_mapped() && arrow.rotation() == 0.0
+        });
+        wait_for("its collapsed height", || card.height() == collapsed);
+        wait_for("and it can expand again", || expand.opacity() == 1.0);
+
+        // Reduced Motion and animations off land at once.
+        for level in [MotionLevel::FadeOnly, MotionLevel::Off] {
+            crate::motion::set(MotionPolicy::new(level, 1.0));
+            expand.emit_clicked();
+            assert_eq!(arrow.rotation(), 180.0, "{level:?}");
+            assert_eq!(bin.frame().extent, 1.0, "{level:?}");
+            assert_eq!(actions.frame().extent, 1.0, "{level:?}");
+            assert_eq!(body.lines(), EXPANDED_LINES);
+            expand.emit_clicked();
+            assert_eq!(arrow.rotation(), 0.0, "{level:?}");
+            assert_eq!(body.lines(), 1, "{level:?}");
+            wait_for("actions hidden", || !open.is_mapped());
+        }
+        crate::motion::set(MotionPolicy::default());
+        ui.clear.emit_clicked();
+        window.close();
+        ui.banner_window.close();
+        println!("CARD-EXPAND pass actual GTK message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+    }
+
     /// The pointer coming onto a shown banner gives it the keyboard, and
     /// the banner lets go once the pointer has left it, though a critical
     /// one stays on screen (messageTray.js `_ensureBannerFocused`).
@@ -4994,13 +5239,14 @@ mod gtk_action_lifecycle_tests {
         // What the shell is asked to follow up, and whether the
         // notification was still there for the bus to route by.
         let followed = Rc::new(RefCell::new(Vec::new()));
-        {
+        let follow: GtkActivated = {
             let (log, center) = (followed.clone(), center.clone());
-            ui.on_gtk_activated(Rc::new(move |app: &str, open: bool| {
+            Rc::new(move |app: &str, open: bool| {
                 let kept = !center.lock().unwrap().history().is_empty();
                 log.borrow_mut().push((app.to_owned(), open, kept));
-            }));
-        }
+            })
+        };
+        ui.on_gtk_activated(follow.clone());
         let action = |id: &str, label: &str| NotificationAction {
             id: id.to_owned(),
             label: label.to_owned(),
@@ -5155,6 +5401,121 @@ mod gtk_action_lifecycle_tests {
             assert!(left().is_empty() && followed.borrow().is_empty());
             emptied();
         }
+
+        // One that keeps them runs it after its banner timed out or was
+        // closed, until it leaves the list.
+        for ended in ["expired", "closed", "removed"] {
+            let id = ui
+                .post_with_actions(
+                    "Shell",
+                    "",
+                    "Kept",
+                    "",
+                    &[("default".into(), String::new())],
+                    Urgency::Normal,
+                    None,
+                )
+                .unwrap();
+            wait_for("the kept card", || {
+                card_titled(&list, "Kept").is_some_and(|card| card.is_mapped())
+            });
+            let fired = count(id);
+            ui.keep_notification_actions(id);
+            match ended {
+                "expired" => ui.expire(id),
+                "closed" => ui.banner_ended(id),
+                _ => {
+                    ui.remove_notification(id);
+                    assert!(!ui.dispatch_local_action(id, "default"));
+                    emptied();
+                    continue;
+                }
+            }
+            ui.refresh();
+            click(&card_titled(&list, "Kept").unwrap());
+            assert_eq!(fired.get(), 1, "{ended}");
+            assert!(left().is_empty());
+            emptied();
+        }
+
+        // As in the running shell: the date menu is open, which blocks the
+        // banners, and a handler closes it, which unblocks them and redraws
+        // the list from inside the handler. It may post a notice too.
+        {
+            let ui = Rc::downgrade(&ui);
+            ui.upgrade()
+                .unwrap()
+                .on_gtk_activated(Rc::new(move |_: &str, _| {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.set_banner_blocked(false);
+                    }
+                }));
+        }
+        for (pressed, posts) in [
+            ("card", false),
+            ("card", true),
+            ("button", false),
+            ("button", true),
+        ] {
+            ui.set_banner_blocked(true);
+            let id = ui
+                .post_with_actions(
+                    "Shell",
+                    "",
+                    "Offer",
+                    "",
+                    &[
+                        ("default".into(), String::new()),
+                        ("remove".into(), "Remove".into()),
+                    ],
+                    Urgency::Normal,
+                    None,
+                )
+                .unwrap();
+            wait_for("the offer's card", || {
+                card_titled(&list, "Offer").is_some_and(|card| card.is_mapped())
+            });
+            let posted = Rc::new(Cell::new(None));
+            let (weak, after) = (Rc::downgrade(&ui), posted.clone());
+            let key = if pressed == "card" {
+                "default"
+            } else {
+                "remove"
+            };
+            ui.on_notification_action(
+                id,
+                key,
+                Rc::new(move || {
+                    let ui = weak.upgrade().unwrap();
+                    ui.close_calendar();
+                    if posts {
+                        let urgency = Urgency::Normal;
+                        after.set(ui.post_with_actions(
+                            "Shell",
+                            "",
+                            "After",
+                            "",
+                            &[],
+                            urgency,
+                            None,
+                        ));
+                    }
+                }),
+            );
+            ui.keep_notification_actions(id);
+            let card = card_titled(&list, "Offer").unwrap();
+            match pressed {
+                "card" => click(&card),
+                _ => button(&card, "Remove").emit_clicked(),
+            }
+            assert!(!ui.dispatch_local_action(id, key), "used up");
+            assert_eq!(posted.get().is_some(), posts);
+            assert_eq!(left(), Vec::from_iter(posted.get()), "{pressed} {posts}");
+            ui.remove(&Vec::from_iter(posted.get()));
+            emptied();
+        }
+        ui.set_banner_blocked(true);
+        ui.on_gtk_activated(follow);
 
         // In a group, the collapsed card's click expands the group; a card
         // of the expanded group activates, alone.

@@ -3,9 +3,9 @@
 //! allowed one asks for.
 
 use gio::prelude::*;
+use tuna_shell_agents::windows_consent;
 use tuna_shell_host::control::ControlClient;
 
-use crate::client_grants::{self, WINDOWS};
 use crate::compass_windows::{Backend, Window, Workspace, from_model};
 
 type Use<'a> = &'a mut dyn FnMut(&mut ControlClient);
@@ -60,7 +60,7 @@ impl Backend for Windows {
     }
 
     fn grants(&self) -> (Vec<String>, Vec<String>) {
-        client_grants::read_clients(client_grants::settings(WINDOWS).as_ref(), WINDOWS)
+        windows_consent::read_clients(windows_consent::settings().as_ref())
     }
 
     fn ask(&self, app_id: &str) {

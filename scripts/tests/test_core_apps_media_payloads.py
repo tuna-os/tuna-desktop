@@ -1,6 +1,8 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
 import importlib.util
 import json
+from types import SimpleNamespace
+import itertools
 import math
 import os
 from pathlib import Path
@@ -151,7 +153,7 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.state["audio_stopped"] = True
         self.state["audio_before"] = [
             {"Id": unit, "ActiveState": "active", "UnitFileState": "enabled"}
-            for unit in ("pipewire-pulse.socket", "pipewire-pulse.service")]
+            for unit in guest.AUDIO_UNITS]
         guest._save(self.c, self.state)
         forged = self.c.fixture / "media/control-state.json"
         guest._owned(self.c, forged, '{"audio_stopped":false,"restored":true}')
@@ -201,6 +203,63 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.control.chmod(0o644)
         with self.assertRaises(RuntimeError):
             guest._cleanup(self.c)
+
+
+class AudioOutage(unittest.TestCase):
+    """Run 51756905775: with only pipewire-pulse stopped, Decibels kept playing
+    through ALSA on the still-running PipeWire."""
+
+    def context(self, pipewire_up=False):
+        calls = []
+
+        def user(args, check=True, timeout=None):
+            calls.append(args)
+            code = 0 if args[0] == "systemctl" or (args[0] == "pw-dump" and pipewire_up) else 1
+            return SimpleNamespace(returncode=code, stdout="[]", stderr="refused")
+        return SimpleNamespace(user=user, uid=os.getuid()), calls
+
+    def observe(self, c, devices):
+        stat = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        with mock.patch.object(guest, "_state", return_value={"audio_stopped": True}), \
+                mock.patch.object(guest, "_playback_devices", side_effect=devices), \
+                mock.patch.object(guest.time, "sleep"), \
+                mock.patch.object(guest.time, "monotonic", side_effect=itertools.count(step=2)):
+            return guest._audio_service_observe(
+                c, {"app": "org.gnome.Decibels", "pid": os.getpid(), "start_ticks": stat[19]})
+
+    def test_the_outage_stops_the_whole_audio_stack(self):
+        c, calls = self.context()
+        state = {"audio_stopped": False}
+        with mock.patch.object(guest, "_state", return_value=state), \
+                mock.patch.object(guest, "_save"), \
+                mock.patch.object(guest, "_unit_states", return_value=[]), \
+                mock.patch.object(guest, "_service_process", return_value={}):
+            guest._audio_service(c, "stop")
+        stopped = next(args for args in calls if args[:3] == ["systemctl", "--user", "stop"])
+        self.assertTrue({"pipewire.socket", "pipewire.service", "wireplumber.service",
+                         "pipewire-pulse.socket", "pipewire-pulse.service"} <= set(stopped))
+
+    def test_no_output_needs_no_graph_and_no_open_playback_device(self):
+        c, _ = self.context()
+        released = self.observe(c, [["/dev/snd/pcmC0D0p"], []])
+        self.assertTrue(released["no_running_original_audio_stream"])
+        held = self.observe(c, lambda pid: ["/dev/snd/pcmC0D0p"])
+        self.assertFalse(held["no_running_original_audio_stream"])
+        self.assertEqual(held["open_playback_devices"], ["/dev/snd/pcmC0D0p"])
+
+    def test_a_reachable_pipewire_is_not_an_outage(self):
+        c, _ = self.context(pipewire_up=True)
+        with self.assertRaisesRegex(RuntimeError, "PipeWire outage"):
+            self.observe(c, lambda pid: [])
+
+    def test_only_playback_devices_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fds = Path(tmp) / "7" / "fd"
+            fds.mkdir(parents=True)
+            for number, target in enumerate(("/dev/snd/pcmC0D0p", "/dev/snd/pcmC0D0c",
+                                             "/dev/snd/controlC0", "/dev/null")):
+                (fds / str(number)).symlink_to(target)
+            self.assertEqual(guest._playback_devices(7, Path(tmp)), ["/dev/snd/pcmC0D0p"])
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
@@ -801,6 +860,140 @@ class CrashJournalRecord(unittest.TestCase):
         record = native_guest.crash_journal(
             self.context([self.entry(SNAPSHOT_COREDUMP)], worker), 47210)
         self.assertIn("Stack trace of thread 47232", record["coredump_message"])
+
+
+class CameraServiceOutage(unittest.TestCase):
+    """The camera backend stays down for the whole loss proof (run 51460800990).
+
+    02041 read pipewire and wireplumber inactive right after the stop, but
+    pipewire-pulse.socket was still listening. 4.8 s later gsd-media-keys
+    asked PulseAudio for its default sink (serial.log 1617.66) and socket
+    activation started the whole stack again, so 02045's "restore" found the
+    processes that had started then.
+    """
+
+    UNITS = ("pipewire.socket", "pipewire-pulse.socket", "pipewire-pulse.service",
+             "pipewire.service", "wireplumber.service")
+    # What each started unit pulls in (the units' Requires=/Wants=).
+    PULLS = {"pipewire-pulse.service": ("pipewire-pulse.socket", "pipewire.service"),
+             "pipewire.service": ("pipewire.socket", "wireplumber.service")}
+
+    def setUp(self):
+        self.active = set(self.UNITS)
+        self.state = {"camera_stopped": False}
+        self.pid = 100
+        test = self
+
+        class Context:
+            def user(self, argv, **kwargs):
+                verb, units = argv[2], [a for a in argv[3:] if not a.startswith("--")]
+                if verb == "stop":
+                    test.active -= set(units)
+                elif verb == "start":
+                    for unit in units:
+                        test.start(unit)
+                rows = ["Id=%s\nActiveState=%s\nMainPID=%d\nUnitFileState=enabled\n"
+                        % (unit, "active" if unit in test.active else "inactive",
+                           test.pid if unit in test.active else 0) for unit in units]
+                return mock.Mock(stdout="\n".join(rows), returncode=0)
+
+        def process(c, unit):
+            self.pid += 1
+            return {"unit": unit, "state": {"MainPID": str(self.pid)}, "start_ticks": str(self.pid),
+                    "package": unit.split(".")[0]}
+
+        for name, replacement in (("_state", lambda c: self.state), ("_save", lambda c, s: None),
+                                  ("_service_process", process), ("_owner", lambda c, bus: {})):
+            patch = mock.patch.object(guest, name, replacement)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.c = Context()
+
+    def start(self, unit):
+        if unit not in self.active:
+            self.active.add(unit)
+            for pulled in self.PULLS.get(unit, ()):
+                self.start(pulled)
+
+    def pulse_client(self):
+        if "pipewire-pulse.socket" in self.active:
+            self.start("pipewire-pulse.service")
+
+    def test_a_pulse_client_cannot_restart_the_stopped_backend(self):
+        guest._camera_service(self.c, "stop")
+        self.pulse_client()
+        self.assertEqual(self.active, set())
+
+    def test_status_reports_every_unit_of_the_outage(self):
+        guest._camera_service(self.c, "stop")
+        units = guest._camera_service(self.c, "status")["units"]
+        self.assertEqual([row["Id"] for row in units], list(self.UNITS))
+        self.assertEqual({row["ActiveState"] for row in units}, {"inactive"})
+
+    def test_restore_returns_every_unit_that_was_active(self):
+        guest._camera_service(self.c, "stop")
+        self.assertEqual(guest._camera_service(self.c, "restore")["status"], "restored")
+        self.assertEqual(self.active, set(self.UNITS))
+
+
+class CameraStreamLossEvidence(unittest.TestCase):
+    """The loss step keeps a frame and the unit states, and the outage must hold."""
+
+    def desktop(self, tree_error=None, unit_state="inactive"):
+        events = []
+
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                events.append((operation, arguments["mode"]))
+                return {"units": [{"Id": "pipewire.service", "ActiveState": unit_state}]}
+            def observe(self, label):
+                events.append(("frame", label))
+                return {"frame_path": label + ".png"}
+            def tree(self, actor):
+                raise AssertionError("read only through await_state")
+            def await_state(self, label, read, predicate, timeout):
+                events.append(("await", label))
+                if tree_error:
+                    raise tree_error
+                return {"nodes": []}
+            def retain(self, label, value):
+                events.append(("retain", label, value))
+
+        return Desktop(), events
+
+    def test_frame_is_taken_before_the_tree_is_waited_for(self):
+        d, events = self.desktop()
+        core_apps_media._camera_stream_lost(d, {})
+        self.assertEqual(events, [("frame", "camera-pipewire-loss-after-stop"),
+                                  ("await", "camera-real-pipewire-loss")])
+
+    def test_expired_wait_keeps_unit_states_and_a_frame(self):
+        # 02044: no tree was ever read, so nothing showed what was on screen.
+        expired = TimeoutError("actual readiness absolute deadline expired: camera-real-pipewire-loss")
+        d, events = self.desktop(tree_error=expired)
+        with self.assertRaises(TimeoutError) as raised:
+            core_apps_media._camera_stream_lost(d, {})
+        self.assertIs(raised.exception, expired)
+        label, value = events[-1][1:]
+        self.assertEqual(label, "camera-pipewire-loss-diagnostic")
+        self.assertEqual(value["services"]["units"][0]["ActiveState"], "inactive")
+        self.assertEqual(value["frame"]["frame_path"], "camera-pipewire-loss-expired.png")
+
+    def test_a_failing_diagnostic_does_not_replace_the_verdict(self):
+        d, events = self.desktop(tree_error=TimeoutError("expired"))
+        d.guest = mock.Mock(side_effect=RuntimeError("guest gone"))
+        with self.assertRaisesRegex(TimeoutError, "expired"):
+            core_apps_media._camera_stream_lost(d, {})
+        self.assertIn("guest gone", events[-1][2]["services"])
+
+    def test_outage_that_did_not_hold_fails(self):
+        d, _ = self.desktop(unit_state="active")
+        with self.assertRaisesRegex(RuntimeError, "came back"):
+            core_apps_media._camera_outage_held(d)
+
+    def test_outage_that_held_is_recorded(self):
+        d, _ = self.desktop()
+        self.assertEqual(core_apps_media._camera_outage_held(d)["units"][0]["ActiveState"], "inactive")
 
 
 class SnapshotLaunchStart(unittest.TestCase):

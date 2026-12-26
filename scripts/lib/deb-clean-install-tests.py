@@ -204,7 +204,7 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
 
     def test_greeter_ships_beside_the_compositor_and_inactive(self):
         body, _ = self.greeter_checks()
-        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd; do', body)
+        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted; do', body)
         self.assertIn('/usr/lib/systemd/user/tuna-greeter.service \\\n'
                       '    /usr/share/tuna-desktop/greeter/gnome-login.session.conf', body)
         result = self.run_greeter_checks()
@@ -232,7 +232,8 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         body = json.loads(self.log.read_text())[-1]
-        probe = body[body.index('# The identity service starts from its packaged activation file'):]
+        probe = body[body.index('# The identity service starts from its packaged activation file'):
+                     body.index('# The attended help service')]
         fixture = Path(tempfile.mkdtemp(dir=self.root))
         log = fixture / 'calls'
         for name, code in (('apt-get', installed), ('dbus-run-session', status)):
@@ -286,6 +287,93 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         self.assertNotEqual(ran.returncode, 0)
         self.assertEqual(len(calls), 1)
         self.assertNotIn(self.IDENTITY_LINE, ran.stdout)
+
+    CLOUD_DRIVE_LINE = 'cloud drive service: installed, not enabled'
+
+    def run_cloud_drive_checks(self, added=None, *, unit=True, link=None, unit_text='[Service]\n'):
+        """Run the container's cloud drive checks on a fixture /etc and /usr."""
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        start = body.index('# The cloud drive service (#1977')
+        end = body.index('\n', body.index(f'echo "{self.CLOUD_DRIVE_LINE}"')) + 1
+        fixture = Path(tempfile.mkdtemp(dir=self.root))
+        for directory in ('etc', 'usr/lib/systemd/user', 'usr/share/dbus-1/services'):
+            (fixture / directory).mkdir(parents=True)
+        if unit:
+            path = fixture / 'usr/lib/systemd/user/tuna-clouddrive.service'
+            path.write_text(unit_text)
+            path.chmod(0o644)
+        for name, text in (added or {}).items():
+            path = fixture / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        if link:
+            path = fixture / link
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to('/usr/lib/systemd/user/tuna-clouddrive.service')
+        checks = body[start:end].replace('/usr/', f'{fixture}/usr/').replace('/etc', f'{fixture}/etc')
+        # The fixture is not root-owned.
+        checks = checks.replace('"0:0 644"', f'"{os.getuid()}:{os.getgid()} 644"')
+        script = 'fail() { echo "check-deb-clean-install (container): $1" >&2; exit 1; }\n' + checks
+        return subprocess.run(['/bin/sh', '-euc', script], text=True, capture_output=True, timeout=30)
+
+    def test_cloud_drive_service_is_installed_and_not_enabled(self):
+        result = self.run_cloud_drive_checks()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [self.CLOUD_DRIVE_LINE])
+        # Ordering and comments do not start anything.
+        result = self.run_cloud_drive_checks({'usr/lib/systemd/user/x.service':
+                                              '[Unit]\nAfter=tuna-clouddrive.service\n'
+                                              '# Wants=tuna-clouddrive.service\n'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cloud_drive_opener_files_are_checked(self):
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        start = body.index('# The opener of web-only items')
+        end = body.index('\n', body.index('echo "cloud drive opener: installed"')) + 1
+        sources = ('share/mime/packages/org.tuna.CloudDrive.xml',
+                   'share/applications/org.tuna.CloudDrive.Open.desktop')
+        repository = Path(__file__).resolve().parents[2]
+        for broken in (None, *sources):
+            with self.subTest(broken=broken):
+                fixture = Path(tempfile.mkdtemp(dir=self.root))
+                for source in sources:
+                    path = fixture / 'usr' / source
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('' if source == broken else (repository / source).read_text())
+                    path.chmod(0o644)
+                checks = body[start:end].replace('/usr/share', f'{fixture}/usr/share')
+                checks = checks.replace('"0:0 644"', f'"{os.getuid()}:{os.getgid()} 644"')
+                script = 'fail() { echo "$1" >&2; exit 1; }\n' + checks
+                ran = subprocess.run(['/bin/sh', '-euc', script], text=True,
+                                     capture_output=True, timeout=30)
+                self.assertEqual(ran.returncode == 0, broken is None, ran.stderr)
+
+    def test_missing_enabled_or_activatable_cloud_drive_service_fails(self):
+        for case in (
+                {'unit': False},
+                {'link': 'etc/systemd/user/graphical-session.target.wants/tuna-clouddrive.service'},
+                {'link': 'etc/systemd/user/alias.service'},
+                {'added': {'usr/lib/systemd/user/tuna-session.target.wants/tuna-clouddrive.service': ''}},
+                {'added': {'usr/share/dbus-1/services/x.service': '[D-BUS Service]\nName=org.tuna.CloudDrive\n'}},
+                *({'added': {'usr/lib/systemd/user/tuna-session.target': f'[Unit]\n{key}=tuna-clouddrive.service\n'}}
+                  for key in ('Wants', 'Requires', 'BindsTo', 'Upholds', 'OnFailure', 'OnSuccess')),
+                {'added': {'etc/systemd/user/x.service.d/drive.conf':
+                           '[Unit]\nWants=a.service tuna-clouddrive.service\n'}},
+                {'added': {'usr/share/tuna-desktop/greeter/gnome-login.session.conf':
+                           '[Unit]\nRequires=tuna-clouddrive.service\n'}},
+                {'added': {'usr/lib/systemd/user/x.timer': '[Timer]\nUnit=tuna-clouddrive.service\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.timer': '[Timer]\nOnStartupSec=1\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.socket': '[Socket]\n'}},
+                {'added': {'usr/lib/systemd/user/tuna-clouddrive.path': '[Path]\n'}},
+                {'unit_text': '[Service]\n[Install]\nWantedBy=default.target\n'}):
+            with self.subTest(case=case):
+                result = self.run_cloud_drive_checks(**case)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn(self.CLOUD_DRIVE_LINE, result.stdout)
 
     def test_container_failure_is_not_a_pass(self):
         self.env['ENGINE_FAILURE'] = '8'

@@ -317,8 +317,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Its Page_Down/Up binds are accepted
-  and implemented (#2003); the rest is proposed.
+  workspaces vertically, as niri does. The vertical slide and the
+  Page_Down/Up binds are accepted and implemented; the rest is proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
@@ -336,13 +336,14 @@ format. Architecture decisions are recorded there, not in other documents.
   portal. Accepted for the invitation slice.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
-  identity signatures. Accepted after a security review; only the handshake
-  library is built.
+  identity signatures. Accepted after a security review; only the handshake,
+  the signing method and the LAN transport library are built.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Accepted as the design; the first version is on the Runa branch only. The
-  owner reports that it passed its security review.
+  Accepted as the design; the first version is on the Runa branch only. In the
+  owner's security review all five dialogs stay; real login sessions and real
+  credentials are not approved.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted; an agent
@@ -352,6 +353,12 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
   GTK shell once its password handling, accessibility, coverage and performance
   conditions hold. Decided.
+- [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
+  consent and view-only: a prompt that names the helper, then the ScreenCast
+  portal, and frames over the paired connection. Accepted on the maintainer's
+  behalf; only the session channel and the service that holds it are built.
+- [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
+  shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 
 Design proposals, not yet decisions:
 
@@ -394,7 +401,8 @@ Design proposals, not yet decisions:
   Research.
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
   attended help over p2panda: invitations, verified identity and consent on
-  the existing portal path (#1825). Only the invitation library exists;
+  the existing portal path (#1825). Only the pairing library, the LAN
+  transport and the service exist, none installed;
   [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed

@@ -129,11 +129,25 @@ impl Effects {
 #[derive(Debug, Clone)]
 pub struct FrameColor {
     pub program: GlesTexProgram,
+    /// `program` with the overview card's rounded clip.
+    pub clip_program: Option<GlesTexProgram>,
     pub gains: crate::night_light::ColorGains,
     pub uniform: [f32; 3],
     pub wellbeing: Sample,
 }
 struct Cached(Option<GlesTexProgram>);
+struct Clipped(Option<GlesTexProgram>);
+fn uniform_names() -> Vec<UniformName<'static>> {
+    [
+        UniformName::new("brightness", UniformType::_1f),
+        UniformName::new("nl_gains", UniformType::_3f),
+        UniformName::new("desaturation", UniformType::_1f),
+        UniformName::new("wellbeing_brightness", UniformType::_1f),
+    ]
+    .into_iter()
+    .chain(crate::color_filter::uniform_names())
+    .collect()
+}
 impl FrameColor {
     pub fn new(
         renderer: &mut GlesRenderer,
@@ -152,18 +166,7 @@ impl FrameColor {
             cached.0.clone()
         } else {
             let result = renderer
-                .compile_custom_texture_shader(
-                    SHADER,
-                    &[
-                        UniformName::new("brightness", UniformType::_1f),
-                        UniformName::new("nl_gains", UniformType::_3f),
-                        UniformName::new("desaturation", UniformType::_1f),
-                        UniformName::new("wellbeing_brightness", UniformType::_1f),
-                    ]
-                    .into_iter()
-                    .chain(crate::color_filter::uniform_names())
-                    .collect::<Vec<_>>(),
-                )
+                .compile_custom_texture_shader(SHADER, &uniform_names())
                 .map_err(|error| {
                     eprintln!("tuna-compositor: wellbeing color shader unavailable: {error}")
                 })
@@ -174,8 +177,20 @@ impl FrameColor {
                 .insert_if_missing(|| Cached(result.clone()));
             result
         }?;
+        let clip_program = if let Some(cached) = renderer.egl_context().user_data().get::<Clipped>()
+        {
+            cached.0.clone()
+        } else {
+            let result = crate::overview_card::clip_program(renderer, SHADER, uniform_names());
+            renderer
+                .egl_context()
+                .user_data()
+                .insert_if_missing(|| Clipped(result.clone()));
+            result
+        };
         Some(Self {
             program,
+            clip_program,
             gains,
             uniform: crate::night_light::gains_f32(gains),
             wellbeing,

@@ -2,7 +2,7 @@
 
 **Behavior:** Keyboard input-source policy (per-window sources, MRU), remembered Num Lock and custom shortcuts
 
-**Status:** partial
+**Status:** pass
 
 **Owner:** —
 
@@ -66,6 +66,8 @@
 - proof:G-GSD-CUSTOM-RESTART
 - proof:V-STOCK-CUSTOM-SHORTCUTS
 - cargo:settings_alone_inhibits_without_a_prompt
+- proof:V-CUSTOM-SHORTCUTS
+- proof:V-NUMLOCK-PERSIST
 
 **Evidence:**
 
@@ -85,7 +87,10 @@ its menu lists the sources by xkeyboard-config name (GNOME's subscripted short n
 IBus sources take part in all of this once IBus describes their engines (`GetEnginesByNames`, then `ActiveEngines` for engines a running program registered); unknown engines, and all of them while IBus is away, are left out, and `mru-sources` is not saved until IBus has answered.
 Choosing one makes it IBus's global engine and uses the XKB source with the engine's layout, else the first; choosing an XKB source sets `xkb:us::eng`; the lock screen's position switch skips IBus sources, and an XKB-only session leaves IBus's engine alone (G-INPUT-SOURCE-IBUS).
 The G-GSD-CUSTOM gates make GNOME Settings' writes; V-STOCK-CUSTOM-SHORTCUTS drives the window of the unmodified GNOME 51 Settings with real keys, in a nested packaged session with Fedora 45's gsd-media-keys: Add, Edit, a conflict that takes the chord from its holder, a restart of the whole desktop, and Remove.
-As in GNOME Shell, Settings inhibits the shell's shortcuts without a prompt while it reads a chord (`crates/shell-gtk/src/shortcut_consent.rs`).
+As in GNOME Shell, Settings inhibits the shell's shortcuts without a prompt while it reads a chord (`crates/shell-agents/src/shortcut_consent.rs`).
 As GNOME does (keyboard.js `_ibusSetContentType`), the shell drops the IBus sources while a password field has the focus: the most recent XKB source is current, IBus's engine is `xkb:us::eng`, the panel and the switcher list the XKB sources only and `mru-sources` is not saved;
 the next field, or none, brings the sources, their order and the window's own source back, and with IBus sources only nothing changes (G-INPUT-SOURCE-IBUS-PASSWORD).
-Open: the custom-shortcut journey through the Settings window on the installed image, across a real login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))
+Two installed-image gates (`scripts/lib/vm_custom_shortcuts.py`) passed in the `marlin-vm` job of [ci run 51658806339](https://github.com/tuna-os/tuna-desktop/actions/runs/51658806339) (push to main at `9d58e7ff9`), on the lifecycle boot; the job succeeded, while the run as a whole concluded failure because of other lanes.
+The image was source-built from that commit (image `sha256:2a8597862570ac84c147654895694aa106eb179bec3a1538b8c4b6e2d8c68c11`, base index `sha256:38827ac84874f19f27026552c21e6239a6e0fde5f3fc4c1f978f4a06ed35638f`, platform `sha256:aa34e0470c5ca74aa20e2d88064988fbf980073072014172245e3c3284998e6c`), with package `tuna-desktop 1.0.0beta.3-1` (archive `sha256:f9d8e12206338008fa051751fd951b3464c396834a0d3b0909083a9c00887834`).
+V-CUSTOM-SHORTCUTS proved that a shortcut added in the image's GNOME Settings with real keys runs nothing before Add, runs its command once per press with the image's gsd-media-keys both before and after a real reboot and login, and after Remove in Settings leaves `custom-keybindings` and runs nothing; Edit, conflicts, the lock screen and an absent gsd-media-keys are proven in the nested sessions above, not on the installed image.
+V-NUMLOCK-PERSIST proved that a remembered Num Lock turned on with a real key before the same reboot is on in the next session's compositor.

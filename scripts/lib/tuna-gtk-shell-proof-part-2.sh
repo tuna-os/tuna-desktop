@@ -279,11 +279,7 @@ malcontent_stub() {
         --object-path /org/tuna/Proof/Malcontent --method "org.tuna.Proof.Malcontent.$1" "$2" >/dev/null ||
         fail G-WELLBEING-PARENTAL "the Malcontent stub refused $1 $2"
 }
-# The lock at the limit. Without pam_wrapper the session could not be
-# unlocked again, so the lock screen is disabled for this gate and these
-# assert nothing.
 parental_locked() {
-    [ -n "$PAM_ON" ] || return 0
     cstate '.locked' "locked by the parental limit" 10 || fail G-WELLBEING-PARENTAL "$1"
 }
 # Bring the prompt up, whether the lock screen's curtain is still down or
@@ -417,95 +413,99 @@ PARENTAL_NOTICE_ID="$(tail -c +"$((parental_warning_mark + 1))" "$LOG" |
 showing "$ARTIFACTS/a11y-wellbeing-parental-warning.json" "Time is almost up" ||
     fail G-WELLBEING-PARENTAL "the warning was not shown in the live shell"
 
+# Reaching the limit locks the session, which only pam_wrapper's password
+# opens again.
 if [ -n "$PAM_ON" ]; then
+    # The limit locks whatever disable-lock-screen says: that key is the child's
+    # own to set.
     cstate '(.locked | not)' "unlocked before the limit" 5 ||
         fail G-WELLBEING-PARENTAL "the session locked before the parental limit"
-else
-    echo "tuna-gtk-shell-proof: G-WELLBEING-PARENTAL lock assertions skipped (no pam_wrapper)"
     tuna_gsettings_set org.gnome.desktop.lockdown disable-lock-screen true ||
         fail G-WELLBEING-PARENTAL "could not disable the lock screen"
     cstate '(.lock_screen_allowed | not)' "lock screen disabled" ||
         fail G-WELLBEING-PARENTAL "disable-lock-screen did not reach the compositor"
-fi
-parental_reach_mark="$(log_mark)"
-wellbeing_clock "$parental_deadline"
-log_wait "$parental_reach_mark" "parental state ParentalLimitReached unlock_allowed=false" 15 ||
-    fail G-WELLBEING-PARENTAL "the live source did not enter its hard-locked state"
-log_wait "$parental_reach_mark" "parental-limit notice $PARENTAL_NOTICE_ID updated urgency=high: Session time limit reached" 15 ||
-    fail G-WELLBEING-PARENTAL "reaching the deadline did not update the warning notice"
-parental_locked "reaching the deadline did not lock the screen"
-parental_refused
-
-# Losing timerd never releases the reached limit; its return with an
-# extended estimate does.
-parental_absent_mark="$(log_mark)"
-malcontent_stub TimerPresent false
-log_wait "$parental_absent_mark" "malcontent-timerd is unavailable while session limits are enabled" 15 ||
-    fail G-WELLBEING-PARENTAL "losing timerd did not log the fallback"
-parental_second_deadline=$((parental_deadline + 300))
-malcontent_stub SetSessionEnd "$parental_second_deadline"
-wellbeing_clock "$((parental_deadline + 1))"
-sleep 2
-if tail -c +"$((parental_absent_mark + 1))" "$LOG" | grep -q "parental state \|parental notice $PARENTAL_NOTICE_ID removed"; then
-    fail G-WELLBEING-PARENTAL "losing timerd released the reached limit"
-fi
-parental_locked "losing timerd unlocked the session"
-parental_return_mark="$(log_mark)"
-malcontent_stub TimerPresent true
-log_wait "$parental_return_mark" "parental state Active unlock_allowed=true" 15 ||
-    fail G-WELLBEING-PARENTAL "timerd's return with an extended estimate did not clear the hard lock"
-log_wait "$parental_return_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
-    fail G-WELLBEING-PARENTAL "timerd's return did not remove the reached notice"
-parental_unlock "timerd's return with an extended estimate"
-
-# Move the clock to deadline $1 and wait for the reached notice and lock.
-parental_reach() {
     parental_reach_mark="$(log_mark)"
-    wellbeing_clock "$1"
-    log_wait "$parental_reach_mark" "parental-limit notice [0-9]* .*urgency=high: Session time limit reached" 15 ||
-        fail G-WELLBEING-PARENTAL "the extended limit was not reached"
-    PARENTAL_NOTICE_ID="$(tail -c +"$((parental_reach_mark + 1))" "$LOG" |
-        sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) .*: Session time limit reached$/\1/p' | head -n1)"
-    [ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the extended limit's reached notice has no id"
-    parental_locked "reaching the extended limit did not lock the screen"
-}
+    wellbeing_clock "$parental_deadline"
+    log_wait "$parental_reach_mark" "parental state ParentalLimitReached unlock_allowed=false" 15 ||
+        fail G-WELLBEING-PARENTAL "the live source did not enter its hard-locked state"
+    log_wait "$parental_reach_mark" "parental-limit notice $PARENTAL_NOTICE_ID updated urgency=high: Session time limit reached" 15 ||
+        fail G-WELLBEING-PARENTAL "reaching the deadline did not update the warning notice"
+    parental_locked "disable-lock-screen kept the session open at the limit"
+    parental_refused
 
-# The extended limit is enforced too. A parent's edit with limits still on
-# moves it, although only AccountsService announces the change.
-parental_reach "$parental_second_deadline"
-parental_third_deadline=$((parental_second_deadline + 300))
-parental_edit_mark="$(log_mark)"
-malcontent_stub EditPolicy "$parental_third_deadline"
-log_wait "$parental_edit_mark" "parental state Active unlock_allowed=true" 15 ||
-    fail G-WELLBEING-PARENTAL "a policy edit with session limits still on did not refresh the estimate"
-log_wait "$parental_edit_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
-    fail G-WELLBEING-PARENTAL "the policy edit did not remove the reached notice"
-parental_unlock "the policy edit"
+    # Losing timerd never releases the reached limit; its return with an
+    # extended estimate does.
+    parental_absent_mark="$(log_mark)"
+    malcontent_stub TimerPresent false
+    log_wait "$parental_absent_mark" "malcontent-timerd is unavailable while session limits are enabled" 15 ||
+        fail G-WELLBEING-PARENTAL "losing timerd did not log the fallback"
+    parental_second_deadline=$((parental_deadline + 300))
+    malcontent_stub SetSessionEnd "$parental_second_deadline"
+    wellbeing_clock "$((parental_deadline + 1))"
+    sleep 2
+    if tail -c +"$((parental_absent_mark + 1))" "$LOG" | grep -q "parental state \|parental notice $PARENTAL_NOTICE_ID removed"; then
+        fail G-WELLBEING-PARENTAL "losing timerd released the reached limit"
+    fi
+    parental_locked "losing timerd unlocked the session"
+    parental_return_mark="$(log_mark)"
+    malcontent_stub TimerPresent true
+    log_wait "$parental_return_mark" "parental state Active unlock_allowed=true" 15 ||
+        fail G-WELLBEING-PARENTAL "timerd's return with an extended estimate did not clear the hard lock"
+    log_wait "$parental_return_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+        fail G-WELLBEING-PARENTAL "timerd's return did not remove the reached notice"
+    parental_unlock "timerd's return with an extended estimate"
+    tuna_gsettings_reset org.gnome.desktop.lockdown disable-lock-screen ||
+        fail G-WELLBEING-PARENTAL "could not reset disable-lock-screen"
+    cstate '.lock_screen_allowed' "lock screen allowed again" ||
+        fail G-WELLBEING-PARENTAL "resetting disable-lock-screen did not reach the compositor"
 
-# A call timerd fails to answer is neither its absence nor the last word:
-# the limit stays, and the shell asks again without another signal.
-parental_reach "$parental_third_deadline"
-parental_fourth_deadline=$((parental_third_deadline + 300))
-parental_failed_mark="$(log_mark)"
-malcontent_stub FailEstimates true
-malcontent_stub EditPolicy "$parental_fourth_deadline"
-log_wait "$parental_failed_mark" "malcontent-timerd did not give an estimate" 15 ||
-    fail G-WELLBEING-PARENTAL "a failed estimate was not logged"
-sleep 1
-if tail -c +"$((parental_failed_mark + 1))" "$LOG" | grep -q "parental state \|malcontent-timerd is unavailable"; then
-    fail G-WELLBEING-PARENTAL "a failed estimate was taken for an absent timerd"
-fi
-malcontent_stub FailEstimates false
-log_wait "$parental_failed_mark" "parental state Active unlock_allowed=true" 30 ||
-    fail G-WELLBEING-PARENTAL "the shell did not ask timerd again after a failed call"
-parental_unlock "the retried estimate"
+    # Move the clock to deadline $1 and wait for the reached notice and lock.
+    parental_reach() {
+        parental_reach_mark="$(log_mark)"
+        wellbeing_clock "$1"
+        log_wait "$parental_reach_mark" "parental-limit notice [0-9]* .*urgency=high: Session time limit reached" 15 ||
+            fail G-WELLBEING-PARENTAL "the extended limit was not reached"
+        PARENTAL_NOTICE_ID="$(tail -c +"$((parental_reach_mark + 1))" "$LOG" |
+            sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) .*: Session time limit reached$/\1/p' | head -n1)"
+        [ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the extended limit's reached notice has no id"
+        parental_locked "reaching the extended limit did not lock the screen"
+    }
 
-# EstimatedTimesChanged extends the limit as well: at the lock screen after
-# Ignore asked a parent for more time, one request at a time, and only once
-# the parent grants it. (Without pam_wrapper there is no lock screen.)
-parental_reach "$parental_fourth_deadline"
-parental_fifth_deadline=$((parental_fourth_deadline + 10000000))
-if [ -n "$PAM_ON" ]; then
+    # The extended limit is enforced too. A parent's edit with limits still on
+    # moves it, although only AccountsService announces the change.
+    parental_reach "$parental_second_deadline"
+    parental_third_deadline=$((parental_second_deadline + 300))
+    parental_edit_mark="$(log_mark)"
+    malcontent_stub EditPolicy "$parental_third_deadline"
+    log_wait "$parental_edit_mark" "parental state Active unlock_allowed=true" 15 ||
+        fail G-WELLBEING-PARENTAL "a policy edit with session limits still on did not refresh the estimate"
+    log_wait "$parental_edit_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+        fail G-WELLBEING-PARENTAL "the policy edit did not remove the reached notice"
+    parental_unlock "the policy edit"
+
+    # A call timerd fails to answer is neither its absence nor the last word:
+    # the limit stays, and the shell asks again without another signal.
+    parental_reach "$parental_third_deadline"
+    parental_fourth_deadline=$((parental_third_deadline + 300))
+    parental_failed_mark="$(log_mark)"
+    malcontent_stub FailEstimates true
+    malcontent_stub EditPolicy "$parental_fourth_deadline"
+    log_wait "$parental_failed_mark" "malcontent-timerd did not give an estimate" 15 ||
+        fail G-WELLBEING-PARENTAL "a failed estimate was not logged"
+    sleep 1
+    if tail -c +"$((parental_failed_mark + 1))" "$LOG" | grep -q "parental state \|malcontent-timerd is unavailable"; then
+        fail G-WELLBEING-PARENTAL "a failed estimate was taken for an absent timerd"
+    fi
+    malcontent_stub FailEstimates false
+    log_wait "$parental_failed_mark" "parental state Active unlock_allowed=true" 30 ||
+        fail G-WELLBEING-PARENTAL "the shell did not ask timerd again after a failed call"
+    parental_unlock "the retried estimate"
+
+    # EstimatedTimesChanged extends the limit as well: at the lock screen after
+    # Ignore asked a parent for more time, one request at a time, and only once
+    # the parent grants it.
+    parental_reach "$parental_fourth_deadline"
+    parental_fifth_deadline=$((parental_fourth_deadline + 10000000))
     parental_lift
     parental_shield_up reached-again "at the extended limit"
     parental_ignore
@@ -526,23 +526,20 @@ if [ -n "$PAM_ON" ]; then
         fail G-WELLBEING-PARENTAL "Tab did not reach Ignore"
     xdotool key Return
     parental_requested 2 "after pressing Ignore again after the refusal"
-fi
-parental_extend_mark="$(log_mark)"
-if [ -n "$PAM_ON" ]; then
+    parental_extend_mark="$(log_mark)"
     malcontent_stub AnswerExtension "$parental_fifth_deadline"
-else
-    malcontent_stub SetSessionEnd "$parental_fifth_deadline"
-fi
-log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
-    fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
-log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
-    fail G-WELLBEING-PARENTAL "the extension did not remove the reached notice"
-if [ -n "$PAM_ON" ]; then
+    log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
+        fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
+    log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+        fail G-WELLBEING-PARENTAL "the extension did not remove the reached notice"
     a11y_until "$ARTIFACTS/a11y-wellbeing-parental-released.json" \
         "$parental_password_entry"' and (any(.[]; .name == "Screen Time Limit Reached" and .showing) | not)' ||
         fail G-WELLBEING-PARENTAL "the granted extension did not give the password entry back"
+    parental_unlock "the extension"
+else
+    echo "tuna-gtk-shell-proof: G-WELLBEING-PARENTAL reaching the limit skipped (no pam_wrapper)"
+    malcontent_stub SetSessionEnd "$((parental_deadline + 10000000))"
 fi
-parental_unlock "the extension"
 
 # Usage reaches timerd without the screen-time history too: a child who
 # turns it off gains no time. The deadline is far away now, and six minutes
@@ -614,15 +611,9 @@ tuna_gsettings_reset org.gnome.desktop.screen-time-limits history-enabled ||
 end=$(($(date +%s) + 15))
 while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
 [ -s "$HISTORY_FILE" ] || fail G-WELLBEING-PARENTAL "real-clock history did not resume"
-if [ -z "$PAM_ON" ]; then
-    tuna_gsettings_reset org.gnome.desktop.lockdown disable-lock-screen ||
-        fail G-WELLBEING-PARENTAL "could not reset disable-lock-screen"
-    cstate '.lock_screen_allowed' "lock screen allowed again" ||
-        fail G-WELLBEING-PARENTAL "resetting disable-lock-screen did not reach the compositor"
-fi
-parental_lock_result="locks the screen there with a shield that takes no password and asks a parent for more time once at a time, and takes the password after the limit is released"
-[ -n "$PAM_ON" ] || parental_lock_result="(screen lock not asserted: no pam_wrapper)"
-pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, clears it on an extension, a policy edit or a retried call, and runs Alt+F2 r as an ordinary command instead of restarting"
+parental_lock_result="reaches the parental limit, locks the screen there also with disable-lock-screen, with a shield that takes no password and asks a parent for more time once at a time, and takes the password after the limit is released, keeps the limit without timerd, clears it on an extension, a policy edit or a retried call"
+[ -n "$PAM_ON" ] || parental_lock_result="(reaching the limit not asserted: no pam_wrapper)"
+pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, $parental_lock_result, and runs Alt+F2 r as an ordinary command instead of restarting"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade

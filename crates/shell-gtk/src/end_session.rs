@@ -362,19 +362,41 @@ pub fn restart_enabled() -> bool {
     restart_settings().is_some_and(|s| s.boolean(KEY_RESTART_ENABLED))
 }
 
-/// Whether the locked screen shows its power rows: `restart-enabled`
-/// is on and at least one of Restart / Power Off is offered by this
-/// session (`actions`) and allowed under `disable-log-out`.
+/// Whether the locked screen offers `action`'s row: the session offers
+/// it (`actions`), and Suspend always (systemActions.js 51.0
+/// `_updateSuspend` reads neither key), Restart and Power Off only with
+/// `restart-enabled` on and `disable-log-out` allowing them.
+pub fn lock_power_action_visible(
+    action: Action,
+    restart_enabled: bool,
+    actions: &[Action],
+    logout_allowed: bool,
+) -> bool {
+    actions.contains(&action)
+        && action_allowed(action, logout_allowed)
+        && match action {
+            Action::Suspend => true,
+            Action::Restart | Action::PowerOff => restart_enabled,
+            Action::LogOut => false,
+        }
+}
+
+/// Whether the locked screen shows its Power toggle: any row is offered.
 pub fn lock_power_actions_visible(
     restart_enabled: bool,
     actions: &[Action],
     logout_allowed: bool,
 ) -> bool {
-    restart_enabled
-        && actions.iter().any(|action| {
-            matches!(action, Action::Restart | Action::PowerOff)
-                && action_allowed(*action, logout_allowed)
-        })
+    actions
+        .iter()
+        .any(|action| lock_power_action_visible(*action, restart_enabled, actions, logout_allowed))
+}
+
+/// Whether the locked screen shows the confirmation of `action` and takes
+/// an answer to it: only where it offers the action itself, whether the
+/// dialog was opened there or before the lock.
+pub fn lock_card_allowed(action: Action, restart_enabled: bool, logout_allowed: bool) -> bool {
+    lock_power_action_visible(action, restart_enabled, &[action], logout_allowed)
 }
 
 /// One D-Bus call with a 5 s timeout.

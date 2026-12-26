@@ -39,8 +39,8 @@ group becomes. A pull_request runs
 what its changed files (`git diff --name-only HEAD^1 HEAD` on the merge
 commit, or --changed) can affect:
 
-- shared CI inputs (the Cargo workspace manifests, vendored third-party
-  crates, the nested-session launcher, the proof session helper and its
+- shared CI inputs (the Cargo workspace manifests, rust-toolchain.toml,
+  vendored third-party crates, the nested-session launcher, the proof session helper and its
   preflight, the other scripts/ci-* helpers, and a ci.yml edit outside the
   lane jobs or to a job that is not a lane) run every lane, gtk-shell-smoke
   included, so a change to the queue's battery is proven before it reaches
@@ -184,6 +184,10 @@ CODE_OWNED = [
     # G-SCROLL-STRIP-DBUS (#2014): the strip's session-bus interface, on a
     # private bus; in a live session G-SCROLL-SCRIPTING, in gtk-shell.
     ("crates/compositor/src/strip_dbus.rs", ["desktop-proofs", "gtk-shell"]),
+    # G-CLOUDDRIVE-SHELL-IDENTITY (#3174): the bus names of the supervised
+    # shell, for the cloud drive service's share confirmation.
+    ("crates/compositor/src/shell_identity_dbus.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/shell_identity_runtime.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
@@ -195,6 +199,8 @@ CODE_OWNED = [
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
     ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
+    # G-MOSAIC-TOUR-EVENTS (#2015): what Mosaic's tour is to wait for.
+    ("crates/compositor/src/mosaic_events.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -207,6 +213,10 @@ CODE_OWNED = [
     ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
     ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs", "gtk-shell"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
+    # The software-rendering animation inhibition (D-ANIMATIONS-SOFTWARE).
+    ("crates/shell-control-schema/src/motion.rs", ["drm-smoke"]),
+    ("crates/shell-control-schema/src/gsettings.rs", ["drm-smoke"]),
+    ("crates/shell-gtk/src/motion.rs", ["drm-smoke"]),
     ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM
@@ -216,6 +226,8 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/dock_outputs.rs", ["hotplug", "gtk-shell"]),
     # Its window-preview menu (G-DOCK-PREVIEWS).
     ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
+    # Switch User… locks first (G-SWITCH-USER-LOCK, scripts/tuna-lock-auth-proof).
+    ("crates/shell-gtk/src/user_switch.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
@@ -236,6 +248,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # D-SMALL-DAMAGE's client: frames per commit of a small animation.
+    ("crates/compositor/examples/tuna-small-damage-client.rs", ["drm-smoke"]),
     # D-CURSOR-CONSTRAINED's pointer lock (#1931).
     ("crates/compositor/examples/tuna-pointer-lock-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
@@ -278,8 +292,18 @@ CODE_OWNED = [
     # V-STOCK-CUSTOM-SHORTCUTS (#346): stock Settings inhibits the shell's
     # shortcuts while it reads a chord.
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
+    ("crates/shell-gtk/src/consent_window.rs", ["portal-security"]),
+    ("crates/shell-agents/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
+    # R-EIS-TOUCH, R-EIS-REFRESH, R-EIS-MODIFIERS: the EIS sender a genuine
+    # portal client drives.
+    ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
+    # R-REMOTE-LOCKSTATE: the lock state a foreign caller may not read.
+    ("crates/compositor/src/mutter/remote_desktop.rs", ["remote-security"]),
+    # R-REMOTE-KEYMAP: the session keymap members, on the bus and the seat.
+    ("crates/compositor/src/mutter/remote_keymap.rs", ["remote-security"]),
+    ("crates/compositor/src/windows/remote_keymap.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
@@ -288,8 +312,9 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis there
+    # G-SCROLL-VERTICAL-SLIDE in gtk-shell.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -322,13 +347,17 @@ CODE_OWNED = [
     # blurred copies, and the shell's keys on the wire.
     ("crates/compositor/src/wallpaper.rs", ["blur-parity"]),
     ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
-    # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
+    # Its lockscreen effects on the wire (G-SHELL-BLUR-LOCK-EFFECTS).
+    ("crates/shell-control-schema/src/features/lock_effects.rs", ["blur-parity"]),
+    # Real browsers' tab drags run only there (G-TOPLEVEL-DRAG-BROWSER and
+    # -FIREFOX);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
     ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
     ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity", "hotplug"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
+    ("crates/shell-gtk/src/blur_state.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/resize_popup.rs", ["blur-parity"]),
     ("crates/compositor/src/windows/resize_popup.rs", ["blur-parity"]),
@@ -348,6 +377,10 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
+    # beside the KeyboardMonitor.
+    ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),
+    ("crates/compositor/src/a11y_keyboard/*", ["orca-speech"]),
     # So is the default search result's announcement (G-ORCA-SPEECH-SEARCH):
     # search_nav.rs decides when it speaks, overview.rs starts and ends the
     # search it speaks for.
@@ -358,6 +391,9 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/end_session.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
+    # The keyring prompter's service (G-KEYRING-*): gtk-shell and the
+    # installed journey drive it, and its dialog is read by orca-speech.
+    ("crates/shell-agents/*", ["gtk-shell", "journey", "orca-speech"]),
     # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
     ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
@@ -384,6 +420,8 @@ FULL = [
     "scripts/ci-*",
     "Cargo.toml",
     "Cargo.lock",
+    # A new Rust release rebuilds, and can re-lint, everything.
+    "rust-toolchain.toml",
     "third-party/*",
     "scripts/tuna-nested",
     # Every nested proof runs in this session helper and its preflight.
@@ -460,10 +498,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # popup-motion, message-motion, shield-motion, overview-transitions, overview-thumbnails, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
-    # desktop-motion, transient-motion, shield-motion, overview-transitions,
-    # pointer-a11y and ibus-candidates distillers are tested without the container in
+    # desktop-motion, transient-motion, popup-motion, message-motion, shield-motion,
+    # overview-transitions, overview-thumbnails, pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
@@ -476,6 +514,10 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    # The app grid and search capture (P-AN-07). The compositor and shell-gtk
+    # tests that embed it run in check, on every pull request; no shell proof
+    # reads it.
+    ("tests/gnome-reference/overview-transitions-reference.json", ["desktop-proofs"]),
     # It also checks the frames Tuna drew of those swipes.
     ("scripts/lib/tuna-swipe-frames.py", ["gtk-shell", "journey"]),
     ("scripts/tuna-desktop-motion-reference", ["desktop-proofs"]),
@@ -490,6 +532,20 @@ OWNED = [
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
     # What it measured: G-TRANSIENT-CLOSE-CLOCK compares the menu close with it.
     ("tests/gnome-reference/transient-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-popup-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-popup-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-popup-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
+    # What GNOME 51 drew of those popup surfaces; no Tuna test reads it yet (#501).
+    ("tests/gnome-reference/popup-motion-reference.json", ["desktop-proofs"]),
+    ("scripts/tuna-message-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-message-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-message-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/message-motion.js", ["desktop-proofs"]),
+    # What it measured: the message list's and keyboard popup's motion, which
+    # G-TRANSIENT-MESSAGE-CLOCK holds Tuna to; the compositor and shell-gtk
+    # tests that embed it (#2994) run in check, on every pull request.
+    ("tests/gnome-reference/message-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -499,6 +555,18 @@ OWNED = [
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-thumbnails-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-thumbnails-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-thumbnails-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-thumbnails.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-drag-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-drag.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-hover-panel.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -510,6 +578,10 @@ OWNED = [
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
     # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
     ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
+    ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-settings-scenes-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
@@ -599,6 +671,7 @@ OWNED = [
     ("scripts/tuna-greeter-proof", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-gdm-mock.py", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/org.gnome.login-screen.gschema.xml", ["gtk-shell", "journey", "orca-speech"]),
+    ("scripts/lib/tuna-wire-frames.py", ["gtk-shell", "journey", "orca-speech"]),
     # The greeter's Screen Reader toggle (a11y.rs, control.rs) and the
     # compositor's gdm-mode services (the a11y Manager Orca listens on)
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
@@ -667,6 +740,7 @@ OWNED = [
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-lifecycle-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # G-WORKSPACE-SLIDE-GNOME51 (#596).
     ("tests/gnome-reference/workspace-motion-reference.json", ["gtk-shell"]),
@@ -692,11 +766,15 @@ OWNED = [
     ("scripts/tests/test_colord_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_hw_cursor.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_small_damage.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
+    ("scripts/tests/test_dock_monitors_welcome.py", ["hotplug"]),
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
+    ("scripts/tests/test_remote_input_window.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
     # G-WAYLAND-INFO in the nested session, V-WAYLAND-INFO in the installed
@@ -742,6 +820,9 @@ OWNED = [
     # the installed V-NIGHT-LIGHT.
     ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
+    # The rendered menu close and open checks (G-TRANSIENT-CLOSE-CLOCK,
+    # G-TRANSIENT-OPEN-CLOCK), run by the GTK shell proof's part 1.
+    ("scripts/lib/tuna-menu-close-pixels.py", ["gtk-shell", "journey"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),
@@ -757,11 +838,13 @@ OWNED = [
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
     # The cloud drive's plugin beside it also runs in desktop-proofs, against
-    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package has it yet.
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). The packages install
+    # it, and journey tests the copy in the .deb (G-CLOUDDRIVE-FILES-DEB).
     ("share/nautilus-python/extensions/tuna-clouddrive.py",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
     ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
+    ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
@@ -774,12 +857,41 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The cloud drive service (#1977): its contract test records
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
-    # included. No package has the binary or its user unit yet.
-    ("crates/clouddrive/*", ["desktop-proofs"]),
-    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
+    # included. The packages ship the binary and its user unit, which
+    # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
+    # Its search provider and desktop file (#1978): packaged the same way, and
+    # desktop-proofs checks them against the shell and the service
+    # (G-CLOUDDRIVE-SEARCH).
+    ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
+    # The opener of web-only items and their MIME type (#1979): packaged the
+    # same way; journey's clean install checks them (G-CLOUDDRIVE-DEB).
+    ("share/applications/org.tuna.CloudDrive.Open.desktop",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/mime/packages/org.tuna.CloudDrive.xml", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
-    # G-ASSIST-* there, and nothing installs it.
-    ("crates/assist/*", ["desktop-proofs"]),
+    # G-ASSIST-* there, and it is linked into tuna-assisted below.
+    ("crates/assist/*", ["journey", "arch-package", "desktop-proofs"]),
+    # Its LAN transport, discovery and service (#1825, ADR 0023 steps 3a and
+    # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* in desktop-proofs. The
+    # packages build and install it (step 3c-ii): journey checks the .deb
+    # (G-ASSIST-INSTALL) and arch-package the Arch package.
+    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
+    ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
+    # The installed-package check those lanes and fedora-package run.
+    ("scripts/check-assist-install", ["journey", "arch-package", "fedora-package"]),
+    ("scripts/lib/check-assist-install-tests.py", ["journey"]),
+    # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
+    # capture rules and the rules' tests.
+    ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
+    # The network for the two installed services' test (G-ASSIST-INSTALLED-SIGN).
+    ("scripts/tuna-assist-installed-netns", ["desktop-proofs"]),
+    ("scripts/lib/tuna_assist_net_capture.py", ["desktop-proofs"]),
+    ("scripts/tests/test_assist_net_capture.py", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
@@ -787,6 +899,8 @@ OWNED = [
     # Its run against a real Synapse, and the pinned server (G-IDENTITY-LIVE-*).
     ("scripts/tuna-identity-live-proof", ["desktop-proofs"]),
     ("scripts/lib/synapse-requirements.txt", ["desktop-proofs"]),
+    # The share behaviour of a real Nextcloud (G-CLOUDDRIVE-NEXTCLOUD-SHARES).
+    ("scripts/tuna-nextcloud-share-probe", ["desktop-proofs"]),
     ("share/systemd/user/tuna-identityd.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Identity1.service", ["journey", "arch-package"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
@@ -803,7 +917,11 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
+    # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
+    ("scripts/lib/tuna_agent/readout.py", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
+    # The shell's password prompts in live sessions.
+    ("scripts/tuna-prompt-entries-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
@@ -831,8 +949,9 @@ OWNED = [
     ("crates/compositor/src/screenshot.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
-    # V-PORTAL-PICK-COLOR: the portal's color picker, proven there too.
-    ("crates/shell-gtk/src/color_picker.rs", [*CORE, "portal-security"]),
+    # V-PORTAL-PICK-COLOR: the portal's color picker, proven there too, and
+    # on the booted image by V-CAPTURE-PICK-COLOR.
+    ("crates/shell-gtk/src/color_picker.rs", [*CORE, "portal-security", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
@@ -842,17 +961,24 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
+    # The flag-on passes of the DRM pointer proofs (#1931): both lanes'.
+    ("scripts/lib/drm_hw_cursor.py", ["drm-smoke", "hotplug"]),
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
-    # D-SCANOUT-COST's sampler (#1045).
+    # D-SCANOUT-COST's and D-CURSOR-COST's sampler (#1045), and the GPU
+    # measurement run on it, whose unit tests are the sampler's.
     ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/lib/drm_small_damage.py", ["drm-smoke"]),
+    ("scripts/tuna-drm-cost", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
+    # D-SCREENSHOT-WINDOWS-MULTI proves the per-monitor window selectors.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
+    ("crates/shell-gtk/src/screenshot_rules.rs", [*CORE, "drm-smoke", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch
@@ -890,7 +1016,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-pick-color.py", ["portal-security"]),
-    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security", "marlin-vm"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
@@ -923,6 +1049,8 @@ OWNED = [
     # The real-Chromium xdg_toplevel_drag journey (G-TOPLEVEL-DRAG-BROWSER,
     # #364): that lane's image holds the browser.
     ("scripts/tuna-toplevel-drag-proof", ["blur-parity"]),
+    # Its Firefox sibling (G-TOPLEVEL-DRAG-FIREFOX), in the same image.
+    ("scripts/tuna-toplevel-drag-firefox-proof", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
@@ -942,16 +1070,26 @@ OWNED = [
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_second_user.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_multitasking.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_background_suspend.py", ["marlin-vm"]),
+    ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),
@@ -967,6 +1105,8 @@ OWNED = [
     ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
+    ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
+    ("scripts/lib/vm_encrypted_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
@@ -1011,6 +1151,8 @@ NO_LANE = [
     # them (#1219).
     "scripts/tuna-doc-refs",
     "scripts/lib/tuna-doc-refs-allowlist.txt",
+    # Runs the check job's already built test programs (#3190).
+    "scripts/tuna-prebuilt-test",
     # The crate layering rules and their checker: the check job runs them
     # on every pull request and merge group (#784). A crate manifest edit
     # is code and still selects lanes; check enforces its layering.
@@ -1049,6 +1191,8 @@ NO_LANE = [
     "site/*",
     "scripts/bench-vs-gnome",
     "scripts/himachal-bench.sh",
+    # A read-only probe run by hand on hardware; the check job tests it.
+    "scripts/tuna-package-sleep",
     "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
@@ -1059,8 +1203,13 @@ NO_LANE = [
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/transient-motion.js",
+    "tests/gnome-reference/popup-motion.js",
+    "tests/gnome-reference/message-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
+    "tests/gnome-reference/overview-thumbnails.js",
+    "tests/gnome-reference/overview-drag.js",
+    "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 
@@ -1078,6 +1227,8 @@ WORKFLOW_JOB_LANE = {
     "gtk-shell-shard": "gtk-shell",
     # The comparison needs check's result; the lane's other proofs do not.
     "grid-cancel-comparison": "desktop-proofs",
+    # Real FUSE mounts, on a hosted runner (G-CLOUDDRIVE-MOUNT).
+    "clouddrive-mount": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",

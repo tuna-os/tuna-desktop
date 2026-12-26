@@ -11,9 +11,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gio::prelude::*;
+use tuna_shell_agents::Secret;
 
 use crate::mount_operation::{Host, PasswordDialog, QuestionDialog};
-use crate::network_secrets::Secret;
 
 /// `REMEMBER_MOUNT_PASSWORD_KEY` in `org.gnome.shell`.
 const REMEMBER_KEY: &str = "remember-mount-password";

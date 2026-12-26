@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Open in Browser
+Comment=Open a cloud document on its storage service
+Exec=tuna-clouddrive open %f
+Icon=folder-remote
+Terminal=false
+NoDisplay=true
+MimeType=application/x-tuna-web-item;

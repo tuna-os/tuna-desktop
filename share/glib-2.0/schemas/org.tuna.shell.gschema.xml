@@ -117,6 +117,15 @@
         diagnosis. Compass reads the same key on Tuna.
       </description>
     </key>
+    <key name="agent-offer-pending" type="b">
+      <default>false</default>
+      <summary>The welcome's agent offer is still to be made</summary>
+      <description>
+        Set by the welcome dialog when Flatpak's preinstall lists Agents but
+        it is not installed yet; cleared when the offer is made, or once
+        default-agent is set.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
     <key name="layout-mode" enum="org.tuna.shell.LayoutMode">
@@ -160,7 +169,7 @@
         The tour of the Scrolling layout is offered once. "offered" is an
         offer without an answer; "tour" and "skip" are the answers. The
         shell writes it, and offers the tour when the user first turns
-        Scrolling on.
+        Scrolling on. Starting the tour also answers "tour".
       </description>
     </key>
     <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">
@@ -169,7 +178,7 @@
       <description>
         The tour of the Mosaic layout is offered once. "offered" is an
         offer without an answer; "tour" and "skip" are the answers. The
-        shell writes it. Nothing offers the tour yet (#2015).
+        shell writes it when the tour is started. Nothing offers it yet (#2015).
       </description>
     </key>
     <key name="corner-tiling" type="b">
@@ -1560,6 +1569,15 @@
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
     </key>
+    <key name="override-overview-component-style" type="b">
+      <default>true</default>
+      <summary>Style the overview's components over its blurred backdrop</summary>
+    </key>
+    <key name="style-components" type="i">
+      <default>3</default>
+      <summary>The overview components' style</summary>
+      <description>0 light, 1 dark, 2 transparent, 3 (or any other value) automatic: by color-scheme.</description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
     <key name="blur" type="b">
@@ -1598,6 +1616,14 @@
         in Blur my Shell: a Blur my Shell user who never turned it on gets
         no blur behind app windows (enable-all alone does not turn it on).
         Apps that ask for a blur region themselves keep theirs.
+      </description>
+    </key>
+    <key name="blur-on-overview" type="b">
+      <default>false</default>
+      <summary>Keep application blur in the overview</summary>
+      <description>
+        Blur behind the previews of blurred application windows in the
+        overview. Off by default, as in Blur my Shell.
       </description>
     </key>
     <key name="pipeline" type="s">

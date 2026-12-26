@@ -31,6 +31,65 @@ pc_glide() {
     PC_Y="$2"
 }
 
+# Wait for TEXT in the shell's log after byte offset MARK.
+pc_log_wait() {
+    pc_log_end=$(($(date +%s) + 6))
+    until tail -c +"$(($1 + 1))" "$LOG" | grep -q -- "$2"; do
+        [ "$(date +%s)" -le "$pc_log_end" ] || return 1
+        sleep 0.2
+    done
+}
+
+# Hover window ID's preview and leave it: GNOME 51 fades the caption and
+# close button in and out over 200 ms (windowPreview.js showOverlay,
+# hideOverlay), and only hides them after the pointer has been away for
+# 750 ms (WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT).
+pc_hover_fade() {
+    pc_centre="$(jq -r --argjson id "$1" \
+        '[.previews[] | select(.id == $id)][0].rect // empty | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+    [ -n "$pc_centre" ] || fail G-OVERVIEW-HOVER-FADE "no preview to hover"
+    pc_mark="$(wc -c <"$LOG")"
+    pc_hover_mark="$pc_mark"
+    # In one motion: a glide from the bottom edge crosses the preview below,
+    # whose fade in would be read as this one's, and whose fade out then
+    # looks like this preview's overlay going too early.
+    PC_X="${pc_centre% *}"
+    PC_Y="${pc_centre#* }"
+    xdotool mousemove --window "$WID" "$PC_X" "$PC_Y"
+    cstate ".preview_hovered == $1" "preview hovered" ||
+        fail G-OVERVIEW-HOVER-FADE "the pointer on a preview did not hover it"
+    { pc_log_wait "$pc_mark" "grid-anim preview-overlay in start from=0.0000 ms=200" &&
+        pc_log_wait "$pc_mark" "grid-anim preview-overlay in done"; } ||
+        fail G-OVERVIEW-HOVER-FADE "hovering a preview did not fade its overlay in over 200 ms"
+    # The close button ends out and up from the resting corner.
+    pc_log_wait "$pc_mark" "grid-anim preview-travel in done close=[1-5],-[1-5]" ||
+        fail G-OVERVIEW-HOVER-FADE "the close button did not travel with the growing window"
+    pc_mark="$(wc -c <"$LOG")"
+    # In one motion: a glide could cross another preview, which ends the
+    # delay at once.
+    PC_X=$((WIDTH / 2))
+    PC_Y=$((HEIGHT - 20))
+    pc_left="$(date +%s%N)"
+    xdotool mousemove --window "$WID" "$PC_X" "$PC_Y"
+    sleep 0.2
+    pc_hovered="$(jq '.preview_hovered' "$CSTATE")"
+    pc_outs="$(tail -c +"$((pc_mark + 1))" "$LOG" | grep -c "grid-anim preview-overlay out" || true)"
+    # A read this late, on a loaded runner, could itself be past the timeout.
+    pc_ms=$((($(date +%s%N) - pc_left) / 1000000))
+    { [ "$pc_hovered" = "$1" ] && [ "$pc_outs" = 0 ]; } || {
+        # Whose overlays faded: a fade-out need not be this window's.
+        pc_trace="$(tail -c +"$((pc_hover_mark + 1))" "$LOG" |
+            sed -n 's/.*grid-anim preview-overlay //p' | paste -s -d '|' - | sed 's/|/ | /g')"
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout (read $pc_ms ms after the pointer left: the window is $1, hovered preview $pc_hovered, fade-outs traced $pc_outs; overlay trace since the hover began: ${pc_trace:-none})"
+    }
+    { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
+        pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"
+    pc_log_wait "$pc_mark" "grid-anim preview-travel out done close=0,0" ||
+        fail G-OVERVIEW-HOVER-FADE "the close button did not travel back with the shrinking window"
+    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in and move with the window on hover and, 750 ms after the pointer leaves, out and back over 200 ms"
+}
+
 # Hover window ID's preview, then move onto its close button and click it.
 # NAME labels the artifacts.
 pc_click_close() {
@@ -94,6 +153,8 @@ preview_close_proof() {
         fail G-OV-CLOSE "Super did not open the overview with the three windows' previews"
     sleep 0.5
     scrot "$ARTIFACTS/preview-close-overview.png" >/dev/null 2>&1 || true
+
+    pc_hover_fade "$native_id"
 
     # --- A Wayland window: xdg_toplevel.close, and it goes. ---------------
     pc_click_close "$native_id" native

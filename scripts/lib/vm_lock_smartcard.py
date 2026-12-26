@@ -1,37 +1,41 @@
-"""V-LOCK-SMARTCARD-MISSING on the marlin-vm lifecycle boot (#366, P-LK-02).
+"""V-LOCK-SMARTCARD-UNCONFIGURED on the marlin-vm lifecycle boot (#366, P-LK-02).
 
-The finding this gate records: the smart card cannot unlock the image as it
-ships. GDM's Arch PAM file for `gdm-smartcard` (data/pam-arch in GDM 51) runs
-pam_pkcs11.so, not sssd's pam_sss.so, and no Arch package installs
-pam_pkcs11.so. The gate writes down the installed service (path, owner, sha256,
-lines, the modules that are not installed) and proves that the lock screen
-fails closed on it, with nothing emulated and nothing replaced:
+The source-built image carries tunaOS's gdm-smartcard service (tunaOS#6149):
+/etc/pam.d/gdm-smartcard runs sssd's pam_sss.so with require_cert_auth. No
+sssd is configured here, and the gate proves the lock screen fails closed on
+it, with nothing emulated and no PAM file changed:
 
 - with `enable-smartcard-authentication` on for the gate alone, Super+L locks,
   Escape lifts the curtain, and the keyboard chooses Smartcard in Login Options;
-- GDM's reauthentication channel runs the service, and its root session worker
-  logs that pam_pkcs11.so cannot be loaded;
-- the smart card ends unauthenticated and unavailable without a question, the
-  prompt goes back to the password by itself and does not try the card again,
-  and the session stays locked;
+- GDM's reauthentication channel runs the service, and pam_sss sends its own
+  "insert the card" message (with no sssd socket it logs nothing);
+- pam_sss then asks one hidden question, its own request to insert a card, and
+  ends only once that is answered (sssd src/sss_client/pam_sss.c
+  `prompt_sc_pin` with no certificate): what is typed there, not a PIN and not
+  the password, unlocks nothing;
+- the smart card ends unauthenticated and unavailable, the prompt goes back to
+  the password by itself and does not try the card again, and the session stays
+  locked;
 - the account password then unlocks.
 
-It proves no smart-card unlock. When the installed service gains a module that
-exists (pam_sss.so, or pam_pkcs11.so itself), this gate fails and the unlock
-proof with a real sssd and an emulated card takes its place.
+It proves no smart-card unlock: that needs a configured sssd and an emulated
+card (#3132).
 """
 import json
 import os
 import re
 import time
 
-GATE = "V-LOCK-SMARTCARD-MISSING"
+GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"
 SERVICE = "gdm-smartcard"
-WORKER = "/usr/lib/gdm-session-worker"
-MODULE = "pam_pkcs11.so"
+PAM_FILE = "/etc/pam.d/gdm-smartcard"
 CONVERSATION = "tuna-compositor: lock conversation "
 BACKEND = "tuna-compositor: lock verification backend "
 SELECTED = "tuna-shell-gtk: lock auth select service="
+ASKED = "tuna-shell-gtk: lock auth query service=smartcard "
+# pam_sss's SC_INSERT_PROMPT, its only question without a card.
+INSERT_CARD = "Please (re)insert (different) Smartcard"
+NOT_A_PIN = "0000"
 LOCK_TIMEOUT = 20
 # The curtain, GDM's worker and its first question.
 QUESTION_TIMEOUT = 20
@@ -46,28 +50,35 @@ UNLOCK_TIMEOUT = 15
 RECOVER_TIMEOUT = 20
 WAKE_INTERVAL = 1
 POLL = 0.3
-STEPS = ("before", "asked", "chosen", "back", "hold", "password")
+STEPS = ("before", "asked", "chosen", "card", "back", "hold", "password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
 
 
 def conversation(records):
     """The lock's own trace, narrowed to what the gate judges: every password
-    and smart-card event, backend and choice. The trace carries no answers. A
-    record still being written is kept as malformed: it fails the verdict only
-    if the last reading still has it."""
+    and smart-card event, backend, choice and smart-card question. The trace
+    carries no answers. A record still being written is kept as malformed: it
+    fails the verdict only if the last reading still has it."""
     rows = []
     for record in records:
-        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"), (SELECTED, "select")):
+        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"), (SELECTED, "select"),
+                             (ASKED, "asked")):
             if prefix not in record:
                 continue
             text = record.split(prefix, 1)[1].strip()
             try:
-                row = {"service": text} if kind == "select" else dict(json.loads(text))
-            except (ValueError, TypeError):
+                if kind == "select":
+                    row = {"service": text}
+                elif kind == "asked":
+                    row = {"service": "smartcard", "question": text.split(" question=", 1)[1]}
+                else:
+                    row = dict(json.loads(text))
+            except (ValueError, TypeError, IndexError):
                 rows.append({"kind": "malformed", "service": SERVICE})
                 continue
             rows.append({"kind": kind} | {key: row[key] for key in
-                        ("event", "service", "request", "backend", "authenticated", "canceled") if key in row})
+                        ("event", "service", "request", "backend", "authenticated", "canceled",
+                         "secret", "question") if key in row})
     return [row for row in rows if row.get("service") in ("password", "smartcard", SERVICE)]
 
 
@@ -96,14 +107,17 @@ def judge(report):
     start = report["start"]
     if start is None:
         return ["the installed smart-card service was never recorded"]
-    for key, shape in (("pam_service", "/.+"), ("pam_service_sha256", "[0-9a-f]{64}"),
-                       ("pam_service_owner", r"\S+ \S+")):
+    for key, shape in (("pam_service", "/.+"), ("pam_service_sha256", "[0-9a-f]{64}")):
         if type(start[key]) is not str or not re.fullmatch(shape, start[key]):
             return [f"the installed PAM service file was not recorded: {key} {start[key]!r}"]
-    if ["auth", MODULE] not in start["pam_modules"] or MODULE not in start["missing_modules"]:
-        return [f"the installed {SERVICE} no longer runs a {MODULE} that is not installed (it runs "
-                f"{start['pam_modules']}, missing {start['missing_modules']}): the finding this gate records is "
-                "out of date and the smart-card unlock can be proven in its place"]
+    if (start["pam_service"] != PAM_FILE or start["pam_modules"][0] != ["auth", "pam_sss.so"]
+            or not any(re.fullmatch(r"auth\s+requisite\s+pam_sss\.so\s.*\brequire_cert_auth\b.*", line)
+                       for line in start["pam_service_lines"])):
+        return [f"the installed {SERVICE} is not tunaOS's: {start['pam_service']} runs {start['pam_modules']}"]
+    if start["missing_modules"] != []:
+        return [f"{SERVICE} names modules that are not installed: {start['missing_modules']}"]
+    if start["sssd_configured"] is not False or start["sssd_active"] is not False:
+        return ["sssd is configured or running, so this run does not show the unconfigured denial"]
     if start["enabled"] is not True:
         return ["smart-card authentication was not turned on for the gate"]
     steps = {step: [value for value in report["samples"] if value["step"] == step] for step in STEPS}
@@ -111,7 +125,8 @@ def judge(report):
     found = [f"never observed: {', '.join(missing)}"] if missing else []
     if steps["before"] and steps["before"][-1]["locked"] is not False:
         found.append("the gate did not begin unlocked")
-    if any(value["locked"] is not True for step in ("asked", "chosen", "back", "hold") for value in steps[step]):
+    locked_steps = ("asked", "chosen", "card", "back", "hold")
+    if any(value["locked"] is not True for step in locked_steps for value in steps[step]):
         found.append("the session did not stay locked until the password")
     if steps["hold"] and steps["hold"][-1]["elapsed"] - steps["hold"][0]["elapsed"] < MIN_HOLD:
         found.append(f"the session was not watched for {MIN_HOLD} s after the card")
@@ -128,8 +143,10 @@ def judge(report):
     begun = events(rows, "smartcard", "begin")
     if len(begun) != 1:
         found.append(f"the smart card began {len(begun)} times, not once")
-    if events(rows, "smartcard", "query") or events(rows, "smartcard", "choices"):
-        found.append("the smart card asked a question")
+    questions = [row["question"] for row in rows if row["kind"] == "asked"]
+    if (questions != [INSERT_CARD] or events(rows, "smartcard", "choices")
+            or [rows[index]["secret"] for index in events(rows, "smartcard", "query")] != [True]):
+        found.append(f"the smart card asked for something else than one hidden '{INSERT_CARD}': {questions}")
     retired = [rows[index] for index in events(rows, "smartcard", "retired")]
     if [(row["authenticated"], row["canceled"]) for row in retired] != [(False, False)]:
         found.append(f"the smart card did not end once, unauthenticated and uncancelled: {retired}")
@@ -138,11 +155,12 @@ def judge(report):
     if back_to_password(rows) is None:
         found.append("the password was not asked for again after the smart card")
 
-    loads = report["loads"]
-    if not loads or any(row["uid"] != 0 or row["exe"] != WORKER or row["module"] != MODULE for row in loads):
-        found.append(f"GDM's root session worker did not log that {MODULE} cannot be loaded: {loads}")
+    if not events(rows, "smartcard", "info"):
+        found.append("pam_sss said nothing: the smart-card conversation had no message")
     if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["password"]:
         found.append(f"the password was not typed exactly once, for the final unlock: {report['inputs']}")
+    if [row["sent"] for row in report["inputs"] if row["step"] == "card"] != [NOT_A_PIN]:
+        found.append("the card's question was not answered exactly once with what is not a PIN")
     if report["stop"] is None or report["stop"]["restored"] is not True:
         found.append(f"the guest was not restored: {(report['stop'] or {}).get('errors')}")
     return found
@@ -158,7 +176,7 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
     conversation begun after `mark`, and returns the request it answered or
     None; `password_unlock()` types the password from the clock.
     """
-    report = {"start": None, "samples": [], "inputs": [], "trace": [], "loads": [], "stop": None, "error": None,
+    report = {"start": None, "samples": [], "inputs": [], "trace": [], "stop": None, "error": None,
               "recovery": []}
     begun, marks = time.monotonic(), []
 
@@ -203,16 +221,25 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
         press("lock", "esc")
         if not until("asked", lambda value: events(report["trace"], "password", "query"), QUESTION_TIMEOUT):
             raise RuntimeError("the lock never asked for the password")
-        # Login Options is Shift+Tab from the entry; once it is open, Tab goes
-        # to the entry, Password and Smartcard
-        # (`actual_gtk_login_options_choose_the_smart_card` moves the same way
-        # through the real widgets). A locked session's accessibility tree
+        # The hardware session offers Suspend (#365), so the Power button is
+        # shown: Shift+Tab from the entry reaches it, a second one Login
+        # Options. Once that is open, Tab goes to Power, the entry, Password
+        # and Smartcard, whether or not another user may log in
+        # (`actual_gtk_login_options_choose_the_smart_card` presses the same
+        # keys on the real widgets). A locked session's accessibility tree
         # is never read, so the shell's own trace says what was chosen.
-        for keys in (("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("spc",)):
+        for keys in (("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)):
             time.sleep(KEY_PAUSE)
             press("choose", *keys)
         if not until("chosen", lambda value: any(row["kind"] == "select" for row in report["trace"]), SELECT_TIMEOUT):
             raise RuntimeError("the keyboard did not choose Smartcard in Login Options")
+        if not until("card", lambda value: value["locked"] is not True
+                     or any(row["kind"] == "asked" for row in report["trace"]), QUESTION_TIMEOUT):
+            raise RuntimeError("the smart card never asked for a card")
+        time.sleep(KEY_PAUSE)
+        report["inputs"].append({"step": "card", "sent": NOT_A_PIN})
+        qmp.type_text(NOT_A_PIN)
+        qmp.keys("ret")
         if not until("back", lambda value: value["locked"] is not True
                      or back_to_password(report["trace"]) is not None, RETURN_TIMEOUT):
             raise RuntimeError("the prompt did not go back to the password after the smart card")
@@ -253,10 +280,6 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
         report["error"] = f"{type(caught).__name__}: {caught}"
     finally:
         try:
-            report["loads"] = guest("smartcard-loads")["loads"]
-        except CAUGHT as caught:
-            report["error"] = report["error"] or f"{type(caught).__name__}: {caught}"
-        try:
             report["stop"] = guest("smartcard-stop")
         except CAUGHT as caught:
             report["stop"] = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"]}
@@ -266,11 +289,10 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
     if found:
         record(GATE, False, "; ".join(found)[:900])
     else:
-        start = report["start"]
         record(GATE, True,
-               f"finding, not a smart-card unlock: {start['pam_service']} of {start['pam_service_owner']} runs "
-               f"{MODULE}, which is not installed, and not pam_sss.so. Smartcard chosen by keyboard in Login Options "
-               "ran it in GDM's session worker, ended unavailable without a question and went back to the password; "
+               f"not a smart-card unlock: with no sssd configured, pam_sss in {PAM_FILE} denied the card chosen by "
+               "keyboard in Login Options; it asked only to insert a card, what was typed there unlocked nothing, "
+               "it ended unavailable and went back to the password; "
                "the session stayed locked until the password unlocked it (lifecycle/lock-smartcard.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked session.

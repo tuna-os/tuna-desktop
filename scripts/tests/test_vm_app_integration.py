@@ -1,4 +1,5 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
+import base64
 import copy
 import hashlib
 import json
@@ -12,6 +13,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
+import zlib
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import vm_app_integration as app  # noqa: E402
@@ -171,6 +173,8 @@ class Run(unittest.TestCase):
         guest = Guest()
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
+                mock.patch('vm_mount_handler.run', lambda lane: ['busy: no dialog']), \
+                mock.patch('vm_encrypted_media.run', lambda lane: ['unlock: no dialog']), \
                 mock.patch.multiple(
                     app.Lane,
                     app=lambda lane, action, *args, **kwargs: {},
@@ -184,12 +188,17 @@ class Run(unittest.TestCase):
                     run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_capture_screenshot=lambda lane: ['escape: failed'],
+                    run_capture_pick_color=lambda lane: ['pick: failed'],
+                    run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
                     run_background_outputs=lambda lane: ['spanned: repeated'],
                     run_background_stock=lambda lane: ['light: magenta'],
                     run_picker_outputs=lambda lane: ['x11: dialog off its output'],
+                    run_workspaces_settings=lambda lane: ['window not migrated'],
+                    run_apps_edges_settings=lambda lane: ['no tile preview'],
                     run_ime=lambda lane: ['compose: no preedit'],
                     run_shortcut_inhibit=lambda lane: ['deny: granted'],
                     run_viewporter=lambda lane: ['wrong pixel'],
@@ -197,16 +206,23 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-14], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-13], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-12], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-11][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-10], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-9][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-8], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-7], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-6], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-5], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-21], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-20], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-18], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-17], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-16], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-15][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-14], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-13][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-12], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-11], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-10], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-9], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-8], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
+        self.assertEqual(recorded[-7], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-6], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
+        self.assertEqual(recorded[-5], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
         self.assertEqual(recorded[-4], ('V-IME', False, 'compose: no preedit'))
         self.assertEqual(recorded[-3], ('V-SHORTCUT-INHIBIT', False, 'deny: granted'))
         self.assertEqual(recorded[-2], ('V-VIEWPORTER', False, 'wrong pixel'))
@@ -602,6 +618,15 @@ class BackdropGuest(ScaleGuest):
         self.fault, self.window = fault, window
         self.settings, self.files, self.used = dict(self.ORIGINAL), None, []
         self.spanned_over, self.drawn = None, {}
+        self.clock, self.start = None, None
+
+    def shown(self, name):
+        """The picture a head shows of slideshow.xml now (GnomeBG's timeline:
+        15 s day, 20 s blend, 15 s night, 20 s blend); None in a blend."""
+        phase = (self.clock.time() - self.start) % 70
+        if self.fault == 'stuck-day' and name == 'Virtual-2':
+            return 'day.png'
+        return 'day.png' if phase < 15 else 'night.svg' if 35 <= phase < 50 else None
 
     def run(self, action, *args, timeout=60):
         if action == 'gates-appearance':
@@ -615,6 +640,11 @@ class BackdropGuest(ScaleGuest):
             if args[0] == 'stop':
                 self.files = None
                 return {'removed': True}
+            if args[0] == 'slideshow':
+                self.start = int(self.clock.time())
+                return {'uri': 'file:///run/fixture/slideshow.xml', 'start': self.start}
+            if args[0] == 'clock':
+                return {'now': self.clock.time()}
             self.files = {name: f'file:///run/fixture/{name}' for name in ('day.png', 'night.svg', 'cut.xml')}
             return {'uris': self.files}
         if action == 'gates-state':
@@ -650,6 +680,12 @@ class BackdropGuest(ScaleGuest):
             union = self.spanned_over
         blank = (self.fault == 'second-plain' and name == 'Virtual-2'
                  or self.fault == 'no-svg' and picture == 'night.svg')
+        if picture == 'slideshow.xml':
+            picture = self.shown(name)
+            blank = picture is None or self.fault == 'slideshow-plain'
+            picture = picture or 'day.png'
+            if self.fault == 'slow-capture':
+                self.clock.sleep(10)
         area = self.area(mode, self.settings['picture-options'], union)
         look = (name, area, mode['width'], mode['height'], mode['scale'], picture, blank)
         if look not in self.drawn:
@@ -680,6 +716,7 @@ class BackdropGuest(ScaleGuest):
 class BackgroundOutputs(unittest.TestCase):
     def drive(self, fault=None, **options):
         guest, clock = BackdropGuest(fault, **options), Clock()
+        guest.clock = clock
         before = guest._display()['logical']
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app, 'time', clock), mock.patch.object(app, 'REPAINT_SECONDS', 1), \
@@ -703,7 +740,8 @@ class BackgroundOutputs(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(evidence['outputs'], {'Virtual-1': [0, 0, 1280, 720], 'Virtual-2': [1280, 0, 960, 540]})
         self.assertEqual([stage['label'] for stage in evidence['stages']],
-                         ['day-zoom', 'day-centered', 'night-zoom', 'day-spanned', 'unplugged'])
+                         ['day-zoom', 'day-centered', 'night-zoom', 'slideshow-day', 'slideshow-night',
+                          'day-spanned', 'unplugged'])
         for stage in evidence['stages']:
             self.assertEqual([head['head'] for head in stage['heads']], [0] if stage['label'] == 'unplugged' else [0, 1])
             self.assertTrue(all(head['compared'] >= 100 for head in stage['heads']), stage)
@@ -724,6 +762,35 @@ class BackgroundOutputs(unittest.TestCase):
                 failures = '; '.join(self.drive(fault)[1])
                 self.assertIn(label, failures)
                 for other in others:
+                    self.assertNotIn(other, failures)
+
+    def test_both_heads_follow_an_xml_slideshow_through_a_day_and_a_night_hold(self):
+        guest, failures, evidence = self.drive()
+        self.assertEqual(failures, [])
+        day, night = (next(s for s in evidence['stages'] if s['label'] == f'slideshow-{h}') for h in ('day', 'night'))
+        for stage, picture, hold in ((day, 'day.png', 0), (night, 'night.svg', 35)):
+            self.assertEqual((stage['picture'], stage['placement']), (picture, 'zoom'))
+            self.assertEqual([head['head'] for head in stage['heads']], [0, 1])
+            entered, accepted = stage['phase']
+            # Room for the repaint deadline left, and accepted inside the hold.
+            self.assertTrue(hold <= entered % 70 <= hold + 5, stage['phase'])
+            self.assertTrue(hold <= accepted % 70 < hold + 15, stage['phase'])
+        for key in ('picture-uri', 'picture-uri-dark'):
+            self.assertIn((key, 'file:///run/fixture/slideshow.xml'), guest.used)
+        self.assertIn('background-outputs-slideshow-night-head1.ppm', evidence['files'])
+
+    def test_a_wrong_slideshow_fails(self):
+        static = ('day-zoom', 'day-centered', 'night-zoom', 'day-spanned', 'unplugged')
+        for fault, expected, others in (
+                ('stuck-day', ('slideshow-night: head 1',), ('slideshow-day', 'head 0')),
+                ('slideshow-plain', ('slideshow-day: head 0', 'slideshow-night: head 1'), ()),
+                ('slow-capture', ('slideshow-day: the clock left the hold',
+                                  'slideshow-night: the clock left the hold'), ('head 0', 'head 1'))):
+            with self.subTest(fault):
+                failures = '; '.join(self.drive(fault)[1])
+                for label in expected:
+                    self.assertIn(label, failures)
+                for other in (*static, *others):
                     self.assertNotIn(other, failures)
 
     def test_a_covered_desktop_or_a_refused_setting_is_no_pass(self):
@@ -1141,6 +1208,431 @@ class Picker(unittest.TestCase):
                 self.assertIn(message, '; '.join(self.locked(broken)[0]))
 
 
+class MultitaskingGuest(PickerGuest):
+    """Two outputs, GNOME Settings' Multitasking page driven by keys, and a
+    compositor that follows its keys. `broken` names one fault."""
+    SETTINGS, OTHER = 71, 72
+    PAGE = (('Displays', 'list item'), ('Hot Corner', 'list item'), ('Window Resize', 'list item'),
+            ('Dynamic Workspaces', 'list item'), ('Fixed Number of Workspaces', 'list item'),
+            ('Number of Workspaces', 'list item'), ('Number of Workspaces', 'spin button'),
+            ('Workspaces on primary display only', 'list item'), ('Workspaces on all displays', 'list item'),
+            ('Include apps from all workspaces', 'list item'))
+
+    def __init__(self, broken=None, only_on_primary=True, silent_spin=False, row_stop=True):
+        super().__init__(broken)
+        # `silent_spin`: the dump marks nothing focused while the number row's
+        # text has the keyboard. Without `row_stop` that row is one Tab stop.
+        self.silent_spin = silent_spin
+        if not row_stop:
+            self.PAGE = tuple(row for row in self.PAGE if row != ('Number of Workspaces', 'list item'))
+        self.values = {'num-workspaces': 4, 'dynamic-workspaces': True, 'workspaces-only-on-primary': only_on_primary}
+        self.windows, self.workspaces, self.active, self.at_row = {}, [0, 1], 0, 0
+
+    def sticky(self, ident):
+        on_primary = self.windows[ident]['rect'][0] < 1280
+        return self.values['workspaces-only-on-primary'] and not on_primary and self.broken != 'secondary not sticky'
+
+    def layout(self):
+        """What the compositor does once a key or a window changed."""
+        sticky = {i for i in self.windows if self.sticky(i)}
+        for ident in sticky:
+            self.windows[ident]['workspace'] = self.active
+        if not self.values['dynamic-workspaces']:
+            self.workspaces = list(range(self.values['num-workspaces']))
+            last = self.workspaces[-1]
+            if self.broken != 'window not migrated':
+                for window in self.windows.values():
+                    window['workspace'] = min(window['workspace'], last)
+            self.active = min(self.active, last)
+        elif self.broken != 'no compaction':
+            used = sorted({w['workspace'] for i, w in self.windows.items() if i not in sticky} | {self.active})
+            for ident in self.windows:
+                self.windows[ident]['workspace'] = used.index(self.windows[ident]['workspace'])
+            self.active = used.index(self.active)
+            self.workspaces = list(range(max(2, len(used) + 1)))
+
+    def shown(self, ident):
+        return self.windows[ident]['workspace'] == self.active or self.sticky(ident)
+
+    def scene(self):
+        return copy.deepcopy({
+            'outputs': self.outputs(), 'workspaces': self.workspaces, 'active_workspace': self.active,
+            'focused': self.focused, 'workspace_slide': {'in_flight': None},
+            'multitasking': {'dynamic_workspaces': self.values['dynamic-workspaces'],
+                             'num_workspaces': self.values['num-workspaces'],
+                             'workspaces_only_on_primary': self.values['workspaces-only-on-primary']},
+            'windows': [{**w, 'on_all_workspaces': self.sticky(i)} for i, w in self.windows.items()]})
+
+    def press(self):
+        for ident, window in self.windows.items():
+            if app.inside(self.pointer, window['rect']) and self.shown(ident):
+                self.focused = ident
+
+    def write(self, name, value):
+        if self.broken != 'settings dead':
+            self.values[name] = value
+        self.layout()
+
+    def step(self, by):
+        while True:
+            self.at_row = (self.at_row + by) % len(self.PAGE)
+            unreachable = self.values['dynamic-workspaces'] or self.broken == 'count unreachable'
+            if self.PAGE[self.at_row][0] != 'Number of Workspaces' or not unreachable:
+                return
+
+    def keys(self, *names, hold_ms=80):
+        if names[0] == 'meta_l':
+            before = self.active
+            target = {'pgdn': min(self.active + 1, self.workspaces[-1]), 'pgup': max(self.active - 1, 0),
+                      'end': self.workspaces[-1]}[names[-1]]
+            if 'shift' in names and self.focused:
+                self.windows[self.focused]['workspace'] = target
+            self.active = target
+            if before != target:
+                self.focused = next((i for i in self.windows if self.shown(i)), None)
+            self.layout()
+            return
+        if self.focused != self.SETTINGS:
+            return
+        name, role = self.PAGE[self.at_row]
+        if names in (('tab',), ('shift', 'tab')):
+            self.step(1 if len(names) == 1 else -1)
+        elif names == ('ret',):
+            choice = {'Dynamic Workspaces': ('dynamic-workspaces', True),
+                      'Fixed Number of Workspaces': ('dynamic-workspaces', False),
+                      'Workspaces on primary display only': ('workspaces-only-on-primary', True),
+                      'Workspaces on all displays': ('workspaces-only-on-primary', False)}.get(name)
+            assert choice, f'Return pressed on {name}'
+            self.write(*choice)
+        elif names in (('up',), ('down',)):
+            assert role == 'spin button', f'{names[0]} pressed on the {name} {role}'
+            self.write('num-workspaces', self.values['num-workspaces'] + (1 if names == ('up',) else -1))
+        else:
+            raise AssertionError(names)
+
+    def screendump(self, filename, format, device, head):
+        rects = []
+        if head == 1 and self.OTHER in self.windows and (
+                self.shown(self.OTHER) and self.broken != 'secondary not drawn' or self.broken == 'secondary left drawn'):
+            x, y, w, h = self.windows[self.OTHER]['rect']
+            rects = [(round((x - 1280) * self.scale), round(y * self.scale), round(w * self.scale),
+                      round(h * self.scale), (200, 160, 120))]
+        write_ppm(filename, 1920, 1080, rects=rects) if format == 'ppm' else Path(filename).write_bytes(b'png')
+        return {}
+
+    def nodes(self):
+        found = [{'role': 'frame', 'name': 'Settings', 'depth': 1, 'focused': False}]
+        for index, (name, role) in enumerate(self.PAGE):
+            # The label keeps the mnemonic's underscore on some GTK versions.
+            focused = index == self.at_row and not (role == 'spin button' and self.silent_spin)
+            row = {'role': role, 'name': '', 'depth': 4 if role == 'spin button' else 3, 'focused': focused}
+            found.append(row)
+            if role == 'spin button' and ('Number of Workspaces', 'list item') not in self.PAGE:
+                row.update(name=name, depth=3)
+            if role == 'list item':
+                found.append({'role': 'label', 'name': '_' + name, 'depth': 4, 'focused': False})
+        return found
+
+    def place(self, ident, app_id, size):
+        x, y, w, h = self.at(self.pointer)['rect']
+        self.windows[ident] = {'id': ident, 'app_id': app_id, 'workspace': self.active,
+                               'rect': [x + (w - size[0]) // 2, y + (h - size[1]) // 2, *size]}
+        self.focused = ident
+        self.layout()
+
+    def run(self, action, *args, timeout=60):
+        if action == 'wm-multitasking':
+            if args[0] == 'observe':
+                return {'boot_id': 'boot-1', 'scene': self.scene()}
+            assert args[0] == 'set', args
+            self.values[args[1]] = int(args[2]) if args[2].isdigit() else args[2] == 'true'
+            self.layout()
+            return {args[1]: args[2]}
+        if action == 'wm-settings':
+            if args[0] == 'open':
+                self.place(self.SETTINGS, 'org.gnome.Settings', [980, 640])
+            elif args[0] == 'close':
+                self.windows.pop(self.SETTINGS, None)
+                self.layout()
+            return {'nodes': self.nodes()} if args[0] == 'tree' else {}
+        if action == 'gates-start':
+            assert args[0] == 'modal-parent', args
+            self.place(self.OTHER, 'org.tuna.VmGates', [640, 420])
+            return {'window': {'id': self.OTHER}}
+        if action == 'gates-stop':
+            self.windows.pop(self.OTHER, None)
+            self.layout()
+            return {'confirmed': True}
+        return super().run(action, *args, timeout=timeout)
+
+
+class WorkspacesSettings(unittest.TestCase):
+    """V-WORKSPACES-SETTINGS (#337)."""
+    def drive(self, broken=None, arrange=None, **options):
+        guest = MultitaskingGuest(broken, **options)
+        before = dict(guest.values)
+        if arrange:
+            arrange(guest)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_workspaces_settings()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/workspaces-settings.json').read_text())
+        self.assertEqual((guest.windows, guest.plugged, guest.values), ({}, False, before), 'everything is put back')
+        return failures, evidence
+
+    def test_the_settings_page_drives_count_migration_and_per_output_workspaces(self):
+        for only_on_primary in (True, False):
+            with self.subTest(only_on_primary=only_on_primary):
+                failures, evidence = self.drive(only_on_primary=only_on_primary)
+                self.assertEqual(failures, [])
+                self.assertEqual([row['count'] for row in evidence['counts']], [5, 4, 3, 2])
+                self.assertEqual([len(row['scene']['workspaces']) for row in evidence['counts']], [5, 4, 3, 2])
+
+    def test_the_count_is_driven_when_the_tree_marks_no_focus_in_its_field(self):
+        """Main run 51658806339: Tab and Shift+Tab went round the number row."""
+        for row_stop in (True, False):
+            with self.subTest(row_stop=row_stop):
+                failures, evidence = self.drive(silent_spin=True, row_stop=row_stop)
+                self.assertEqual(failures, [])
+                self.assertEqual([row['count'] for row in evidence['counts']], [5, 4, 3, 2])
+                self.assertNotIn('focus_trail', evidence)
+
+    def test_a_focus_failure_records_the_keys_and_the_last_tree(self):
+        failures, evidence = self.drive('count unreachable')
+        self.assertIn("never reached 'Number of Workspaces'", '; '.join(failures))
+        self.assertEqual(len(evidence['focus_trail']), 80)
+        self.assertIn({'key': 'shift+tab', 'title': 'Workspaces on primary display only', 'role': 'list item'},
+                      evidence['focus_trail'])
+        self.assertEqual(evidence['focus_tree'][0]['name'], 'Settings')
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (
+                ('settings dead', 'did not reach the compositor'),
+                ('window not migrated', 'not the last'),
+                ('no compaction', 'did not compact'),
+                ('secondary not sticky', 'did not reach the second output'),
+                ('secondary not drawn', 'does not show its window'),
+                ('secondary left drawn', 'still shows its window')):
+            with self.subTest(broken):
+                failures, _ = self.drive(broken)
+                self.assertIn(message, '; '.join(failures))
+
+
+    @staticmethod
+    def once(guest, name, error, when):
+        """`guest.name` raises `error` on its first call whose arguments `when` accepts."""
+        real, raised = getattr(guest, name), []
+
+        def call(*args, **kwargs):
+            if not raised and when(*args, **kwargs):
+                raised.append(True)
+                raise error
+            return real(*args, **kwargs)
+        setattr(guest, name, call)
+
+    def test_an_error_from_qemu_or_the_guest_fails_the_gate_and_puts_everything_back(self):
+        """drive() asserts the windows, the second output and the settings."""
+        for what, name, error, when in (
+                ('screendump', 'screendump', RuntimeError('screendump: error'), lambda **kw: kw['head'] == 1),
+                ('send-key', 'keys', RuntimeError('send-key: error'), lambda *names, **kw: names == ('ret',)),
+                ('input-send-event', 'cmd', RuntimeError('input-send-event: error'),
+                 lambda command, **kw: command == 'input-send-event' and bool(self.settings_are_open)),
+                ('evidence frame', 'frame', RuntimeError('screendump: error'), lambda path: True),
+                ('SetUIInfo hangs', 'plug', subprocess.TimeoutExpired('gdbus', 10), lambda connected: connected),
+                ('short reply', 'keys', IndexError('list index out of range'), lambda *names, **kw: names == ('ret',))):
+            with self.subTest(what):
+                def arrange(guest):
+                    self.settings_are_open = False
+                    real = guest.run
+
+                    def run(action, *args, **kwargs):
+                        self.settings_are_open |= action == 'wm-settings' and args[0] == 'open'
+                        return real(action, *args, **kwargs)
+                    guest.run = run
+                    self.once(guest, name, error, when)
+                failures, _ = self.drive(arrange=arrange)
+                self.assertIn(f'{type(error).__name__}: ', '; '.join(failures))
+
+    def test_a_failed_reconnect_in_cleanup_skips_no_later_step(self):
+        """The guest agent's call fails, and so does the connection replacing it."""
+        for action in ('wm-settings', 'gates-stop', 'wm-multitasking'):
+            with self.subTest(action):
+                guest = MultitaskingGuest()
+                before, real, state = dict(guest.values), guest.run, {'failed': False, 'refuse': False}
+
+                def run(name, *args, **kwargs):
+                    cleanup = {'wm-settings': ('close',), 'wm-multitasking': ('set',)}.get(name)
+                    if not state['failed'] and name == action and (cleanup is None or args[0] in cleanup):
+                        state.update(failed=True, refuse=True)
+                        real(name, *args, **kwargs)
+                        raise OSError('guest-exec timed out')
+                    return real(name, *args, **kwargs)
+
+                def connect():
+                    if state['refuse']:
+                        state['refuse'] = False
+                        raise RuntimeError('guest-sync: error')
+                    return guest
+                guest.run = run
+                with tempfile.TemporaryDirectory() as out, \
+                        mock.patch.object(app, 'time', Clock()), \
+                        mock.patch.object(app.Lane, 'set_head',
+                                          lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+                    lane = app.Lane(guest, connect, out, None, 'unix:path=/unused')
+                    failures = lane.run_workspaces_settings()
+                    lane.close()
+                    self.assertTrue((Path(out) / 'app-integration/workspaces-settings.json').exists())
+                self.assertIn('cleanup: RuntimeError: guest-sync', '; '.join(failures))
+                self.assertEqual((guest.windows, guest.plugged, guest.values), ({}, False, before))
+
+    def test_one_refused_setting_does_not_stop_the_others_being_restored(self):
+        guest = MultitaskingGuest()
+        real = guest.run
+
+        def run(name, *args, **kwargs):
+            if name == 'wm-multitasking' and args[:2] == ('set', 'num-workspaces'):
+                return {'gates_error': 'ValueError: invalid'}
+            return real(name, *args, **kwargs)
+        guest.run = run
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_workspaces_settings()
+            lane.close()
+        self.assertIn('cleanup: AppError: wm-multitasking: ValueError: invalid', '; '.join(failures))
+        self.assertEqual((guest.values['dynamic-workspaces'], guest.values['workspaces-only-on-primary']), (True, True))
+
+
+class AppsEdgesGuest(MultitaskingGuest):
+    """MultitaskingGuest's page with the App Switching and Window Resize
+    controls, an Alt+Tab switcher and title bar drags."""
+    PAGE = (('Hot Corner', 'list item'), ('Window Resize', 'list item'), ('Window Resize', 'switch'),
+            ('Include apps from all workspaces', 'list item'),
+            ('Include apps from the current workspace only', 'list item'))
+
+    def __init__(self, broken=None, edge_tiling=True, stored=''):
+        super().__init__(broken)
+        self.edge_tiling, self.grab, self.switcher = edge_tiling, None, False
+        self.stored = {'edge-tiling': '' if edge_tiling else 'false', 'current-workspace-only': stored}
+        self.next_other = self.OTHER
+
+    def scene(self):
+        preview = None
+        if self.grab and self.pointer[0] <= 2 and self.broken != 'no preview' and (
+                self.edge_tiling or self.broken == 'preview while off'):
+            preview = {'window': self.grab[0], 'rect': [0, 32, 640, 768]}
+        base = super().scene()
+        base['multitasking']['edge_tiling'] = self.edge_tiling
+        return {**base, 'tile_preview': preview, 'interactive_move_window': self.grab and self.grab[0]}
+
+    def cmd(self, command, **args):
+        event = args.get('events', [{}])[0]
+        if command != 'input-send-event' or event['type'] != 'btn':
+            return super().cmd(command, **args)
+        if event['data']['down']:
+            self.press()
+            ident = self.focused
+            x, y, width, _ = self.windows[ident]['rect']
+            # A title bar, not the click that focuses Settings.
+            if ident == self.next_other and self.broken != 'no drag':
+                self.grab = (ident, self.pointer[0] - x, self.pointer[1] - y)
+        elif self.grab:
+            ident, dx, dy = self.grab
+            self.grab = None
+            rect = self.windows[ident]['rect']
+            tiles = self.edge_tiling and self.broken != 'not tiled' or self.broken == 'tiles while off'
+            if self.pointer[0] <= 2 and tiles:
+                self.windows[ident]['rect'] = [0, 32, 640, 768]
+            else:
+                self.windows[ident]['rect'] = [round(self.pointer[0] - dx), round(self.pointer[1] - dy), *rect[2:]]
+
+    def keys(self, *names, hold_ms=80):
+        # As the image binds them: Super+Tab is switch-applications, Alt+Tab is
+        # switch-windows, which lists the current workspace's windows only.
+        for modifier, switcher in (('meta_l', 'apps'), ('alt', 'windows')):
+            if modifier in self.held:
+                self.switcher = switcher if names == ('tab',) else False
+                return
+        if names == ('ret',) and self.focused == self.SETTINGS:
+            name, _ = self.PAGE[self.at_row]
+            if name == 'Window Resize':
+                if self.broken != 'settings dead':
+                    self.edge_tiling = not self.edge_tiling
+                    self.stored['edge-tiling'] = str(self.edge_tiling).lower()
+                return
+            if name.startswith('Include apps'):
+                if self.broken != 'switcher ignores':
+                    self.stored['current-workspace-only'] = str(name.endswith('only')).lower()
+                return
+        super().keys(*names, hold_ms=hold_ms)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'wm-apps-edges':
+            if args[0] == 'get':
+                return dict(self.stored)
+            self.stored[args[1]] = args[2]
+            if args[1] == 'edge-tiling':
+                self.edge_tiling = args[2] != 'false'
+            return {args[1]: args[2]}
+        if action == 'wm-shell-tree':
+            assert self.switcher and self.held & {'alt', 'meta_l'}, 'the switcher is read while it is up'
+            current = self.switcher == 'windows' or self.stored['current-workspace-only'] == 'true'
+            names = {self.SETTINGS: 'Settings', self.next_other: 'Tuna VM gates modal-parent'}
+            return {'nodes': [{'role': 'list item', 'name': names[i]} for i in self.windows
+                              if not current or self.windows[i]['workspace'] == self.active]}
+        return super().run(action, *args, timeout=timeout)
+
+
+class AppsEdgesSettings(unittest.TestCase):
+    """V-MULTITASKING-SETTINGS-APPS-EDGES (#337)."""
+    def drive(self, broken=None, **options):
+        guest = AppsEdgesGuest(broken, **options)
+        before = (dict(guest.stored), guest.edge_tiling)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_apps_edges_settings()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/multitasking-apps-edges.json').read_text())
+        self.assertEqual((guest.windows, guest.held, (guest.stored, guest.edge_tiling)), ({}, set(), before),
+                         'everything is put back')
+        return failures, evidence
+
+    def test_the_page_drives_app_inclusion_and_edge_tiling(self):
+        for options in ({}, {'edge_tiling': False, 'stored': 'true'}):
+            with self.subTest(options):
+                failures, evidence = self.drive(**options)
+                self.assertEqual(failures, [])
+                self.assertEqual([len(step['items']) for step in evidence['app_switching']], [2, 1, 2])
+                self.assertEqual(evidence['edge_tiling_on']['after'], [0, 32, 640, 768])
+                self.assertEqual(evidence['edge_tiling_off']['after'][2:], evidence['edge_tiling_off']['before'][2:])
+
+    def test_a_wrong_app_list_names_the_chosen_row_and_the_stored_value(self):
+        failures, _ = self.drive('switcher ignores')
+        self.assertIn("(chose 'Include apps from the current workspace only', "
+                      "stored current-workspace-only '')", '; '.join(failures))
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (
+                ('settings dead', 'did not reach the compositor'),
+                ('switcher ignores', 'the app switcher lists'),
+                ('preview while off', 'a tile preview showed with edge tiling off'),
+                ('tiles while off', 'not dropped floating'),
+                ('no preview', 'no tile preview'),
+                ('not tiled', 'not tiled on the left half'),
+                ('no drag', 'the window is not being moved')):
+            with self.subTest(broken):
+                failures, evidence = self.drive(broken)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('failure_scene', evidence)
+                self.assertIn('focus_tree', evidence)
+
+
 class TeardownGuest(PickerGuest):
     """PickerGuest whose Nautilus is a process of its own: started on demand,
     and, like its callers, killable while a dialog is open."""
@@ -1332,6 +1824,10 @@ class PickerTeardown(unittest.TestCase):
         for pid, ticks in ((victim.pid, 8), (victim.pid + 1, 7)):
             with self.assertRaisesRegex(RuntimeError, 'changed'):
                 probe['picker_provider_kill'](str(pid), str(ticks))
+        # Gone, or its number now names a thread of another process.
+        for error in (ProcessLookupError, FileNotFoundError):
+            with mock.patch('os.pidfd_open', side_effect=error), self.assertRaisesRegex(RuntimeError, 'changed'):
+                probe['picker_provider_kill'](str(victim.pid), '7')
         with self.assertRaises(ValueError):
             probe['picker_provider_kill']('-1', '7')
         self.assertIsNone(victim.poll())
@@ -3750,6 +4246,775 @@ class PublishedNightly(unittest.TestCase):
                 self.assertTrue(results['automatic_timezone']['status'].startswith('fail: '))
                 self.assertIn('**FAIL**', summary.split(self.AUTOTZ_TITLE)[1])
 
+
+class RemoteGuest(CaptureGuest):
+    """CaptureGuest for a RemoteDesktop caller: GNOME's dialog has the "Allow
+    Remote Interaction" row and Share; each of two granted callers, one by
+    Notify* and one by EIS, injects into the focused window until the lock ends
+    its grant. A fault that starts "notify:" or "eis:" breaks that caller."""
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.allowed, self.typed, self.focused_window = False, [], False
+        self.locked_at = None
+        self.open_at_request = []  # the callers still open at each request
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        return [{'role': 'button', 'name': name, 'depth': 4, 'focused': self.focus == name, 'checked': False}
+                for name in ('Cancel', 'Share')] + [
+            {'role': 'list item', 'name': app.REMOTE_SWITCH, 'depth': 8, 'focused': self.focus == 'row',
+             'checked': False},
+            {'role': 'switch', 'name': app.REMOTE_SWITCH, 'depth': 10, 'focused': False, 'checked': self.allowed}]
+
+    def keys(self, *codes):
+        code, = codes
+        if not self.asking:  # a real key to the window
+            assert not self.locked and self.focused_window, code
+            if self.fault != 'keyboard lost':
+                self.typed.append(46)
+            return
+        assert self.dialog_focused, code
+        if code == 'tab':
+            stops = ['Cancel', *(['Share'] if self.allowed else []), 'row']
+            self.focus = stops[(stops.index(self.focus) + 1) % len(stops)] if self.focus in stops else stops[0]
+        elif code == 'esc':
+            self.reply(0 if self.fault == 'cancel_grants' else 1)
+        elif code == 'spc':
+            assert self.focus == 'row', self.focus
+            self.allowed = self.fault != 'switch stuck'
+        else:
+            assert (code, self.focus) == ('ret', 'Share'), (code, self.focus)
+            self.reply(0)
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        short = self.fault in ('keyboard only', f"{value['route']}: keyboard only")
+        value.update(response=response, devices=(1 if short else 3) if response == 0 else None)
+        if response == 0:
+            if self.fault != f"{value['route']}: never ready":
+                value['stage'] = 'injecting'
+            if value['route'] == 'eis' and self.fault != 'no eis':
+                value['eis'] = 'resumed'
+        self.asking = None
+
+    def click(self, x, y):
+        if self.asking:
+            super().click(x, y)
+        else:
+            super().click(x, y)
+            self.focused_window = not self.locked
+
+    def inject(self, value):
+        dead = value['closed_at'] is not None or value['eis_disconnected_at'] is not None
+        # A locked session hands the window nothing, whatever a route still accepts.
+        lives = not self.locked and (not dead or (self.fault == 'input after unlock' and self.unlocked_again))
+        eis = value['route'] == 'eis'
+        if lives and self.fault not in ('no delivery', f"{value['route']}: not delivered"):
+            self.typed.append(48 if eis else 30)
+            self.clicks += 1
+        notify = dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied' if dead else None)
+        attempt = {'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'} if eis else \
+            {'notify': notify}
+        if self.locked or self.unlocked_again:  # one route, or part of one, left standing
+            when, _, fault = (self.fault or '').partition(': ')
+            if when == ('after' if self.unlocked_again else 'locked'):
+                if fault == 'notify accepted':
+                    attempt.update({} if eis else {'notify': dict.fromkeys(notify)})
+                elif eis:
+                    if fault == 'eis sends':
+                        attempt['eis'] = 'sent'
+                    elif fault == 'socket open':
+                        attempt['fd'] = 'open'
+                elif fault == 'pointer accepted':
+                    attempt['notify'] = {call: None if 'Pointer' in call else error for call, error in notify.items()}
+                elif fault == 'portal gone':
+                    attempt['notify'] = dict.fromkeys(notify, app.DBUS_ERROR + 'ServiceUnknown')
+                elif fault == 'no notify answer':
+                    attempt['notify'] = {}
+        value['attempts'].append(attempt)
+        return attempt
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-identity':
+            rows = {name: {'uid': 1000, 'exe_uid': 0, 'exe_mode': 0o755, 'package': name, 'exe': exes[0]}
+                    for name, exes in app.REMOTE_BINARIES.items()}
+            if self.fault == 'unpackaged':
+                rows['provider']['package'] = None
+            return rows
+        if action in ('app-screencast-remote', 'app-screencast-notify'):
+            self.started += 1
+            self.consumer = args[0]
+            self.open_at_request.append([value['route'] for value in self.clients.values()])
+            self.clients[args[0]] = {'response': None, 'devices': None, 'error': None, 'stage': 'Start', 'eis': None,
+                                     'closed_at': None, 'eis_disconnected_at': None, 'attempts': [],
+                                     'route': 'eis' if action.endswith('remote') else 'notify'}
+            self.asking, self.focus, self.allowed, self.dialog_focused = args[0], None, False, False
+            self.focused_window = False
+            if self.fault == 'silent grant' and self.started > 2:
+                self.allowed = True
+                self.reply(0)
+            return {}
+        if action == 'app-screencast-state':
+            value = self.clients[args[0]]
+            value['now'] = self.clock.monotonic()
+            route = value['route']
+            if value['attempts'] and not self.locked_at:  # ended before any lock
+                if self.fault == f'{route}: closed early':
+                    value['closed_at'] = value['now']
+                elif self.fault == f'{route}: disconnected early':
+                    value['eis_disconnected_at'] = value['now']
+            if self.fault == f'{route}: late Closed' and self.locked_at and value['now'] >= self.locked_at + 5:
+                value['closed_at'] = value['closed_at'] or value['now']
+            return copy.deepcopy(value)
+        if action == 'app-screencast-inject':
+            return self.inject(self.clients[args[0]])
+        if action == 'app-scale-state':
+            return {'client': {'clicks': self.clicks, 'keys': list(self.typed)}}
+        if action == 'lock-session':
+            self.locked, self.locked_at = True, self.clock.monotonic()
+            for value in self.clients.values():
+                if self.fault not in ('no Closed', 'nothing revoked', f"{value['route']}: no Closed",
+                                      f"{value['route']}: late Closed"):
+                    value['closed_at'] = self.clock.monotonic()
+                if value['route'] == 'eis' and self.fault not in ('no disconnect', 'nothing revoked'):
+                    value['eis_disconnected_at'] = self.clock.monotonic()
+            return {}
+        return super().run(action, *args, timeout=timeout)
+
+
+def paint(width, height, colour):
+    """An RGB picture of `colour(x, y)`."""
+    return width, height, bytes(c for y in range(height) for x in range(width) for c in colour(x, y))
+
+
+class ScreenshotGuest:
+    """The portal's interactive Screenshot request and the shell's screenshot
+    UI: its S and C keys pick the mode, Return captures, Escape and a lock
+    close it. `fault` breaks one contract."""
+    OUTPUT = [1280, 800]
+    INITIAL = [480, 300, 320, 200]
+    PLACES = {'target': [460, 280, 360, 240], 'front': [100, 100, 480, 320]}
+    SELECTORS = {'Tuna VM shot target': [100, 200, 360, 240], 'Tuna VM shot front': [600, 200, 480, 320]}
+
+    def __init__(self, fault=None):
+        self.fault, self.locked, self.mapped, self.mode = fault, False, False, 'Selection'
+        self.clients, self.files, self.frames, self.waiting = {}, {'Screenshot From old.png'}, [], None
+        self.lost_keys = 1 if fault == 'lost key' else 0
+        self.windows, self.selection, self.checked, self.picture = {}, list(self.INITIAL), None, None
+        self.pointer, self.press = (0, 0), None
+
+    @staticmethod
+    def colour(kind, x):
+        if kind == 'front':
+            return (0, 0, 255)
+        return (255, 0, 255) if x < 180 else (0, 255, 0)
+
+    def screen(self, x, y):
+        for kind in ('front', 'target'):
+            if kind in self.windows:
+                wx, wy, w, h = self.PLACES[kind]
+                if wx <= x < wx + w and wy <= y < wy + h:
+                    return self.colour(kind, x - wx)
+        return (40, y % 256, 40)
+
+    def window_picture(self, kind):
+        w, h = self.PLACES[kind][2:]
+        return paint(w, h, lambda x, y: self.colour(kind, x))
+
+    def captured(self):
+        """The picture Return saves in the mode the UI is in."""
+        if self.mode == 'Screen':
+            return None
+        if self.mode == 'Selection':
+            x, y, w, h = self.selection
+            if self.fault == 'area wrong size':
+                w, h = self.OUTPUT
+                x = y = 0
+            if self.fault == 'area wrong pixels':
+                x += 40
+            return paint(w, h, lambda i, j: self.screen(x + i, y + j))
+        if self.fault == 'window fullscreen':
+            return paint(*self.OUTPUT, self.screen)
+        if self.fault == 'window fallback':
+            return self.window_picture('front')
+        if self.fault == 'window wrong pixels':
+            return paint(360, 240, lambda x, y: (9, 9, 9))
+        return self.window_picture(self.checked)
+
+    def pointer_event(self, events):
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                axis = 0 if data['axis'] == 'x' else 1
+                at = list(self.pointer)
+                at[axis] = round(data['value'] * self.OUTPUT[axis] / 32767)
+                self.pointer = tuple(at)
+                if self.press and self.fault != 'drag ignored':
+                    (px, py), (x, y) = self.press, self.pointer
+                    self.selection = [min(px, x), min(py, y), abs(x - px), abs(y - py)]
+            elif not data['down']:
+                self.press = None
+            elif self.mapped and self.mode == 'Selection':
+                self.press = self.pointer
+            elif self.mapped and self.mode == 'Window' and self.fault != 'window click ignored':
+                for name, (x, y, w, h) in self.SELECTORS.items():
+                    if x <= self.pointer[0] < x + w and y <= self.pointer[1] < y + h:
+                        self.checked = name.rsplit(' ', 1)[1]
+
+    def cmd(self, command, **args):
+        if command == 'input-send-event':
+            return self.pointer_event(args['events'])
+        assert command == 'screendump' and args['format'] == 'ppm', command
+        width, height, pixels = paint(*self.OUTPUT, self.screen)
+        Path(args['filename']).write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
+
+    def answer(self, code, save=False):
+        uri = None
+        if save:
+            self.files.add('Screenshot From new.png')
+            uri = 'file:///home/tuna-test/Pictures/Screenshots/Screenshot%20From%20new.png'
+        if self.waiting in self.clients:
+            self.clients[self.waiting].update(response=code, uri=uri)
+        self.waiting = None
+
+    def keys(self, *codes):
+        if self.lost_keys:
+            self.lost_keys -= 1
+            return
+        if not self.mapped:
+            return
+        (key,) = codes
+        if key == 'esc' and self.fault != 'ignores escape':
+            self.mapped = False
+            if self.fault == 'uri after escape':
+                self.answer(0, save=True)
+            elif self.fault != 'never answers':
+                self.answer(2)
+        elif key in ('s', 'c', 'w') and self.fault != 'mode stuck':
+            self.mode = {'s': 'Selection', 'c': 'Screen', 'w': 'Window'}[key]
+        elif key == 'ret':
+            self.mapped = False
+            self.picture = self.captured()
+            self.answer(2 if self.fault == 'capture fails' else 0, save=self.fault != 'capture fails')
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-scene':
+            layers = [{'namespace': app.SCREENSHOT_UI, 'rect': [0, 0, 1280, 800]}] if self.mapped else []
+            focused = 'target' if self.fault == 'target focused' else list(self.windows)[-1:]
+            return {'layers': layers, 'locked': self.locked, 'focused': ''.join(focused) or None,
+                    'outputs': [{'name': 'Virtual-1', 'rect': [0, 0, *self.OUTPUT]}]}
+        if action == 'app-display':
+            return {'monitors': [dict(FIRST)], 'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        if action == 'app-shot-window-start':
+            self.windows[args[0]] = args[1]
+            return {'window': {'id': args[0], 'rect': list(self.PLACES[args[0]])}}
+        if action == 'app-shot-window-stop':
+            self.windows.pop(args[0], None)
+            return {}
+        if action == 'app-screenshots-list':
+            return {'names': sorted(self.files)}
+        if action == 'app-screenshots-take':
+            self.files.remove(args[0])
+            return {}
+        if action == 'app-screenshot-request-start':
+            client = self.clients[args[0]] = {'handle': '/request', 'response': None, 'uri': None, 'error': None}
+            self.waiting = args[0]
+            if self.locked:
+                self.mapped = self.fault == 'ui while locked'
+                if self.fault == 'picture while locked':
+                    self.answer(0, save=True)
+                else:
+                    self.answer(2)
+            elif self.fault == 'never maps':
+                pass
+            elif self.fault == 'no consent':
+                self.answer(0, save=True)
+            else:
+                self.mapped, self.checked = True, list(self.windows)[-1] if self.windows else None
+            return dict(client)
+        if action == 'app-screenshot-request-state':
+            return dict(self.clients[args[0]])
+        if action == 'app-screenshot-request-tree':
+            nodes = [{'name': name, 'checked': name == self.mode} for name in ('Selection', 'Screen', 'Window')]
+            if self.mode == 'Selection':
+                x, y, w, h = self.selection
+                nodes.append({'name': f'Selected area at x {x}, y {y}, width {w}, height {h}'})
+            if self.mode == 'Window':
+                nodes += [{'name': name, 'checked': name.endswith(f' {self.checked}'), 'extents': list(rect)}
+                          for name, rect in self.SELECTORS.items() if name.rsplit(' ', 1)[1] in self.windows]
+            return {'nodes': nodes}
+        if action == 'app-screenshot-request-pixels':
+            self.files.discard('Screenshot From new.png')
+            width, height, pixels = self.picture
+            return {'name': 'Screenshot From new.png', 'size': [width, height],
+                    'rgb': base64.b64encode(zlib.compress(pixels)).decode() if width * height <= 640 * 480 else None}
+        if action == 'app-screenshot-request-picture':
+            self.files.discard('Screenshot From new.png')
+            return {'name': 'Screenshot From new.png',
+                    'size': [640, 400] if self.fault == 'wrong size' else self.OUTPUT,
+                    'colors': 1 if self.fault == 'flat picture' else 16}
+        if action == 'app-screenshot-request-stop':
+            del self.clients[args[0]]
+            return {}
+        if action == 'lock-session':
+            self.locked = self.fault != 'never locks'
+            if self.locked and self.fault != 'ui survives lock':
+                self.mapped = False
+                if self.fault == 'uri after lock':
+                    self.answer(0, save=True)
+                else:
+                    self.answer(2)
+            return {}
+        if action == 'unlock-session':
+            self.locked = False
+            return {}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class CaptureScreenshot(unittest.TestCase):
+    """V-CAPTURE-SCREENSHOT: the interactive Screenshot request on the image."""
+    SOURCE = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreenshotGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screenshot()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screenshot.json').read_text())
+        return failures, evidence, guest
+
+    def assert_clean(self, guest):
+        self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
+        self.assertEqual(guest.files, {'Screenshot From old.png'})
+        self.assertEqual(guest.windows, {})
+
+    def test_the_request_follows_the_user(self):
+        for fault in (None, 'lost key'):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                                 [(case, 'passed') for case in app.SCREENSHOT_CASES])
+                self.assertEqual(evidence['screen']['picture']['size'], [1280, 800])
+                self.assertEqual(evidence['area']['picture']['size'], [320, 160])
+                self.assertEqual(evidence['window']['picture']['size'], [360, 240])
+                self.assertEqual(guest.frames, [])
+                self.assert_clean(guest)
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('never maps', 'escape', 'never mapped'),
+                ('no consent', 'escape', 'before the screenshot UI mapped'),
+                ('uri after escape', 'escape', 'returned the URI'),
+                ('never answers', 'escape', 'never answered'),
+                ('mode stuck', 'screen', 'the Screen mode was never chosen'),
+                ('wrong size', 'screen', 'the picture is [640, 400], the output [1280, 800]'),
+                ('flat picture', 'screen', 'single flat colour'),
+                ('capture fails', 'screen', 'Capture answered 2'),
+                ('drag ignored', 'area', 'the drag never selected'),
+                ('area wrong size', 'area', 'the picture is [1280, 800], the selected area [320, 160]'),
+                ('area wrong pixels', 'area', 'not the selected area'),
+                ('target focused', 'window', 'is not unfocused'),
+                ('window click ignored', 'window', 'was never checked'),
+                ('window fullscreen', 'window', 'the picture is [1280, 800], the window [360, 240]'),
+                ('window fallback', 'window', 'the picture is [480, 320], the window [360, 240]'),
+                ('window wrong pixels', 'window', 'the window has'),
+                ('never locks', 'lock-closes', 'never locked'),
+                ('ui survives lock', 'lock-closes', 'left the screenshot UI open'),
+                ('uri after lock', 'lock-closes', 'returned the URI'),
+                ('ui while locked', 'locked', 'showed the screenshot UI'),
+                ('picture while locked', 'locked', 'new pictures were saved')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+                self.assertIn(f'capture-screenshot-{case}-failure.png', guest.frames)
+                if fault != 'ui while locked':
+                    self.assert_clean(guest)
+
+    def test_a_ui_that_ignores_escape_is_reported_by_the_cleanup(self):
+        failures, evidence, _ = self.play('ignores escape')
+        self.assertIn('never closed on Escape', evidence['cases'][0]['reason'])
+        self.assertIn('cleanup: the screenshot UI never closed on Escape', '; '.join(failures))
+
+    # The guest's side.
+    def test_a_pictures_pixels_are_rgb_without_row_padding(self):
+        probe = CaptureLock.probe(self)
+        # Two rows of two RGBA pixels, four bytes of padding after each.
+        rows = bytes(range(8)) + b'....' + bytes(range(8, 16)) + b'....'
+        gi = mock.MagicMock()
+        texture = gi.repository.Gdk.Texture.new_from_filename.return_value
+        texture.get_width.return_value, texture.get_height.return_value = 2, 2
+        data = mock.Mock(get_data=lambda: rows)
+        gi.repository.Gdk.TextureDownloader.new.return_value.download_bytes.return_value = data, 12
+        with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': gi.repository}):
+            result = probe['screenshot_pixels']('/unused')
+            self.assertEqual(app.decoded_picture(result), (2, 2, bytes([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14])))
+            texture.get_width.return_value = 1280
+            texture.get_height.return_value = 800
+            self.assertEqual(probe['screenshot_pixels']('/unused'), {'size': [1280, 800], 'rgb': None})
+
+    def test_only_a_saved_screenshot_is_read_and_removed(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            probe['RUNTIME'], probe['screenshots_dir'] = root, lambda: root
+            probe['as_user'] = mock.Mock(return_value=mock.Mock(stdout='{"size": [4, 4], "colors": 2}'))
+            state = probe['screenshot_request_path']('0' * 16)
+            shot = root / 'Screenshot From 2026-12-25 10-00-00.png'
+            shot.write_bytes(b'png')
+            for uri in (None, 'https://example.org/a.png', (root / 'other.png').as_uri(),
+                        (root.parent / shot.name).as_uri()):
+                state.write_text(json.dumps({'pid': os.getpid(), 'uri': uri}))
+                state.chmod(0o600)
+                with self.subTest(uri), self.assertRaisesRegex(RuntimeError, 'not a saved screenshot'):
+                    probe['screenshot_request']('picture', '0' * 16)
+            self.assertTrue(shot.exists())
+            state.write_text(json.dumps({'pid': os.getpid(), 'uri': shot.as_uri()}))
+            self.assertEqual(probe['screenshot_request']('picture', '0' * 16),
+                             {'name': shot.name, 'size': [4, 4], 'colors': 2})
+            self.assertFalse(shot.exists())
+            shot.write_bytes(b'png')
+            probe['screenshot_request']('pixels', '0' * 16)
+            self.assertIn('--screenshot-pixels', probe['as_user'].call_args.args)
+            self.assertFalse(shot.exists())
+
+
+class ColorPickGuest(ScreenshotGuest):
+    """The portal's PickColor request and the shell's color picker: a click
+    gives the screen's color there, Escape and a lock cancel."""
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.left, self.asked = [], 0
+
+    def pointer_event(self, events):
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                super().pointer_event([event])
+            elif data['down'] and self.mapped:
+                self.mapped = False
+                x, y = self.pointer
+                if self.fault == 'wrong color':
+                    x, y = 5, 5
+                if self.fault == 'leftover picture':
+                    self.left = ['output-0.png']
+                self.pick(0, [channel / 255 for channel in self.screen(x, y)])
+
+    def pick(self, code, color=None):
+        if self.waiting in self.clients:
+            self.clients[self.waiting].update(response=code, color=color)
+        self.waiting = None
+
+    def screen(self, x, y):
+        if self.fault == 'alike points':
+            return (40, 40, 40)
+        return super().screen(x, y)
+
+    def keys(self, *codes):
+        if self.mapped and codes == ('esc',) and self.fault != 'ignores escape':
+            self.mapped = False
+            if self.fault == 'color after escape':
+                self.pick(0, [0, 0, 0])
+            else:
+                self.pick(2 if self.fault == 'escape answers 2' else 1)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screenshot-request-pick':
+            self.asked += 1
+            self.clients[args[0]] = {'handle': '/request', 'response': None, 'color': None, 'error': None}
+            self.waiting = args[0]
+            if self.locked:
+                self.mapped = self.fault == 'picker over the lock screen'
+                self.pick(0, [1, 1, 1]) if self.fault == 'color while locked' else self.pick(2)
+            elif self.fault == 'never maps':
+                pass
+            else:
+                self.mapped = True
+                if self.fault == 'early answer':
+                    self.pick(0, [1, 0, 1])
+            return dict(self.clients[args[0]])
+        if action == 'app-screenshot-request-outputs':
+            return {'names': list(self.left)}
+        if action == 'lock-session':
+            self.locked = self.fault != 'never locks'
+            if self.locked and self.fault != 'picker survives lock':
+                self.mapped = False
+                self.pick(0, [1, 1, 1]) if self.fault == 'color after lock' else self.pick(1)
+            return {}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CapturePickColor(unittest.TestCase):
+    """V-CAPTURE-PICK-COLOR: the portal's color picker on the image."""
+    SOURCE = CaptureScreenshot.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ColorPickGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_pick_color()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-pick-color.json').read_text())
+        return failures, evidence, guest
+
+    def test_a_click_picks_the_color_under_it(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.PICK_COLOR_CASES])
+        self.assertEqual([pick['screen'] for pick in evidence['pick']['picks']], [[255, 0, 255], [0, 255, 0]])
+        self.assertEqual(guest.asked, 5)
+        self.assertEqual((guest.clients, guest.locked, guest.mapped, guest.windows), ({}, False, False, {}))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('never maps', 'pick', 'never mapped'),
+                ('early answer', 'pick', 'before'),
+                ('wrong color', 'pick', 'but the screen has'),
+                ('alike points', 'pick', 'look alike'),
+                ('leftover picture', 'pick', 'left behind'),
+                ('escape answers 2', 'escape', 'answered 2'),
+                ('color after escape', 'escape', 'returned the color'),
+                ('never locks', 'lock-closes', 'never locked'),
+                ('picker survives lock', 'lock-closes', 'left the color picker open'),
+                ('color after lock', 'lock-closes', 'returned the color'),
+                ('picker over the lock screen', 'locked', 'showed the color picker'),
+                ('color while locked', 'locked', 'returned the color')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+                self.assertIn(f'capture-pick-color-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.locked, guest.windows), ({}, False, {}))
+
+    def test_a_picker_that_ignores_escape_is_reported_by_the_cleanup(self):
+        failures, _, _ = self.play('ignores escape')
+        self.assertIn('cleanup: the screenshot UI never closed on Escape', '; '.join(failures))
+
+    # The guest's side.
+    def test_only_the_pictures_left_in_the_users_runtime_directory_are_listed(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as directory:
+            probe['screenshot_outputs_dir'] = lambda: Path(directory) / 'tuna-screenshot-outputs'
+            self.assertEqual(probe['screenshot_request']('outputs'), {'names': []})
+            (Path(directory) / 'tuna-screenshot-outputs').mkdir()
+            (Path(directory) / 'tuna-screenshot-outputs/output-0.png').write_bytes(b'png')
+            self.assertEqual(probe['screenshot_request']('outputs'), {'names': ['output-0.png']})
+
+
+class RemoteLock(unittest.TestCase):
+    """V-REMOTE-LOCK: locking ends a RemoteDesktop grant that was already given."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = RemoteGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_lock()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-lock.json').read_text())
+        return failures, evidence, guest
+
+    def test_a_lock_ends_the_grant_for_good(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.REMOTE_CASES])
+        self.assertEqual(evidence['granted']['identity']['provider']['exe'], '/usr/bin/tuna-compositor')
+        self.assertIn('closed_after', evidence['lock-revokes'])
+        self.assertIn('eis_disconnected_after', evidence['lock-revokes'])
+        self.assertEqual(evidence['asks-again']['answer']['response'], 1)
+        # The Notify* caller, then the EIS caller beside it, then, with both
+        # ended, the one that asks again.
+        self.assertEqual(guest.open_at_request, [[], ['notify'], []])
+        self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def test_closed_is_timed_by_the_later_of_the_two_sessions(self):
+        for late in ('notify', 'eis'):
+            with self.subTest(late):
+                failures, evidence, _ = self.play(f'{late}: late Closed')
+                self.assertEqual(failures, [])
+                self.assertGreaterEqual(evidence['lock-revokes']['closed_after'], 5)
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('keyboard only', 'granted', 'devices 1'),
+                ('no eis', 'granted', 'EIS devices never resumed'),
+                ('no delivery', 'granted', 'did not reach the window'),
+                ('eis: not delivered', 'granted', 'did not reach the window'),
+                ('notify: not delivered', 'granted', 'did not reach the window'),
+                ('notify: keyboard only', 'granted', 'devices 1'),
+                ('eis: keyboard only', 'granted', 'devices 1'),
+                ('notify: never ready', 'granted', 'the Notify caller never got ready'),
+                ('notify: closed early', 'granted', 'already ended'),
+                ('eis: closed early', 'granted', 'already ended'),
+                ('eis: disconnected early', 'granted', 'already ended'),
+                ('notify: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('eis: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('never locks', 'lock-revokes', 'never locked'),
+                ('nothing revoked', 'lock-revokes', 'no portal Closed or EIS disconnect'),
+                ('no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('no disconnect', 'lock-revokes', 'no EIS disconnect 15 s'),
+                ('locked: notify accepted', 'lock-revokes', 'did not refuse NotifyKeyboardKeycode press'),
+                ('locked: pointer accepted', 'lock-revokes', 'did not refuse NotifyPointerButton press'),
+                ('locked: portal gone', 'lock-revokes', 'did not refuse'),
+                ('locked: no notify answer', 'lock-revokes', 'did not refuse'),
+                ('locked: eis sends', 'lock-revokes', 'EIS client still sends'),
+                ('locked: socket open', 'lock-revokes', 'EIS socket is still open'),
+                ('after: notify accepted', 'stays-revoked', 'did not refuse'),
+                ('after: eis sends', 'stays-revoked', 'EIS client still sends'),
+                ('after: socket open', 'stays-revoked', 'EIS socket is still open'),
+                ('input after unlock', 'stays-revoked', 'reached the window'),
+                ('input lost', 'granted', 'never reached the window'),
+                ('keyboard lost', 'stays-revoked', 'real key'),
+                ('silent grant', 'asks-again', 'without a consent dialog'),
+                ('cancel_grants', 'asks-again', 'answered 0')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.REMOTE_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.REMOTE_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (3 - at))
+                for name in app.REMOTE_CASES[at:]:
+                    self.assertIn(f'{name}: ', '; '.join(failures))
+                self.assertIn(f'remote-lock-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def guest_caller(self, remote):
+        """Run a guest RemoteDesktop caller against a stub portal and a
+        stand-in EIS client, with one injection before and one after the lock."""
+        calls, handlers, dead = [], {}, []
+        failure = type('Error', (Exception,), {})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectDevices': (0, {}),
+                   'Start': (0, {'devices': 3})}
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, target, _arg, _flags, handler, data):
+                handlers[signal_name] = (handler, data)
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if method.startswith('Notify'):
+                    # xdg-desktop-portal remote-desktop.c check_notify: a session
+                    # that called ConnectToEIS may not call Notify*.
+                    if any(call[0] == 'ConnectToEIS' for call in calls):
+                        raise failure('Session is not allowed to call Notify')
+                    if dead:
+                        raise failure('Invalid session')
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+            def call_with_unix_fd_list_sync(self, _name, _path, interface, method, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], None))
+                fd = os.open('/dev/null', os.O_RDONLY)
+                return mock.Mock(unpack=lambda: (0,)), mock.Mock(get=lambda _index: fd)
+
+        def emit(name, value=None):
+            handler, data = handlers[name]
+            handler(None, None, '/request/' + calls[-1][0], None, None, mock.Mock(unpack=lambda: value), data)
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['stage'] != 'injecting':
+                if calls[-1][0] in answers:
+                    emit('Response', answers[calls[-1][0]])
+            elif not state['attempts']:
+                handlers['inject']()
+            elif len(state['attempts']) == 1 and not dead:
+                dead.append(True)
+                emit('Closed')
+                lock.touch()
+            elif (state['eis_disconnected_at'] or remote == 'notify' and state['closed_at']) \
+                    and len(state['attempts']) == 1:
+                handlers['inject']()
+            elif len(state['attempts']) == 2:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal', side_effect=lambda number, handler: handlers.update(
+                    {'inject' if number == signal.SIGUSR1 else 'term': handler})):
+            lock = Path(runtime) / 'locked'
+            client = Path(runtime) / 'eis-client'
+            client.write_text(textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, select, sys
+                print("resumed", flush=True)
+                dead = False
+                while True:
+                    if not dead and os.path.exists({str(lock)!r}):
+                        dead = True
+                        print("disconnected", flush=True)
+                    if select.select([0], [], [], 0.02)[0]:
+                        command = os.read(0, 64).decode().strip()
+                        if not command:
+                            break
+                        print({{"inject": "dead" if dead else "sent", "fd": "hangup" if dead else "open"}}[command],
+                              flush=True)
+                """))
+            client.chmod(0o755)
+            probe.update(RUNTIME=Path(runtime), REMOTE_CLIENT=str(client))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote=remote)
+            return calls, json.loads(path.read_text())
+
+    def test_the_eis_caller_asks_for_keyboard_and_pointer_and_injects_through_eis(self):
+        calls, state = self.guest_caller(True)
+        self.assertIsNone(state['error'])
+        self.assertEqual([call[:2] for call in calls][:4],
+                         [('CreateSession', 'RemoteDesktop'), ('SelectDevices', 'RemoteDesktop'),
+                          ('Start', 'RemoteDesktop'), ('ConnectToEIS', 'RemoteDesktop')])
+        self.assertEqual(calls[1][2][1]['types'], 3)
+        self.assertEqual([call for call in calls if call[0].startswith('Notify')], [])
+        self.assertEqual(calls[-1][:2], ('Close', 'Session'))
+        self.assertEqual((state['response'], state['devices']), (0, 3))
+        self.assertEqual(state['attempts'], [{'eis': 'sent', 'fd': 'open'}, {'eis': 'dead', 'fd': 'hangup'}])
+        self.assertIsNotNone(state['closed_at'])
+        self.assertIsNotNone(state['eis_disconnected_at'])
+
+    def test_the_notify_caller_never_connects_to_eis(self):
+        calls, state = self.guest_caller('notify')
+        self.assertIsNone(state['error'])
+        self.assertNotIn('ConnectToEIS', [call[0] for call in calls])
+        self.assertEqual(calls[1][2][1]['types'], 3)
+        notify = [(call[0], call[2][-2:]) for call in calls if call[0].startswith('Notify')]
+        self.assertEqual(notify[:4], [('NotifyKeyboardKeycode', (30, 1)), ('NotifyKeyboardKeycode', (30, 0)),
+                                      ('NotifyPointerButton', (0x110, 1)), ('NotifyPointerButton', (0x110, 0))])
+        self.assertEqual(calls[-1][:2], ('Close', 'Session'))
+        self.assertEqual(state['attempts'], [
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS)},
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
+        self.assertIsNotNone(state['closed_at'])
 
 if __name__ == '__main__':
     unittest.main()

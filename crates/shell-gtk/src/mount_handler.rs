@@ -31,8 +31,11 @@ use crate::NAME as SHELL;
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
+/// The interface, unlike the name and the path, is `org.Gtk` in GTK's
+/// gtkdbusinterfaces.xml and in GNOME Shell's interface file.
+const INTERFACE: &str = "org.Gtk.MountOperationHandler";
 const XML: &str = r#"<node>
-  <interface name="org.gtk.MountOperationHandler">
+  <interface name="org.Gtk.MountOperationHandler">
     <method name="AskPassword">
       <arg type="s" name="object_id" direction="in"/>
       <arg type="s" name="message" direction="in"/>
@@ -475,7 +478,7 @@ impl Handler {
 pub fn start(app: &Host) {
     let Some(info) = gio::DBusNodeInfo::for_xml(XML)
         .ok()
-        .and_then(|node| node.lookup_interface(NAME))
+        .and_then(|node| node.lookup_interface(INTERFACE))
     else {
         eprintln!("{SHELL}: mount operation handler interface did not parse");
         return;
@@ -628,8 +631,12 @@ mod tests {
 
     #[test]
     fn interface_matches_gtks_mount_operation_handler() {
+        // GTK's gtkdbusinterfaces.xml and GNOME Shell's interface file spell
+        // it with a capital G, unlike the bus name and the object path.
         let node = gio::DBusNodeInfo::for_xml(XML).unwrap();
-        let iface = node.lookup_interface(NAME).unwrap();
+        let iface = node
+            .lookup_interface("org.Gtk.MountOperationHandler")
+            .expect("the interface GtkMountOperation calls");
         for m in ["AskPassword", "AskQuestion", "ShowProcesses", "Close"] {
             assert!(iface.lookup_method(m).is_some(), "{m}");
         }
@@ -638,7 +645,7 @@ mod tests {
     #[test]
     fn unlock_returns_the_gvfs_detail_keys() {
         let v = password_reply(&PasswordResponse::Unlock {
-            password: crate::network_secrets::Secret::new("hunter2".into()),
+            password: tuna_shell_agents::Secret::new("hunter2".into()),
             remember: true,
             hidden_volume: false,
             system_volume: true,
@@ -654,6 +661,20 @@ mod tests {
         assert_eq!(d.lookup::<u32>("password_save").unwrap(), Some(2));
         assert_eq!(d.lookup::<bool>("system_volume").unwrap(), Some(true));
         assert_eq!(d.lookup::<u32>("pim").unwrap(), Some(485));
+    }
+
+    /// Whatever prints an answer leaves the password out.
+    #[test]
+    fn a_printed_answer_has_no_password() {
+        let answer = PasswordResponse::Unlock {
+            password: tuna_shell_agents::Secret::new("hunter2".into()),
+            remember: true,
+            hidden_volume: false,
+            system_volume: false,
+            pim: 0,
+        };
+        let printed = format!("{answer:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
     }
 
     #[test]

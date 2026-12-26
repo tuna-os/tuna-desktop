@@ -1,7 +1,7 @@
 # Runa Tuna: specs
 
 Specs for the shell on Rune, a proof of concept. Why: [RFC 0001](../../rfc/0001-runa-tuna.md) and
-[ADR 0023](../../adr/0023-runa-tuna-proof-of-concept.md). How to run it:
+[ADR 0029](../../adr/0029-runa-tuna-proof-of-concept.md). How to run it:
 [runa/README.md](../../../runa/README.md). What is left to do: epic
 [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570).
 

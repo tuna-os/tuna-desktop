@@ -12,8 +12,14 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [design](../design/remote-assist.md)
 
-Delivery step 1, the handshake library in `crates/assist`, is built. Steps 2 and 3, the signing
-method and the LAN service, are not: nothing is networked, installed or visible to a user. The
+Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
+`tuna-identityd`, are built. Step 3, the LAN service, ships in parts; in `crates/assisted` the
+transport (3a), mDNS discovery (3b-i), both sides of the service (3b-ii) and the proof on an
+isolated network (3c-i) are built, as is the check of NAT traversal against a hostile peer that
+installation waited for, and installation (3c-ii): the packages install `tuna-assisted`, for LAN use
+only. There is no app, so nothing is visible to a user. A test of the installed `tuna-identityd`
+signing for the installed `tuna-assisted` is in place (`G-ASSIST-INSTALLED-SIGN`, under 3c-ii
+below). The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -233,7 +239,8 @@ fn fail(&mut self, attempt: Attempt, now: Instant);
 
 ### `org.tunaos.Identity1` signs nothing
 
-[The interface](../../crates/identityd/src/service.rs) has no signing method. Two ways to add one:
+This was the gap before step 2. [The interface](../../crates/identityd/src/service.rs) had no
+signing method. There were two ways to add one:
 
 | | Sign each transcript (chosen) | Vouch for a session key |
 |---|---|---|
@@ -255,9 +262,11 @@ identity key.
 
 Only `tuna-assisted` may call it. The service checks the D-Bus sender as the compositor checks the
 portal backend (ADR 0010): it owns `org.tunaos.Assist1`, and its executable, read through the
-bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`. That stops
+bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`: the same
+path and the same file (device and inode), so that another file mounted there in a namespace of
+the caller's own is refused. That stops
 sandboxed apps and processes that only claim the name. It does not stop a native process of the
-same user, which can start the real binary with `LD_PRELOAD`.
+same user, which can start the real binary with `LD_PRELOAD` or with its libraries replaced.
 
 A person has a p2panda key only with a Matrix account in Online Accounts: otherwise `WhoAmI` fails
 with `NoAccount`. Slice 1b therefore needs an account on both sides and says so locally. Help
@@ -286,10 +295,11 @@ source shows that they can meet requirement 6, but not with the defaults:
 
 **Runtime and toolchain.** p2panda-net and iroh both need tokio, so `tuna-assisted` stays its own
 process, away from `tuna-identityd`. p2panda-net 0.8.3 declares `rust-version` 1.96; iroh 1.7.0 and
-the mDNS crate declare 1.91. Most CI jobs use rustup's `stable`, 1.100.1 today, which
-`measured-coverage.yml` pins. The packaging jobs in `ci.yml` use the distribution's Rust: 1.100.1
-in Arch and Fedora 45, and 1.99.1 in the nixpkgs that `flake.lock` pins. All are new enough today;
-step 3 checks again, because those jobs would build `tuna-assisted`.
+the mDNS crate declare 1.91. CI's rustup jobs use the release
+`rust-toolchain.toml` pins (1.101.0 when the file was added, #2859). The packaging jobs in `ci.yml`
+use the distribution's Rust: 1.100.1 in Arch and Fedora 45, and 1.99.1 in the nixpkgs that
+`flake.lock` pins. All are new enough today; step 3 checks again, because those jobs would build
+`tuna-assisted`.
 
 **No relay and no outside service.** The endpoint starts from iroh's `Minimal` preset, with
 `RelayMode::Disabled` and the port mapper disabled. The host's only address lookup is the mDNS
@@ -301,21 +311,168 @@ configuration.
 ## Delivery order: one pull request per step, each with tests and a gate
 
 1. **The handshake as a transport-free state machine** in `crates/assist`, with the new attempt
-   API. Built; not installed. Tests: wrong code, reflection, swapped identity key, changed transcript,
+   API. Built. Tests: wrong code, reflection, swapped identity key, changed transcript,
    replay, a reused helper nonce, a different `sid` in each run of one invitation, early abort,
    expiry during the handshake, a weak identity key, a confirmation tag sent back to its sender, and
    the CPace draft's ristretto255 vectors (B.3), the refused points of B.3.11 included. It has no
    network code.
-2. **The signing method** in `tuna-identityd`. Its code needs a security review before it merges.
+2. **The signing method** in `tuna-identityd`. Built; it admits only the installed
+   `tuna-assisted`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
-3. **The `tuna-assisted` service** with LAN discovery. Its code needs a security review before it
-   merges. Tests: message 1 as early data is not read, a new helper endpoint key in each run, relay
-   URLs and addresses outside the local subnets dropped, the cap on hosts, and the warning for one
-   identifier with two endpoint keys. A CI proof runs two instances on an isolated
-   network: they pair and a wrong code does not. A packet capture shows no relay, unicast DNS or
-   gateway traffic, only requirement 6's fields in the host's mDNS records, no record once the
-   invitation stops waiting, and only queries from the helper.
+3. **The `tuna-assisted` service** with LAN discovery, in four parts. Each needs its own security
+   review before it merges.
+   - **3a. The transport**, a library in `crates/assisted` (built). Tests: a pairing
+     and a wrong code over loopback, message 1 as early data is not read, the limits, a new helper
+     endpoint key in each run, relay URLs and addresses outside the local subnets dropped, the cap
+     on hosts, and the warning for one identifier with two endpoint keys.
+   - **3b-i. mDNS discovery**, library code in `crates/assisted` (built). Tests,
+     with no multicast: the user data and its strict parsing, events into the host list (removal
+     and a copied identifier included), the service name and advertise settings, and that
+     announcing stops in each ended state. They do not show what reaches a network.
+   - **3b-ii. The service**, with `org.tunaos.Assist1`, the local subnets and signing through
+     `tuna-identityd`. It is too large for one pull request, so it ships in two:
+     - **3b-ii-a. The host side** (built): the `tuna-assisted` binary, which
+       starts, cancels and reports one invitation for the connection that asked. Tests, on a
+       private bus with stand-ins for `org.tunaos.Identity1` and mDNS: a pairing over loopback,
+       no account, a second start, another connection, a caller that leaves, a signing failure,
+       and the filter on interfaces and addresses.
+     - **3b-ii-b. The helper side** (built): browse, choose and pair. Tests, on
+       the same private bus with a stand-in for mDNS browsing: a pairing over loopback, a wrong
+       code after exactly one run, no run for an unknown id or a malformed code, another
+       connection, a caller that leaves, a contested host, and one pairing at a time. Also, for
+       both sides: a cancel, a caller that leaves and a service stop send the refusal, a claim is
+       not undone by a later cancel or stop, and each endpoint listens on local subnets only.
+   - **3c. The proof on an isolated network and installation**, in two parts:
+     - **3c-i. The proof** (built; nothing installed or packaged): `scripts/tuna-assist-net-proof`
+       runs two built `tuna-assisted` binaries, each in its own network namespace with a private bus
+       and a stand-in `org.tunaos.Identity1`. They pair over a bridge in a third namespace, which is
+       also their gateway and DNS server, and a wrong code does not pair. A packet capture shows no
+       relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's mDNS records,
+       no record once the invitation stops waiting, and only queries from the helper.
+     - **3c-ii. Installation** (built): the Arch, Fedora and `.deb` packages install
+       `/usr/bin/tuna-assisted`, a D-Bus activation file for `org.tunaos.Assist1` and a systemd
+       user unit that nothing enables. `scripts/check-assist-install` checks the installed files
+       and the activation (`G-ASSIST-INSTALL`, on the `.deb`). The check it waited for, NAT
+       traversal against a malicious peer, is in `scripts/tuna-assist-net-proof` (IPv4), and what
+       it measured is [accepted for LAN use only](#limits-of-step-3a).
+
+       `G-ASSIST-INSTALLED-SIGN`, a test in `crates/identityd/tests/contract.rs` that only that gate
+       turns on, installs the built `tuna-identityd` and `tuna-assisted` root-owned with mode 0755 in
+       `/usr/bin`. With the shipped caller policy, a host and a helper, each with its own session
+       bus and Matrix account, pair through `org.tunaos.Assist1`, and each gets the other's
+       identity key and Matrix ID; a direct `SignAssistPairing` call from the test process is
+       refused. Online Accounts, the Secret Service and the homeserver are stand-ins, and both
+       sides share one machine and one network namespace. The test installs built binaries, not
+       a package (`G-ASSIST-INSTALL` covers the package), and does not run them through D-Bus
+       activation or the systemd units.
+
+### Limits of step 3c-i
+
+- **One run with honest peers, on IPv4.** In this case no peer offers further addresses to probe;
+  the hostile cases under "Limits of step 3a" do. The links have no IPv6 address: the mDNS crate also joins
+  the IPv6 group, and the proof does not show what it would send there.
+- **A stand-in identity service.** The signature does not come from the real `tuna-identityd`, which
+  admits only the installed binary. `G-ASSIST-INSTALLED-SIGN` (3c-ii) covers that signature, on
+  one machine.
+- **One ending.** The invitation stops waiting because a helper claimed it. Cancelling, expiry and
+  spent attempts are covered by unit tests with a stand-in for mDNS.
+- **The pairing traffic is not decrypted.** The capture is searched for names and identity keys, but
+  inside QUIC they would not show.
+
+### Limits of step 3a
+
+- **NAT traversal stays on.** iroh 1.7.0 ignores a request for fewer than 8 traversal addresses, so
+  it cannot be switched off. A peer on a connection, before it has proved the code, can give the
+  other side addresses to probe, and requirement 13's filter does not see them.
+  - **How, from the source** (iroh 1.7.0, noq-proto 1.7.0). The server (the host) sends
+    `ADD_ADDRESS`, and the client (the helper) probes those addresses
+    (`ClientState::initiate_nat_traversal_round` in `n0_nat_traversal.rs`). The client sends
+    `REACH_OUT`, and the server probes those (`ServerState::handle_reach_out`). A probe is a
+    `PATH_CHALLENGE` in a datagram of its own. iroh's public `Endpoint::add_external_addr` is
+    enough to offer any address.
+  - **What keeps probes on the subnet.** A probe names no source address, so iroh sends it only
+    from a socket whose subnet holds the destination, or from the default-route socket
+    (`Transports::poll_send` in `socket/transports.rs`), and otherwise drops it. `tuna-assisted`
+    binds each socket to a local subnet with no default route (`wire::endpoint_on`). The library's
+    `PairingHost::bind` and `pair` do not, when given no address; the service uses neither.
+  - **Proved on IPv4** by `scripts/tuna-assist-net-proof`, with a hostile helper against the built
+    host and a hostile host against the built helper. Each offers two addresses on the subnet that
+    are neither peer's, and two off it (one public, one private). No packet of the real side leaves
+    the subnet. The same offer to the library with a default route does produce probes off the
+    subnet, so the offer arrives and the capture would see them.
+  - **Measured on the subnet.** Each probe is a UDP datagram of 35 bytes. The host sent 10 to each
+    offered address over 4.1 s (9 of one round, and 1 of a round the helper replaced at once). The
+    helper sent 18 to each over 9.1 s: a second round starts after 5 s, until the run's 10 s limit
+    ends the connection.
+  - **Bound, from the source and not measured.** A round has at most 32 addresses
+    (`MAX_QNT_ADDRESSES`) and at most 9 datagrams to each. The peer under attack does not limit the
+    number of rounds: a peer with its own QUIC code can start new ones for as long as its connection
+    lives, at most 10 s before the code is proved, and can connect again while the invitation waits.
+  - **Accepted for LAN use only** (#1825). A hostile peer can name any address and port on a
+    subnet the other side listens on, its gateway included. This is an agent's ruling on the
+    maintainer's behalf, not an independent audit by a person. It covers these probes and the
+    replies in the next item. Internet use needs a new decision.
+- **Replies are not held to the subnet.** A datagram that names a source address is sent from that
+  socket wherever it goes, so iroh answers a sender whose address is off the subnet, routed there
+  or spoofed (`IpConfig::is_valid_send_addr` in `socket/transports/ip.rs`). This comes from reading
+  the source and no test covers it. It is not an address offered for NAT traversal. It is accepted
+  for LAN use only, by the same ruling.
+- **IPv6 is not proved.** The network proof's links have no IPv6 address. The acceptance above
+  does not change this.
+- **Early data.** A server connection taken after its handshake does not say which streams began
+  as early data. The host relies on never taking a connection before then: the data of a replayed
+  handshake is never read.
+
+### Limits of step 3b-ii-b
+
+- **It is tested with stand-ins.** The discovery events are made by the test and pairing is over
+  loopback, so no test shows what a helper sends on a network or a signature from the real
+  `tuna-identityd`.
+- **There is no UI.**
+- **Any session-bus client can browse and pair**, with a code it was given. A pairing is still not
+  consent.
+- **Shared subnets only.** The helper listens on each local subnet that holds one of the host's
+  addresses, and on no other. A subnet both machines have but do not share, such as a container
+  bridge, is bound too and leads nowhere.
+- **A stop can come too late.** Stopping ends a run until the helper's last message is sent. After
+  that the host may claim, so the helper waits for its answer, up to the run's time limit, and
+  reports the result. If that answer is lost, the host is paired and the helper reports a failure.
+- **The typed code in D-Bus buffers is not wiped.** The service wipes its own copies; the D-Bus
+  library's message buffer, and the caller's copy, are not.
+
+### Limits of step 3b-ii-a
+
+- **It is tested with stand-ins.** No test shows what reaches a network, or a signature from the
+  real `tuna-identityd`, which admits only the installed binary.
+- **Any session-bus client can invite.** The service admits any connection that can reach
+  `org.tunaos.Assist1`, and gives it the code. A pairing is still not consent.
+- **No IPv6 link-local addresses.** Neither an announcement nor a subnet says which interface
+  one is on, so it cannot be dialled and is dropped.
+- **At most eight subnets.** Every interface gets one before any gets a second, IPv4 first. With
+  more interfaces than that, the later ones are left out.
+- **Addresses are read at the start.** A network that changes while an invitation waits is not
+  followed. Only private and link-local IPv4 and unique local IPv6 addresses are used, so a
+  network with public addresses only gets no invitation. A virtual bridge that is up, as for
+  containers or virtual machines, counts as a local network.
+- **mDNS picks its own interfaces.** The filter limits what the endpoint listens on and so what is
+  announced, not where the mDNS crate sends.
+- **The reply holding the code is not wiped.** The service wipes its own copy; the D-Bus
+  library's message buffer is not wiped.
+
+### Limits of step 3b-i
+
+- **Its tests use no multicast.** They do not show what a host or helper sends on a network. Step
+  3c-i's capture checks that.
+- **A host queries too.** The mDNS crate sends queries for the service name whether or not it
+  advertises, so a waiting host does as well as announce.
+- **No goodbye.** Stopping drops the crate's sockets without a last packet, so a helper keeps the
+  host listed until the crate's own expiry.
+- **Events can be lost.** The crate drops events that are not read in time, removals included. A
+  stale host then stays listed, and a pairing with it fails.
+- **The list is bounded.** A helper remembers 64 announcements and ignores further ones, so a
+  flood on the LAN can keep the real host out. This is denial of help, as in the accepted
+  trade-off.
 
 ## Consequences
 

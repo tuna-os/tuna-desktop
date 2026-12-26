@@ -70,6 +70,17 @@ class SwipeFrames(unittest.TestCase):
         frame(self.directory / NAMES[1], 0)
         self.assertIn(NAMES[1], " ".join(self.problems()))
 
+    def test_a_held_workspace_swipe_needs_the_gap_between_workspaces(self):
+        reference = {"cases": [{"name": "workspace-return", "held": [{"container_x": -276}]}]}
+        held = self.directory / "swipe-gnome51-workspace-return-held-0.png"
+        frame(self.directory / "swipe-gnome51-workspace-return-settled.png")
+        frame(held, -276)
+        self.assertIn("gap", " ".join(frames.problems(reference, self.directory)))
+        image = Image.open(held)
+        ImageDraw.Draw(image).rectangle((1004, 32, 1103, 799), fill=(46, 46, 51))
+        image.save(held)
+        self.assertEqual(frames.problems(reference, self.directory), [])
+
     def test_a_change_in_the_panel_alone_does_not_count(self):
         frame(self.directory / NAMES[0], 0, clock=60)
         self.assertIn(NAMES[0], " ".join(self.problems()))

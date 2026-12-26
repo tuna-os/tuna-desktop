@@ -2574,6 +2574,13 @@ fn apply_command(
                     None,
                 );
             }
+            // meta_window_activate goes to the window's workspace. Focus
+            // left on a hidden one is stranded, and the next tick hands it
+            // back to a window of the active workspace (#2840).
+            if !entry.on_all_workspaces {
+                let workspace = entry.workspace;
+                let _ = model.set_active_workspace(workspace);
+            }
             let _ = model.set_focused(Some(*window));
             // The token is spent: the next delta carries a fresh one, so
             // the shell can activate this window again (window cycling).

@@ -91,6 +91,7 @@ pub fn should_cancel_pending(pending: Option<Action>, logout_allowed: bool) -> b
 /// only lock surfaces while locked, so an overlay dialog is invisible).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockCard {
+    pub action: Action,
     pub title: String,
     pub body: String,
     pub confirm: String,
@@ -104,8 +105,9 @@ pub enum DialogPlace {
     /// Locked: the card on the lock surfaces.
     LockScreen,
     /// Locked with no lock surface (the only monitor is unplugged, or a
-    /// refused lock is being asked for again): nowhere, so its countdown
-    /// waits rather than ending the session unseen.
+    /// refused lock is being asked for again), or asking for what the lock
+    /// screen doesn't offer ([`lock_card_allowed`]): nowhere, so its
+    /// countdown waits rather than ending the session unseen.
     Nowhere,
 }
 
@@ -672,6 +674,7 @@ impl PowerUi {
                 host(None);
             }
             host(Some(LockCard {
+                action: self.content.get().action,
                 title: self.title.text().into(),
                 body: self.body.text().into(),
                 confirm: self.confirm.label().unwrap_or_default().into(),
@@ -704,12 +707,46 @@ impl PowerUi {
     /// Open Restart's dialog as the session manager's `Open` does.
     #[cfg(test)]
     pub fn open_restart(self: &Rc<Self>, seconds: u32) {
+        self.open_action(Action::Restart, seconds);
+    }
+
+    #[cfg(test)]
+    pub fn open_action(self: &Rc<Self>, action: Action, seconds: u32) {
         let content = Content {
-            action: Action::Restart,
+            action,
             update_restart: false,
             updates: None,
         };
         assert!(self.ask_for(content, seconds, Vec::new(), false));
+    }
+
+    /// List `count` busy applications and `count` other users in the open
+    /// dialog, as the manager and logind would.
+    #[cfg(test)]
+    pub fn list_preview(&self, count: usize) {
+        for i in 0..count {
+            let app = tuna_shell_host::apps::AppEntry {
+                app_id: format!("org.example.App{i}.desktop"),
+                name: format!("Photograph Library and Video Editor {i}"),
+                generic_name: None,
+                keywords: Vec::new(),
+                argv: Vec::new(),
+                icon: None,
+                categories: Vec::new(),
+                new_window: Default::default(),
+                terminal: false,
+                startup_wm_class: None,
+            };
+            self.add_application(&app, "Exporting the holiday videos to an external drive");
+            // Titled by user name: no account answers to update it.
+            let _update = self.add_session(OtherSession {
+                user_name: format!("alexandra.featherstonehaugh{i}"),
+                remote: true,
+                kind: "tty".to_owned(),
+            });
+        }
+        self.applications.set_visible(true);
+        self.sessions.set_visible(true);
     }
 
     /// A D-Bus `Open` as it arrives, before gnome-software has answered.
@@ -725,6 +762,16 @@ impl PowerUi {
             self.pending.get().map(|_| self.left.get()),
             self.dialog.is_visible(),
         )
+    }
+
+    /// What the lock screen may show has changed: move the open dialog.
+    pub fn lock_rule_changed(&self) {
+        self.sync();
+    }
+
+    /// What the open dialog asks for.
+    pub fn asks_for(&self) -> Option<Action> {
+        self.pending.get()
     }
 
     /// The lock card's Cancel (or Escape).
@@ -1283,14 +1330,38 @@ mod tests {
 
     #[test]
     fn lock_power_rows_follow_restart_enabled_and_policy() {
+        let rows = |key, actions: &[Action], logout| {
+            actions
+                .iter()
+                .copied()
+                .filter(|action| lock_power_action_visible(*action, key, actions, logout))
+                .collect::<Vec<_>>()
+        };
         let hw = menu_actions(false);
-        assert!(!lock_power_actions_visible(false, hw, true));
-        assert!(lock_power_actions_visible(true, hw, true));
-        // disable-log-out denies Restart and Power Off.
-        assert!(!lock_power_actions_visible(true, hw, false));
+        let all = [Action::Suspend, Action::Restart, Action::PowerOff];
+        assert_eq!(rows(false, hw, true), [Action::Suspend]);
+        assert_eq!(rows(true, hw, true), all);
+        // disable-log-out denies Restart and Power Off, never Suspend.
+        assert_eq!(rows(true, hw, false), [Action::Suspend]);
+        assert_eq!(rows(false, hw, false), [Action::Suspend]);
         // A nested session offers only Log Out, which never shows here.
+        assert_eq!(rows(true, menu_actions(true), true), []);
+        // An action the session does not offer has no row.
+        assert!(!lock_power_action_visible(Action::Suspend, true, &[], true));
+        assert!(lock_power_actions_visible(false, hw, false));
         assert!(!lock_power_actions_visible(true, menu_actions(true), true));
         assert!(!lock_power_actions_visible(true, &[], true));
+    }
+
+    /// A question from before the lock is held to the same rule as the rows.
+    #[test]
+    fn the_lock_screen_asks_only_for_what_it_offers() {
+        for action in [Action::Restart, Action::PowerOff] {
+            assert!(lock_card_allowed(action, true, true));
+            assert!(!lock_card_allowed(action, false, true));
+            assert!(!lock_card_allowed(action, true, false));
+        }
+        assert!(!lock_card_allowed(Action::LogOut, true, true));
     }
 
     #[test]

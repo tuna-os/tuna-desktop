@@ -10,13 +10,16 @@
 //! button as a hovered one does, and Enter activates its window.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_control::PreviewInfo;
+use tuna_shell_control::{
+    preview_hover_growth_of_grown, preview_hover_travel, MotionPolicy, PreviewInfo,
+    PREVIEW_HOVER_GROWTH,
+};
 
 /// `ICON_SIZE`, `ICON_OVERLAP` and `ICON_TITLE_SPACING`.
 const ICON_SIZE: i32 = 64;
@@ -24,7 +27,7 @@ const ICON_OVERLAP: f64 = 0.7;
 const ICON_TITLE_SPACING: f64 = 6.0;
 /// The close button (`.window-close`): 32px.
 const CLOSE_SIZE: i32 = tuna_shell_control::PREVIEW_CLOSE_SIZE;
-/// The hovered preview's caption and close button fade in
+/// The hovered preview's caption and close button fade in and out
 /// (`WINDOW_OVERLAY_FADE_TIME`, ease-out-quad).
 const OVERLAY_FADE_MS: f64 = 200.0;
 /// Leave room for the icon and close button's 4px blurred, 2px-offset
@@ -69,7 +72,7 @@ fn chrome_bounds(
 
 /// Overlay opacity `elapsed_ms` into the fade under `policy`: a fade,
 /// so fade-only keeps it; the slow-down factor stretches it.
-pub fn overlay_opacity(elapsed_ms: f64, policy: tuna_shell_control::MotionPolicy) -> f64 {
+pub fn overlay_opacity(elapsed_ms: f64, policy: MotionPolicy) -> f64 {
     let duration = policy.adjust_ms(OVERLAY_FADE_MS);
     let t = if policy.allows_fades() && duration > 0.0 {
         (elapsed_ms / duration).clamp(0.0, 1.0)
@@ -79,42 +82,210 @@ pub fn overlay_opacity(elapsed_ms: f64, policy: tuna_shell_control::MotionPolicy
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-/// Fade `widgets` in together, GNOME's hover overlay.
-///
-/// The tick callback lives on the first widget and holds every widget
-/// weakly. [`PreviewChrome::update`] rebuilds the chrome on each preview
-/// change, often before a fade ends, and a removed widget never ticks
-/// again: a strong capture made the first widget own a callback that
-/// owned it, leaking the caption row and close button of every
-/// interrupted fade (#658).
-fn fade_in(widgets: Vec<gtk::Widget>) {
-    let Some(first) = widgets.first().cloned() else {
-        return;
-    };
-    if !crate::motion::current().allows_fades() {
-        return;
+/// One preview's caption and close button on their way in or out.
+#[derive(Clone, Copy, Debug)]
+struct OverlayFade {
+    from: f64,
+    to: f64,
+    drawn: f64,
+    /// The frame time of the fade's first frame.
+    start_us: Option<i64>,
+}
+
+/// The fades of the previews whose overlay is drawn, on the frame clock.
+/// They are fades, so Reduced Motion keeps them, animations off lands at
+/// once and the slow-down factor stretches them. A reversal starts from
+/// the drawn opacity.
+#[derive(Debug, Default)]
+struct OverlayFades(HashMap<u64, OverlayFade>);
+
+impl OverlayFades {
+    /// Of the `present` previews, those in `shown` fade in and any other
+    /// overlay fades out. Returns what started: the window, whether it
+    /// fades in, and from which opacity.
+    fn sync(
+        &mut self,
+        present: &[u64],
+        shown: &[u64],
+        policy: MotionPolicy,
+    ) -> Vec<(u64, bool, f64)> {
+        self.0.retain(|id, _| present.contains(id));
+        for &id in shown.iter().filter(|id| present.contains(id)) {
+            self.0.entry(id).or_insert(OverlayFade {
+                from: 0.0,
+                to: 0.0,
+                drawn: 0.0,
+                start_us: None,
+            });
+        }
+        let instant = !policy.allows_fades() || policy.adjust_ms(OVERLAY_FADE_MS) <= 0.0;
+        let mut started = Vec::new();
+        for (id, fade) in &mut self.0 {
+            let show = shown.contains(id);
+            let to = if show { 1.0 } else { 0.0 };
+            if fade.to != to {
+                started.push((*id, show, fade.drawn));
+                fade.from = fade.drawn;
+                fade.to = to;
+                fade.start_us = None;
+            }
+            if instant {
+                fade.drawn = to;
+            }
+        }
+        self.0.retain(|_, fade| fade.to > 0.0 || fade.drawn > 0.0);
+        started
     }
-    for w in &widgets {
-        w.set_opacity(0.0);
-    }
-    let widgets: Vec<_> = widgets.iter().map(ObjectExt::downgrade).collect();
-    let started = Cell::new(None);
-    first.add_tick_callback(move |_, clock| {
-        let start = started.get().unwrap_or_else(|| {
-            started.set(Some(clock.frame_time()));
-            clock.frame_time()
+
+    /// Draw the frame at `now_us`. Returns the fades that landed, by
+    /// window: true for one that faded in, false for one that is gone.
+    fn step(&mut self, now_us: i64, policy: MotionPolicy) -> Vec<(u64, bool)> {
+        let mut landed = Vec::new();
+        self.0.retain(|id, fade| {
+            if fade.drawn == fade.to {
+                return true;
+            }
+            let start = *fade.start_us.get_or_insert(now_us);
+            let eased = overlay_opacity((now_us - start) as f64 / 1000.0, policy);
+            fade.drawn = if eased >= 1.0 {
+                fade.to
+            } else {
+                fade.from + (fade.to - fade.from) * eased
+            };
+            if fade.drawn == fade.to {
+                landed.push((*id, fade.to > 0.0));
+            }
+            fade.to > 0.0 || fade.drawn > 0.0
         });
-        let elapsed_ms = (clock.frame_time() - start) as f64 / 1000.0;
-        let opacity = overlay_opacity(elapsed_ms, crate::motion::current());
-        for w in widgets.iter().filter_map(glib::WeakRef::upgrade) {
-            w.set_opacity(opacity);
-        }
-        if opacity >= 1.0 {
-            glib::ControlFlow::Break
+        landed
+    }
+
+    /// The opacity of window `id`'s overlay, if it is drawn at all.
+    fn opacity(&self, id: u64) -> Option<f64> {
+        self.0.get(&id).map(|fade| fade.drawn)
+    }
+
+    fn moving(&self) -> bool {
+        self.0.values().any(|fade| fade.drawn != fade.to)
+    }
+}
+
+/// Where hovering has moved one preview's icon, caption and close button
+/// from their resting places.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Offsets {
+    icon: (i32, i32),
+    title: (i32, i32),
+    close: (i32, i32),
+}
+
+/// How far each preview's chrome has followed its window's hover growth,
+/// over the overlay fade's 200 ms ease-out-quad, a reversal continuing
+/// from the drawn place. Animations off lands at once and the slow-down
+/// factor stretches it. Fade-only does not travel: the caption and close
+/// button of a hovered preview are drawn at their hovered places for as
+/// long as they show.
+#[derive(Debug, Default)]
+struct HoverTravel {
+    tween: OverlayFades,
+    hovered: Option<u64>,
+    /// The previews whose drawn overlay the pointer has hovered.
+    lifted: HashSet<u64>,
+}
+
+impl HoverTravel {
+    /// `hovered` is the preview the compositor grows; `drawn` are those
+    /// whose overlay is drawn.
+    fn sync(&mut self, present: &[u64], hovered: Option<u64>, drawn: &[u64], policy: MotionPolicy) {
+        self.hovered = hovered;
+        self.lifted.retain(|id| drawn.contains(id));
+        self.lifted.extend(hovered);
+        self.tween.sync(present, hovered.as_slice(), policy);
+    }
+
+    /// Draw the frame at `now_us`. Returns the previews whose travel
+    /// landed, each true into the hover and false out of it.
+    fn step(&mut self, now_us: i64, policy: MotionPolicy) -> Vec<(u64, bool)> {
+        let moving: Vec<(u64, bool)> = self
+            .tween
+            .0
+            .iter()
+            .filter(|(_, travel)| travel.drawn != travel.to)
+            .map(|(id, travel)| (*id, travel.to > 0.0))
+            .collect();
+        self.tween.step(now_us, policy);
+        moving
+            .into_iter()
+            .filter(|(id, _)| (self.tween.0.get(id)).is_none_or(|travel| travel.drawn == travel.to))
+            .collect()
+    }
+
+    fn moving(&self) -> bool {
+        self.tween.moving()
+    }
+
+    /// The offsets of window `id`'s chrome, its preview resting at
+    /// `width`x`height`.
+    fn offsets(&self, id: u64, width: i32, height: i32, policy: MotionPolicy) -> Offsets {
+        let fade_only = policy.allows_fades() && !policy.allows_motion();
+        let (icon, overlay) = if !fade_only {
+            let amount = self.tween.opacity(id).unwrap_or(0.0);
+            (amount, amount)
         } else {
-            glib::ControlFlow::Continue
+            let held = |held: bool| if held { 1.0 } else { 0.0 };
+            (
+                held(self.hovered == Some(id)),
+                held(self.lifted.contains(&id)),
+            )
+        };
+        let icon = preview_hover_travel(width, height, icon);
+        let (dw, dh) = preview_hover_travel(width, height, overlay);
+        Offsets {
+            icon: (0, icon.1),
+            title: (0, dh),
+            close: (dw, -dh),
         }
-    });
+    }
+
+    fn clear(&mut self) {
+        self.tween.0.clear();
+        self.lifted.clear();
+    }
+}
+
+/// Which of a preview's [`Offsets`] a widget takes.
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    Icon,
+    Title,
+    Close,
+}
+
+impl Offsets {
+    fn of(self, part: Part) -> (i32, i32) {
+        match part {
+            Part::Icon => self.icon,
+            Part::Title => self.title,
+            Part::Close => self.close,
+        }
+    }
+}
+
+/// A drawn widget that follows its preview's hover growth.
+struct Traveller {
+    window: u64,
+    part: Part,
+    widget: glib::WeakRef<gtk::Widget>,
+    /// Its resting place in the surface, and the preview's resting size.
+    rest: (f64, f64),
+    size: (i32, i32),
+}
+
+/// The `grid-anim` trace's record of the overlay fades.
+fn trace_overlay(window: u64, shown: bool, what: std::fmt::Arguments) {
+    let way = if shown { "in" } else { "out" };
+    let record = format_args!("{way} {what} window={window}");
+    crate::grid_animation::trace("preview-overlay", record);
 }
 
 /// What one preview shows: its window's title and app icon.
@@ -223,8 +394,15 @@ pub struct PreviewChrome {
     shown: RefCell<(Vec<PreviewInfo>, Option<u64>)>,
     /// Each shown preview's title and icon, looked up at the last update.
     windows: RefCell<HashMap<u64, PreviewWindow>>,
-    /// Previews whose caption and close button the last render showed.
-    overlaid: RefCell<Vec<u64>>,
+    /// The fades of the captions and close buttons now drawn.
+    fades: RefCell<OverlayFades>,
+    /// Each drawn overlay's widgets, weakly: a render replaces them.
+    overlays: RefCell<Vec<(u64, [glib::WeakRef<gtk::Widget>; 2])>>,
+    /// The hover growth the drawn chrome follows, and what follows it.
+    travel: RefCell<HoverTravel>,
+    travellers: RefCell<Vec<Traveller>>,
+    /// Whether the tick callback that draws the fades is running.
+    fading: Cell<bool>,
     /// Keyboard navigation of the window picker (windowPreview.js: each
     /// preview is a focusable push button named by its window's title):
     /// one focus target per preview while it runs, kept across renders
@@ -272,7 +450,11 @@ impl PreviewChrome {
             fixed,
             shown: RefCell::new((Vec::new(), None)),
             windows: RefCell::default(),
-            overlaid: RefCell::default(),
+            fades: RefCell::default(),
+            overlays: RefCell::default(),
+            travel: RefCell::default(),
+            travellers: RefCell::default(),
+            fading: Cell::new(false),
             keynav: RefCell::new(None),
             key_focus: Cell::new(None),
             close,
@@ -455,6 +637,8 @@ impl PreviewChrome {
             }
         }
         let windows = self.windows.borrow();
+        self.overlays.borrow_mut().clear();
+        self.travellers.borrow_mut().clear();
         if let Some(targets) = keynav.as_mut() {
             targets.retain(|(id, target)| {
                 let keep = windows.contains_key(id) && previews.iter().any(|p| p.window == *id);
@@ -469,12 +653,40 @@ impl PreviewChrome {
                 self.key_focus.set(None);
                 self.window.set_keyboard_mode(KeyboardMode::None);
             }
-            self.overlaid.borrow_mut().clear();
+            self.fades.borrow_mut().0.clear();
+            self.travel.borrow_mut().clear();
             self.window.set_visible(false);
             return;
         }
         let focused = self.key_focus.get().filter(|_| keynav.is_some());
-        let previous = self.overlaid.replace(Vec::new());
+        let present: Vec<u64> = previews
+            .iter()
+            .map(|p| p.window)
+            .filter(|id| windows.contains_key(id))
+            .collect();
+        let shown: Vec<u64> = present
+            .iter()
+            .copied()
+            .filter(|id| hovered == Some(*id) || focused == Some(*id))
+            .collect();
+        let policy = crate::motion::current();
+        for (id, show, from) in self.fades.borrow_mut().sync(&present, &shown, policy) {
+            let ms = policy.adjust_ms(OVERLAY_FADE_MS);
+            if policy.allows_fades() && ms > 0.0 {
+                trace_overlay(id, show, format_args!("start from={from:.4} ms={ms:.0}"));
+            } else {
+                trace_overlay(id, show, format_args!("instant"));
+            }
+        }
+        let drawn: Vec<u64> = present
+            .iter()
+            .copied()
+            .filter(|id| self.fades.borrow().opacity(*id).is_some())
+            .collect();
+        let hovered = hovered.filter(|id| present.contains(id));
+        self.travel
+            .borrow_mut()
+            .sync(&present, hovered, &drawn, policy);
         let mut inputs = Vec::new();
         for p in &previews {
             let Some(info) = windows.get(&p.window) else {
@@ -500,52 +712,105 @@ impl PreviewChrome {
                 target.set_size_request(p.width, p.height);
                 target.update_property(&[gtk::accessible::Property::Label(&info.title)]);
             }
-            let bottom = f64::from(p.y + p.height);
-            let center_x = f64::from(p.x) + f64::from(p.width) / 2.0;
+            // The published rect of the hovered preview is already grown:
+            // the chrome starts from where it rests.
+            let (gx, gy) = if hovered == Some(p.window) {
+                preview_hover_growth_of_grown(p.width, p.height)
+            } else {
+                (0, 0)
+            };
+            let (x, y) = (p.x + gx, p.y + gy);
+            let (width, height) = (p.width - 2 * gx, p.height - 2 * gy);
+            let offsets = self
+                .travel
+                .borrow()
+                .offsets(p.window, width, height, policy);
+            let follow = |widget: &gtk::Widget, part: Part, rest: (f64, f64)| {
+                let (dx, dy) = offsets.of(part);
+                self.fixed
+                    .put(widget, rest.0 + f64::from(dx), rest.1 + f64::from(dy));
+                self.travellers.borrow_mut().push(Traveller {
+                    window: p.window,
+                    part,
+                    widget: widget.downgrade(),
+                    rest,
+                    size: (width, height),
+                });
+            };
+            let bottom = f64::from(y + height);
+            let center_x = f64::from(x) + f64::from(width) / 2.0;
             let icon = gtk::Image::from_gicon(&info.icon);
             icon.set_pixel_size(ICON_SIZE);
             icon.add_css_class("window-icon");
-            self.fixed.put(
-                &icon,
-                center_x - f64::from(ICON_SIZE) / 2.0,
-                bottom - f64::from(ICON_SIZE) * ICON_OVERLAP,
+            follow(
+                icon.upcast_ref(),
+                Part::Icon,
+                (
+                    center_x - f64::from(ICON_SIZE) / 2.0,
+                    bottom - f64::from(ICON_SIZE) * ICON_OVERLAP,
+                ),
             );
-            if hovered != Some(p.window) && focused != Some(p.window) {
+            // Drawn while its preview is hovered or focused, and then
+            // while it fades out, taking no input.
+            let Some(opacity) = self.fades.borrow().opacity(p.window) else {
                 continue;
-            }
+            };
+            let leaving = !shown.contains(&p.window);
             // Centered under the preview, never wider than it.
             let caption = gtk::Label::new(Some(&info.title));
             caption.add_css_class("window-caption");
             caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            caption.set_max_width_chars(((p.width - 24) / 8).max(1));
+            caption.set_max_width_chars(((width - 24) / 8).max(1));
             caption.set_halign(gtk::Align::Center);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            row.set_size_request(p.width, -1);
+            row.set_size_request(width, -1);
             row.append(&caption);
             caption.set_hexpand(true);
-            self.fixed.put(
-                &row,
-                f64::from(p.x),
-                bottom + f64::from(ICON_SIZE) * (1.0 - ICON_OVERLAP) + ICON_TITLE_SPACING,
+            follow(
+                row.upcast_ref(),
+                Part::Title,
+                (
+                    f64::from(x),
+                    bottom + f64::from(ICON_SIZE) * (1.0 - ICON_OVERLAP) + ICON_TITLE_SPACING,
+                ),
             );
             // St.Button's default: the pointer's, not in the Tab path.
             let close = gtk::Button::from_icon_name("preview-close-symbolic");
             close.add_css_class("window-close");
             close.set_focusable(false);
             close.update_property(&[gtk::accessible::Property::Label("Close")]);
-            // Where the compositor keeps this preview hovered for it.
-            let (x, y, _, _) = p.close_button();
-            self.fixed.put(&close, f64::from(x), f64::from(y));
+            let corner = (x + width - CLOSE_SIZE / 2, y - CLOSE_SIZE / 2);
+            follow(
+                close.upcast_ref(),
+                Part::Close,
+                (f64::from(corner.0), f64::from(corner.1)),
+            );
             {
                 let (close_fn, id) = (self.close.clone(), p.window);
                 close.connect_clicked(move |_| close_fn(id));
             }
-            inputs.push(gtk::cairo::RectangleInt::new(x, y, CLOSE_SIZE, CLOSE_SIZE));
-            if !previous.contains(&p.window) {
-                fade_in(vec![row.upcast(), close.upcast()]);
+            if leaving {
+                close.set_can_target(false);
+            } else {
+                // Where it settles: hovered, where the compositor keeps
+                // this preview hovered for it.
+                let (x, y) = if hovered == Some(p.window) {
+                    let (x, y, _, _) = p.close_button();
+                    (x, y)
+                } else {
+                    corner
+                };
+                inputs.push(gtk::cairo::RectangleInt::new(x, y, CLOSE_SIZE, CLOSE_SIZE));
             }
-            self.overlaid.borrow_mut().push(p.window);
+            let overlay: [gtk::Widget; 2] = [row.upcast(), close.upcast()];
+            for widget in &overlay {
+                widget.set_opacity(opacity);
+            }
+            self.overlays
+                .borrow_mut()
+                .push((p.window, overlay.map(|widget| widget.downgrade())));
         }
+        self.tick_fades();
         drop((windows, keynav));
         // A transparent full-output buffer still shades every pixel on
         // transition frames. Keep the same widgets and output positions,
@@ -566,7 +831,14 @@ impl PreviewChrome {
             let (x, y) = position(&child);
             let (_, width, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
             let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
-            (x, y, width, height)
+            // Room for the whole hover travel, either way.
+            let grow = PREVIEW_HOVER_GROWTH;
+            (
+                x - f64::from(grow),
+                y - f64::from(grow),
+                width + 2 * grow,
+                height + 2 * grow,
+            )
         }));
         let Some(bounds) = bounds else {
             self.window.set_visible(false);
@@ -581,6 +853,10 @@ impl PreviewChrome {
                 y - f64::from(bounds.y()),
             );
             child = widget.next_sibling();
+        }
+        for traveller in self.travellers.borrow_mut().iter_mut() {
+            traveller.rest.0 -= f64::from(bounds.x());
+            traveller.rest.1 -= f64::from(bounds.y());
         }
         self.fixed.set_size_request(bounds.width(), bounds.height());
         // As with the switcher's thumbnail layer, explicitly request a
@@ -605,6 +881,80 @@ impl PreviewChrome {
         }
     }
 
+    /// Draw the running fades on each frame until they all land.
+    fn tick_fades(self: &Rc<Self>) {
+        let moving = self.fades.borrow().moving() || self.travel.borrow().moving();
+        if !moving || self.fading.replace(true) {
+            return;
+        }
+        // Held weakly, so an interrupted fade keeps nothing alive (#658).
+        let weak = Rc::downgrade(self);
+        self.fixed.add_tick_callback(move |_, clock| {
+            let Some(chrome) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let policy = crate::motion::current();
+            let landed = chrome.fades.borrow_mut().step(clock.frame_time(), policy);
+            let settled = chrome.travel.borrow_mut().step(clock.frame_time(), policy);
+            chrome.follow_hover(&settled, policy);
+            for (id, widgets) in chrome.overlays.borrow().iter() {
+                let opacity = chrome.fades.borrow().opacity(*id).unwrap_or(0.0);
+                for widget in widgets.iter().filter_map(glib::WeakRef::upgrade) {
+                    widget.set_opacity(opacity);
+                }
+            }
+            for &(id, shown) in &landed {
+                trace_overlay(id, shown, format_args!("done"));
+            }
+            // A faded-out overlay's widgets go, outside this frame.
+            if landed.iter().any(|&(_, shown)| !shown) {
+                let weak = Rc::downgrade(&chrome);
+                glib::idle_add_local_once(move || {
+                    if let Some(chrome) = weak.upgrade() {
+                        chrome.render();
+                    }
+                });
+            }
+            if chrome.fades.borrow().moving() || chrome.travel.borrow().moving() {
+                glib::ControlFlow::Continue
+            } else {
+                chrome.fading.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// Move the drawn chrome to this frame's place, and trace the travels
+    /// that `settled` ([`HoverTravel::step`]).
+    fn follow_hover(&self, settled: &[(u64, bool)], policy: MotionPolicy) {
+        let travel = self.travel.borrow();
+        for traveller in self.travellers.borrow().iter() {
+            let Some(widget) = traveller.widget.upgrade() else {
+                continue;
+            };
+            let (width, height) = traveller.size;
+            let (dx, dy) = travel
+                .offsets(traveller.window, width, height, policy)
+                .of(traveller.part);
+            self.fixed.move_(
+                &widget,
+                traveller.rest.0 + f64::from(dx),
+                traveller.rest.1 + f64::from(dy),
+            );
+            if matches!(traveller.part, Part::Close) && policy.allows_motion() {
+                for &(id, hovered) in settled {
+                    if id == traveller.window {
+                        let way = if hovered { "in" } else { "out" };
+                        crate::grid_animation::trace(
+                            "preview-travel",
+                            format_args!("{way} done close={dx},{dy}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Forget what the overlay drew, so the next [`PreviewChrome::update`]
     /// looks every window's title and icon up again (the app list
     /// changed). The hover stays, so nothing fades in again.
@@ -615,8 +965,11 @@ impl PreviewChrome {
 
 #[cfg(test)]
 mod tests {
-    use super::{chrome_bounds, overlay_opacity, preview_step, Direction, PreviewStep};
-    use tuna_shell_control::{MotionLevel, MotionPolicy};
+    use super::{
+        chrome_bounds, overlay_opacity, preview_step, Direction, HoverTravel, Offsets,
+        OverlayFades, PreviewStep,
+    };
+    use tuna_shell_control::{MotionLevel, MotionPolicy, PreviewInfo};
 
     #[test]
     fn bounds_include_shadow_bleed_without_rounding_widget_positions() {
@@ -707,5 +1060,187 @@ mod tests {
             preview_step(&rects, 0, Direction::Previous),
             PreviewStep::Search
         );
+    }
+
+    /// GNOME 51.2's title and close button opacity (identical) at 0, 50,
+    /// 100, 150, 200 and 250 ms, pointer onto a preview and off it
+    /// (capture run 51723243515, `overview-hover-panel.js`).
+    #[test]
+    fn the_hover_overlay_matches_the_gnome_51_capture() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut fades = OverlayFades::default();
+        let mut now = 1_000_000;
+        for (shown, gnome) in [
+            (&[1][..], [0., 111., 191., 239., 255., 255.]),
+            (&[][..], [255., 143., 63., 15., 0., 0.]),
+        ] {
+            fades.sync(&[1], shown, full);
+            for (i, byte) in gnome.into_iter().enumerate() {
+                fades.step(now + i as i64 * 50_000, full);
+                let drawn = fades.opacity(1).unwrap_or(0.0) * 255.0;
+                assert!((drawn - byte).abs() <= 1.0, "{shown:?} {i}: {drawn}");
+            }
+            now += 1_000_000;
+        }
+    }
+
+    /// The `preview-overlay` trace says whose overlay each fade is (#3146).
+    #[test]
+    fn a_hover_that_moves_names_both_windows() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut fades = OverlayFades::default();
+        assert_eq!(fades.sync(&[1, 2], &[1], full), [(1, true, 0.0)]);
+        fades.step(0, full);
+        assert_eq!(fades.step(200_000, full), [(1, true)]);
+        let mut started = fades.sync(&[1, 2], &[2], full);
+        started.sort_by_key(|(window, ..)| *window);
+        assert_eq!(started, [(1, false, 1.0), (2, true, 0.0)]);
+        fades.step(300_000, full);
+        let mut landed = fades.step(500_000, full);
+        landed.sort();
+        assert_eq!(landed, [(1, false), (2, true)]);
+    }
+
+    #[test]
+    fn a_reversed_hover_overlay_fade_starts_from_the_drawn_opacity() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut fades = OverlayFades::default();
+        fades.sync(&[1], &[1], full);
+        fades.step(0, full);
+        fades.step(100_000, full);
+        fades.sync(&[1], &[], full);
+        assert_eq!(fades.opacity(1), Some(0.75));
+        fades.step(200_000, full);
+        fades.step(300_000, full);
+        assert_eq!(fades.opacity(1), Some(0.75 * 0.25));
+        fades.sync(&[1], &[1], full);
+        assert_eq!(fades.opacity(1), Some(0.75 * 0.25));
+        // A closed window's overlay goes with it.
+        fades.sync(&[], &[], full);
+        assert_eq!(fades.opacity(1), None);
+        assert!(!fades.moving());
+    }
+
+    #[test]
+    fn the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down() {
+        for (level, factor, halfway) in [
+            (MotionLevel::FadeOnly, 1.0, Some(0.25)),
+            (MotionLevel::Full, 2.0, Some(0.5625)),
+            (MotionLevel::Off, 1.0, None),
+        ] {
+            let policy = MotionPolicy::new(level, factor);
+            let mut fades = OverlayFades::default();
+            fades.sync(&[1], &[1], policy);
+            fades.step(0, policy);
+            fades.step(1_000_000, policy);
+            assert_eq!(fades.opacity(1), Some(1.0));
+            fades.sync(&[1], &[], policy);
+            fades.step(2_000_000, policy);
+            fades.step(2_100_000, policy);
+            // Off: gone at once.
+            assert_eq!(fades.opacity(1), halfway);
+        }
+    }
+
+    /// The window of the GNOME 51.2 capture (608x456, run 51723243515) at
+    /// 0, 50, 100, 150, 200 and 250 ms onto it and off it:
+    /// `_adjustOverlayOffsets` floors the scaled window's growth a side, the
+    /// icon and title go down with the bottom edge, the close button out and
+    /// up with the top-right corner (3 px and 5 px at rest hovered).
+    #[test]
+    fn the_hover_chrome_travels_with_the_window_as_gnome_51() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut travel = HoverTravel::default();
+        let mut now = 1_000_000;
+        for (hovered, gnome) in [
+            (Some(1), [(0, 0), (2, 1), (3, 2), (4, 3), (5, 3), (5, 3)]),
+            (None, [(5, 3), (2, 2), (1, 0), (0, 0), (0, 0), (0, 0)]),
+        ] {
+            travel.sync(&[1], hovered, &[1], full);
+            for (i, (dw, dh)) in gnome.into_iter().enumerate() {
+                travel.step(now + i as i64 * 50_000, full);
+                let drawn = travel.offsets(1, 608, 456, full);
+                assert_eq!(drawn, offsets(dw, dh, dh), "{hovered:?} {i}");
+            }
+            now += 1_000_000;
+        }
+    }
+
+    #[test]
+    fn a_reversed_hover_travel_continues_from_the_drawn_place() {
+        let full = MotionPolicy::new(MotionLevel::Full, 1.0);
+        let mut travel = HoverTravel::default();
+        travel.sync(&[1], Some(1), &[1], full);
+        travel.step(0, full);
+        travel.step(100_000, full);
+        let drawn = travel.offsets(1, 608, 456, full);
+        assert_eq!(drawn, offsets(3, 2, 2));
+        travel.sync(&[1], None, &[1], full);
+        assert_eq!(travel.offsets(1, 608, 456, full), drawn);
+        travel.step(200_000, full);
+        assert_eq!(travel.offsets(1, 608, 456, full), drawn);
+        travel.step(400_000, full);
+        assert_eq!(travel.offsets(1, 608, 456, full), offsets(0, 0, 0));
+    }
+
+    #[test]
+    fn the_hover_travel_keeps_reduced_motion_off_and_slow_down() {
+        // Halfway through 200 ms, hovering on and then off.
+        for (level, factor, on, off) in [
+            (MotionLevel::Full, 2.0, offsets(2, 1, 1), offsets(2, 2, 2)),
+            (MotionLevel::Off, 1.0, offsets(5, 3, 3), offsets(0, 0, 0)),
+            // No travel: the fading title and button stay at the hovered
+            // place, the icon (which stays drawn) goes to rest.
+            (
+                MotionLevel::FadeOnly,
+                1.0,
+                offsets(5, 3, 3),
+                offsets(5, 3, 0),
+            ),
+        ] {
+            let policy = MotionPolicy::new(level, factor);
+            let mut travel = HoverTravel::default();
+            travel.sync(&[1], Some(1), &[1], policy);
+            travel.step(0, policy);
+            travel.step(100_000, policy);
+            assert_eq!(travel.offsets(1, 608, 456, policy), on, "{level:?} on");
+            travel.step(1_000_000, policy);
+            travel.sync(&[1], None, &[1], policy);
+            travel.step(2_000_000, policy);
+            travel.step(2_100_000, policy);
+            assert_eq!(travel.offsets(1, 608, 456, policy), off, "{level:?} off");
+        }
+    }
+
+    /// The compositor holds the hover, and the shell takes input, where the
+    /// settled close button is drawn.
+    #[test]
+    fn the_published_close_button_is_where_it_settles() {
+        let published = PreviewInfo {
+            window: 1,
+            x: 331,
+            y: 152,
+            width: 618,
+            height: 464,
+        };
+        // Resting at 336,156 608x456: on its corner, 5 px out and 3 up.
+        assert_eq!(published.close_button(), (933, 137, 32, 32));
+        // Portrait, resting at 400,100 456x608: 3 px out and 5 up.
+        let published = PreviewInfo {
+            window: 1,
+            x: 396,
+            y: 95,
+            width: 464,
+            height: 618,
+        };
+        assert_eq!(published.close_button(), (843, 79, 32, 32));
+    }
+
+    fn offsets(dw: i32, dh: i32, icon: i32) -> Offsets {
+        Offsets {
+            icon: (0, icon),
+            title: (0, dh),
+            close: (dw, -dh),
+        }
     }
 }

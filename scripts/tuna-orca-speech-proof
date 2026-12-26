@@ -17,6 +17,9 @@
 #   G-ORCA-SPEECH-LEARN    Orca's own keys pass through the compositor:
 #                         Insert+H enters learn mode, Insert+T is
 #                         described there, Escape leaves it
+#   G-ORCA-SPEECH-POINTER-DENIED with Orca running, PointerLocator's
+#                          QueryPointer from another process is refused
+#                          with AccessDenied
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
@@ -83,7 +86,14 @@
 # 51472733960); a comment at a gate says where Tuna Desktop differs. Orca 50,
 # used here, speaks a name and its role as two utterances, Orca 51 as one.
 # The app names differ because the sessions have different apps installed.
-# The dialog gates are not yet compared with a recorded GNOME 51 session.
+# The Run a Command and lock screen speech was compared with run 51635268514
+# (gnome-shell 51.2, Orca 51.2); P-A11Y-06 lists what differs and what that
+# recording cannot show (its GDM is a stub, no unlock). The Log Out dialog
+# speech was compared with run 51836873284 (gnome-shell 51.2, Orca 51.2),
+# opened over D-Bus, so not the power-menu row; P-A11Y-06 lists what differs.
+# The keyring prompt speech was compared with run 51852432160 (gnome-shell
+# 51.2, Orca 51.2), which typed nothing and did not unlock; P-A11Y-06 lists
+# what differs.
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -447,6 +457,17 @@ cstate '.screen_reader_state == "active" and .screen_reader_pid != null and .a11
 READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
 FIRST_READER_PID="$READER_PID"
 sleep 3
+
+# ---- G-ORCA-SPEECH-POINTER-DENIED: PointerLocator answers only the reader.
+if gdbus call --session --timeout 10 --dest org.freedesktop.a11y.Manager \
+    --object-path /org/freedesktop/a11y/Manager \
+    --method org.freedesktop.a11y.PointerLocator.QueryPointer \
+    >"$ARTIFACTS/pointer-denied.log" 2>&1; then
+    fail G-ORCA-SPEECH-POINTER-DENIED "a process that is not the reader was answered: $(cat "$ARTIFACTS/pointer-denied.log")"
+fi
+grep -q 'org.freedesktop.DBus.Error.AccessDenied' "$ARTIFACTS/pointer-denied.log" ||
+    fail G-ORCA-SPEECH-POINTER-DENIED "not refused with AccessDenied: $(cat "$ARTIFACTS/pointer-denied.log")"
+pass G-ORCA-SPEECH-POINTER-DENIED "QueryPointer from a process that is not the reader: AccessDenied"
 
 # ---- G-ORCA-SPEECH-LEARN: Orca's Insert-modified keys reach Orca.
 step learn Insert+h
@@ -903,7 +924,7 @@ layer() {
 # Run a Command (runDialog.js), from Alt+F2.
 step run alt+F2
 layer tuna-run-dialog 1 || fail G-ORCA-SPEECH-DIALOG "Alt+F2 opened no Run a Command dialog"
-said G-ORCA-SPEECH-DIALOG run "Run a Command" "entry"
+said G-ORCA-SPEECH-DIALOG run "Run a Command" "text."
 step run-close Escape
 layer tuna-run-dialog 0 || fail G-ORCA-SPEECH-DIALOG "Escape did not close Run a Command"
 said G-ORCA-SPEECH-DIALOG run-close "Gamma button"
@@ -921,7 +942,8 @@ mark power-menu
 xdotool key Return
 sleep 1
 step power-logout Tab
-said G-ORCA-SPEECH-DIALOG power-logout "Log Out…"
+# Orca's output spells the label's U+2026 as three dots.
+said G-ORCA-SPEECH-DIALOG power-logout "Log Out..." "button."
 step logout Return
 layer tuna-shell-end-session 1 || fail G-ORCA-SPEECH-DIALOG "Log Out… opened no dialog"
 # The title names the user where AccountsService knows one ("Log Out NAME").
@@ -941,7 +963,7 @@ said G-ORCA-SPEECH-DIALOG logout-cancel "Gamma button"
 sleep 2
 kill -0 "$COMPOSITOR_PID" 2>/dev/null ||
     fail G-ORCA-SPEECH-DIALOG "the session ended although Log Out was cancelled"
-pass G-ORCA-SPEECH-DIALOG "Alt+F2: 'Run a Command', 'entry'; Escape back to 'Gamma button'; Log Out… from the power menu: '$logout_title', 'Cancel', 'button.'; Tab: 'Log Out', 'button.'; Escape cancelled it, the session kept running, back to 'Gamma button'"
+pass G-ORCA-SPEECH-DIALOG "Alt+F2: 'Run a Command', 'text.'; Escape back to 'Gamma button'; Log Out… from the power menu: '$logout_title', 'Cancel', 'button.'; Tab: 'Log Out', 'button.'; Escape cancelled it, the session kept running, back to 'Gamma button'"
 
 # ---- G-ORCA-SPEECH-DIALOG-SECRET: a real gnome-keyring-daemon asks for a
 # locked login keyring's password, a throwaway one under the artifacts.

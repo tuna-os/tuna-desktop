@@ -1,21 +1,24 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
-- Status: Proposed (#2327); owner decision pending
+- Status: Accepted (#1669), ruled by hive-lite's decider under the
+  maintainer's delegation, and revisable. Slices 1 to 3 are implemented,
+  but for edge previews on a secondary output; slices 4 to 8 remain
 - Date: 2026-12-23
-- Owner: project (decision pending)
+- Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
   [ADR 0016](0016-scroll-mode-vertical-workspaces.md) slice 5,
   [scroll mode and niri](../niri-parity.md#multiple-monitors), ledger rows
   [P-WM-07](../parity/P-WM-07.md), [P-WM-17](../parity/P-WM-17.md) and
   [P-SY-02](../parity/P-SY-02.md)
 
-This ADR supplies the output model that ADR 0016 asks for. It neither
-accepts nor changes that ADR's pending decision about vertical workspaces.
-Nothing decided here is implemented.
+This ADR supplies the output model that ADR 0016 asks for, and carries out
+that ADR's slice 5 in slices of its own. The first three are implemented,
+but for edge previews on a secondary output: views are keyed by output and
+workspace, and every output has a strip, clipped to it.
 
 ## Context
 
-### Today's code
+### The code before slice 1
 
 Everything below is in `crates/compositor/src/windows.rs` unless another
 file is named.
@@ -261,7 +264,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-Once the decision is accepted: in order, one pull request each. Each names
+In order, one pull request each. Slices 1 and 2 are implemented, and 3 but for secondary edge previews; 4 to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -271,7 +274,8 @@ Super+Shift+T, checks, and turns it off again. Each slice cites its test and
 assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
 
 1. **Key views by output; lay the strip out where the primary is.** Every
-   column still belongs to the primary.
+   column still belongs to the primary. Implemented. The edge preview, which
+   also measured from x = 0, follows the primary too.
    - Add `StripKey { output: String, workspace: u32 }` and key
      `strip_offsets` by it. `remap_strip_offsets` changes the workspace and
      keeps the output.
@@ -287,6 +291,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      `center_scroll_dialogs`, `strip_pointer_owner`, `strip_pointer_valid`,
      `set_client_dnd_edge`, and the right-hand limit in
      `strip_insert_hint`.
+   - Lay a fullscreen column, too, on the primary's rectangle, so that it
+     follows a change of primary with the others.
    - Add `strips` to the state snapshot: output, workspace, offset and
      column window ids.
    - Acceptance test: `strip_is_laid_out_on_a_primary_away_from_the_origin`.
@@ -307,11 +313,26 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      accessor the renderer uses, gives the primary's rectangle.
    - Lane: `H-SCROLL-CLIP`. A click on B, where a column of A overflows,
      does not focus that column.
+   - Implemented. A column being moved under the pointer is not clipped,
+     so that it does not vanish before slice 6 can drop it there. Input is
+     refused on other outputs only. Popups of a strip window are clipped
+     too, and are constrained to the primary, submenus included. The other
+     output's dock, the window selector, surface scales and the preferred
+     output also take such a window as the primary's. So do the edges a
+     moved floating window resists, window placement, panel proximity,
+     frame pacing, the work area a column maximizes into and the close
+     dialog's monitor. The size-change snapshot, a closing window's ghost
+     and an X11 window's override-redirect menus are not clipped yet.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening
      a window choose the output. An unplug moves columns to the primary.
      The active strip is the focused window's, else the primary's.
+   - Implemented: the view per strip (offset, drawn position and
+     animation), stored `strip_output`, a strip on every output and the
+     `None` workspace key for a secondary while
+     `workspaces-only-on-primary` is on. Edge previews on a secondary
+     remain: they show only at the primary's edges, for its own strip.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and
@@ -358,10 +379,45 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
 
 ## Evidence
 
-Nothing in the decision is implemented, so no test or proof covers it yet.
-What it starts from:
+Slice 1 is implemented:
 
-- Today's code, as named above. The two inherited problems were reproduced
+- `strip_is_laid_out_on_a_primary_away_from_the_origin` and
+  `strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-ORIGIN` in `scripts/tuna-hotplug-stress`.
+- `overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards`
+  in `crates/compositor/tests/windows.rs`: the overview's thumbnails,
+  neighbouring cards and app grid place strip windows and their dialogs from
+  the primary's position.
+- `strip_fullscreen_column_follows_the_primary`, in the same file: a
+  fullscreen column is laid out on the primary and moves to a new one.
+
+The overview itself still lays out from the global origin, not from the
+primary's position, and its miniatures of floating windows are measured from
+there too, so on a primary away from the origin those are not in their
+cards. That is older than this ADR and not part of its slices.
+
+Slice 2 is implemented:
+
+- `strip_columns_stay_off_the_neighbouring_output` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
+
+Of slice 3, implemented are the view per strip, stored column ownership and
+a strip on every output:
+`a_secondary_strip_is_on_every_workspace_by_default`,
+`default_setting_strips_survive_primary_setting_and_output_changes`,
+`unplugging_the_primary_keeps_its_columns_on_their_workspaces`,
+`a_window_of_a_secondary_column_goes_to_no_other_workspace`,
+`each_workspace_strip_keeps_its_own_drawn_view`,
+`strip_columns_keep_one_owner_and_follow_the_primary` and
+`each_output_keeps_its_own_strip_and_offset` in
+`crates/compositor/tests/windows.rs`, and `H-SCROLL-OUTPUTS` in
+`scripts/tuna-hotplug-stress`. Edge previews on a secondary and slices 4 to
+8 are not implemented, so no test or proof covers them yet. What
+the decision started from:
+
+- The code before slice 1, as named above. The two inherited problems were reproduced
   with a throwaway test on commit `9635fcc78`: a 1280x800 output at x = 0,
   a 1024x768 one at x = 1280, and three half-width columns. With the first
   output primary, the third column was at x = 1280, `window_at` found it on
@@ -380,5 +436,4 @@ What it starts from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: the owner decision, then slices 1 to 8 with the tests and proofs
-  they name.
+- Open: secondary edge previews and slices 4 to 8, with the tests and proofs they name.

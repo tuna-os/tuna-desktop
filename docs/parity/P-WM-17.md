@@ -1,17 +1,65 @@
 # P-WM-17
 
-**Behavior:** Niri scroll mode keeps a separate view position for each workspace
+**Behavior:** Niri scroll mode keeps a separate view position for each workspace and stacks workspaces vertically
 
 **Status:** partial
 
-**Owner:** Vertical workspace slides (proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`) and per-output strips remain follow-ups tracked in #1669.
+**Owner:** per-output strips (slices 3 to 8 of `docs/adr/0019-scroll-mode-output-model.md`) remain, tracked in #1669.
 
 **Tests:**
 
 - cargo:scroll_view_offset_is_restored_per_workspace
+- cargo:each_workspace_strip_keeps_its_own_drawn_view
+- cargo:strip_columns_keep_one_owner_and_follow_the_primary
+- cargo:strip_sticky_column_stays_put_while_another_strip_shows_and_scrolls
 - proof:G-SCROLL-WORKSPACE-VIEW
+- proof:G-SCROLL-VERTICAL-SLIDE
+- proof:G-SCROLL-SWIPE
+- proof:G-SCROLL-SWIPE-FINGERS
+- cargo:strip_is_laid_out_on_a_primary_away_from_the_origin
+- cargo:strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin
+- cargo:overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards
+- cargo:strip_fullscreen_column_follows_the_primary
+- proof:H-SCROLL-ORIGIN
+- cargo:strip_columns_stay_off_the_neighbouring_output
+- proof:H-SCROLL-CLIP
+- cargo:each_output_keeps_its_own_strip_and_offset
+- cargo:a_secondary_strip_is_on_every_workspace_by_default
+- cargo:layout_events_see_secondary_columns_by_default
+- cargo:default_setting_strips_survive_primary_setting_and_output_changes
+- cargo:unplugging_the_primary_keeps_its_columns_on_their_workspaces
+- cargo:a_window_of_a_secondary_column_goes_to_no_other_workspace
+- proof:H-SCROLL-OUTPUTS
+- cargo:strip_popups_are_constrained_to_the_strips_output
+- cargo:strip_submenus_are_constrained_to_the_strips_output
+- cargo:strip_tab_indicators_stay_off_the_neighbouring_output
+- cargo:strip_columns_do_not_reach_the_neighbouring_outputs_consumers
+- cargo:a_column_past_the_strips_output_prefers_it
+- cargo:strip_columns_do_not_cover_windows_on_the_neighbouring_output
+- cargo:a_column_past_the_primary_stays_in_the_primarys_selector
+- cargo:strip_column_edges_do_not_catch_windows_on_the_neighbouring_output
+- cargo:strip_columns_take_no_placement_room_on_the_neighbouring_output
+- cargo:strip_columns_do_not_reach_the_neighbouring_outputs_panel_or_cover_it
+- cargo:strip_columns_are_paced_by_the_strips_output
+- cargo:strip_column_dialogs_maximize_on_the_strips_output
+- cargo:strip_column_bell_flashes_stay_off_the_neighbouring_output
+- cargo:strip_columns_obscure_only_what_they_show_on
+- cargo:strip_edge_preview_shows_a_column_clipped_at_a_neighbouring_output
+- cargo:strip_close_dialogs_belong_to_the_strips_output
+- cargo:a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400
+- cargo:a_swipes_release_uses_the_distance_of_its_axis
+- cargo:a_vertical_switch_stacks_the_next_workspace_below
+- cargo:right_to_left_mirrors_a_horizontal_switch_without_a_vertical_offset
+- cargo:a_press_during_a_sideways_swipe_or_its_release_finishes_sideways
+- cargo:a_vertical_swipe_during_a_sideways_release_settles_it_and_starts_vertical
+- cargo:a_vertical_slide_stacks_the_wallpapers_with_a_band_between
+- cargo:scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways
 
 **Evidence:**
 
 Scroll mode stores strip offsets per workspace, restores them when switching back, and keeps each offset with its workspace when insertion shifts indices.
 The desktop proof runs the workspace-view regression.
+Each strip also has its own drawn position and animation, so a switch does not slide one workspace's view in from another's, and a strip left mid-animation settles (part of `docs/adr/0019-scroll-mode-output-model.md` slice 3).
+Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
+A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
+A strip is laid out where its output is, the primary's wherever the primary is, with its edge preview (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on their owner's output, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output. Every output has a strip and view of its own, the focused window's being the active one. With `workspaces-only-on-primary` on, the default, a secondary output's strip is shown on every workspace; with it off, each workspace has its own. An unplugged output's columns are appended to the primary's, each on its workspace for a disconnected primary. A change of primary moves no column between outputs; only the views are keyed anew. A window of a secondary strip shown on every workspace cannot be moved to another one (part of slice 3; H-SCROLL-OUTPUTS). A client drag scrolls the strip of the output the pointer is on. Edge previews show only at the primary's edges, for its own strip. Edge previews on a secondary, restoring columns on replug, focusing an empty output and dragging between outputs are not implemented.

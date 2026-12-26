@@ -38,6 +38,7 @@ fn frozen() -> Frozen {
         title: title.into(),
         focused,
         slot: rect(x, 100.0, 300.0, 200.0),
+        output: "DP-1".into(),
         path: String::new(),
     };
     let picture = capture::tests::picture;
@@ -241,6 +242,26 @@ fn a_screenshot_takes_one_monitor_or_window() {
     tool.click("shot-window-1");
     assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(1))]);
     assert_eq!(tool.click("close-screenshot"), [Cmd::Shot(Shot::Close)]);
+}
+
+#[test]
+fn the_windows_are_on_their_own_monitors_and_the_arrows_go_between_them() {
+    let mut both = frozen();
+    both.windows[0].0.focused = true;
+    both.windows[1].0.focused = false;
+    both.windows[1].0.output = "DP-2".into();
+    both.windows[1].0.slot = rect(100.0, 100.0, 300.0, 200.0);
+    let mut s = session();
+    s.shot.open = Some(Same::new(both));
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool.click("take-window");
+    assert!(tool.runtime.find("shot-window-0").is_some());
+    assert!(tool.runtime.find("shot-window-1").is_none());
+    press(&mut tool, Key::Right, plain());
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(1))]);
+    press(&mut tool, Key::Left, plain());
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(0))]);
 }
 
 #[test]

@@ -13,17 +13,19 @@ away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 Runa checks no password and stores none. Its services do the asking. The three that ask for
 passwords are in `runa/src/agents`: they are the GTK shell's of December 2026, separated from the GTK
-windows. The GTK shell has gone on with its own, so **a fix in one has to be made in the other**.
-The rest are the GTK shell's own files, in `crates/shell-gtk/src`, which both shells run:
+windows. The GTK shell runs its own, polkit's and the keyring's from `crates/shell-agents`
+([ADR 0024](../../adr/0024-runa-polkit-keyring-consent.md)), so **a fix in one has to be made in the
+other**. The rest are files that both shells run, in `crates/shell-gtk/src` and
+`crates/shell-agents/src`:
 
 | Service | Asks for | Who checks the answer | Both shells |
 |---|---|---|---|
 | `agents/polkit.rs` | An administrator's right | polkit's helper, with PAM | No |
 | `agents/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Only `network_secrets.rs` |
-| `agents/keyring_prompter.rs`, `keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
+| `agents/keyring_prompter.rs`, `crates/shell-agents/src/keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
 | `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
-| `location.rs` | The location | The user; the portal's permission store remembers | Yes |
-| `shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
+| `crates/shell-agents/src/location.rs` | The location | The user; the portal's permission store remembers | Yes |
+| `crates/shell-agents/src/shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
 
 Runa's part:
 
@@ -37,7 +39,7 @@ Runa's part:
 
 While the session is locked, a parent's approval of more screen time shows
 [on the lock screen](lock-screen.md#the-time-a-parent-allows), and polkit's other requests wait, by
-the GTK shell's rules (`polkit_requests.rs`). A request that is open when the session locks starts over
+the GTK shell's rules (`crates/shell-agents/src/polkit_requests.rs`). A request that is open when the session locks starts over
 after the unlock, and an approval that is open when it unlocks is cancelled.
 
 A volume of VeraCrypt has GNOME's PIM, "Hidden Volume", "Windows System Volume" and "Uses Keyfiles",
@@ -131,5 +133,5 @@ before is back. `runa/methods` checks it with an input method that composes into
 The checks in `runa/prompts` have to run on a release build as well. On 2026-12-24 one granted an app
 the location (with accuracy 0) after "Deny": Rust 1.97 to 1.99.1 (LLVM 22 to 23.1.1) loses the
 comparison with 0 after `if level == 0 { 0 } else { level.min(max) }`. `clamp_accuracy` in
-`crates/shell-gtk/src/location.rs` no longer has that shape, and `runa-gpu.yml` runs the checks on
+`crates/shell-agents/src/location.rs` no longer has that shape, and `runa-gpu.yml` runs the checks on
 the release build.

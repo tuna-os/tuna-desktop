@@ -14,19 +14,27 @@ use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use tuna_clouddrive::engine::{
+    Access, Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Share, ShareKind,
+    Version,
+};
 use tuna_clouddrive::schedule::Schedule;
+
+/// So long that the file watch starts no sync.
+const NEVER_QUIET: Duration = Duration::from_secs(3600);
 
 /// Many syncs a second.
 pub const FAST: Schedule = Schedule {
     shortest: Duration::from_millis(10),
     longest: Duration::from_millis(50),
+    quiet: NEVER_QUIET,
 };
 
 /// The first sync, and then none that a test could see.
 pub const ONCE: Schedule = Schedule {
     shortest: Duration::from_secs(3600),
     longest: Duration::from_secs(3600),
+    quiet: NEVER_QUIET,
 };
 
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -49,8 +57,13 @@ struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
     versions: BTreeMap<String, Vec<Version>>,
+    shares: BTreeMap<String, Vec<Share>>,
+    /// What the versions that can be restored hold, by file and id.
+    contents: BTreeMap<(String, String), Vec<u8>>,
     /// Those of `files` that have no bytes to transfer.
     web_only: BTreeSet<String>,
+    /// Those of `files` whose listing has neither size nor time.
+    unlisted: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
@@ -64,6 +77,7 @@ struct Remote {
     during_revision: Option<Hook>,
     during_upload: Option<Hook>,
     before_upload: Option<Hook>,
+    during_restore: Option<Hook>,
 }
 
 #[derive(Default)]
@@ -102,6 +116,11 @@ impl MockRemote {
         remote.web_only.insert(path.to_owned());
     }
 
+    /// Lists a file without its size and time.
+    pub fn omit_metadata(&self, path: &str) {
+        self.lock().unlisted.insert(path.to_owned());
+    }
+
     pub fn remove(&self, path: &str) {
         let mut remote = self.lock();
         remote.files.remove(path);
@@ -134,6 +153,18 @@ impl MockRemote {
         self.lock().web_urls.insert(path.to_owned(), url.to_owned());
     }
 
+    /// The shares the remote gives for a file. Without a call the file has no
+    /// sharing.
+    pub fn set_shares(&self, path: &str, shares: &[(ShareKind, Access, Option<&str>)]) {
+        let share = |&(kind, access, name): &(ShareKind, Access, Option<&str>)| Share {
+            kind,
+            access,
+            name: name.map(str::to_owned),
+        };
+        let shares = shares.iter().map(share).collect();
+        self.lock().shares.insert(path.to_owned(), shares);
+    }
+
     /// The earlier versions the remote gives for a file, in this order and
     /// whatever they contain: (id, modified, size). Without a call the file has
     /// no version history.
@@ -145,6 +176,28 @@ impl MockRemote {
         };
         let versions = versions.iter().map(version).collect();
         self.lock().versions.insert(path.to_owned(), versions);
+    }
+
+    /// Adds an earlier version that can be restored.
+    pub fn add_version(&self, path: &str, id: &str, modified: i64, content: &str) {
+        let mut remote = self.lock();
+        let version = Version {
+            id: id.to_owned(),
+            modified,
+            size: content.len() as u64,
+        };
+        remote
+            .versions
+            .entry(path.to_owned())
+            .or_default()
+            .push(version);
+        let key = (path.to_owned(), id.to_owned());
+        remote.contents.insert(key, content.as_bytes().to_vec());
+    }
+
+    /// Runs once as the next restore arrives, before its revision check.
+    pub fn during_next_restore(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_restore = Some(Box::new(hook));
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -214,7 +267,7 @@ impl Engine for MockRemote {
             folder => format!("{folder}/"),
         };
         let mut items = BTreeMap::new();
-        for (path, (_, number)) in &remote.files {
+        for (path, (content, number)) in &remote.files {
             let Some(rest) = path.strip_prefix(&prefix) else {
                 continue;
             };
@@ -223,13 +276,21 @@ impl Engine for MockRemote {
                 None if remote.web_only.contains(path) => (rest, ItemKind::WebOnly),
                 None => (rest, ItemKind::File(revision(*number))),
             };
-            items.insert(name.to_owned(), kind);
+            let listed = matches!(kind, ItemKind::File(_)) && !remote.unlisted.contains(path);
+            let size = listed.then_some(content.len() as u64);
+            let modified = listed.then_some(1_700_000_000 + *number as i64);
+            items.insert(name.to_owned(), (kind, size, modified));
         }
         let raw = remote.raw_names.iter().filter(|_| folder.is_empty());
         Ok(items
             .into_iter()
-            .chain(raw.map(|name| (name.clone(), ItemKind::File(revision(0)))))
-            .map(|(name, kind)| RemoteItem { name, kind })
+            .chain(raw.map(|name| (name.clone(), (ItemKind::File(revision(0)), None, None))))
+            .map(|(name, (kind, size, modified))| RemoteItem {
+                name,
+                kind,
+                size,
+                modified,
+            })
             .collect())
     }
 
@@ -297,12 +358,63 @@ impl Engine for MockRemote {
         Ok(remote.web_urls.get(path).cloned())
     }
 
+    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        let remote = self.up()?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.shares.get(path).cloned())
+    }
+
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
         let remote = self.up_with_bytes(path)?;
         if !remote.files.contains_key(path) {
             return Err(EngineError::NotFound);
         }
         Ok(remote.versions.get(path).cloned())
+    }
+
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        let hook = self.up()?.during_restore.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut remote = self.up_with_bytes(path)?;
+        let (replaced, number) = remote.files.get(path).ok_or(EngineError::NotFound)?.clone();
+        if revision(number) != *expected {
+            return Err(EngineError::RevisionMismatch);
+        }
+        if !remote.versions.contains_key(path) {
+            return Ok(None);
+        }
+        let key = (path.to_owned(), id.to_owned());
+        let content = remote
+            .contents
+            .get(&key)
+            .ok_or(EngineError::NotFound)?
+            .clone();
+        remote.clock += 1;
+        let now = remote.clock;
+        remote.files.insert(path.to_owned(), (content, now));
+        // The replaced content is an earlier version now.
+        let version = Version {
+            id: format!("replaced-{number}"),
+            modified: number as i64,
+            size: replaced.len() as u64,
+        };
+        let key = (path.to_owned(), version.id.clone());
+        remote.contents.insert(key, replaced);
+        remote
+            .versions
+            .entry(path.to_owned())
+            .or_default()
+            .push(version);
+        Ok(Some(()))
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
@@ -313,5 +425,64 @@ impl Engine for MockRemote {
         }
         remote.files.remove(path);
         Ok(())
+    }
+}
+
+/// The engine of the WebDAV test server, which is `http`, with its web
+/// addresses as `https`: the drive refuses any other.
+pub struct Https(pub tuna_clouddrive::webdav::WebDav);
+
+impl Engine for Https {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        self.0.list(folder)
+    }
+
+    fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        self.0.revision(path)
+    }
+
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError> {
+        self.0.fetch(path, into)
+    }
+
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        size: u64,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError> {
+        self.0.upload(path, content, size, replaces)
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        self.0.search(query, limit, wanted)
+    }
+
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
+        let url = self.0.web_url(path)?;
+        Ok(url.map(|url| url.replacen("http:", "https:", 1)))
+    }
+
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        self.0.versions(path)
+    }
+
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        self.0.restore(path, id, expected)
+    }
+
+    fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
+        self.0.delete(path, replaces)
     }
 }

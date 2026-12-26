@@ -2028,7 +2028,7 @@ pass G-SEARCH-PROVIDER-SETTINGS "enabled, sort-order and disable-external change
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"
 sleep 1
-grid_fade_mark="$(log_mark)"
+grid_slide_mark="$(log_mark)"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid.json" 20 --press "Show Apps" ||
     fail G-OV-APPGRID "could not press Show Apps"
 showing "$ARTIFACTS/a11y-grid.json" "Tuna Probe" ||
@@ -2040,15 +2040,74 @@ cstate '.overview_app_grid and .overview_motion.last_morph.cause == "app-grid" a
 # 1920x1200, drew the strip over the first icon row).
 cstate '.overview_app_grid and (.workspace_cards | length) > 0 and ([.layers[] | select(.namespace == "tuna-shell-appgrid")] | length) > 0 and ([.workspace_cards[] | .rect[1] + .rect[3]] | max) <= ([.layers[] | select(.namespace == "tuna-shell-appgrid") | .rect[1]] | first)' "workspace strip above the grid" ||
     fail G-OV-APPGRID "the workspace strip overlaps the app grid"
-pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it"
-# GNOME's animateSwitch: the grid fades in over 400 ms after 100 ms.
-log_wait "$grid_fade_mark" "grid-anim grid-fade-in settle" || fail G-GRID-FADE "the grid's fade-in never settled"
-log_has "$grid_fade_mark" "grid-anim grid-fade-in start ms=500 motion=full" ||
-    fail G-GRID-FADE "the grid did not fade in over 400 ms after 100 ms"
-grid_fade_ms="$(settle_ms "$grid_fade_mark" grid-fade-in)"
-[ "${grid_fade_ms:-0}" -ge 490 ] || fail G-GRID-FADE "the grid fade settled after ${grid_fade_ms:-?} ms, not 500"
-pass G-GRID-FADE "Show Apps fades the grid in over GNOME's 400 ms after a 100 ms delay"
+# GNOME 51 draws the app grid's cards square: its clip radius ends at 0.
+cstate '.overview_app_grid and .overview_motion.card_radius == 0' "square app grid card" ||
+    fail G-OV-APPGRID "the app grid card's corners are not square: $(jq -c .overview_motion.card_radius "$CSTATE")"
+# The grid's surface reaches the monitor's bottom; the dash draws over it.
+cstate '([.layers[].namespace] | index("tuna-shell-appgrid")) as $grid | ([.layers[].namespace] | index("tuna-shell-dash")) as $dash | $grid != null and $dash != null and $grid < $dash' "dash above the app grid" ||
+    fail G-OV-APPGRID "the app grid is stacked over the dash"
+# GNOME's app display rises from below the monitor over 250 ms
+# ease-out-sine and goes back, at full opacity (overviewControls.js
+# `_getAppDisplayBoxForState`; overview-transitions-reference.json).
+log_wait "$grid_slide_mark" "grid-anim grid-slide-rest shown=true opacity=1.000 dy=0.0" ||
+    fail G-OV-APPGRID "the app grid never slid into place"
+log_has "$grid_slide_mark" "grid-anim grid-slide in start from=568.0 to=0.0 ms=250 motion=full" ||
+    fail G-OV-APPGRID "Show Apps did not slide the grid over 250 ms"
 scrot "$ARTIFACTS/11-app-grid.png" >/dev/null
+grid_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide.json" 20 --press "Show Apps" ||
+        { real_clock; fail G-OV-APPGRID "could not press Show Apps"; }
+}
+grid_traced() {
+    for grid_line in "$@"; do
+        log_wait "$grid_slide_mark" "grid-anim $grid_line" ||
+            { real_clock; fail G-OV-APPGRID "no trace: $grid_line"; }
+    done
+}
+# Start, progress and settle both ways at exact delays on the frozen
+# proof clock: `dy` is how far below its place the grid is drawn.
+anim_clock 0
+cstate '.animation_clock_manual' "frozen grid-slide clock" ||
+    fail G-OV-APPGRID "the clock file did not freeze animation time"
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-slide out start from=0.0 to=568.0 ms=250 motion=full clock=manual"
+anim_clock 125
+grid_traced "grid-slide frame dy=401.6"
+anim_clock 250
+grid_traced "grid-slide-rest shown=false opacity=1.000 dy=0.0"
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-slide in start from=568.0 to=0.0 ms=250 motion=full clock=manual"
+anim_clock 375
+grid_traced "grid-slide frame dy=166.4"
+anim_clock 500
+grid_traced "grid-slide-rest shown=true opacity=1.000 dy=0.0"
+real_clock || fail G-OV-APPGRID "removing the clock file did not resume real time"
+# Reduced Motion does not slide: the grid fades, out over 400 ms and in
+# over 400 ms after 100 ms (AppDisplay animateSwitch).
+motion_policy FadesOnly
+sleep 0.3
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-fade-out start ms=400 motion=fade-only" "grid-fade-out settle"
+grid_press
+grid_traced "grid-fade-in start ms=500 motion=fade-only" "grid-fade-in settle"
+grid_fade_ms="$(settle_ms "$grid_slide_mark" grid-fade-in)"
+[ "${grid_fade_ms:-0}" -ge 490 ] || fail G-GRID-FADE "the grid fade settled after ${grid_fade_ms:-?} ms, not 500"
+! log_has "$grid_slide_mark" "grid-anim grid-slide" || fail G-OV-APPGRID "Reduced Motion slid the grid"
+pass G-GRID-FADE "Reduced Motion fades the grid in over GNOME's 400 ms after a 100 ms delay instead of sliding it"
+motion_policy Off
+sleep 0.3
+grid_slide_mark="$(log_mark)"
+grid_press
+grid_traced "grid-fade-out instant motion=off"
+grid_press
+grid_traced "grid-fade-in instant motion=off"
+! log_has "$grid_slide_mark" "grid-anim grid-slide" || fail G-OV-APPGRID "animations off slid the grid"
+motion_policy Full
+sleep 0.3
+pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it and the dash over it; the grid slides up from below the monitor and back over 250 ms ease-out-sine, fades under Reduced Motion and is instant with animations off"
 xdotool key Escape
 
 # App folders, from GNOME's own keys.
@@ -2439,9 +2498,10 @@ xdotool key Escape
 cstate '.overview_open | not' "dash overview closed" || fail G-DASH-MOTION "the overview would not close"
 pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
 
-# GNOME 51's dash dims to opacity 128/255 and back over 125 ms
-# ease-out-quad while a window preview is dragged (`_onWindowDragBegin`/
-# `_onWindowDragEnd`, dash.js; wire 0.67 `OverviewWindowDrag`, #499).
+# GNOME 51's dash dims to opacity 128/255 over 125 ms ease-out-quad while
+# a window preview is dragged and restores ease-in-quad
+# (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js; wire 0.67
+# `OverviewWindowDrag`, #499).
 motion_policy Full
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for drag fade" ||
@@ -2489,8 +2549,8 @@ xdotool mouseup 1
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
     { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
 dash_after 62
-log_wait "$drag_mark" "dash drag-fade frame opacity=0.8735" ||
-    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-out-quad curve"; }
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6245" ||
+    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-in-quad curve"; }
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
@@ -2539,7 +2599,137 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
-pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+
+# GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
+# grid under it the other way (overviewControls.js `_onSearchChanged`,
+# #499).
+motion_policy Full
+xdotool key super+a
+cstate '.overview_open and .overview_app_grid' "app grid for search fade" ||
+    fail G-SEARCH-FADE "Super+A did not show the app grid"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen search-fade clock" ||
+    fail G-SEARCH-FADE "the clock file did not freeze animation time"
+search_fade_clock=0
+search_fade_after() {
+    search_fade_clock=$((search_fade_clock + $1))
+    anim_clock "$search_fade_clock"
+}
+# MARK, then each line the shell must have traced since.
+search_fade_traced() {
+    search_fade_mark="$1"
+    shift
+    for search_fade_line in "$@"; do
+        log_wait "$search_fade_mark" "grid-anim $search_fade_line" ||
+            { real_clock; fail G-SEARCH-FADE "no trace: $search_fade_line"; }
+    done
+}
+for search_fade_policy in Full:full FadesOnly:fade-only; do
+    motion_policy "${search_fade_policy%:*}"
+    sleep 0.3
+    search_fade_motion="ms=250 motion=${search_fade_policy#*:} clock=manual"
+    fade_mark="$(log_mark)"
+    xdotool type --delay 40 "report"
+    search_fade_traced "$fade_mark" "search-results in start from=0.0000 $search_fade_motion" \
+        "search-grid out start from=1.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.7500" \
+        "search-grid frame opacity=0.2500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=1.0000" \
+        "search-grid settle opacity=0.0000"
+    fade_mark="$(log_mark)"
+    xdotool key Escape
+    search_fade_traced "$fade_mark" "search-results out start from=1.0000 $search_fade_motion" \
+        "search-grid in start from=0.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.2500" \
+        "search-grid frame opacity=0.7500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=0.0000" \
+        "search-grid settle opacity=1.0000"
+done
+a11y_until "$ARTIFACTS/a11y-search-faded.json" \
+    'any(.[]; .name == "Quarterly Report.odt" and .showing) | not' 10 ||
+    { real_clock; fail G-SEARCH-FADE "a faded-out result stayed in the accessibility tree"; }
+motion_policy Off
+sleep 0.3
+fade_mark="$(log_mark)"
+xdotool type --delay 40 "report"
+search_fade_traced "$fade_mark" "search-results in instant motion=off" \
+    "search-grid out instant motion=off"
+fade_mark="$(log_mark)"
+xdotool key Escape
+search_fade_traced "$fade_mark" "search-results out instant motion=off" \
+    "search-grid in instant motion=off"
+motion_policy Full
+real_clock || fail G-SEARCH-FADE "removing the clock file did not resume real time"
+xdotool key Escape
+if ! cstate '.overview_open | not' "search-fade overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "search-fade overview closed" ||
+        fail G-SEARCH-FADE "the overview would not close"
+fi
+pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad on the proof clock, the app grid under them the other way; Reduced Motion keeps the fades, animations off is instant"
+
+# GNOME 51 slides the app display up from below the screen on Show Apps, and
+# back down, over 250 ms ease-out-sine at full opacity
+# (overviewControls.js `_getAppDisplayBoxForState`, #499). From y=800 to
+# y=232 here, 568 px.
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and (.overview_app_grid | not)' "picker for grid slide" ||
+    fail G-GRID-SLIDE "the overview did not open on the window picker"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen grid-slide clock" ||
+    fail G-GRID-SLIDE "the clock file did not freeze animation time"
+grid_slide_mark="$(log_mark)"
+xdotool key super+a
+grid_slide_traced() {
+    log_wait "$grid_slide_mark" "grid-anim grid-slide $1" ||
+        { real_clock; fail G-GRID-SLIDE "no trace: $1"; }
+}
+grid_slide_traced "in start from=568.0 to=0.0 ms=250 motion=full clock=manual"
+anim_clock 125
+grid_slide_traced "frame dy=166.4"
+anim_clock 250
+grid_slide_traced "settle dy=0.0"
+# The way down on real time: the grid hides once the slide lands.
+real_clock || fail G-GRID-SLIDE "removing the clock file did not resume real time"
+grid_slide_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-hide.json" 20 --press "Show Apps" ||
+    fail G-GRID-SLIDE "could not press Show Apps"
+grid_slide_traced "out start from=0.0 to=568.0 ms=250 motion=full clock=real"
+grid_slide_traced "settle dy=568.0"
+for grid_slide_policy in FadesOnly:fade-only Off:off; do
+    motion_policy "${grid_slide_policy%:*}"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    xdotool key super+a
+    log_wait "$grid_slide_mark" "grid-anim grid-fade-in " ||
+        fail G-GRID-SLIDE "no fade in place of the slide in (${grid_slide_policy#*:})"
+    cstate '.overview_app_grid' "app grid without a slide" ||
+        fail G-GRID-SLIDE "Super+A did not show the app grid"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-${grid_slide_policy%:*}.json" 20 --press "Show Apps" ||
+        fail G-GRID-SLIDE "could not press Show Apps"
+    log_wait "$grid_slide_mark" "grid-anim grid-fade-out " ||
+        fail G-GRID-SLIDE "no fade in place of the slide out (${grid_slide_policy#*:})"
+    ! log_has "$grid_slide_mark" "grid-anim grid-slide" ||
+        fail G-GRID-SLIDE "the grid slid with motion ${grid_slide_policy#*:}"
+done
+motion_policy Full
+xdotool key Escape
+if ! cstate '.overview_open | not' "grid-slide overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "grid-slide overview closed" ||
+        fail G-GRID-SLIDE "the overview would not close"
+fi
+pass G-GRID-SLIDE "Show Apps slides the app grid up 568 px over 250 ms ease-out-sine on the proof clock and back down; Reduced Motion and animations off do not slide it"
 
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape
@@ -3280,15 +3470,80 @@ nm_request vpn 0
 nm_answered '^ProofSecrets vpn flags=0 password=vpn-password username=alice' || fail G-NM-VPN "stored VPN password not reused"
 pass G-NM-VPN "external-UI VPN helper drives shell prompt, returned secret dictionary and keyring reuse"
 
+# PopupSubMenu.open/close in the running shell (#3021): the shell traces
+# each distinct frame it draws, read here on the frozen proof clock.
+submenu_clock_fail() {
+    real_clock
+    fail G-TRANSIENT-POPUP-SUBMENU-CLOCK "$1"
+}
+# The popup-submenu lines the shell logged from line $1 of its log on.
+submenu_lines() {
+    sed -n "$1,\$p" "$LOG" | grep -a '^tuna-shell-gtk: transient popup-submenu ' || true
+}
+# Wait up to 5 s for a frame logged from line $1 on whose extent and arrow
+# angle are $2 and $3.
+submenu_frame() {
+    sf_end=$(($(date +%s) + 5))
+    while [ "$(date +%s)" -le "$sf_end" ]; do
+        submenu_lines "$1" | awk -v e="$2" -v a="$3" '
+            $4 == "frame" {
+                split($5, x, "="); split($6, y, "=")
+                de = x[2] - e; da = y[2] - a
+                if (de * de < 0.000004 && da * da < 0.04) found = 1
+            }
+            END { exit !found }' && return 0
+        sleep 0.05
+    done
+    return 1
+}
+# Press the adapter's item with the clock at $2 ms, then step it 50 and
+# 250 ms on: $1 names the direction, $3/$4, $5/$6 and $7/$8 are the extent
+# and angle due 0, 50 and 250 ms in.
+submenu_samples() {
+    ss_press=$(($(wc -l <"$LOG") + 1))
+    qs_press "Wired (enp1s0)" "submenu-clock-$1" ||
+        submenu_clock_fail "could not press the adapter's item to $1 its submenu"
+    wait_log "$ss_press" '^tuna-shell-gtk: transient popup-submenu frame ' 5 ||
+        submenu_clock_fail "the submenu drew no frame on $1"
+    # A menu that needs a scrollbar lands its submenu at once, as GNOME's does.
+    submenu_frame "$ss_press" "$3" "$4" ||
+        submenu_clock_fail "the submenu did not start its $1 animation at extent $3, angle $4 (if it landed at once, the quick settings menu needs a scrollbar at this size, or animations are off): $(submenu_lines "$ss_press" | head -3)"
+    ss_mark=$(($(wc -l <"$LOG") + 1))
+    anim_clock $(($2 + 50))
+    submenu_frame "$ss_mark" "$5" "$6" ||
+        submenu_clock_fail "50 ms into its $1 the submenu was not at extent $5, angle $6 (250 ms ease-out expo): $(submenu_lines "$ss_mark" | tail -3)"
+    ! submenu_lines "$ss_press" | grep -q ' settled ' ||
+        submenu_clock_fail "the submenu's $1 settled before 250 ms"
+    ss_mark=$(($(wc -l <"$LOG") + 1))
+    anim_clock $(($2 + 250))
+    submenu_frame "$ss_mark" "$7" "$8" ||
+        submenu_clock_fail "250 ms into its $1 the submenu was not at extent $7, angle $8: $(submenu_lines "$ss_mark" | tail -3)"
+    wait_log "$ss_mark" '^tuna-shell-gtk: transient popup-submenu settled after 250 ms of 250 ms$' 5 ||
+        submenu_clock_fail "the submenu's $1 did not settle at 250 ms"
+}
+
 # NMSectionItem use-submenu changes live when a second adapter arrives.
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
     --object-path /org/freedesktop/NetworkManager --method org.tuna.Proof.Network.SecondWired true >/dev/null
 sleep 1
 open_qs
+submenu_menu_mark=$(($(wc -l <"$LOG") + 1))
 qs_press "Wired Menu" wired-several || fail G-NM-WIRED "could not open wired menu"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wired-several.json" 20 || fail G-NM-WIRED "dump failed"
 showing "$ARTIFACTS/a11y-wired-several.json" "Wired (enp1s0)" || fail G-NM-WIRED "first adapter has no submenu"
 showing "$ARTIFACTS/a11y-wired-several.json" "Wired (enp2s0)" || fail G-NM-WIRED "second adapter has no submenu"
+# The Wired menu's own open runs on the real clock: let it end first.
+wait_log "$submenu_menu_mark" '^tuna-shell-gtk: transient submenu settled ' 10 ||
+    fail G-TRANSIENT-POPUP-SUBMENU-CLOCK "the Wired menu never finished opening"
+anim_clock 0
+cstate '.animation_clock_manual' "submenu frozen clock" ||
+    submenu_clock_fail "the clock did not freeze"
+# Expanded at 0 ms, then collapsed at 250 ms, which leaves it closed for
+# G-NM-WIRED.
+submenu_samples open 0 0 0 0.75 67.5 1 90
+submenu_samples close 250 1 90 0.25 22.5 0 0
+real_clock
+pass G-TRANSIENT-POPUP-SUBMENU-CLOCK "in the running shell, the wired adapter's popup submenu expands and collapses over 250 ms ease-out expo on the proof clock: traced extent 0, 0.75, 1 and arrow 0, 67.5, 90 degrees at 0, 50 and 250 ms, the reverse on close, settled only at 250 ms"
 qs_press "Wired (enp1s0)" wired-submenu || fail G-NM-WIRED "could not expand adapter submenu"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wired-submenu.json" 20 || fail G-NM-WIRED "submenu dump failed"
 "$PY" - "$ARTIFACTS/a11y-wired-submenu.json" <<'WIREDTREE' || fail G-NM-WIRED "connection action not inside expanded adapter"
@@ -6129,6 +6384,36 @@ menu_ghost() {
 menu_drawn() {
     cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' "menu drawn" 10
 }
+# The same close in rendered pixels, below the 32 px top bar (its button
+# highlight and clock are no part of the close). A grab waits for the screen
+# to repaint and hold still, without moving the proof clock.
+menu_close_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/menu-close-$1.png" --top 32 ${2:+--after "$ARTIFACTS/menu-close-$2.png"} ||
+        fail G-TRANSIENT-CLOSE-CLOCK "no settled screenshot of the menu close ($1)"
+}
+# Both pixel checks predict the 75 ms frame by moving the background with the
+# menu, which holds only over a flat one, and earlier gates leave windows
+# with text behind the date menu (#3112): cover them with a plain window.
+menu_backdrop_up() {
+    printf '{"generation": 1, "request": "maximize"}' >"$ARTIFACTS/menu-backdrop.json"
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_SOLID_BACKGROUND=1 TUNA_TEST_NO_HEADER=1 \
+        TUNA_TEST_APP_ID=tuna-test-backdrop TUNA_TEST_REQUESTS="$ARTIFACTS/menu-backdrop.json" \
+        "$PY" "$ROOT/scripts/lib/tuna-test-window.py" " " "#3584e4" \
+        >"$ARTIFACTS/window-menu-backdrop.log" 2>&1 &
+    menu_backdrop_pid=$!
+    cstate ".focused_app_id == \"tuna-test-backdrop\" and any(.windows[]; .app_id == \"tuna-test-backdrop\" and .rect == [0, 32, $WIDTH, $((HEIGHT - 32))])" "maximized menu backdrop" ||
+        fail G-TRANSIENT-CLOSE-CLOCK "no maximized plain window to check the menu's pixels over"
+}
+menu_backdrop_down() {
+    kill "$menu_backdrop_pid"
+    cstate 'all(.windows[]; .app_id != "tuna-test-backdrop")' "menu backdrop closed" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the menu backdrop window did not close"
+}
+menu_backdrop_up
+# The pointer goes where open_calendar clicks, so no hover differs later.
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
+menu_close_grab before
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-open.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
@@ -6142,6 +6427,7 @@ menu_drawn ||
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0 and .duration_ms == 150 and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1 and .motion and (.fade_only | not)')" "frozen menu close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "Escape did not start a frozen 150 ms BoxPointer close"
+menu_close_grab 0ms before
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-frozen.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
 hidden "$ARTIFACTS/a11y-menu-close-frozen.json" "Previous month" ||
@@ -6161,9 +6447,15 @@ menu_close_expected="$(jq -er '.families["panel-menu-close"].samples
 cstate "$(menu_ghost ".elapsed_ms == 75 and $menu_close_expected")" "menu close at GNOME's 75 ms frame" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu was not where GNOME 51 drew it 75 ms in: $menu_close_expected"
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-75ms.json"
+menu_close_grab 75ms 0ms
 anim_clock 150
 cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "started"' "menu close at 150 ms" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu close had not finished 150 ms in"
+menu_close_grab 150ms 75ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check \
+    "$ARTIFACTS/menu-close-before.png" "$ARTIFACTS/menu-close-0ms.png" \
+    "$ARTIFACTS/menu-close-75ms.png" "$ARTIFACTS/menu-close-150ms.png" --top 32 ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the rendered menu close was not GNOME's curve at 75 ms (errors above)"
 # Opening again replaces a close under way (BoxPointer.open). The menu
 # opens on the proof clock now (Player runs on anim_clock), so step the
 # clock a full MENU_MS past the reopen or the open never leaves t=0 and
@@ -6220,4 +6512,127 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
-pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
+pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms, where the date menu's rendered pixels are that curve too; reopening replaces the close; a button hidden under its menu closes it unanimated"
+
+# BoxPointer.open in rendered pixels, the close's counterpart: GTK draws it,
+# so the screen with the menu closed is the background and the 150 ms frame
+# the menu at rest. Grabs never move the proof clock.
+menu_open_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/menu-open-$1.png" --top 32 ${2:+--after "$ARTIFACTS/menu-open-$2.png"} ||
+        fail G-TRANSIENT-OPEN-CLOCK "no settled screenshot of the menu open ($1)"
+}
+# The pointer goes where open_calendar clicks, as for the close.
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
+menu_open_grab closed
+anim_clock 0
+cstate '.animation_clock_manual and .motion_policy == "full" and .menu_close.retained == 0 and (.menu_close.closing | length) == 0' "frozen clock, menu closed" ||
+    fail G-TRANSIENT-OPEN-CLOCK "the clock did not freeze or a menu was still open"
+open_calendar
+anim_clock 75
+menu_open_grab 75ms closed
+anim_clock 150
+menu_open_grab 150ms 75ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-open \
+    "$ARTIFACTS/menu-open-closed.png" "$ARTIFACTS/menu-open-75ms.png" \
+    "$ARTIFACTS/menu-open-150ms.png" --top 32 ||
+    fail G-TRANSIENT-OPEN-CLOCK "the rendered menu open was not GNOME's curve at 75 ms (errors above)"
+real_clock
+xdotool key Escape
+cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0' "date menu closed again" 5 ||
+    fail G-TRANSIENT-OPEN-CLOCK "the date menu did not close after the open check"
+pass G-TRANSIENT-OPEN-CLOCK "the date menu's rendered pixels 75 ms into BoxPointer.open on the proof clock are three quarters of its 150 ms frame's difference from the closed screen, 1.5px up and 99% about its top centre"
+
+# The OSD's fade-out in rendered pixels, over the same flat backdrop. Its
+# 1.5 s hide timer runs on real time, its fade on the proof clock: freeze the
+# clock once the fade-in has settled, and the fade-out the timer starts stands
+# at full opacity until the clock moves.
+osd_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/osd-$1.png" --top 32 ${2:+--after "$ARTIFACTS/osd-$2.png"} ||
+        fail G-TRANSIENT-OSD-CLOCK "no settled screenshot of the OSD ($1)"
+}
+osd_volume_before="$(cat "$VOLUME_FILE")"
+osd_grab before
+osd_mark="$(log_mark)"
+# The native volume binding (no gsd-media-keys here) shows the volume OSD.
+xdotool key XF86AudioRaiseVolume
+log_wait "$osd_mark" "tuna-shell-gtk: transient osd settled after" ||
+    fail G-TRANSIENT-OSD-CLOCK "the volume key showed no OSD that faded in"
+anim_clock 0
+cstate '.animation_clock_manual and .motion_policy == "full"' "frozen clock, OSD shown" ||
+    fail G-TRANSIENT-OSD-CLOCK "the clock did not freeze"
+osd_grab full before
+# Well past HIDE_AFTER (1.5 s): the fade-out has started, and holds at 0 ms.
+sleep 3
+anim_clock 50
+osd_grab 50ms full
+anim_clock 100
+osd_grab 100ms 50ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-osd \
+    "$ARTIFACTS/osd-before.png" "$ARTIFACTS/osd-full.png" \
+    "$ARTIFACTS/osd-50ms.png" "$ARTIFACTS/osd-100ms.png" --top 32 ||
+    fail G-TRANSIENT-OSD-CLOCK "the rendered OSD fade-out was not GNOME's curve at 50 ms (errors above)"
+real_clock
+pass G-TRANSIENT-OSD-CLOCK "the volume OSD's rendered pixels 50 ms into its 100 ms fade-out on the proof clock are a quarter of its full frame's difference from the background, which it has left at 100 ms"
+
+# The OSD's level ease in rendered pixels: a visible OSD eases its bar from
+# the level it shows to the new one. Show 10%, then raise from 84% to 90% on a
+# frozen clock. The 1.5 s hide timer runs on real time: each sample gets its
+# own two key presses and one clock step right after its 0 ms grab, and fails
+# if either came too late to rule out a fade-out under way.
+osd_level_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/osd-level-$1.png" --top 32 --min-changed 40 \
+        --after "$ARTIFACTS/osd-level-$2.png" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "no settled screenshot of the OSD level ($1)"
+}
+# Show the OSD at 10% with a volume key and freeze the clock once it is in.
+osd_level_show() {
+    # The last OSD's hide timer and fade-out, on real time.
+    sleep 2
+    echo 0.04 >"$VOLUME_FILE"
+    osd_mark="$(log_mark)"
+    osd_level_pressed="$(date +%s%N)"
+    xdotool key XF86AudioRaiseVolume
+    log_wait "$osd_mark" "tuna-shell-gtk: transient osd settled after" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the volume key showed no OSD that faded in"
+    anim_clock 0
+    cstate '.animation_clock_manual and .motion_policy == "full"' "frozen clock, OSD level shown" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the clock did not freeze"
+}
+osd_level_in_time() {
+    [ "$((($(date +%s%N) - osd_level_pressed) / 1000000))" -lt 1400 ] ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "$1 came 1.4 s or more after the last key: the OSD may have started to hide"
+}
+osd_level_muted_before="$(cat "$VOLUME_MUTED_FILE")"
+echo 0 >"$VOLUME_MUTED_FILE"
+# What the screen shows before the measured key, to tell its repaint by. A
+# fade-out the timer starts during this grab holds on the frozen clock.
+osd_level_show
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+    "$ARTIFACTS/osd-level-shown.png" --top 32 ||
+    fail G-TRANSIENT-OSD-LEVEL-CLOCK "no settled screenshot of the shown OSD level"
+real_clock
+for osd_level_ms in 50 100; do
+    osd_level_show
+    osd_level_in_time "the second key"
+    echo 0.84 >"$VOLUME_FILE"
+    osd_level_pressed="$(date +%s%N)"
+    xdotool key XF86AudioRaiseVolume
+    # The icon changes with the key, the bar not before the clock moves.
+    osd_level_grab "0ms-$osd_level_ms" shown
+    anim_clock "$osd_level_ms"
+    osd_level_in_time "the $osd_level_ms ms step"
+    osd_level_grab "${osd_level_ms}ms" "0ms-$osd_level_ms"
+    real_clock
+done
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-level \
+    "$ARTIFACTS/osd-level-0ms-50.png" "$ARTIFACTS/osd-level-50ms.png" \
+    "$ARTIFACTS/osd-level-100ms.png" --top 32 ||
+    fail G-TRANSIENT-OSD-LEVEL-CLOCK "the rendered OSD level ease was not GNOME's curve at 50 ms (errors above)"
+echo "$osd_volume_before" >"$VOLUME_FILE"
+echo "$osd_level_muted_before" >"$VOLUME_MUTED_FILE"
+"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+menu_backdrop_down
+pass G-TRANSIENT-OSD-LEVEL-CLOCK "the visible volume OSD's level bar, 50 ms into its 100 ms ease on the proof clock, has its rendered filled edge three quarters of the way from the old level to the new"

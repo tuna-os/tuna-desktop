@@ -45,9 +45,10 @@ user runs), **proposed** (an open merge request, draft or discussion),
 - **Tuna Desktop matches GNOME 51 today.** The compositor implements
   `xdg_session_manager_v1` v1 (#840), and `org.gnome.SessionManager`
   reports `RestoreSupported` false. The ledger row
-  [P-SY-08](../parity/P-SY-08.md) is **partial**: it lacks multi-output
-  hardware and a stock GTK 4.26 app. A pinned GTK 4.23.2 app (nested) and
-  the installed logout and reboot path are proven.
+  [P-SY-08](../parity/P-SY-08.md) is **pass** for GNOME 51 parity. A
+  pinned GTK 4.23.2 app (nested) and the installed logout and reboot path
+  are proven; multi-output hardware and a stock GTK 4.26 app are later,
+  unproven scope.
 - **Recommendation:** finish and prove the compositor half now (slices 1
   to 3, about 1.5 weeks). Build the relaunch half behind an off switch
   next (slice 4, about 1.5 weeks), using gnome-session 51's private API so
@@ -539,7 +540,7 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 the feature.
 
 Multi-output restore on real hardware stays a hardware-qualification
-item (#1072), not a slice.
+item (#1049), not a slice.
 
 ## Risks
 

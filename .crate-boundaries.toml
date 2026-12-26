@@ -96,6 +96,18 @@ reason = """The attended-help library (#1825, ADR 0022, ADR 0023) only keeps an 
 cycle and runs its pairing handshake over byte messages: transport stays with a later service, consent and capture stay with the portal and the compositor, and a later split into its own
 repository must stay a file move, so it links no toolkit, IPC, media or other workspace crate."""
 
+[[rule]]
+name = "remote-assist-transport"
+crates = ["tuna-assisted"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-assist", "postcard", "zbus", "zbus_*", "zvariant", "zvariant_*"]
+reason = """The attended-help LAN transport and service (#1825, ADR 0023 steps 3a to 3b-ii) runs
+tuna-assist's handshake over QUIC, serves org.tunaos.Assist1 and asks tuna-identityd for the
+identity signature, both through zbus: it links tuna-assist and no other workspace crate, toolkit
+or media, so consent and capture stay with the portal and the compositor.
+postcard is iroh's own encoding (iroh-relay), not the control protocol: tuna-shell-control stays
+forbidden."""
+
 # --- Wire protocol ----------------------------------------------------------
 
 [[rule]]
@@ -192,6 +204,16 @@ forbid = ["@gtk", "@pixbuf", "tuna-shell-host", "tuna-auth-prompt", "tuna-osk", 
 reason = """The compositor stays authoritative while the shell is slow or gone (ADR 0003): shells,
 the greeter and the frames client are separate processes reached over the control protocol,
 and GTK, GdkPixbuf and Pango never load in it (ADR 0006)."""
+
+# --- Shell services -----------------------------------------------------------
+
+[[rule]]
+name = "shell-agents"
+crates = ["tuna-shell-agents"]
+forbid = ["@workspace", "@wayland", "@gtk", "rune", "rune-*", "@wire", "@media", "@kms", "@x11"]
+reason = """The service side of the requests a shell answers (ADR 0024) is shared by the GTK shell
+and Runa: GLib and GIO, never GTK, Rune or Wayland, and no other workspace crate, so each shell
+only draws."""
 
 # --- Extension API ------------------------------------------------------------
 
@@ -298,7 +320,8 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
           "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent",
-          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-ipp"]
+          "tuna-portal-accounts", "tuna-clouddrive", "tuna-assist", "tuna-assisted", "tuna-ipp",
+          "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

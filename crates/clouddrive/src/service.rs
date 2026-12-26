@@ -2,11 +2,15 @@
 //! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
 //!
+//! [`serve`] also serves the shell's search, `org.gnome.Shell.SearchProvider2`,
+//! over the drives (`service/search.rs`).
+//!
 //! [`serve`] only answers calls. [`start_syncing`] makes the service sync its
 //! drives by itself, and [`follow_conditions`] makes it pause by itself. Folders
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
 //! adds and removes them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -19,10 +23,18 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
 use crate::conditions::Watch;
-use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{EngineError, Version};
+use crate::drive::{Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
+use crate::engine::{Access, EngineError, ListedShare, Recipient, Share, ShareKind, Version};
+use crate::mount::Mounted;
 use crate::pause::{Conditions, Pause, Reason};
-use crate::schedule::{Alarm, Schedule, Woken};
+use crate::schedule::{Alarm, Quiet, Schedule, Woken};
+
+mod location;
+mod recent;
+mod removal;
+mod search;
+
+pub(crate) use removal::Take;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -32,16 +44,40 @@ pub const INTERFACE: &str = "org.tuna.CloudDrive1";
 pub struct Folder {
     name: String,
     root: String,
-    drive: Drive,
+    /// Of a drive whose root is a mount, for as long as the drive is open.
+    mounted: Mutex<Option<Mounted>>,
+    drive: Arc<Drive>,
+    /// That of the account, if the drive is of one.
+    location: Option<location::Location>,
 }
 
 impl Folder {
     pub fn new(name: impl Into<String>, drive: Drive) -> Self {
+        Self::shared(name, Arc::new(drive), None)
+    }
+
+    /// As [`new`](Self::new), for a drive that [`mounted`](crate::mount) has
+    /// at its root, if that is given.
+    pub(crate) fn shared(
+        name: impl Into<String>,
+        drive: Arc<Drive>,
+        mounted: Option<Mounted>,
+    ) -> Self {
         Self {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
+            mounted: Mutex::new(mounted),
             drive,
+            location: None,
         }
+    }
+
+    /// The drive is of the account of `user` at the collection `address`, an
+    /// `https` address without a user, so its GVfs location maps to it.
+    #[must_use]
+    pub fn with_location(mut self, address: &str, user: &str) -> Self {
+        self.location = location::Location::new(address, user);
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -69,8 +105,22 @@ pub enum Error {
     UnsyncedChanges(String),
     NoWebUrl(String),
     NoVersions(String),
+    NoSharing(String),
     WebOnly(String),
     Offline(String),
+    HeldChanged(String),
+    UnsyncedChanged(String),
+    /// The person did not confirm a share change. Not returned yet.
+    Declined(String),
+    /// Another share change is being confirmed. Not returned yet.
+    Busy(String),
+    /// Nobody can be asked to confirm a share change.
+    NoConfirmation(String),
+    /// What was to be confirmed changed. Not returned yet.
+    Changed(String),
+    UnsupportedShare(String),
+    /// The server may hold a share that was not confirmed. Not returned yet.
+    CheckShare(String),
     Failed(String),
 }
 
@@ -79,13 +129,20 @@ impl From<DriveError> for Error {
         let text = error.to_string();
         match error {
             DriveError::InvalidPath => Self::InvalidPath(text),
-            DriveError::NotFound => Self::NotFound(text),
+            DriveError::NotFound | DriveError::NoShare => Self::NotFound(text),
+            DriveError::UnsupportedShare => Self::UnsupportedShare(text),
+            DriveError::InvalidRequest => Self::Failed(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::NoVersions => Self::NoVersions(text),
+            DriveError::NoSharing => Self::NoSharing(text),
             DriveError::WebOnly => Self::WebOnly(text),
+            DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
-            DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
+            DriveError::Held
+            | DriveError::BadQuery
+            | DriveError::Engine(_)
+            | DriveError::Local(_) => Self::Failed(text),
         }
     }
 }
@@ -96,6 +153,7 @@ fn wire(state: ItemState) -> &'static str {
         ItemState::Syncing => "syncing",
         ItemState::Synced => "synced",
         ItemState::WebOnly => "web-only",
+        ItemState::Folder => "folder",
         ItemState::Error => "error",
     }
 }
@@ -120,6 +178,34 @@ fn wire_reason(reason: Option<Reason>) -> &'static str {
     }
 }
 
+fn wire_kind(kind: ShareKind) -> &'static str {
+    match kind {
+        ShareKind::Person => "person",
+        ShareKind::Group => "group",
+        ShareKind::PublicLink => "public-link",
+        ShareKind::Other => "other",
+    }
+}
+
+/// (kind, access, recipient's name, empty if it has none).
+fn wire_share(share: Share) -> (String, String, String) {
+    let kind = wire_kind(share.kind);
+    let access = match share.access {
+        Access::View => "view",
+        Access::Edit => "edit",
+    };
+    let name = share.name.unwrap_or_default();
+    (kind.to_owned(), access.to_owned(), name)
+}
+
+fn wire_access(access: &str) -> Result<Access, DriveError> {
+    match access {
+        "view" => Ok(Access::View),
+        "edit" => Ok(Access::Edit),
+        _ => Err(DriveError::InvalidRequest),
+    }
+}
+
 /// The state over all drives, and how many files are syncing or waiting.
 type Status = (Overall, u32);
 
@@ -134,28 +220,23 @@ pub(crate) struct Served {
     /// Whether signals about its files are sent. Locked while one is, so that
     /// none follows the removal.
     signals: Mutex<bool>,
-    /// The last field, so that the drive is gone before it tells.
-    _released: Released,
+    /// The held files `HeldFilesChanged` last told of, at first none. Locked
+    /// from reading them until the signal is sent, after `signals`.
+    told_held: Mutex<Vec<String>>,
+    searches: Arc<search::Turn>,
+    /// The same for `ListRecent`, which must not give up a search.
+    recents: Arc<search::Turn>,
 }
 
 impl Served {
-    fn new(folder: Folder, released: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+    fn new(folder: Folder) -> Arc<Self> {
         Arc::new(Self {
             folder,
             signals: Mutex::new(true),
-            _released: Released(released),
+            told_held: Mutex::default(),
+            searches: Arc::default(),
+            recents: Arc::default(),
         })
-    }
-}
-
-/// Calls its function when dropped.
-struct Released(Option<Box<dyn Fn() + Send + Sync>>);
-
-impl Drop for Released {
-    fn drop(&mut self) {
-        if let Some(released) = &self.0 {
-            released();
-        }
     }
 }
 
@@ -208,12 +289,16 @@ struct Shared {
     signalled: Mutex<Status>,
     /// The same for the reason of the pause. At first there is none.
     signalled_reason: Mutex<Option<Reason>>,
+    /// The closed folders that may be removed, by account ID. In memory only.
+    removable: Mutex<BTreeMap<String, Arc<removal::Removable>>>,
+    /// The roots that are mount points, which may not be removed.
+    mounted: Mutex<BTreeSet<String>>,
 }
 
 impl Shared {
     fn new(folders: Vec<Folder>) -> Self {
         let entries = folders.into_iter().map(|folder| Entry {
-            served: Served::new(folder, None),
+            served: Served::new(folder),
             alarm: None,
         });
         let state = State {
@@ -224,6 +309,8 @@ impl Shared {
             state: Mutex::new(state),
             signalled: Mutex::new((Overall::UpToDate, 0)),
             signalled_reason: Mutex::default(),
+            removable: Mutex::default(),
+            mounted: Mutex::default(),
         };
         *lock(&shared.signalled) = shared.overall();
         shared
@@ -277,6 +364,31 @@ impl Shared {
         })
     }
 
+    /// The drive and the path in it of a GVfs URI.
+    fn locate(&self, uri: &str) -> Option<(Arc<Served>, String)> {
+        lock(&self.state).entries.iter().find_map(|entry| {
+            let relative = entry.served.folder.location.as_ref()?.relative(uri)?;
+            Some((entry.served.clone(), relative))
+        })
+    }
+
+    /// The folder with exactly this root.
+    fn folder(&self, root: &str) -> Option<Arc<Served>> {
+        let state = lock(&self.state);
+        let mut folders = state.entries.iter().map(|entry| &entry.served);
+        folders.find(|served| served.folder.root == root).cloned()
+    }
+
+    /// Wakes the worker of a drive, if it has one, as the end of a pause does.
+    fn sync_soon(&self, served: &Arc<Served>) {
+        let state = lock(&self.state);
+        let mut entries = state.entries.iter();
+        let entry = entries.find(|entry| Arc::ptr_eq(&entry.served, served));
+        if let Some(alarm) = entry.and_then(|entry| entry.alarm.as_ref()) {
+            alarm.resume();
+        }
+    }
+
     /// Runs `work` on a drive. Signals its events, unless the folder was
     /// removed, and the overall status after each of them and at the end: a
     /// file that is gone or a service that is offline changes it without an
@@ -298,7 +410,26 @@ impl Shared {
             self.signal_status(emitter);
         });
         self.signal_status(emitter);
+        self.signal_held(served, emitter);
         result
+    }
+
+    /// Signals that the held files of a folder changed, if they did since the
+    /// last time, unless the folder was removed. Blocks, so not for a D-Bus
+    /// thread.
+    fn signal_held(&self, served: &Served, emitter: &SignalEmitter<'_>) {
+        let signals = lock(&served.signals);
+        if !*signals {
+            return;
+        }
+        let mut told = lock(&served.told_held);
+        let held = served.folder.drive.held_files().unwrap_or_default();
+        if *told != held {
+            *told = held;
+            let signal = CloudDrive::held_files_changed(emitter, &served.folder.root);
+            // Fails only when the bus is gone.
+            let _ = zbus::block_on(signal);
+        }
     }
 
     /// Signals the status if it is not the last one signalled. Blocks, so not
@@ -359,7 +490,8 @@ impl Service {
         folder: Folder,
         released: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Arc<Served>> {
-        let served = Served::new(folder, Some(Box::new(released)));
+        folder.drive.when_gone(released);
+        let served = Served::new(folder);
         {
             let mut state = lock(&self.shared.state);
             served.folder.drive.set_paused(state.paused());
@@ -390,8 +522,71 @@ impl Service {
             // No longer in the list, so the end of a pause cannot undo it.
             served.folder.drive.set_paused(true);
         }
-        *lock(&served.signals) = false;
+        // The drive is closed: its mount goes with it.
+        drop(lock(&served.folder.mounted).take());
+        {
+            let mut signals = lock(&served.signals);
+            *signals = false;
+            // Nothing of a folder that is not listed is held.
+            if !std::mem::take(&mut *lock(&served.told_held)).is_empty() {
+                let root = &served.folder.root;
+                let signal = CloudDrive::held_files_changed(&self.emitter, root);
+                // Fails only when the bus is gone.
+                let _ = zbus::block_on(signal);
+            }
+        }
         self.shared.signal_status(&self.emitter);
+    }
+
+    /// Signals [how many files](Drive::unsynced_files) of a removed folder are
+    /// left unsynced. Counts on a thread of its own, after the drive's running
+    /// operation, and keeps the drive until then.
+    pub(crate) fn count_unsynced(&self, served: Arc<Served>) {
+        let emitter = self.emitter.clone();
+        let root = served.folder.root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("clouddrive-count".into())
+            .spawn(move || {
+                let files = served.folder.drive.unsynced_files();
+                let files = files.and_then(|files| i64::try_from(files).ok());
+                let root = &served.folder.root;
+                let signal = CloudDrive::unsynced_counted(&emitter, root, files.unwrap_or(-1));
+                // Fails only when the bus is gone.
+                let _ = zbus::block_on(signal);
+            });
+        if spawned.is_err() {
+            let signal = CloudDrive::unsynced_counted(&self.emitter, &root, -1);
+            let _ = zbus::block_on(signal);
+        }
+    }
+
+    /// Lets `RemoveFolder` remove the folder of the account `id`, which was
+    /// closed because the account is gone. Keeps the drive until the folder
+    /// is removed or [kept](Self::keep).
+    pub(crate) fn offer_removal(&self, id: &str, served: Arc<Served>, take: removal::Take) {
+        let removable = removal::Removable::new(served, take);
+        lock(&self.shared.removable).insert(id.to_owned(), Arc::new(removable));
+    }
+
+    /// `RemoveFolder` of the folder at `root` fails from now on: it is a
+    /// mount point, and its files are elsewhere.
+    pub(crate) fn refuse_removal(&self, root: String) {
+        lock(&self.shared.mounted).insert(root);
+    }
+
+    /// The account `id` is back: its folder may not be removed any more. Waits
+    /// for a move that has begun, not for a transfer.
+    pub(crate) fn keep(&self, id: &str) {
+        let removable = lock(&self.shared.removable).remove(id);
+        if let Some(removable) = removable {
+            removable.revoke();
+        }
+    }
+
+    /// As [`keep`](Self::keep), for all accounts.
+    pub(crate) fn keep_all(&self) {
+        let all = std::mem::take(&mut *lock(&self.shared.removable));
+        all.values().for_each(|removable| removable.revoke());
     }
 
     /// Starts the thread that syncs a drive, until the alarm is stopped.
@@ -406,7 +601,7 @@ impl Service {
     }
 }
 
-struct CloudDrive(Arc<Shared>);
+struct CloudDrive(Arc<Shared>, recent::Remember);
 
 impl CloudDrive {
     /// Runs `work` on the drive holding `path`, with its signals, off the
@@ -417,15 +612,41 @@ impl CloudDrive {
         emitter: SignalEmitter<'_>,
         work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
     ) -> Result<R, Error> {
+        self.on_found(move |shared| shared.find(&path), emitter, work)
+            .await
+    }
+
+    /// As `on_drive`, for the drive and path that `find` gives.
+    async fn on_found<R: Send + 'static>(
+        &self,
+        find: impl FnOnce(&Shared) -> Option<(Arc<Served>, String)> + Send + 'static,
+        emitter: SignalEmitter<'_>,
+        work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
+    ) -> Result<R, Error> {
         let shared = self.0.clone();
         let emitter = emitter.into_owned();
         let result = blocking::unblock(move || {
-            let (served, relative) = shared.find(&path).ok_or(DriveError::InvalidPath)?;
+            let (served, relative) = find(&shared).ok_or(DriveError::InvalidPath)?;
             shared.signalling(&served, &emitter, |drive, sink| {
                 work(drive, &relative, sink)
             })
         });
         Ok(result.await?)
+    }
+
+    /// Every `Request…`: refuses what breaks a rule, and the rest too, as
+    /// there is no way yet to ask the person (ADR 0020). Nothing is sent that
+    /// changes a share.
+    async fn without_confirmation(
+        &self,
+        path: String,
+        emitter: SignalEmitter<'_>,
+        request: impl FnOnce(&Drive, &str) -> Result<(), DriveError> + Send + 'static,
+    ) -> Result<(), Error> {
+        self.on_drive(path, emitter, |drive, path, _| request(drive, path))
+            .await?;
+        let text = "nobody can be asked to confirm the share change";
+        Err(Error::NoConfirmation(text.to_owned()))
     }
 }
 
@@ -452,7 +673,89 @@ impl CloudDrive {
             .collect()
     }
 
-    /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
+    /// The GVfs URI of each drive's account, ending in `/`.
+    async fn list_locations(&self) -> Vec<String> {
+        let state = lock(&self.0.state);
+        let folders = state.entries.iter().map(|entry| &entry.served.folder);
+        folders
+            .filter_map(|folder| Some(folder.location.as_ref()?.uri()))
+            .collect()
+    }
+
+    /// `GetWebUrl` of the file at a GVfs URI below one of `ListLocations`. Any
+    /// other URI is `InvalidPath`.
+    async fn get_location_web_url(
+        &self,
+        uri: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        let find = move |shared: &Shared| shared.locate(&uri);
+        self.on_found(find, emitter, |drive, path, _| drive.web_url(path))
+            .await
+    }
+
+    /// The files of the folder `root` that are held because they may belong to
+    /// another account, sorted, as its last completed sync found them. Empty
+    /// before one.
+    async fn list_held(&self, root: String) -> Result<Vec<String>, Error> {
+        let served = self.0.folder(&root).ok_or(DriveError::InvalidPath)?;
+        let held = served.folder.drive.held_files().unwrap_or_default();
+        Ok(held.iter().map(|path| format!("{root}/{path}")).collect())
+    }
+
+    /// The held files belong to the account of the folder `root`: syncs them.
+    /// `paths` must be those `ListHeld` returns, so that nobody accepts a list
+    /// they were not shown.
+    async fn accept_local_files(
+        &self,
+        root: String,
+        paths: Vec<String>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let shared = self.0.clone();
+        let emitter = emitter.into_owned();
+        let result = blocking::unblock(move || {
+            let served = shared.folder(&root).ok_or(DriveError::InvalidPath)?;
+            let relative: Option<Vec<String>> = paths
+                .iter()
+                .map(|path| served.folder.relative(path).map(str::to_owned))
+                .collect();
+            let relative = relative.ok_or(DriveError::HeldChanged)?;
+            served.folder.drive.accept_held_files(&relative)?;
+            shared.signal_held(&served, &emitter);
+            shared.sync_soon(&served);
+            Ok::<_, DriveError>(())
+        });
+        Ok(result.await?)
+    }
+
+    /// The files of the folder `root` that are not known to be on the server,
+    /// sorted. Only for a folder that `RemoveFolder` can remove.
+    async fn list_unsynced(&self, root: String) -> Result<Vec<String>, Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::list(&shared, &root)).await
+    }
+
+    /// Moves the folder `root`, closed because its account was removed or has
+    /// Files switched off, to the Trash. `unsynced` must be what
+    /// `ListUnsynced` returns, so that nobody trashes files that are only here
+    /// without having been told which.
+    async fn remove_folder(&self, root: String, unsynced: Vec<String>) -> Result<(), Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::remove(&shared, &root, unsynced)).await
+    }
+
+    /// The files of the open drives that were modified last, the newest first,
+    /// at most 20 of each: (path, modified in Unix seconds). Most are not on
+    /// this device. Downloads and changes nothing. Empty, and no server is
+    /// asked, unless `org.gnome.desktop.privacy remember-recent-files` is on.
+    async fn list_recent(&self) -> Vec<(String, i64)> {
+        let (shared, remember) = (self.0.clone(), self.1.clone());
+        blocking::unblock(move || recent::list(&shared, &remember)).await
+    }
+
+    /// `online-only`, `syncing`, `synced`, `web-only` or `error` of a file,
+    /// and `folder` for a folder of the remote that is not on disk.
     async fn get_state(
         &self,
         path: String,
@@ -487,6 +790,132 @@ impl CloudDrive {
             .await?;
         let wire = |version: Version| (version.id, version.modified, version.size);
         Ok(versions.into_iter().map(wire).collect())
+    }
+
+    /// The shares of the file: (`person`, `group`, `public-link` or `other`,
+    /// `view` or `edit`, the recipient's name or empty). Gives no link and
+    /// changes nothing.
+    async fn list_shares(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let shares = self
+            .on_drive(path, emitter, |drive, path, _| drive.shares(path))
+            .await?;
+        Ok(shares.into_iter().map(wire_share).collect())
+    }
+
+    /// People and groups of the server of the file's drive that match `query`:
+    /// (`person` or `group`, id, display name), at most 20, exact matches
+    /// first. Surrounding whitespace and invisible characters are
+    /// dropped; the rest has at least 2 visible characters and no control characters. Changes nothing.
+    async fn find_recipients(
+        &self,
+        path: String,
+        query: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let found = self
+            .on_drive(path, emitter, move |drive, path, _| {
+                drive.recipients(path, &query)
+            })
+            .await?;
+        let wire = |found: Recipient| {
+            let kind = wire_kind(found.kind);
+            (kind.to_owned(), found.id, found.name)
+        };
+        Ok(found.into_iter().map(wire).collect())
+    }
+
+    /// The shares of the file, to name one in a change: (id, kind, access,
+    /// recipient's name, label, creator's display name, creation time in Unix
+    /// seconds). An id is not a link token. Changes nothing.
+    async fn list_share_ids(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String, String, String, String, i64)>, Error> {
+        let shares = self
+            .on_drive(path, emitter, |drive, path, _| drive.share_ids(path))
+            .await?;
+        let wire = |listed: ListedShare| {
+            let (kind, access, name) = wire_share(listed.share);
+            let label = listed.label.unwrap_or_default();
+            let (id, creator) = (listed.id, listed.creator);
+            (id, kind, access, name, label, creator, listed.created)
+        };
+        Ok(shares.into_iter().map(wire).collect())
+    }
+
+    /// Asks for a new share: `person`, `group` or `public-link`, the
+    /// recipient's id (empty for a link), and `view` or `edit`.
+    async fn request_share(
+        &self,
+        path: String,
+        kind: String,
+        recipient: String,
+        access: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            let kind = match kind.as_str() {
+                "person" => ShareKind::Person,
+                "group" => ShareKind::Group,
+                "public-link" => ShareKind::PublicLink,
+                _ => return Err(DriveError::InvalidRequest),
+            };
+            let request = ShareRequest::Add {
+                kind,
+                recipient: &recipient,
+                access: wire_access(&access)?,
+            };
+            drive.check_share_request(path, request)
+        })
+        .await
+    }
+
+    /// Asks to make the share with this id `view` or `edit`.
+    async fn request_share_change(
+        &self,
+        path: String,
+        id: String,
+        access: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            let access = wire_access(&access)?;
+            drive.check_share_request(path, ShareRequest::Change { id: &id, access })
+        })
+        .await
+    }
+
+    /// Asks to remove the share with this id.
+    async fn request_share_removal(
+        &self,
+        path: String,
+        id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            drive.check_share_request(path, ShareRequest::Remove { id: &id })
+        })
+        .await
+    }
+
+    /// Makes an earlier version, by its id from `ListVersions`, the file's
+    /// content. Refuses a file with unsynced local changes, and leaves a
+    /// placeholder one.
+    async fn restore_version(
+        &self,
+        path: String,
+        id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.on_drive(path, emitter, move |drive, path, sink| {
+            drive.restore_version(path, &id, sink)
+        })
+        .await
     }
 
     /// Always keep on this device. Returns once the file is synced.
@@ -545,6 +974,21 @@ impl CloudDrive {
         files: u32,
     ) -> zbus::Result<()>;
 
+    /// `ListHeld` of the folder with this root would now return something else
+    /// than before.
+    #[zbus(signal)]
+    async fn held_files_changed(emitter: &SignalEmitter<'_>, root: &str) -> zbus::Result<()>;
+
+    /// The folder with this root was closed because its account was removed or
+    /// has Files switched off, and stays on disk. `files` is how many of its
+    /// files are not known to be on the server, or -1 if that cannot be told.
+    #[zbus(signal)]
+    async fn unsynced_counted(
+        emitter: &SignalEmitter<'_>,
+        root: &str,
+        files: i64,
+    ) -> zbus::Result<()>;
+
     #[zbus(signal)]
     async fn item_state_changed(
         emitter: &SignalEmitter<'_>,
@@ -567,8 +1011,21 @@ impl CloudDrive {
 /// sync: [`start_syncing`] does. Pauses only when told to:
 /// [`follow_conditions`] changes that.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
+    serve_with_privacy(builder, folders, Arc::new(recent::remember_setting))
+}
+
+/// [`serve`], with another way to tell whether the person lets the desktop
+/// remember recent files, which `ListRecent` asks each time.
+pub fn serve_with_privacy<'a>(
+    builder: Builder<'a>,
+    folders: Vec<Folder>,
+    remember: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Builder<'a> {
     let shared = Arc::new(Shared::new(folders));
-    builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
+    builder
+        .serve_at(search::PATH, search::SearchProvider(shared.clone()))
+        .serve_at(PATH, CloudDrive(shared, remember))
+        .name(NAME)
 }
 
 /// Syncing of the drives of a service by itself. Dropping it ends the waits
@@ -604,8 +1061,8 @@ fn stop_workers(state: &mut State) {
 }
 
 /// Syncs the drives that `connection` [serves](serve): each at once, and again
-/// after each delay of the `schedule`, until the result is dropped or the
-/// connection closes. Each drive has a thread of its own, so a slow one does
+/// after each delay of the `schedule`, or sooner after a local change, until
+/// the result is dropped or the connection closes. Each drive has a thread of its own, so a slow one does
 /// not delay the others, and one that is added later gets its own too. While
 /// paused no sync starts, and the end of the pause starts one. A second call
 /// replaces the first.
@@ -646,6 +1103,10 @@ fn keep_syncing(
     let mut delay = Duration::ZERO;
     // `None` is never, for a delay beyond what the clock can tell.
     let mut due = Some(Instant::now());
+    // Before this, changes do not start a sync.
+    let mut earliest = due;
+    // Before the first sync, which so finds what was there before.
+    crate::watch::start(drive.content_folder(), alarm);
     loop {
         // Also asks to be woken when it closes.
         if closed
@@ -653,19 +1114,31 @@ fn keep_syncing(
             .poll(&mut Context::from_waker(&waker))
             .is_ready()
         {
-            return;
+            break;
         }
         // The end of a pause wakes, so there is nothing to wait for before.
-        match alarm.wait(due.filter(|_| !drive.paused())) {
-            Woken::Stopped => return,
+        let running = !drive.paused();
+        let quiet = earliest.filter(|_| running).map(|earliest| Quiet {
+            period: schedule.quiet,
+            earliest,
+        });
+        match alarm.wait(due.filter(|_| running), quiet) {
+            Woken::Stopped => break,
             Woken::Watched => continue,
             Woken::Resumed => {
                 delay = Duration::ZERO;
                 due = Some(Instant::now());
             }
-            Woken::Due => {}
+            Woken::Changed | Woken::Due => {}
         }
         if drive.paused() {
+            continue;
+        }
+        // What changed until now, this sync sees.
+        let changes = alarm.take_changes();
+        let timed = due.is_some_and(|due| due <= Instant::now());
+        let files = changes.files.iter().map(|path| path.as_str());
+        if !timed && !changes.unknown && !drive.has_changes(files) {
             continue;
         }
         let started = Instant::now();
@@ -674,7 +1147,10 @@ fn keep_syncing(
         let failed = result.map_or(true, |report| !report.failed.is_empty());
         delay = schedule.delay(delay, ended - started, failed);
         due = ended.checked_add(delay);
+        earliest = ended.checked_add(schedule.rest(delay, ended - started, failed));
     }
+    // Ends the watch too.
+    alarm.stop();
 }
 
 /// Automatic pausing of a service. Dropping it stops following the conditions
@@ -749,7 +1225,7 @@ fn keep_following(
         if watch.step(alarm) {
             shared.set_conditions(alarm, watch.conditions());
             shared.signal_pause(emitter);
-        } else if alarm.wait(None) == Woken::Stopped {
+        } else if alarm.wait(None, None) == Woken::Stopped {
             break;
         }
     }

@@ -35,7 +35,8 @@ stopped taking jobs and held every pull request's run queued for hours; the
 repository is public, so hosted minutes cost nothing, and every moved lane
 already ran hosted for drafts, bots and forks.
 
-The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both:
+The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both (the one
+exception is a manual dispatch of [`assist-net-pool`](#assist-net-pool)):
 
 - the repository variable `CI_RUNNERS` set to `karnataka` sends pushes,
   schedules, dispatches and eligible pull requests to the pool, as before
@@ -61,6 +62,24 @@ light `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
 runner agent until it died, in every hosted attempt, before any proof ran.
 The pool is the documented home of the full `-x` check, so the job goes
 there unconditionally; the matrix below still describes every other lane.
+
+The `assist-net-pool` workflow runs the isolated-network attended-help proof
+(`scripts/tuna-assist-net-proof`) on `tuna-ci-24.04` with no label, to show
+that it passes on a runner pod before `desktop-proofs` moves there
+([#3114](https://github.com/tuna-os/tuna-desktop/issues/3114)). It has the same
+safeguards, runs on dispatch and on pull requests that change its own file,
+and feeds no ledger.
+
+<a id="assist-net-pool"></a>One manual exception to `CI_RUNNERS=hosted`: a
+dispatch with the `ignore_hosted_switch` input (off by default) runs this one
+proof on the pool without changing the variable, so no other job moves:
+
+```
+gh workflow run assist-net-pool.yml --ref main -f ignore_hosted_switch=true
+```
+
+Do not use it while karnataka is [drained for
+maintenance](#drain-maintenance-on-karnataka).
 
 | Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
 | --- | --- | --- |
@@ -88,7 +107,7 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose), clouddrive-mount (`ubuntu-24.04`) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -111,6 +130,8 @@ Why the always-hosted lanes stay hosted:
   --via-loopback`, i.e. loop devices and a privileged container, which is
   root on the node. KVM through KubeVirt's device plugin would work, the
   disk build would not.
+- **clouddrive-mount** makes real FUSE mounts, so it needs `/dev/fuse` and
+  the setuid `fusermount3`, and is kept out of the container fleet.
 - **marlin-image** builds the OCI image and, on `main`, pushes it to GHCR
   with a `packages: write` token. Publishing stays on GitHub's ephemeral VMs
   so a compromised long-lived node (or its shared image store) can never
@@ -271,10 +292,12 @@ it can affect:
   in `needs:`, because their admission steps require this run attempt's
   `check` to have succeeded; neither holds a runner while `check` runs
   (#2102). `gtk-shell` starts after its shards, which run beside `check`.
-  The `desktop-proofs` lane is two jobs. `desktop-proofs` starts beside
+  The `desktop-proofs` lane is three jobs. `desktop-proofs` starts beside
   `check` and runs `tuna-app-content` and `tuna-scroll-proof` on one shared
   build; each keeps its own step and artifact (`app-content-shots`,
   `scroll-proof-shots`) and runs even when an earlier proof failed.
+  `clouddrive-mount` also starts beside `check`, runs the cloud drive's FUSE
+  mount tests and uploads the artifact of that name.
   `grid-cancel-comparison` runs the grid-cancel comparison after `check`
   and uploads the artifact of that name.
 - Jobs install Ubuntu packages with `scripts/ci-apt-get`. When a mirror is
@@ -339,7 +362,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   package list or the bootstrap change and weekly; Renovate moves the pin.
   [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
   packages missing from the image (none, normally: no apt, no apt lock),
-  hands the checkout to `runner`, and installs rustup and a pinned
+  hands the checkout to `runner`, and installs rustup, the Rust
+  release `rust-toolchain.toml` pins and a pinned
   `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
@@ -416,6 +440,9 @@ three app windows map (`G-WINDOWS`), the overview opens and picks one
 and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
+
+Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
+each group and each pull request, on GitHub-hosted runners.
 
 A group therefore takes about as long as `check` (10 to 20 minutes) and
 holds no self-hosted slot instead of about twenty jobs. Every other lane

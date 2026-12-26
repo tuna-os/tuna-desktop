@@ -139,7 +139,9 @@ PaperWM's `edge-preview-*` does
 `crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
 size, level with the pointer. It stays while the pointer is on it, and a click
 focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
-column partly in view gets none.
+column partly in view gets none. Previews show only at the primary output's
+edges, for the primary's strip, even while another output's strip has the
+focus; a secondary output's edges have none yet.
 
 With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
 keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
@@ -195,8 +197,8 @@ the overview, Tuna Desktop does the same
   toward the swipe; with `center-focused-column "edge"`, it focuses the column
   that edge belongs to. The view springs to that point from where the fingers
   left it, starting at their velocity.
-- An up or down swipe switches workspaces: fingers up with natural scrolling
-  goes to the next one.
+- An up or down swipe switches workspaces, which slide vertically with the
+  fingers: fingers up with natural scrolling goes to the next one, below.
 - By default, four or more fingers keep GNOME's gestures, so four fingers up
   opens the overview, as niri's four-finger swipe does.
 
@@ -234,12 +236,13 @@ stop sooner. They multiply Tuna's defaults and are not PaperWM's raw
 
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
-strip on screen snaps to its start only. On the desktop, workspaces still
-slide sideways and use GNOME's 400 units per workspace where niri uses 300
-([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669));
-[ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md) proposes niri's
-vertical slide and 300 units, except for the sideways workspace swipes above,
-which would keep GNOME's; the owner decision is pending. In the
+strip on screen snaps to its start only. Workspaces are stacked vertically
+and slide by the output's height plus a tenth, as in niri, on a key, the
+wheel or an up or down swipe; the sideways workspace swipes above keep
+GNOME's sideways slide
+([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md)). A vertical swipe
+on the desktop takes niri's 300 touchpad units per workspace, a sideways one
+GNOME's 400. In the
 overview a sideways swipe still switches workspaces, 400 units each, where niri
 scrolls the hovered workspace's columns.
 
@@ -350,10 +353,17 @@ wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
-the column full width, as Super+F does, and unmaximize restores its width;
-edge tiling requests still keep the column's current width. There is one
-strip using the primary output area, rather than niri's independent layout
-on every output.
+the column full width, as Super+F does, and unmaximize restores its width.
+A full-width column's client is told it is maximized and draws no resize
+border, so the compositor stands in for it in the gap just outside the column,
+up to 10 px and never more than the gap: it takes a drag or double click there
+as one on that edge, and shows the resize cursor on the edges a drag would move.
+A parent blocked by its modal dialog, and the fixed dimension of a fixed-size
+window, have no such border.
+Edge tiling requests still keep the column's current width. Every output has
+a strip of its own, on GNOME's one shared workspace list rather than niri's
+list per output. With `workspaces-only-on-primary` on, the default, a
+secondary output's strip is the same on every workspace.
 
 ## Columns, drops and resizing
 
@@ -446,9 +456,7 @@ Remaining differences: centering stops at the strip's ends, and so does the
 `edge` focus mode, which leaves a lone window at the strip's start (PaperWM
 centers it); a dragged
 window leaves the layout after 8px rather than niri's longer start distance
-with its rubber band; a tap with a second finger during a touch move does not
-toggle the window to floating as in niri (a mouse's right click does); dialogs cannot
-be moved or resized by pointer in scroll mode and fixed-size windows without
+with its rubber band; dialogs cannot be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
 dragged); interactive sizes floor at 120×80px; a shortened lone window
 does not keep its height when another joins its column (niri keeps it and gives
@@ -482,7 +490,8 @@ back. Over the floating layer the strip closes up, no insert hint shows, and the
 drop leaves the window there at its floating size, or tiled or maximized at a
 screen edge. Over the strip the hint shows where it lands. The click never
 reaches the application, and Escape puts everything back as it was before the
-drag.
+drag. In a touch move (Mod+drag or the header bar) a tap with a second finger
+does the same, and no application hears that finger.
 
 ## Control protocol
 
@@ -542,15 +551,22 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 
 ## Multiple monitors
 
-**Planned, not working today.** The strip is on the primary output only, and
-no key in scroll mode focuses another monitor or moves a column to one. The
-monitor chords below need a strip on each output
+**Partly working.** Every output has a strip of its own: keys act on the
+focused window's, a window drag stays in its strip, a client's drag-and-drop
+scrolls the strip under the pointer, edge previews show for the primary's
+strip only, and an unplugged output's columns join the primary's. With
+`workspaces-only-on-primary` on, GNOME's default, a secondary output's strip
+is on every workspace, so its windows cannot be moved to another one. With it
+off, every workspace has its own strip on each output. No key in scroll mode focuses another monitor or moves a column to one. The
+monitor chords below are not implemented
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)) and are tracked
 in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
-[ADR 0019](adr/0019-scroll-mode-output-model.md) proposes the output model:
+[ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
-view offset. The owner decision is pending.
+view offset. Only its first three slices are implemented, without secondary
+edge previews. A strip's columns are not drawn and take no input on other
+outputs.
 
 The chords are decided, for scroll mode only; GNOME mode keeps every GNOME 51
 binding:
@@ -629,6 +645,9 @@ only in scroll mode:
   yourself stays where you put it.
 - Dialogs stay with their parent, and launchers and windows on all workspaces
   are exempt. A workspace restored by the app's window session wins.
+- With `org.gnome.mutter workspaces-only-on-primary` on, the default, a
+  secondary output's strip is on every workspace, so a window that opens into
+  it stays there and is not sent to a named workspace.
 - [Window rules](#window-rules) can choose the workspace by title as well. A
   matching rule that names one wins over this key.
 
@@ -820,9 +839,9 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | Super+Ctrl+V or the window menu, Super+Ctrl+Shift+V switches focus, dialogs float (`G-SCROLL-FLOAT`), `open-floating` in [window rules](#window-rules) | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, apps opened on them with `open-on-workspace`, their own desktop picture with `workspace-backgrounds`, a directory that programs start in with `workspace-directories`, and the top bar hidden on them with `workspaces-without-top-bar` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
-| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
-| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; a right click toggles between the strip and the floating layer (`G-SCROLL-FLOAT`), a touch second-tap does not | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); vertical slide ([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md), `G-SCROLL-VERTICAL-SLIDE`); strip on every output, a secondary one on every workspace while `workspaces-only-on-primary` is on, a vertical desktop swipe takes niri's 300 units; names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, apps opened on them with `open-on-workspace`, their own desktop picture with `workspace-backgrounds`, a directory that programs start in with `workspace-directories`, and the top bar hidden on them with `workspaces-without-top-bar` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
+| Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for the remaining slices of [ADR 0019](adr/0019-scroll-mode-output-model.md) (#1669) | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; a right click or a touch second-tap toggles between the strip and the floating layer (`G-SCROLL-FLOAT`, `G-SCROLL-TOUCH-FLOAT`) | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
 
 ### Overview

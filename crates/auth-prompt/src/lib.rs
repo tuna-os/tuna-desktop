@@ -32,6 +32,8 @@ use std::collections::VecDeque;
 pub mod choice_list;
 #[cfg(feature = "gtk")]
 pub mod entry;
+#[cfg(feature = "gtk")]
+pub mod secret_buffer;
 #[cfg(feature = "parts")]
 pub mod smartcard;
 #[cfg(feature = "parts")]

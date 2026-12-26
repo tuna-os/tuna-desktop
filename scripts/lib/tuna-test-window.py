@@ -11,10 +11,13 @@ TUNA_TEST_POPOVER=1 the popover opens by itself once the window shows
 replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
 (tuna-test-<lowercased TITLE>); TUNA_TEST_FIXED=1 makes that size
 fixed (not resizable). TUNA_TEST_SOLID_BACKGROUND=1 leaves the list out,
-so COLOR fills everything below the header bar. TUNA_TEST_LIST_HEIGHT=N
+so COLOR fills everything below the header bar; TUNA_TEST_NO_HEADER=1 leaves
+the header bar out too. TUNA_TEST_LIST_HEIGHT=N
 replaces the list's 150px minimum height, for a window that must shrink
 further than that allows. TUNA_TEST_SCROLL_LOG=FILE appends
-"scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
+"scroll DX DY" for every scroll the window receives.
+TUNA_TEST_CLICK_LOG=FILE appends "click" for every button press it
+receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
 TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
@@ -179,7 +182,8 @@ def build(loop):
     pop.set_child(Gtk.Label(label="Popover content"))
     menu.set_popover(pop)
     header.pack_end(menu)
-    box.append(header)
+    if os.environ.get("TUNA_TEST_NO_HEADER") != "1":
+        box.append(header)
     label = Gtk.Label(label=TITLE)
     label.add_css_class("title-1")
     label.add_css_class("tuna-test")
@@ -233,6 +237,16 @@ def build(loop):
 
         scrolls.connect("scroll", scrolled)
         win.add_controller(scrolls)
+    if click_log := os.environ.get("TUNA_TEST_CLICK_LOG"):
+        clicks = Gtk.GestureClick(button=0)
+        clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def clicked(*_):
+            with open(click_log, "a") as log:
+                log.write("click\n")
+
+        clicks.connect("pressed", clicked)
+        win.add_controller(clicks)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

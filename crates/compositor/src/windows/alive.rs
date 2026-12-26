@@ -346,10 +346,16 @@ impl WindowManager {
         if frame.size.w <= 0 || frame.size.h <= 0 {
             return None;
         }
-        let output = state.output_slices().into_iter().max_by_key(|(_, area)| {
-            area.intersection(frame)
-                .map_or(0_i64, |i| i64::from(i.size.w) * i64::from(i.size.h))
-        });
+        // A strip column's dialog is on the strip's output with it.
+        let home = self.strip_home_output(id);
+        let output = state
+            .output_slices()
+            .into_iter()
+            .filter(|(name, _)| home.as_ref().is_none_or(|home| home == name))
+            .max_by_key(|(_, area)| {
+                area.intersection(frame)
+                    .map_or(0_i64, |i| i64::from(i.size.w) * i64::from(i.size.h))
+            });
         let (connector, origin) = match output {
             Some((name, area)) => (Some(name), area.loc),
             None => (None, (0, 0).into()),
@@ -402,7 +408,7 @@ impl WindowManager {
         }
         // The window's frame at rest, and where that is drawn.
         let rest = self.shifted(id, window.geometry);
-        let slide = Point::from((f64::from(self.slide_dx(id)), 0.0));
+        let slide = self.slide_offset(id).to_f64();
         let drawn = self.drawn(id, window.geometry).to_f64();
         let from = drawn.loc + slide;
         let mut alpha = self.render_alpha(&window.surface);

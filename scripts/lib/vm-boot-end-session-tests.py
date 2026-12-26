@@ -22,7 +22,13 @@ loader = importlib.machinery.SourceFileLoader("vm_boot_lane", str(Path(__file__)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
+import vm_background_persist  # noqa: E402
+import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
+import vm_notify_persist  # noqa: E402
+import vm_shell_gates  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from test_vm_custom_shortcuts import Guest as FakeSettings  # noqa: E402
 
 
 class S3AbsoluteDeadline(unittest.TestCase):
@@ -1323,10 +1329,12 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.logged_in = self.locked_down = True
         self.prompt = self.typed = self.monitored = False
         self.exit_code = None
-        self.poisoned = False
+        self.poisoned = self.unreachable = False
         self.privacy = {"disable-camera": "false", "disable-microphone": "false",
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
+        self.multitasking = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "true"}
+        self.apps_edges = {"edge-tiling": "", "current-workspace-only": ""}
         self.focus_keys = dict(FOCUS_ORIGINAL)
         self.focus_reads = 0
         self.focus_probe_down = False
@@ -1351,7 +1359,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.reboot()
 
     def close(self):
-        pass
+        self.poisoned = True  # as GuestAgent.close() does
 
     def focusable(self):
         controls = super().focusable()
@@ -1411,8 +1419,10 @@ class FakePowerGuest(FakeEndSessionGuest):
         return self.exit_code
 
     def run(self, action, *arguments, **_):
+        assert not self.poisoned, "a closed or poisoned guest agent connection was used again"
         if self.clock < self.down_until or self.exit_code is not None:
             self.clock += 0.3
+            self.poisoned = True
             raise TimeoutError("the guest is down")
         if action == "greeter":
             self.clock += 0.3
@@ -1441,7 +1451,6 @@ class FakePowerGuest(FakeEndSessionGuest):
                 return {}
             return {"boot_id": f"boot-{self.boot}", "settings": dict(self.privacy), "backend": "tuna-shell-gtk",
                     "lockdown": {key: self.privacy[key] == "true" for key in ("disable-camera", "disable-microphone")}}
-        assert not self.poisoned, "a poisoned guest agent connection was used again"
         if action.startswith("datetime-persist-"):
             assert self.logged_in, "the panel clock belongs to a session"
             if self.fault == "datetime-probe-hangs":
@@ -1454,6 +1463,27 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "timezone": self.zone, "local_rtc": "no",
                     "localtime_link": f"../usr/share/zoneinfo/{self.zone}", "epoch": epoch, "panel_error": None,
                     "labels": ["Oct 11  20:40" if self.zone == "Pacific/Auckland" else "Oct 11  07:40"]}
+        if action == "wm-apps-edges":
+            assert self.logged_in, "the Multitasking keys belong to a session"
+            if arguments[0] == "set":
+                self.apps_edges[arguments[1]] = arguments[2]
+                return {}
+            return dict(self.apps_edges)
+        if action == "wm-multitasking":
+            assert self.logged_in, "the Multitasking keys belong to a session"
+            if self.fault == "multitasking-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("multitasking probe")
+            if arguments[0] == "set":
+                self.multitasking[arguments[1]] = arguments[2]
+                return {}
+            dynamic = self.multitasking["dynamic-workspaces"] == "true"
+            count = int(self.multitasking["num-workspaces"])
+            return {"boot_id": f"boot-{self.boot}", "scene": {
+                "workspaces": list(range(2 if dynamic else count)), "active_workspace": 0,
+                "multitasking": {"dynamic_workspaces": dynamic, "num_workspaces": count,
+                                 "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true",
+                                 "edge_tiling": self.apps_edges["edge-tiling"] != "false"}}}
         if action.startswith("wm-focus-"):
             return self.focus_probe(action, *arguments)
         return super().run(action, *arguments)
@@ -1499,32 +1529,164 @@ class FakePowerGuest(FakeEndSessionGuest):
                     "focus_change_on_pointer_rest": True}}
 
 
+class BackgroundPersistStub:
+    """Where the lane calls V-BACKGROUND-PERSIST (its own behaviour is
+    scripts/tests/test_vm_background_persist.py's): each step's boot and time
+    zone."""
+
+    def __init__(self, qmp, evidence, record, read_ppm):
+        self.guest, self.record, self.calls, self.recorded = qmp, record, [], False
+        qmp.background = self
+
+    def before(self, agent):
+        self.calls.append(("before", agent.boot, agent.zone))
+
+    def after(self, agent):
+        self.calls.append(("after", agent.boot, agent.zone))
+
+    def recover(self, agent):
+        if not agent.poisoned:  # as BackgroundPersist.recover returns early
+            self.calls.append(("recover", agent.boot, agent.zone))
+
+    def finish(self):
+        if not self.recorded:
+            self.recorded = True
+            self.record(vm_background_persist.GATE, True, "stub")
+
+
+class SettingsPowerGuest(FakePowerGuest):
+    """FakePowerGuest with the Settings window and keyboard state the real
+    #346 gates drive. An open Settings window takes the keys, so the power
+    menu gets none until it is closed."""
+
+    def __init__(self, serial, fault=None, receipt=None):
+        super().__init__(serial, fault, receipt)
+        self.settings_app = FakeSettings()
+        self.at_power_menu = []  # (open Settings page, Num Lock) each time
+
+    def reboot(self):
+        super().reboot()
+        self.settings_app.reboot()
+
+    def keys(self, *names, **_):
+        app = self.settings_app
+        if self.logged_in and (app.page or names in (vm_custom_shortcuts.CHORD, ("num_lock",))):
+            self.clock += 0.2
+            app.keys(*names)
+        else:
+            super().keys(*names)
+
+    def type_text(self, text):
+        if self.settings_app.page:
+            self.settings_app.type_text(text)
+        else:
+            super().type_text(text)
+
+    def run(self, action, *arguments, **options):
+        app = self.settings_app
+        if action == "power-button-start":
+            self.at_power_menu.append((app.page, app.num_lock))
+        if not action.startswith(("wm-shortcut-", "wm-numlock-")):
+            return super().run(action, *arguments, **options)
+        assert self.logged_in, "Settings and Num Lock belong to a session"
+        assert not self.poisoned, "a poisoned guest agent connection was used again"
+        app.poisoned = False
+        try:
+            return app.run(action, *arguments)
+        except TimeoutError:
+            self.poisoned = True
+            raise
+
+
 class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
-    def drive(self, fault=None, receipt=None, published=False):
+    def drive(self, fault=None, receipt=None, published=False, hang=None):
+        def stand_in(gate):
+            """test_vm_custom_shortcuts.py drives the real gates; here only
+            where in V-RESTART's two sessions the lane calls them."""
+            class StandIn:
+                def __init__(self, evidence, record, qmp):
+                    self.record, self.steps = record, []
+
+                def before(self, agent):
+                    self.steps.append(("before", guest.boot, dict(guest.focus_keys)))
+
+                def after(self, agent):
+                    self.steps.append(("after", guest.boot, dict(guest.focus_keys)))
+
+                def recover(self, agent):
+                    if not guest.poisoned:
+                        self.steps.append(("recover", guest.boot, dict(guest.focus_keys)))
+
+                def finish(self):
+                    self.record(gate, True, "stand-in")
+                    guest.shortcut_steps[gate] = self.steps
+            return StandIn
+
         def connect(_path):
+            if guest.unreachable:
+                raise ConnectionRefusedError("no guest agent")
             guest.poisoned = False
             return guest
         with tempfile.TemporaryDirectory() as out:
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
             Path(serial).write_text("")
-            guest, recorded = FakePowerGuest(serial, fault, receipt), {}
+            # gdm_login saves this; an older published image ships no Tuna greeter.
+            Path(out, "shipped-payload.json").write_text('{"payload_sha256": []}')
+            if hang:
+                guest = SettingsPowerGuest(serial, fault, receipt)
+                guest.settings_app.hang = hang
+            else:
+                guest = FakePowerGuest(serial, fault, receipt)
+            recorded = {}
+            settings_gates = {} if hang else {"CustomShortcuts": stand_in("V-CUSTOM-SHORTCUTS"),
+                                              "NumlockPersist": stand_in("V-NUMLOCK-PERSIST")}
             guest.frame = lambda path: None
+            guest.shortcut_steps = {}
+            logged_in, boots = [], {}
+            log_in_again = lane.log_in_again
+
+            def log_in(*arguments):
+                log_in_again(*arguments)
+                logged_in.append(arguments[-1])
+
             def record(gate, ok, detail):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
-                recorded[gate] = (ok, detail)
+                recorded[gate], boots[gate] = (ok, detail), guest.boot
             with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
-                    patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
+                    patch.object(vm_background_persist, "BackgroundPersist", BackgroundPersistStub), \
+                    patch.object(vm_custom_shortcuts, "time", guest), \
+                    patch.object(vm_notify_persist, "NotifyPersist", stand_in("V-NOTIFY-PERSIST")), \
+                    patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
+                    patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)), \
+                    patch.object(lane, "log_in_again", log_in):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
+        # Judged in every drive that reaches the first new session, there; the
+        # lane's own setdefault fails it in the others.
+        profile = recorded.pop("V-SOUND-PROFILE-RESTART", None)
+        self.assertEqual(profile is not None, "restart" in logged_in, logged_in)
+        if profile is not None:
+            self.assertEqual(boots["V-SOUND-PROFILE-RESTART"], 2)
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
-                                         "V-FOCUS-PERSIST"})
+                                         "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
+                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST"})
         return guest, recorded, evidence
+
+    def test_a_sound_profile_probe_that_hangs_costs_the_later_gates_nothing(self):
+        """The restart half shares their session: they get a new connection."""
+        def hang(qmp, agent, out, record):
+            agent.poisoned = True
+            record("V-SOUND-PROFILE-RESTART", False, "TimeoutError: the probe hung")
+        with patch.object(vm_shell_gates, "run_sound_profile_restart", hang):
+            _, recorded, _ = self.drive()
+        self.assertTrue(all(ok for ok, _ in recorded.values()), recorded)
+        self.assertLessEqual({"V-RESTART", "V-POWER-OFF", "V-PRIVACY-PERSIST", "V-FOCUS-PERSIST"}, set(recorded))
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
         _, recorded, evidence = self.drive()
@@ -1532,6 +1694,59 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
         self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
                                     "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_the_background_is_checked_over_the_restart_in_the_time_zone_it_was_set_in(self):
+        """#360: set after V-DATETIME-PERSIST's time zone and read back before
+        that is restored, since the slideshow starts at a local time."""
+        guest, _, _ = self.drive()
+        (first, boot, zone), (second, later_boot, later_zone) = guest.background.calls
+        self.assertEqual((first, boot, second, later_boot), ("before", 2, "after", 3))
+        self.assertEqual(zone, later_zone)
+        self.assertNotEqual(zone, "Etc/UTC")
+
+    def test_a_restart_that_never_happens_still_puts_the_background_back(self):
+        """#360: no next session runs `after`, so the one left restores, on a
+        new connection since the reboot's was closed."""
+        for fault in ("logind-refused", "stays-up"):
+            with self.subTest(fault):
+                guest, _, _ = self.drive(fault)
+                self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                                 [("before", 2), ("recover", 2)])
+                self.assertEqual([(step, boot) for step, boot, _ in guest.shortcut_steps["V-NOTIFY-PERSIST"]],
+                                 [("before", 2), ("recover", 2)])
+
+    def test_a_background_restore_that_loses_its_connection_costs_the_notify_one_nothing(self):
+        def hang(stub, agent):
+            agent.poisoned = True
+        with patch.object(BackgroundPersistStub, "recover", hang):
+            guest, _, _ = self.drive("stays-up")
+        self.assertEqual([step for step, _, _ in guest.shortcut_steps["V-NOTIFY-PERSIST"]], ["before", "recover"])
+
+    def test_an_unreachable_guest_after_a_restart_that_never_happens_still_records_every_gate(self):
+        await_new_greeter = lane.await_new_greeter
+
+        def lose_the_guest(qmp, *arguments, **options):
+            if not qmp.background.calls:
+                return await_new_greeter(qmp, *arguments, **options)
+            qmp.unreachable = True
+            raise RuntimeError("no new boot")
+        with patch.object(lane, "await_new_greeter", lose_the_guest):
+            guest, recorded, _ = self.drive()
+        self.assertEqual([step for step, _, _ in guest.background.calls], ["before"])
+        self.assertFalse(recorded["V-RESTART"][0])
+
+    def test_a_failed_login_after_the_restart_still_tries_to_put_the_background_back(self):
+        """Best effort: the real probe needs a session shell for gsettings."""
+        log_in_again = lane.log_in_again
+
+        def refuse_the_next(*arguments):
+            if arguments[-1] == "power-off":
+                raise RuntimeError("the login after Restart… failed")
+            return log_in_again(*arguments)
+        with patch.object(lane, "log_in_again", refuse_the_next):
+            guest, _, _ = self.drive()
+        self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                         [("before", 2), ("recover", 3)])
 
     def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
         """#356: on the source-built and the published image."""
@@ -1552,6 +1767,16 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertIn("boot-2 -> boot-3", recorded["V-DATETIME-PERSIST"][1])
                 self.assertEqual(guest.zone, "Etc/UTC")
 
+    def test_multitasking_settings_are_read_back_after_the_restart_and_restored(self):
+        """#337: on the source-built and the published image."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                guest, recorded, _ = self.drive(published=published)
+                self.assertTrue(recorded["V-WORKSPACES-PERSIST"][0], recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-WORKSPACES-PERSIST"][1])
+                self.assertEqual(guest.multitasking, FakePowerGuest(None).multitasking)
+                self.assertEqual(guest.apps_edges, FakePowerGuest(None).apps_edges)
+                self.assertIn("edge-tiling false", recorded["V-WORKSPACES-PERSIST"][1])
     def test_the_focus_policy_is_read_back_after_the_restart_and_restored(self):
         """#347: on the source-built and the published image, also when the
         new session publishes its state, then the policy, a little late."""
@@ -1562,6 +1787,69 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertIn("boot-2 -> boot-3", recorded["V-FOCUS-PERSIST"][1])
                 self.assertEqual(guest.focus_report["restarted"]["settings"], vm_focus_persist.VALUES)
                 self.assertEqual(guest.focus_keys, FOCUS_ORIGINAL)
+
+    def test_settings_gates_run_in_both_sessions_with_the_users_own_focus_policy(self):
+        """#346: Settings takes keys before the focus gate sets its policy,
+        and after it put the user's back."""
+        guest, _, _ = self.drive()
+        for gate in ("V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"):
+            self.assertEqual(guest.shortcut_steps[gate],
+                             [("before", 2, FOCUS_ORIGINAL), ("after", 3, FOCUS_ORIGINAL)])
+
+    def test_a_probe_that_hangs_leaves_no_settings_window_or_num_lock_behind(self):
+        """#346: the lane's new connection closes Settings, removes the
+        shortcut and puts Num Lock back before the power menu is used."""
+        def once(action, page, boot):
+            fired = []
+
+            def hang(app, probed):
+                if fired or (probed, app.page, app.boot) != (action, page, boot):
+                    return False
+                fired.append(probed)
+                return True
+            return hang
+
+        def recovery_hangs_too(app, probed):
+            """Every tree probe after the reboot, the recovery's included."""
+            return probed == "wm-shortcut-tree" and app.boot == 3
+
+        def toggled(app, probed, fired=[]):
+            if fired or probed != "wm-shortcut-observe" or not app.num_lock:
+                return False
+            fired.append(probed)
+            return True
+
+        shortcuts, numlock = "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"
+        for name, hang, failed, removed in (
+                ("focus wait", once("wm-shortcut-observe", "panel", 2), shortcuts, True),
+                ("Add dialog", once("wm-shortcut-tree", "add", 2), shortcuts, True),
+                ("chord capture", once("wm-shortcut-tree", "capture", 2), shortcuts, True),
+                ("closing after Add", once("wm-shortcut-settings", "custom", 2), shortcuts, True),
+                ("Remove", once("wm-shortcut-tree", "edit", 3), shortcuts, True),
+                ("Remove and its recovery", recovery_hangs_too, shortcuts, False),
+                ("Num Lock on", toggled, numlock, True)):
+            with self.subTest(name):
+                guest, recorded, _ = self.drive(hang=hang)
+                self.assertIn("TimeoutError", recorded[failed][1])
+                self.assertEqual([gate for gate, (ok, _) in recorded.items() if not ok], [failed], recorded)
+                self.assertEqual([page for page, _ in guest.at_power_menu], [None, None])
+                self.assertIsNone(guest.settings_app.page)
+                if failed == numlock:
+                    self.assertFalse(guest.at_power_menu[0][1], "Num Lock is back before the restart")
+                if removed:
+                    self.assertEqual(vm_custom_shortcuts.mine({"shortcuts": guest.settings_app.shortcuts}), [])
+                    self.assertFalse(guest.settings_app.installed)
+
+    def test_notification_keys_span_the_restart_with_the_users_own_focus_policy(self):
+        """#348: notifications are sent in the next session once the focus
+        gate put the user's policy back; with no next session, the fixtures
+        are removed in the one left."""
+        guest, _, _ = self.drive()
+        self.assertEqual(guest.shortcut_steps["V-NOTIFY-PERSIST"],
+                         [("before", 2, FOCUS_ORIGINAL), ("after", 3, FOCUS_ORIGINAL)])
+        guest, _, _ = self.drive("logind-refused")
+        self.assertEqual([step[:2] for step in guest.shortcut_steps["V-NOTIFY-PERSIST"]],
+                         [("before", 2), ("recover", 2)])
 
     def test_each_focus_persistence_fault_fails_that_gate_alone(self):
         """The user's values come back, whatever failed and whichever
@@ -1595,7 +1883,8 @@ class ConfirmedPowerGates(unittest.TestCase):
     def test_a_hanging_persistence_probe_costs_no_other_gate_its_verdict(self):
         """Its poisoned connection is replaced before the next probe."""
         for fault, failed in (("privacy-probe-hangs", "V-PRIVACY-PERSIST"),
-                              ("datetime-probe-hangs", "V-DATETIME-PERSIST")):
+                              ("datetime-probe-hangs", "V-DATETIME-PERSIST"),
+                              ("multitasking-probe-hangs", "V-WORKSPACES-PERSIST")):
             with self.subTest(fault=fault):
                 _, recorded, _ = self.drive(fault)
                 self.assertIn("TimeoutError", recorded[failed][1])

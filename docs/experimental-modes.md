@@ -17,27 +17,65 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Mosaic has no tour yet,
-so its key stays `not-offered`.
+layout's tour was offered, and the answer (#2015).
 
-The first time Scrolling is turned on while the session runs, from the menu,
-the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
-tour* or *Skip*. The offer is made once. Nothing is offered when Scrolling is
-already on at login, while the session is locked or while the welcome dialog
-is up; the offer then waits for a later switch. Locking or leaving Scrolling
-closes the card without an answer. The card takes the keyboard only when
-pressed, so its buttons cannot be reached by keyboard alone; the menu item
-below is the keyboard way to the tour.
+The *Tuna Tour* teaches both layouts after the desktop itself. *Take Tour* in
+the welcome dialog at first login starts it, and *Take the Tuna Tour* in the
+keyboard shortcuts overlay (Super+?) does at any time. One card goes through
+three parts: the desktop (the overview, all apps, notifications and calendar,
+Quick Settings), then the Scrolling tour, then the Mosaic tour, both described
+below. *Skip This Part* goes on to the next. *End Tour*, or finishing the last
+part, goes back to the layout you started in; switching to another layout
+partway ends the tour there. A layout whose part you reached does not offer
+its tour again.
+
+The first time Scrolling or Mosaic is turned on while the session runs, from
+the menu, the tile, Super+Shift+T or Settings, a small card offers that
+layout's tour: *Take the tour* or *Skip*. Each offer is made once, and not at
+all after you have started that tour yourself. Nothing is offered when the
+layout is already on at login, while the session is locked or while the
+welcome dialog is up; the offer then waits for a later switch. Locking or
+leaving the offered layout closes the card without an answer. The card takes
+the keyboard only when pressed, so its buttons cannot be reached by keyboard
+alone; the menu items and the shortcuts overlay are the keyboard ways to the
+tours.
 
 *Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
 turns Scrolling on if it is off. A small card at the screen's edge
 (`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
 time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
-named feature `layout_event`). The tour uses the windows the user has open.
+named feature `layout_event`).
+
+The keyboard shortcuts overlay (Super+?) starts it too, with *Take the
+Scrolling Tour* at its foot: click it, or press Shift+Tab from the search and
+then Enter. The overlay closes first. *Take the Mosaic Tour* beside it starts
+Mosaic's (Shift+Tab twice). Both buttons stay up through any search.
+
+The tour practises on windows of its own, *Practice Window 1* and *Practice
+Window 2*, which it opens on an empty workspace. Opening them and switching
+there advance no step. They belong to no app, so while the tour runs
+Super+Enter on one (or on the practice workspace with nothing focused) opens
+another practice window. Starting the tour over stays on a practice window
+of the current workspace, else goes to one, and opens new ones when all were
+closed. However the tour ends, it closes its practice windows and no
+other window, and goes back to the workspace and window you were on; if the
+session locks, the return waits for the unlock. When every workspace holds a
+window (a fixed number of workspaces, all in use), the tour runs on your open
+windows instead, and its card says so. If the shell restarts, the practice
+windows close with it and you stay on the workspace you are on.
+
 *Skip* and locking the session close the card and go back to the layout
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
-it and keeps the layout chosen. Mosaic has no tour yet.
+it and keeps the layout chosen.
+
+*Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
+five steps: open a window, close one, open windows until one does not fit,
+drag one and let go, and turn Mosaic off. Super+Return opens windows while it
+runs. The drag step takes a pointer or a finger, or by keyboard: focus a tiled
+window with Super+Ctrl and an arrow key, then swap it with Super+Ctrl+Shift and
+an arrow key. If the window that did not fit took you to another workspace, go
+back before that with Super+Page Up.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in
@@ -58,6 +96,10 @@ Choose *Mosaic* in the Window Layout tile's menu, or:
 ```sh
 gsettings set org.tuna.shell.wm layout-mode mosaic
 ```
+
+The Window Layout menu's *Take the Mosaic Tour* walks through it (#2015); the
+compositor reports what its steps wait for as the named feature `mosaic_event`
+(`crates/compositor/src/mosaic_events.rs`).
 
 The compositor reads the key live. Going back to `windowed` leaves every
 window where it is, floating.

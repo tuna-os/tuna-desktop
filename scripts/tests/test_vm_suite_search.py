@@ -70,6 +70,8 @@ class World:
                          "disable-external": "false", "sort-order": "['org.gnome.Settings.desktop']"}
         self.opted_in = None
         self.compass, self.clipboard = None, ""
+        # The windows grant, and the shell's modal prompt while there is none.
+        self.grants, self.prompt = "@as []", False
 
     def sleep(self, seconds):
         self.now += seconds
@@ -136,6 +138,10 @@ class World:
     def gsettings(self, *command):
         """The guest helper's call_user, for the search-providers schema."""
         program, verb, schema, key, *value = command
+        if (schema, key) == ("org.tuna.shell.launcher", "list-windows-allowed-clients"):
+            if verb == "set":
+                self.grants, = value
+            return self.grants
         assert (program, schema) == ("gsettings", SCHEMA), command
         if verb == "get":
             return self.settings[key]
@@ -148,6 +154,11 @@ class World:
     def type(self, query):
         self.query, self.asked = query, {}
         self.settle()
+        # Started by a search, Compass calls the windows contract; without a
+        # grant the call is refused and the user is asked.
+        if query and "org.tunaos.compass.desktop" in self.settings["enabled"] \
+                and "org.tunaos.compass" not in self.grants:
+            self.prompt = True
         for app in suite.APPS if query else ():
             if not self.selected(app):
                 continue
@@ -206,7 +217,7 @@ class World:
     def keys(self, *names, hold_ms=80):
         self.now += 0.2
         if names == ("meta_l",):
-            self.overview = True
+            self.overview = not self.prompt  # a modal dialog keeps Super
         elif names == ("esc",):
             if self.query:
                 self.type("")
@@ -318,6 +329,10 @@ class World:
         with mock.patch.object(guest, "call_user", self.gsettings):
             return guest.enable(apps)
 
+    def suite_allow_windows(self):
+        with mock.patch.object(guest, "call_user", self.gsettings):
+            return guest.allow_windows()
+
     def suite_document(self, app, title):
         self.made = suite.file_name(app, title)
         return {"path": self.made}
@@ -418,6 +433,11 @@ class EndToEnd(unittest.TestCase):
                          json.loads(world.files["enabled.json"])["after"]["enabled"])
         self.assertNotIn("org.tunaos.compass.desktop", saved["enabled"]["before"]["enabled"])
         self.assertIn("org.tunaos.compass.desktop", saved["enabled"]["after"]["enabled"])
+        # Window access is granted first: its prompt is modal, and a refused
+        # Compass could list no window for the last search to catch.
+        self.assertEqual(world.grants, "['org.tunaos.compass']")
+        self.assertEqual(saved["windows_grant"]["after"], ["org.tunaos.compass"])
+        self.assertFalse(world.prompt)
         # The query it answers is one that showed nothing before.
         off = {row["query"]: row for row in saved["searches"] if not row["enabled"]}
         self.assertEqual((saved["answered"], off["settings"]["sections"]), ("settings", 0))

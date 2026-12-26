@@ -75,20 +75,20 @@ pub(super) struct EdgeVisit {
     activated: bool,
 }
 
-/// A window of `size` scaled to its preview on `side` of a screen
-/// `screen_w` wide, centred on `y` within `work`'s height.
+/// A window of `size` scaled to its preview on `side` of the output at
+/// `screen`, centred on `y` within `work`'s height.
 fn placement(
     side: Side,
     y: f64,
     size: (i32, i32),
     scale: f64,
-    screen_w: i32,
+    screen: Rectangle<i32, Logical>,
     work: Rectangle<i32, Logical>,
 ) -> Rectangle<f64, Logical> {
     let (w, h) = (f64::from(size.0) * scale, f64::from(size.1) * scale);
     let x = match side {
-        Side::Left => 0.0,
-        Side::Right => f64::from(screen_w) - w,
+        Side::Left => f64::from(screen.loc.x),
+        Side::Right => f64::from(screen.loc.x + screen.size.w) - w,
     };
     let top = f64::from(work.loc.y);
     let bottom = top + f64::from(work.size.h) - h;
@@ -128,11 +128,11 @@ impl WindowManager {
         {
             return None;
         }
-        let screen_w = state.primary_size().w;
+        let screen = Self::primary_rect(state)?;
         // The shell, a popup or a window over the strip keeps its edge.
         let edge = match side {
-            Side::Left => 0.5,
-            Side::Right => f64::from(screen_w) - 0.5,
+            Side::Left => f64::from(screen.loc.x) + 0.5,
+            Side::Right => f64::from(screen.loc.x + screen.size.w) - 0.5,
         };
         let edge = Point::from((edge, y));
         if self.chrome_at(state, edge).is_some()
@@ -143,14 +143,14 @@ impl WindowManager {
         {
             return None;
         }
-        let (id, window) = self.edge_preview_target(state, side, screen_w)?;
+        let (id, window) = self.edge_preview_target(side, screen)?;
         let exact = placement(
             side,
             y,
             (window.size.w, window.size.h),
             self.edge_previews.scale,
-            screen_w,
-            Self::work_area(state),
+            screen,
+            Self::primary_work_area(state),
         );
         Some(Preview {
             id,
@@ -164,37 +164,36 @@ impl WindowManager {
     }
 
     /// The window past `side` of the screen and where it is drawn: the one
-    /// its column shows. `None` when a column crosses the edge, being its
-    /// own preview, or when another output shows the column.
+    /// its column shows. `None` when the column crossing the edge still
+    /// shows in part, being its own preview. A column cut off at the edge
+    /// shows nothing on a neighbouring output its rectangle reaches.
     fn edge_preview_target(
         &self,
-        state: &State,
         side: Side,
-        screen_w: i32,
+        screen: Rectangle<i32, Logical>,
     ) -> Option<(u64, Rectangle<i32, Logical>)> {
-        let mut columns = self
-            .strip_active_columns()
-            .into_iter()
-            .filter_map(|(_, mut members)| {
-                members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
-                if members.is_empty() {
-                    return None;
-                }
-                let id = self.tab_active(&members);
-                Some((id, self.render_geometry(id)?))
-            });
+        // The preview is at the primary's edges, so of the primary's strip,
+        // whichever output has the focus.
+        let primary = self.key_for(&self.strip_primary, self.model.active_workspace());
+        let mut columns =
+            self.strip_columns_on(&primary)
+                .into_iter()
+                .filter_map(|(_, mut members)| {
+                    members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
+                    if members.is_empty() {
+                        return None;
+                    }
+                    let id = self.tab_active(&members);
+                    Some((id, self.render_geometry(id)?))
+                });
         // The column nearest the edge of those reaching past it.
         let (id, rect) = match side {
-            Side::Left => columns.rfind(|(_, rect)| rect.loc.x < 0),
-            Side::Right => {
-                columns.find(|(_, rect)| rect.loc.x.saturating_add(rect.size.w) > screen_w)
-            }
+            Side::Left => columns.rfind(|(_, rect)| rect.loc.x < screen.loc.x),
+            Side::Right => columns.find(|(_, rect)| {
+                rect.loc.x.saturating_add(rect.size.w) > screen.loc.x + screen.size.w
+            }),
         }?;
-        let shown = state
-            .output_slices()
-            .iter()
-            .any(|(_, output)| output.overlaps(rect));
-        (!shown).then_some((id, rect))
+        self.shown_in(id, rect).is_none().then_some((id, rect))
     }
 
     /// The pointer moved: at an edge it brings up that edge's preview,
@@ -292,15 +291,16 @@ impl WindowManager {
     }
 
     fn edge_hover_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<EdgeHover> {
-        let screen_w = f64::from(state.primary_size().w);
-        let work = Self::work_area(state);
+        let screen = Self::primary_rect(state)?.to_f64();
+        let (left, right) = (screen.loc.x, screen.loc.x + screen.size.w);
+        let work = Self::primary_work_area(state);
         let (top, bottom) = (work.loc.y, work.loc.y.saturating_add(work.size.h));
         if pos.y < f64::from(top) || pos.y >= f64::from(bottom) {
             return None;
         }
-        let side = if (0.0..EDGE).contains(&pos.x) {
+        let side = if (left..left + EDGE).contains(&pos.x) {
             Side::Left
-        } else if (screen_w - EDGE..screen_w).contains(&pos.x) {
+        } else if (right - EDGE..right).contains(&pos.x) {
             Side::Right
         } else {
             return None;

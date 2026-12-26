@@ -98,7 +98,7 @@ jobs:
             export REPS=$INPUT_REPS
           else
             export REPS=1
-            export WORKLOAD_ARGS="--idle-seconds 30 --overview-cycles 5 --windows 3 --appgrid-cycles 1 --type-seconds 10 --settle-seconds 30 --settle-quiet-max 30"
+            export WORKLOAD_ARGS="--idle-seconds 30 --overview-cycles 5 --windows 3 --appgrid-cycles 1 --type-seconds 10 --spinner-seconds 10 --settle-seconds 30 --settle-quiet-max 30"
             echo "::notice::Short wiring pass: these figures are not benchmark results"
           fi
           scripts/bench-vs-gnome all "$RUNNER_TEMP/bench"

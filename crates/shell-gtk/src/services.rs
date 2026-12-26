@@ -23,7 +23,7 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-pub use crate::bus_names::{bus_watch_name, watch_name, WatchBus};
+pub use crate::bus_names::{bus_watch_name, own_name, watch_name, WatchBus};
 use crate::logic;
 use crate::privacy_enforcer::Enforcer;
 
@@ -255,7 +255,7 @@ pub struct Widgets {
     pub wwan_menu: Rc<crate::wwan_menu::WwanMenu>,
     /// The location agent: the GeoClue2 agent behind the panel's
     /// in-use indicator (the switch lives in Settings).
-    pub location_agent: Rc<crate::location::LocationAgent>,
+    pub location_agent: Rc<tuna_shell_agents::location::LocationAgent>,
     pub power_mode: Tile,
     pub power_saver: Rc<PowerSaver>,
     /// The Power Mode menu: its header icon and one item per profile

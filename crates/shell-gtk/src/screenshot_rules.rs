@@ -96,40 +96,48 @@ pub struct ShotWindow {
     pub id: u64,
     pub title: String,
     pub focused: bool,
-    /// Its slot in the selector (logical pixels).
+    /// Its slot in the selector: logical pixels local to `output`.
     pub slot: Rect,
+    /// The connector of the monitor whose selector it is in.
+    pub output: String,
     pub path: String,
 }
 
-/// Unpack a `ScreenshotWindows` reply, `(a(tsbiiiis))`.
+/// The type of a `ScreenshotWindows` reply.
+pub const WINDOWS_REPLY: &str = "(a(tsbiiiiss))";
+
+/// Unpack a `ScreenshotWindows` reply, [`WINDOWS_REPLY`].
 pub fn parse_windows(reply: &glib::Variant) -> Vec<ShotWindow> {
     let Some(list) = reply.try_child_value(0) else {
         return Vec::new();
     };
     list.iter()
-        .filter_map(|w| w.get::<(u64, String, bool, i32, i32, i32, i32, String)>())
-        .map(|(id, title, focused, x, y, w, h, path)| ShotWindow {
-            id,
-            title,
-            focused,
-            slot: Rect {
-                x: f64::from(x),
-                y: f64::from(y),
-                w: f64::from(w),
-                h: f64::from(h),
+        .filter_map(|w| w.get::<(u64, String, bool, i32, i32, i32, i32, String, String)>())
+        .map(
+            |(id, title, focused, x, y, w, h, output, path)| ShotWindow {
+                id,
+                title,
+                focused,
+                slot: Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    w: f64::from(w),
+                    h: f64::from(h),
+                },
+                output,
+                path,
             },
-            path,
-        })
+        )
         .collect()
 }
 
 /// Which window starts selected: the focused one, else the first (as
 /// GNOME checks the window with focus).
-pub fn initially_selected(windows: &[ShotWindow]) -> Option<usize> {
-    windows
+pub fn initially_selected(focused: &[bool]) -> Option<usize> {
+    focused
         .iter()
-        .position(|w| w.focused)
-        .or((!windows.is_empty()).then_some(0))
+        .position(|&f| f)
+        .or((!focused.is_empty()).then_some(0))
 }
 
 #[cfg(test)]
@@ -227,6 +235,7 @@ mod tests {
                 120i32,
                 400i32,
                 300i32,
+                "DP-1".to_owned(),
                 "/run/a.png".to_owned(),
             ),
             (
@@ -237,11 +246,12 @@ mod tests {
                 120,
                 400,
                 300,
+                "HDMI-1".to_owned(),
                 "/run/b.png".to_owned(),
             ),
         ];
         let reply = (windows,).to_variant();
-        assert_eq!(reply.type_().as_str(), "(a(tsbiiiis))");
+        assert_eq!(reply.type_().as_str(), "(a(tsbiiiiss))");
         let parsed = parse_windows(&reply);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1].title, "Beta");
@@ -254,11 +264,13 @@ mod tests {
                 h: 300.0
             }
         );
+        // Each window names the monitor its slot is on.
+        assert_eq!(parsed[0].output, "DP-1");
+        assert_eq!(parsed[1].output, "HDMI-1");
+        assert_eq!(parsed[1].path, "/run/b.png");
         // The focused window starts selected; with none, the first.
-        assert_eq!(initially_selected(&parsed), Some(1));
-        let mut unfocused = parsed.clone();
-        unfocused[1].focused = false;
-        assert_eq!(initially_selected(&unfocused), Some(0));
+        assert_eq!(initially_selected(&[false, true]), Some(1));
+        assert_eq!(initially_selected(&[false, false]), Some(0));
         assert_eq!(initially_selected(&[]), None);
     }
 }

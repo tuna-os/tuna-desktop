@@ -311,6 +311,29 @@ class Report(unittest.TestCase):
         self.assertIn("one", err)
 
 
+class RunDialogSpeech(unittest.TestCase):
+    """G-ORCA-SPEECH-DIALOG against what Orca 50 says for Run a Command."""
+
+    def test_the_field_is_text_as_gnome_51_says_not_entry(self):
+        # CI run 51655383902; GNOME 51.2 says "Run a Command text" for the
+        # same field (gnome-orca-reference run 51635268514).
+        spoken = ["Run a Command", "text.", "opens popup"]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG run (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # The name alone would not show that the field was read.
+        self.assertIsNone(m.subsequence(["Run a Command"], wanted), wanted)
+
+    def test_the_log_out_row_is_heard_with_three_dots(self):
+        # CI run 51697866030: the label has U+2026, Orca's output "...".
+        spoken = ["tab", "Log Out...", "button."]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG power-logout (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # Without the ellipsis it would be another row.
+        self.assertIsNone(m.subsequence(["tab", "Log Out", "button."], wanted), wanted)
+
+
 class Failures(unittest.TestCase):
     """The proof's own fail() and calendar gate, run on a scripted Orca."""
 
@@ -588,7 +611,11 @@ class GnomeReferenceRecorder(unittest.TestCase):
             "grid", "grid-first", "grid-next", "grid-up", "grid-close",
             "qs", "qs-next", "qs-next-2", "qs-close",
             "switcher", "switcher-next", "switcher-release",
-            "notify", "notify-focus", "notify-close"])
+            "notify", "notify-focus", "notify-close",
+            "run-dialog", "run-dialog-close",
+            "logout-dialog", "logout-tab", "logout-tab-2", "logout-close",
+            "keyring-dialog", "keyring-tab", "keyring-tab-2", "keyring-close",
+            "lock", "lock-prompt", "lock-type", "lock-leave"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
@@ -610,9 +637,28 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'previews-close'", "'grid'"),
                               ("'grid-close'", "'qs'"),
                               ("'qs-close'", "'switcher'"),
-                              ("'switcher-release'", "'notify'")):
+                              ("'switcher-release'", "'notify'"),
+                              ("'notify-close'", "'run-dialog'"),
+                              ("'run-dialog-close'", "'logout-dialog'"),
+                              ("'logout-close'", "'keyring-dialog'"),
+                              ("'keyring-close'", "'lock'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
+
+    def test_the_keyring_prompt_is_gnomes_own_and_is_only_cancelled(self):
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        start = source.index("await step('keyring-dialog'")
+        part = source[start:source.index("await step('lock'", start)]
+        self.assertIn("tuna-keyring-prompt-client.sh', 'unlock'", part)
+        keys = re.findall(r"Clutter\.KEY_(\w+)", part)
+        self.assertEqual(keys, ["Tab", "Tab", "Escape"])
+        self.assertIn("Escape left the keyring dialog up", part)
+        self.assertRegex(part, r"finally \{\s*client\?\.force_exit\(\);")
+        # A failure here still records the lock screen, then fails the run.
+        self.assertLess(source.index("throw keyringError", start),
+                        source.index("print('GREF orca done')"))
+        self.assertGreater(source.index("throw keyringError", start),
+                           source.index("await step('lock-leave'"))
 
     def test_the_calendar_steps_reach_days_whatever_the_weekday(self):
         # A model of the focus order in gnome-shell 51.2's calendar.js. Tab

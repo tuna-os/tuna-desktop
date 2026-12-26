@@ -1,76 +1,18 @@
-//! GNOME's shortcuts-inhibitor consent and PermissionStore vocabulary.
-//! Unknown/window-backed apps are deliberately not remembered.
-use std::cell::RefCell;
-use std::collections::HashMap;
+//! The shortcuts-inhibitor consent dialog: which app asks, and its question.
+//! The rules and the stored verdicts behind it are
+//! `tuna_shell_agents::shortcut_consent`; the shell draws the [`View`].
+
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-use glib::variant::ToVariant;
+use tuna_shell_agents::shortcut_consent::{Question, ShortcutConsent};
 
 use crate::consent::{Choice, OnChoice, View};
 
-const BUS: &str = "org.freedesktop.impl.portal.PermissionStore";
-const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
-const TABLE: &str = "gnome";
-const ID: &str = "shortcuts-inhibitor";
-
 const HINT: &str = "You can restore shortcuts by pressing Super+Escape";
 
-/// The apps GNOME Shell allows without asking (inhibitShortcutsDialog.js).
-const APP_ALLOWLIST: [&str; 1] = ["org.gnome.Settings.desktop"];
-
 pub type Answer = Rc<dyn Fn(u64, bool)>;
-
-/// Whether the request is allowed, and whether the verdict is saved.
-/// GNOME binds Escape to the Deny button, so it is remembered too; closing
-/// answers this request only.
-fn response(choice: Choice) -> (bool, bool) {
-    match choice {
-        Choice::Allow => (true, true),
-        Choice::Deny | Choice::Escape => (false, true),
-        Choice::Close => (false, false),
-    }
-}
-
-/// A PermissionStore verdict for one app (`Lookup`'s `a{sas}`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stored {
-    Granted,
-    Denied,
-    /// No usable entry, or no usable store: open the prompt.
-    Ask,
-}
-
-/// `Lookup`'s reply: the table's permissions and the entry's data.
-const LOOKUP_REPLY: &str = "(a{sas}v)";
-
-/// Read `app_id`'s verdict from a `Lookup` reply (`None`: the call
-/// failed). Only an exact first `GRANTED` grants; anything absent,
-/// malformed or unknown asks rather than deciding. The shape is checked
-/// first: glib's map conversion panics on non-dictionary containers.
-fn stored_decision(reply: Option<&glib::Variant>, app_id: &str) -> Stored {
-    let first = reply
-        .filter(|v| v.type_().as_str() == LOOKUP_REPLY)
-        .and_then(|v| v.try_child_value(0))
-        .and_then(|v| v.get::<HashMap<String, Vec<String>>>())
-        .and_then(|p| p.get(app_id).and_then(|v| v.first()).cloned());
-    match first.as_deref() {
-        Some("GRANTED") => Stored::Granted,
-        Some("DENIED") => Stored::Denied,
-        _ => Stored::Ask,
-    }
-}
-
-/// Whether `app_id` inhibits shortcuts without a prompt or a stored verdict.
-fn always_allowed(app_id: &str) -> bool {
-    APP_ALLOWLIST.contains(&app_id)
-}
-
-/// `SetPermission(table, create, id, app, permissions)` for a verdict.
-fn set_permission_args(app_id: &str, allow: bool) -> glib::Variant {
-    let grant = if allow { "GRANTED" } else { "DENIED" };
-    (TABLE, true, ID, app_id, vec![grant]).to_variant()
-}
 
 /// The desktop id the compositor's app id names.
 fn desktop_id(app: &str) -> String {
@@ -109,52 +51,16 @@ fn title(name: Option<&str>) -> String {
         .unwrap_or_else(|| "Allow this app to inhibit shortcuts?".into())
 }
 
-/// An answer to send, once.
-#[derive(Debug, PartialEq, Eq)]
-struct Answered {
-    id: u64,
-    allow: bool,
-    /// The app id to save the verdict for.
-    store: Option<String>,
-}
-
-/// The one request on screen: its id and stable app id.
-#[derive(Debug, Default)]
-struct Pending(Option<(u64, Option<String>)>);
-
-impl Pending {
-    fn show(&mut self, id: u64, app: Option<String>) {
-        self.0 = Some((id, app));
-    }
-
-    fn clear(&mut self) {
-        self.0 = None;
-    }
-
-    fn is(&self, id: u64) -> bool {
-        self.0.as_ref().is_some_and(|(pending, _)| *pending == id)
-    }
-
-    /// Answer the request at most once; only known apps are saved.
-    fn answer(&mut self, allow: bool, remember: bool) -> Option<Answered> {
-        let (id, app) = self.0.take()?;
-        Some(Answered {
-            id,
-            allow,
-            store: app.filter(|_| remember),
-        })
-    }
-}
-
 pub struct Consent {
     view: Rc<dyn View>,
-    pending: RefCell<Pending>,
-    answer: Answer,
+    service: Rc<ShortcutConsent>,
+    /// The request the dialog was last shown for.
+    shown: Cell<u64>,
 }
 
 impl Consent {
     pub fn new(make: impl FnOnce(OnChoice) -> Rc<dyn View>, answer: Answer) -> Rc<Self> {
-        Rc::new_cyclic(|weak: &Weak<Self>| {
+        let ui = Rc::new_cyclic(|weak: &Weak<Self>| {
             let weak = weak.clone();
             Self {
                 view: make(Rc::new(move |choice| {
@@ -162,14 +68,22 @@ impl Consent {
                         ui.choose(choice);
                     }
                 })),
-                pending: RefCell::default(),
-                answer,
+                service: ShortcutConsent::new(answer),
+                shown: Cell::new(0),
             }
-        })
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.service.on_question(move |question| {
+            if let Some(ui) = weak.upgrade() {
+                ui.shown.set(question.request);
+                ui.view.show(&title(question.name.as_deref()), HINT);
+            }
+        });
+        ui
     }
 
     pub fn dismiss(&self) {
-        self.pending.borrow_mut().clear();
+        self.service.dismiss();
         self.view.hide();
     }
 
@@ -180,101 +94,17 @@ impl Consent {
         };
         // Consent also identifies NoDisplay apps, which catalog discovery
         // excludes. Resolve the first desktop file in XDG precedence order.
-        let (stable, name) = identify(&app, &tuna_shell_host::apps::default_app_dirs());
-        let title = title(name.as_deref());
-        self.pending.borrow_mut().show(id, stable.clone());
-        let Some(app_id) = stable else {
-            self.view.show(&title, HINT);
-            return;
-        };
-        if always_allowed(&app_id) {
-            self.respond(true, false);
-            return;
-        }
-        // Both bus acquisition and calls are asynchronous and bounded;
-        // missing/broken PermissionStore opens the prompt, never grants.
-        let weak = Rc::downgrade(self);
-        gio::bus_get(
-            gio::BusType::Session,
-            gio::Cancellable::NONE,
-            move |result| {
-                let Some(ui) = weak.upgrade() else {
-                    return;
-                };
-                if !ui.is_pending(id) {
-                    return;
-                }
-                let Ok(conn) = result else {
-                    ui.view.show(&title, HINT);
-                    return;
-                };
-                let weak = Rc::downgrade(&ui);
-                conn.call(
-                    Some(BUS),
-                    PATH,
-                    BUS,
-                    "Lookup",
-                    Some(&(TABLE, ID).to_variant()),
-                    glib::VariantTy::new(LOOKUP_REPLY).ok(),
-                    gio::DBusCallFlags::NONE,
-                    2000,
-                    gio::Cancellable::NONE,
-                    move |result| {
-                        let Some(ui) = weak.upgrade() else {
-                            return;
-                        };
-                        if !ui.is_pending(id) {
-                            return;
-                        }
-                        match stored_decision(result.ok().as_ref(), &app_id) {
-                            Stored::Granted => ui.respond(true, false),
-                            Stored::Denied => ui.respond(false, false),
-                            Stored::Ask => ui.view.show(&title, HINT),
-                        }
-                    },
-                );
-            },
-        );
-    }
-
-    fn is_pending(&self, id: u64) -> bool {
-        self.pending.borrow().is(id)
+        let (app_id, name) = identify(&app, &tuna_shell_host::apps::default_app_dirs());
+        self.service.sync(Some(Question {
+            request: id,
+            app_id,
+            name,
+        }));
     }
 
     fn choose(&self, choice: Choice) {
-        let (allow, remember) = response(choice);
-        self.respond(allow, remember);
-    }
-
-    fn respond(&self, allow: bool, remember: bool) {
-        let Some(Answered { id, allow, store }) = self.pending.borrow_mut().answer(allow, remember)
-        else {
-            return;
-        };
-        (self.answer)(id, allow);
-        self.view.hide();
-        if let Some(app) = store {
-            gio::bus_get(
-                gio::BusType::Session,
-                gio::Cancellable::NONE,
-                move |result| {
-                    let Ok(conn) = result else {
-                        return;
-                    };
-                    conn.call(
-                        Some(BUS),
-                        PATH,
-                        BUS,
-                        "SetPermission",
-                        Some(&set_permission_args(&app, allow)),
-                        None,
-                        gio::DBusCallFlags::NONE,
-                        2000,
-                        gio::Cancellable::NONE,
-                        |_| {},
-                    );
-                },
-            );
+        if self.service.answer(self.shown.get(), choice) {
+            self.view.hide();
         }
     }
 }
@@ -282,206 +112,6 @@ impl Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lookup_reply(entries: &[(&str, &[&str])]) -> glib::Variant {
-        let table: HashMap<String, Vec<String>> = entries
-            .iter()
-            .map(|(app, perms)| {
-                (
-                    (*app).to_owned(),
-                    perms.iter().map(|p| (*p).to_owned()).collect(),
-                )
-            })
-            .collect();
-        // Lookup returns (a{sas}v): permissions and the entry's data.
-        glib::Variant::tuple_from_iter([
-            table.to_variant(),
-            glib::Variant::from_variant(&0u8.to_variant()),
-        ])
-    }
-
-    #[test]
-    fn buttons_escape_and_close_map_to_gnome_responses() {
-        // inhibitShortcutsDialog.js: Allow saves GRANTED, Deny (and its
-        // Escape key) saves DENIED; a dialog closed without a button
-        // denies just this request.
-        assert_eq!(response(Choice::Allow), (true, true));
-        assert_eq!(response(Choice::Deny), (false, true));
-        assert_eq!(response(Choice::Escape), response(Choice::Deny));
-        assert_eq!(response(Choice::Close), (false, false));
-    }
-
-    #[test]
-    fn verdicts_are_written_for_the_app_to_gnomes_table() {
-        let allow = set_permission_args("org.example.Vm.desktop", true);
-        assert_eq!(allow.type_().as_str(), "(sbssas)");
-        let (table, create, id, app, perms) = allow
-            .get::<(String, bool, String, String, Vec<String>)>()
-            .unwrap();
-        assert_eq!(
-            (table.as_str(), create, id.as_str(), app.as_str()),
-            (
-                "gnome",
-                true,
-                "shortcuts-inhibitor",
-                "org.example.Vm.desktop"
-            )
-        );
-        assert_eq!(perms, ["GRANTED"]);
-        let deny = set_permission_args("org.example.Vm.desktop", false);
-        let (.., perms) = deny
-            .get::<(String, bool, String, String, Vec<String>)>()
-            .unwrap();
-        assert_eq!(perms, ["DENIED"]);
-        // A written verdict reads back as the same decision.
-        assert_eq!(
-            stored_decision(
-                Some(&lookup_reply(&[("a.desktop", &["GRANTED"])])),
-                "a.desktop"
-            ),
-            Stored::Granted
-        );
-    }
-
-    #[test]
-    fn only_an_exact_stored_grant_skips_the_prompt() {
-        let reply = lookup_reply(&[
-            ("granted.desktop", &["GRANTED"]),
-            ("denied.desktop", &["DENIED", "GRANTED"]),
-            ("empty.desktop", &[]),
-            ("lower.desktop", &["granted"]),
-            ("odd.desktop", &["yes"]),
-        ]);
-        assert_eq!(
-            stored_decision(Some(&reply), "granted.desktop"),
-            Stored::Granted
-        );
-        // The first entry decides.
-        assert_eq!(
-            stored_decision(Some(&reply), "denied.desktop"),
-            Stored::Denied
-        );
-        for app in [
-            "empty.desktop",
-            "lower.desktop",
-            "odd.desktop",
-            "absent.desktop",
-        ] {
-            assert_eq!(stored_decision(Some(&reply), app), Stored::Ask, "{app}");
-        }
-        // Another app's grant is not this app's.
-        assert_eq!(stored_decision(Some(&reply), "granted"), Stored::Ask);
-    }
-
-    #[test]
-    fn settings_alone_inhibits_without_a_prompt() {
-        // inhibitShortcutsDialog.js APP_ALLOWLIST: Settings captures the
-        // chord of a keyboard shortcut.
-        assert!(always_allowed("org.gnome.Settings.desktop"));
-        for app in [
-            "org.gnome.Settings",
-            "org.gnome.settings.desktop",
-            "org.example.Vm.desktop",
-            "",
-        ] {
-            assert!(!always_allowed(app), "{app:?}");
-        }
-    }
-
-    #[test]
-    fn missing_or_malformed_store_data_asks_and_never_grants() {
-        // The call failed (no PermissionStore, timeout, no table yet).
-        assert_eq!(stored_decision(None, "a.desktop"), Stored::Ask);
-        // Wrong shapes from a broken or hostile store.
-        let malformed = [
-            ("GRANTED",).to_variant(),
-            glib::Variant::tuple_from_iter(std::iter::empty::<glib::Variant>()),
-            // Containers glib's map conversion would index blindly.
-            (vec!["GRANTED"],).to_variant(),
-            (vec![("a.desktop", "GRANTED")],).to_variant(),
-            (HashMap::from([(
-                "a.desktop".to_owned(),
-                vec!["GRANTED".to_owned()],
-            )]),)
-                .to_variant(),
-            (HashMap::from([(
-                "a.desktop".to_owned(),
-                "GRANTED".to_owned(),
-            )]),)
-                .to_variant(),
-            "GRANTED".to_variant(),
-        ];
-        for reply in &malformed {
-            assert_eq!(
-                stored_decision(Some(reply), "a.desktop"),
-                Stored::Ask,
-                "{reply}"
-            );
-        }
-    }
-
-    #[test]
-    fn each_request_is_answered_once_and_superseded_ones_never() {
-        let mut pending = Pending::default();
-        assert_eq!(pending.answer(true, true), None, "nothing to answer");
-        pending.show(1, Some("one.desktop".into()));
-        // The compositor moved on to request 2 before 1 was answered:
-        // a late PermissionStore verdict for 1 must not answer 2.
-        pending.show(2, Some("two.desktop".into()));
-        assert!(!pending.is(1));
-        assert!(pending.is(2));
-        assert_eq!(
-            pending.answer(true, true),
-            Some(Answered {
-                id: 2,
-                allow: true,
-                store: Some("two.desktop".into()),
-            })
-        );
-        // A second click, Escape or close after the answer is a no-op.
-        assert!(!pending.is(2));
-        assert_eq!(pending.answer(false, true), None);
-
-        // Requests answered in the order they are shown.
-        let mut answered = Vec::new();
-        for id in 3..6 {
-            pending.show(id, None);
-            answered.extend(pending.answer(id % 2 == 0, true).map(|a| a.id));
-        }
-        assert_eq!(answered, [3, 4, 5]);
-
-        // Dismissal (lock) drops the request without answering it.
-        pending.show(6, Some("six.desktop".into()));
-        pending.clear();
-        assert_eq!(pending.answer(true, true), None);
-    }
-
-    #[test]
-    fn only_remembered_answers_for_known_apps_are_saved() {
-        let mut pending = Pending::default();
-        pending.show(1, Some("app.desktop".into()));
-        let (allow, remember) = response(Choice::Close);
-        assert_eq!(pending.answer(allow, remember).unwrap().store, None);
-        // A stored verdict replays without rewriting the store.
-        pending.show(2, Some("app.desktop".into()));
-        assert_eq!(pending.answer(true, false).unwrap().store, None);
-        // Window-backed / unknown apps are never remembered.
-        pending.show(3, None);
-        let (allow, remember) = response(Choice::Deny);
-        let answered = pending.answer(allow, remember).unwrap();
-        assert!(!answered.allow);
-        assert_eq!(answered.store, None);
-        pending.show(4, Some("app.desktop".into()));
-        let (allow, remember) = response(Choice::Escape);
-        assert_eq!(
-            pending.answer(allow, remember),
-            Some(Answered {
-                id: 4,
-                allow: false,
-                store: Some("app.desktop".into()),
-            })
-        );
-    }
 
     #[test]
     fn apps_are_identified_by_their_first_desktop_file_only() {

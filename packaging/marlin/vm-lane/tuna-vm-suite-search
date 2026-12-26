@@ -13,6 +13,8 @@ object (a failure prints {"gates_error": ...}):
   suite-session               what the new session sees of Flatpak's exports
   suite-enable APP...         opt the apps' search providers in, as Settings >
                               Search does; the search settings before and after
+  suite-allow-windows         grant Compass the window list, as Allow on the
+                              shell's prompt does; the grants after
   suite-document APP TITLE    a small document in the user's Documents folder
   suite-open APP TITLE        open it through the app's exported desktop entry
   suite-titles                every application window title on AT-SPI
@@ -48,6 +50,7 @@ APPS = {"letters": ".md", "tables": ".csv", "decks": ".pptx"}
 # has a bus name apart from the app's.
 COMPASS = "compass"
 SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
+WINDOWS_GRANT = ("org.tuna.shell.launcher", "list-windows-allowed-clients")
 TITLE = re.compile(r"[a-z]{8,32}")
 
 
@@ -182,6 +185,16 @@ def enable(apps):
     if enabled != before["enabled"]:
         call_user("gsettings", "set", SEARCH_SCHEMA, "enabled", repr(enabled))
     return {"before": before, "after": search_settings()}
+
+
+def allow_windows():
+    """Add Compass to the shell's `list-windows` grants, keeping what is there."""
+    def read():
+        return ast.literal_eval(call_user("gsettings", "get", *WINDOWS_GRANT).removeprefix("@as "))
+    before = read()
+    if app_id(COMPASS) not in before:
+        call_user("gsettings", "set", *WINDOWS_GRANT, repr([*before, app_id(COMPASS)]))
+    return {"before": before, "after": read()}
 
 
 def user_names():
@@ -397,6 +410,8 @@ def main():
         result = {"data_dirs": shell_data_dirs(), "exports": str(EXPORTS), **state()}
     elif action == "suite-enable" and args:
         result = enable(args)
+    elif action == "suite-allow-windows" and not args:
+        result = allow_windows()
     elif action == "suite-document" and len(args) == 2:
         result = document(*args)
     elif action == "suite-open" and len(args) == 2:

@@ -145,4 +145,4 @@ tuna-settings = { path = "/path/to/rune-adwaita/apps/tuna-settings" }
 ```
 
 More: [RFC 0001](../docs/rfc/0001-runa-tuna.md),
-[ADR 0023](../docs/adr/0023-runa-tuna-proof-of-concept.md), [the specs](../docs/spec/runa/README.md).
+[ADR 0029](../docs/adr/0029-runa-tuna-proof-of-concept.md), [the specs](../docs/spec/runa/README.md).

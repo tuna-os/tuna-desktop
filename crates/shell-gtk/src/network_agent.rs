@@ -5,15 +5,17 @@
 //! one to connect. It also handles 802.1X, mobile PINs and VPN plugin
 //! external-UI prompts, and stores agent-owned secrets through libsecret.
 
-use crate::network_secrets::{self, Field, Secret};
+use crate::network_secrets::{self, Field};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use tuna_shell_agents::Secret;
 
 use gio::prelude::*;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_auth_prompt::secret_buffer;
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const AGENT_MANAGER_PATH: &str = "/org/freedesktop/NetworkManager/AgentManager";
@@ -420,14 +422,22 @@ impl NetworkAgent {
         }) else {
             return;
         };
+        self.add_fields(fields);
+    }
+
+    /// An entry for each field, then the dialog on screen.
+    fn add_fields(self: &Rc<Self>, fields: Vec<Field>) {
         let mut entries = vec![];
         for field in fields {
             let entry = gtk::Entry::new();
             entry.add_css_class("prompt-dialog-password-entry");
             entry.set_halign(gtk::Align::Center);
             entry.set_placeholder_text(Some(&field.label));
-            entry.set_text(field.value.expose());
             entry.set_visibility(!field.password);
+            if field.password {
+                secret_buffer::guard(&entry);
+            }
+            entry.set_text(field.value.expose());
             entry.set_editable(field.key.is_some());
             entry.set_can_focus(field.key.is_some());
             entry.update_property(&[gtk::accessible::Property::Label(&field.label)]);
@@ -478,13 +488,21 @@ impl NetworkAgent {
             entry.grab_focus();
         }
     }
+    /// The dialog on screen with no NetworkManager request behind it.
+    #[cfg(test)]
+    pub(crate) fn preview(app: &gtk::Application, message: &str, fields: Vec<Field>) -> Rc<Self> {
+        let agent = Self::new(app);
+        agent.message.set_text(message);
+        agent.add_fields(fields);
+        agent
+    }
     fn validate(&self) {
         let pending = self.pending.borrow();
         self.ok.set_sensitive(pending.as_ref().is_some_and(|p| {
             p.fields
                 .iter()
                 .zip(self.entries.borrow().iter())
-                .all(|(f, e)| f.valid(&e.text()))
+                .all(|(f, e)| f.valid(&secret_buffer::typed(e)))
         }));
     }
     fn reply(self: &Rc<Self>, submit: bool) {
@@ -494,7 +512,7 @@ impl NetworkAgent {
             }
             if let Some(pending) = self.pending.borrow_mut().as_mut() {
                 for (field, entry) in pending.fields.iter_mut().zip(self.entries.borrow().iter()) {
-                    field.value = Secret::new(entry.text().to_string());
+                    field.value = Secret::new(secret_buffer::typed(entry).to_string());
                 }
             }
             self.reply_values();

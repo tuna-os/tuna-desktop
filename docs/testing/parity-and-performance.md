@@ -26,8 +26,15 @@ that come before the days. Down then moves to the first day under that heading
 (`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
 The script then opens the speech proof's two windows and walks the top bar,
 overview search, window previews, app grid tiles, quick settings, Alt+Tab and a
-notification with that proof's keys, for comparison with its gates; the
-lock screen is left out, because the container's GDM is a stub. The job log says
+notification with that proof's keys, for comparison with its gates. It then
+opens and closes Run a Command and opens the Log Out dialog through the shell's
+own `EndSessionDialog.Open`, since the container has no gnome-session, moves
+through its buttons with Tab and leaves it with Escape, pressing none of them.
+Next the real gnome-keyring asks for a locked login keyring's password; the
+script presses Tab twice and then Escape, typing nothing and never unlocking.
+It ends with the lock screen up to typing in the unlock prompt. The container's
+GDM is a stub, so the script sets the prompt's question and records no unlock.
+The job log says
 whether the overview was open and which window had the focus as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
@@ -40,8 +47,8 @@ search, window previews, app grid tiles, quick settings, Alt+Tab and
 notification gates there are compared with run 51472733960. Where a gate
 differs from the recording its comment says so, and
 [P-A11Y-06](../parity/P-A11Y-06.md) lists the differences. App names differ
-because the two sessions have different apps installed. The lock screen is not
-compared.
+because the two sessions have different apps installed. The Run a Command and
+lock screen speech is compared with run 51635268514.
 
 `scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
 touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
@@ -137,8 +144,48 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 `crates/shell-gtk/src/transient.rs` and `crates/compositor/src/menu_close.rs`
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
-75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+75 ms. It also checks that the date menu's rendered 75 ms frame follows that
+curve from Tuna's own 0 and 150 ms frames, and `G-TRANSIENT-OPEN-CLOCK` the
+same of its open from the closed screen and the 150 ms frame.
+`gnome-motion-reference.yml` holds GNOME's own date-menu frames to the same
+open and close checks, so the two shells' pixels are compared indirectly, never
+diffed frame to frame.
+[P-AN-09](../parity/P-AN-09.md) records what differs or is not compared.
+
+`scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
+surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
+opening and closing with the dim on the rest of the menu (every 50 ms from 0 to
+400 ms), and Alt+Tab's thumbnail strip fading in and its popup fading out
+(0/25/50/75/100 ms). The script adds its own GNOME `QuickMenuToggle`, so the
+submenu does not depend on the session's devices, and holds Alt+Tab on a virtual
+keyboard over two windows of GNOME's perf helper. A submenu moves in two steps,
+so the sampler lets the first finish and freezes the second on the same
+timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
+under the same rules, and the `gnome-motion-reference` workflow runs both. The
+recorded reference is `tests/gnome-reference/popup-motion-reference.json`:
+GNOME Shell 51.2 in image `526d2a699eb5` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51628801683. Tests in `transient.rs` compare
+the submenu's two steps (ease-out cubic, 200 ms each) and the menu's dim with
+what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
+pair values and timing, not pixels
+([P-AN-09](../parity/P-AN-09.md)).
+
+`scripts/tuna-gnome-reference --message-motion` captures three
+more (`tests/gnome-reference/message-motion.js`): a message added to and removed
+from the date menu's list (0/25/50/75/100 ms), a notification card expanding and
+collapsing (0/50/100/150/200 ms), and the on-screen keyboard's extended-key
+popup opening and closing (0/50/75/100/150 ms). The script adds its own
+notifications, acknowledged so that no banner covers the list, and expands the
+card and shows the popup with the methods GNOME's expand button and long press
+call, not with pointer input. `scripts/tuna-message-motion-reference` distils
+`message-motion.json` under the same rules, and the `gnome-motion-reference`
+workflow runs both. The
+recorded reference is `tests/gnome-reference/message-motion-reference.json`:
+GNOME Shell 51.2 in image `0b8d9a0bebf1` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51721747047. Tests in `transient.rs`,
+`card_expand.rs` and the compositor's `menu_close.rs` compare it with what Tuna
+computes. The differences Tuna keeps are listed in
+[P-AN-09](../parity/P-AN-09.md).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
@@ -162,7 +209,62 @@ thumbnails and the search results, with a frame.
 incomplete capture and a direction that never moved. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
 and publishes the distilled JSON in its log, one job notice per direction and
-the step summary. No reference has been recorded yet.
+the step summary.
+
+`scripts/tuna-gnome-reference --overview-thumbnails`
+(`tests/gnome-reference/overview-thumbnails.js`) samples a workspace thumbnail
+being added to the overview's strip and one collapsing. GNOME issues each step
+from the completion of the one before, so the sampler completes a held
+transition once the sample time reaches its end and holds the next one from
+there. `scripts/tuna-overview-thumbnails-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-thumbnails`.
+The sampled values from run 51787792910 are written into
+`thumbnail_add_and_collapse_match_the_gnome_51_capture`
+(`crates/compositor/src/overview.rs`); no reference file is committed.
+
+`scripts/tuna-gnome-reference --overview-drag`
+(`tests/gnome-reference/overview-drag.js`) presses a window preview with a
+virtual pointer, drags it, and releases it over the wallpaper, sampling the
+preview, the dash and the thumbnails strip the same way.
+`scripts/tuna-overview-drag-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-drag`. The
+capture mode exists, but no reference has been taken or compared yet.
+
+`scripts/tuna-gnome-reference --overview-hover-panel`
+(`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
+window preview in the window picker and off it again, and samples the preview's
+window, title and close button the same way.
+`scripts/tuna-overview-hover-panel-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
+The panel background is not captured: St runs that CSS transition on a timeline
+private to `StWidget`, which a script cannot pause or seek. Where the pointer
+starts no transition, the sampler calls the preview's `showOverlay` or
+`hideOverlay`, and the reference records `input` as `signal`, not `pointer`. The
+first run (51712503001) timed out before any transition. Run 51723243515
+(GNOME 51.2) succeeded; its values are written into
+`hover_matches_the_gnome_51_capture` and
+`the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
+committed.
+
+The committed reference,
+`tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
+(GNOME 51.2). Run 51627310092 measured the same values; only the image digest
+differs. All four directions are paired with what the compositor draws:
+`the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
+duration, delay, easing, controls state, active workspace card) and
+`search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
+delay, easing, card rectangle and paint opacity). The `check` job runs both.
+`the_app_grid_card_radius_matches_the_gnome_51_capture` holds the drawn corner
+radius to values measured from that run's frames, written into the test, and
+`app_grid_cards_are_square_over_the_gnome_51_shadow` does the same for the
+card shadow at the picker and grid rests. The
+GTK shell's search fades are paired too:
+`the_search_fades_match_the_gnome_51_capture` holds the results'
+opacity (search shown and cleared) and the app display's (search shown) within
+one byte level, and `G-SEARCH-FADE` samples the running shell.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the app display's
+slide on Show Apps and back within 2 px, and `G-OV-APPGRID` samples the running
+shell ([P-AN-07](../parity/P-AN-07.md)).
 
 ## Runa against the GTK shell
 
@@ -300,6 +402,14 @@ lock-pipeline and lock-off):
   4.5:1 for white text, those beside it sharp (over 128). `popup
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SWITCHER: with `switch-windows` bound to Control+Tab (GNOME
+  binds it to no key) and Control held over a maximized striped window,
+  `tuna-shell-switcher` commits a blur region and
+  `tuna-shell-switcher-icons` none. The stripes in the list's side padding
+  are smooth (mean step under 16) with 4.5:1 for white text, those beside
+  it sharp (over 128). `popup blur-switchers false` removes the region and
+  leaves the list showing, flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
   `sigma` at 30, a maximized all-white window

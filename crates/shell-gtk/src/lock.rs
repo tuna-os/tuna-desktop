@@ -25,6 +25,7 @@ use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
 use tuna_auth_prompt::choice_list::ChoiceList;
 use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::secret_buffer;
 use tuna_auth_prompt::web_login::WebLogin;
 use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
@@ -72,6 +73,8 @@ pub struct AuthPort {
     /// Whether web login may run (`org.gnome.login-screen
     /// enable-switchable-authentication`).
     pub web_login_enabled: Rc<dyn Fn() -> bool>,
+    /// `org.gnome.desktop.screensaver restart-enabled`.
+    pub restart_enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl Host for AuthPort {
@@ -182,11 +185,13 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
-    /// The static power icon, shown while `restart-enabled` is off.
+    /// The static power icon, shown while no power row is offered.
     power_icon: gtk::Image,
-    /// Toggle that opens the in-surface Restart…/Power Off… rows.
+    /// Toggle that opens the in-surface power rows.
     power_toggle: gtk::ToggleButton,
     power_rows: gtk::Box,
+    /// The rows in `power_rows`, each shown while its action is offered.
+    power_buttons: Vec<(crate::power::Action, gtk::Button)>,
     /// The end-session confirmation drawn inside the lock surface, over
     /// a shade that covers the rest of it.
     card: gtk::Box,
@@ -585,7 +590,7 @@ impl LockUi {
             let weak = Rc::downgrade(&ui);
             settings.connect_changed(Some(crate::power::KEY_RESTART_ENABLED), move |_, _| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.sync_power_menu();
+                    ui.power_rule_changed();
                 }
             });
             std::mem::forget(settings);
@@ -595,7 +600,7 @@ impl LockUi {
             let weak = Rc::downgrade(&ui);
             lockdown.connect_changed(Some("disable-log-out"), move |_, _| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.sync_power_menu();
+                    ui.power_rule_changed();
                 }
             });
             std::mem::forget(lockdown);
@@ -1131,18 +1136,39 @@ impl LockUi {
         self.sync_power_menu();
     }
 
+    /// A key that decides what the lock screen offers has changed: its rows
+    /// and an open confirmation follow.
+    fn power_rule_changed(&self) {
+        self.sync_power_menu();
+        let power = self.power_ui.borrow().clone();
+        if let Some(power) = power {
+            power.lock_rule_changed();
+        }
+    }
+
+    /// [`crate::power::lock_card_allowed`], read live.
+    fn card_allowed(&self, action: crate::power::Action) -> bool {
+        crate::power::lock_card_allowed(
+            action,
+            (self.port.restart_enabled)(),
+            crate::lockdown::read().entry_visibility().log_out,
+        )
+    }
+
     /// Show, refresh or hide the end-session confirmation on every lock
-    /// surface, and say where it is seen.
+    /// surface, and say where it is seen. One the lock screen may not show
+    /// waits for the unlock.
     fn set_card(&self, card: Option<crate::power::LockCard>) -> DialogPlace {
         let screens = self.screens.borrow();
-        let place = if !screens.is_empty() {
+        let allowed = card.as_ref().is_none_or(|c| self.card_allowed(c.action));
+        let place = if !screens.is_empty() && allowed {
             DialogPlace::LockScreen
-        } else if self.wants_lock.get() {
+        } else if !screens.is_empty() || self.wants_lock.get() {
             DialogPlace::Nowhere
         } else {
             DialogPlace::Overlay
         };
-        *self.open_card.borrow_mut() = card.filter(|_| place != DialogPlace::Overlay);
+        *self.open_card.borrow_mut() = card.filter(|_| allowed && place != DialogPlace::Overlay);
         let card = self.open_card.borrow();
         let was_open = self.card_open();
         if card.is_some() && !was_open {
@@ -1326,7 +1352,7 @@ impl LockUi {
             .any(|s| s.power_rows.is_visible())
     }
 
-    /// Close the Restart…/Power Off… rows on every monitor.
+    /// Close the power rows on every monitor.
     fn close_power_rows(&self) {
         for screen in self.screens.borrow().iter() {
             screen.power_toggle.set_active(false);
@@ -1334,12 +1360,13 @@ impl LockUi {
         }
     }
 
-    /// systemActions.js 51 `_updatePowerOff` / `_updateReboot` while
-    /// locked: Restart… and Power Off… follow `restart-enabled`.
-    fn power_menu_visible(&self) -> bool {
+    /// Whether `action` has a row now (`power::lock_power_action_visible`,
+    /// systemActions.js 51 while locked), read live.
+    fn power_action_visible(&self, action: crate::power::Action) -> bool {
         self.power_ui.borrow().as_ref().is_some_and(|ui| {
-            crate::power::lock_power_actions_visible(
-                crate::power::restart_enabled(),
+            crate::power::lock_power_action_visible(
+                action,
+                (self.port.restart_enabled)(),
                 ui.actions(),
                 crate::lockdown::read().entry_visibility().log_out,
             )
@@ -1347,10 +1374,19 @@ impl LockUi {
     }
 
     fn sync_power_menu(&self) {
-        let visible = self.power_menu_visible();
+        let visible = self.power_ui.borrow().as_ref().is_some_and(|ui| {
+            crate::power::lock_power_actions_visible(
+                (self.port.restart_enabled)(),
+                ui.actions(),
+                crate::lockdown::read().entry_visibility().log_out,
+            )
+        });
         for screen in self.screens.borrow().iter() {
             screen.power_icon.set_visible(!visible);
             screen.power_toggle.set_visible(visible);
+            for (action, row) in &screen.power_buttons {
+                row.set_visible(self.power_action_visible(*action));
+            }
             if !visible {
                 screen.power_toggle.set_active(false);
                 screen.power_rows.set_visible(false);
@@ -1362,7 +1398,7 @@ impl LockUi {
     /// run the action through the existing end-session plumbing.
     fn power_row_clicked(self: &Rc<Self>, action: crate::power::Action) {
         self.close_power_rows();
-        if !self.power_menu_visible() {
+        if !self.power_action_visible(action) {
             self.sync_power_menu();
             return;
         }
@@ -1676,9 +1712,9 @@ impl LockUi {
         power.set_hexpand(true);
         power.set_halign(gtk::Align::End);
         bar.append(&power);
-        // Restart-enabled power menu: drawn inside the lock surface (an
-        // ext-session-lock surface cannot show popups). Hidden, and the
-        // static icon shown, unless `restart-enabled` is on.
+        // Power menu: drawn inside the lock surface (an ext-session-lock
+        // surface cannot show popups). Hidden, and the static icon shown,
+        // while it would have no row (a nested session).
         let power_toggle = gtk::ToggleButton::new();
         power_toggle.set_icon_name("system-shutdown-symbolic");
         power_toggle.add_css_class("system-status-icon");
@@ -1694,11 +1730,13 @@ impl LockUi {
         power_rows.set_valign(gtk::Align::Start);
         power_rows.set_margin_top(48);
         power_rows.set_visible(false);
-        for action in [
-            crate::power::Action::Restart,
-            crate::power::Action::PowerOff,
+        let mut power_buttons = Vec::new();
+        for (action, label) in [
+            (crate::power::Action::Suspend, "Suspend"),
+            (crate::power::Action::Restart, "Restart…"),
+            (crate::power::Action::PowerOff, "Power Off…"),
         ] {
-            let row = gtk::Button::with_label(&format!("{}…", action.title()));
+            let row = gtk::Button::with_label(label);
             row.add_css_class("flat");
             row.set_focus_on_click(false);
             let weak = Rc::downgrade(self);
@@ -1708,6 +1746,7 @@ impl LockUi {
                 }
             });
             power_rows.append(&row);
+            power_buttons.push((action, row));
         }
         {
             let rows = power_rows.downgrade();
@@ -1855,12 +1894,17 @@ impl LockUi {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("unlock-power-shade");
         card.set_visible(false);
-        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card_box.add_css_class("unlock-power-card");
         card_box.set_halign(gtk::Align::Center);
         card_box.set_valign(gtk::Align::Center);
         card_box.set_vexpand(true);
         card.append(&card_box);
+        // The card's inset is this box's margin, not the card's padding,
+        // which GTK leaves out of the buttons' AT-SPI extents.
+        let card_content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card_content.add_css_class("unlock-power-content");
+        card_box.append(&card_content);
         let card_title = gtk::Label::new(None);
         card_title.add_css_class("message-dialog-title");
         card_title.set_wrap(true);
@@ -1874,9 +1918,9 @@ impl LockUi {
         card_confirm.add_css_class("destructive-action");
         card_buttons.append(&card_cancel);
         card_buttons.append(&card_confirm);
-        card_box.append(&card_title);
-        card_box.append(&card_body);
-        card_box.append(&card_buttons);
+        card_content.append(&card_title);
+        card_content.append(&card_body);
+        card_content.append(&card_buttons);
         {
             let weak = Rc::downgrade(self);
             card_cancel.connect_clicked(move |_| {
@@ -1888,8 +1932,12 @@ impl LockUi {
             card_confirm.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
                     let power = ui.power_ui.borrow().clone();
-                    if let Some(power) = power {
+                    let Some(power) = power else { return };
+                    // Read again: a stale card must not end the session.
+                    if power.asks_for().is_some_and(|a| ui.card_allowed(a)) {
                         power.confirm_from_lock();
+                    } else {
+                        power.lock_rule_changed();
                     }
                 }
             });
@@ -2448,7 +2496,7 @@ impl LockUi {
             let weak = Rc::downgrade(self);
             password.connect_activate(move |entry| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.submit(entry.text().to_string());
+                    ui.submit(secret_buffer::typed(entry).to_string());
                 }
             });
         }
@@ -2501,6 +2549,7 @@ impl LockUi {
             power_icon: power.clone(),
             power_toggle: power_toggle.clone(),
             power_rows: power_rows.clone(),
+            power_buttons,
             card,
             card_title,
             card_body,
@@ -2566,6 +2615,7 @@ mod auth_transport_ui_tests {
         unlocks: Cell<u32>,
         smartcard: Cell<bool>,
         web_login: Cell<bool>,
+        restart: Cell<bool>,
         /// The id the next `Unlock` gets, `None` = unsendable.
         unlock_next: Cell<Option<u64>>,
     }
@@ -2613,6 +2663,10 @@ mod auth_transport_ui_tests {
             web_login_enabled: {
                 let calls = calls.clone();
                 Rc::new(move || calls.web_login.get())
+            },
+            restart_enabled: {
+                let calls = calls.clone();
+                Rc::new(move || calls.restart.get())
             },
         }
     }
@@ -2800,7 +2854,7 @@ mod auth_transport_ui_tests {
         // The question refocused the entry: the wake character is kept,
         // unselected, so the next keys follow it.
         let typing = entry.editable();
-        assert_eq!(typing.text(), "f");
+        assert_eq!(secret_buffer::typed(&typing), "f");
         assert_eq!(typing.selection_bounds(), None);
         assert_eq!(typing.position(), 1);
         let mut at = typing.position();
@@ -2953,7 +3007,7 @@ mod auth_transport_ui_tests {
         lone.text.set_text("visible");
         lone.set_secret(true);
         assert!(lone.area.child().unwrap().is::<gtk::PasswordEntry>());
-        assert_eq!(lone.password.text(), "visible");
+        assert_eq!(secret_buffer::typed(&lone.password), "visible");
         assert_eq!(lone.text.text(), "");
         // Unlocked: the lock window goes, not just its state.
         entry.text.set_text("typed-after");
@@ -3010,30 +3064,49 @@ mod auth_transport_ui_tests {
         ui.drive(|_, _| ());
         assert!(menu.button.is_visible());
         assert!(!menu.list.is_visible());
-        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-MISSING
-        // (scripts/lib/vm_lock_smartcard.py) drives it blind: Shift+Tab from
-        // the entry, Space, Tab three times, whether or not another user may
-        // log in.
+        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-UNCONFIGURED
+        // (scripts/lib/vm_lock_smartcard.py) drives it blind, on a hardware
+        // session: the Power button shown (Suspend is always offered), at
+        // 1280x800, whether or not another user may log in. GTK orders the
+        // focus by where the widgets are, so the size matters.
         let go = |direction: gtk::DirectionType| {
             window.emit_by_name::<()>("move-focus", &[&direction]);
         };
         let settle = || pump_until(Duration::from_millis(300), || false);
         let card = item(AuthService::Smartcard);
+        let (power, rows) = {
+            let s = &ui.screens.borrow()[0];
+            for (action, row) in &s.power_buttons {
+                row.set_visible(*action == crate::power::Action::Suspend);
+            }
+            (s.power_toggle.clone(), s.power_rows.clone())
+        };
+        power.set_visible(true);
+        window.set_default_size(1280, 800);
+        assert!(pump_until(Duration::from_secs(10), || {
+            (window.width(), window.height()) == (1280, 800)
+        }));
         for another in [true, false] {
             other_user.set_visible(another);
             entry.focus();
             settle();
             go(gtk::DirectionType::TabBackward);
+            assert!(power.is_focus(), "Shift+Tab misses the Power button");
+            go(gtk::DirectionType::TabBackward);
             assert!(menu.button.is_focus(), "Shift+Tab misses Login Options");
             menu.button.emit_by_name::<()>("activate", &[]);
             assert!(pump_until(Duration::from_secs(10), || card.is_mapped()));
             settle();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 go(gtk::DirectionType::TabForward);
+                settle();
             }
             assert!(card.is_focus(), "Tab misses Smartcard");
+            assert!(!rows.is_visible(), "the power rows stayed shut");
             menu.close();
         }
+        other_user.set_visible(false);
+        power.set_visible(false);
         entry.focus();
         menu.button.emit_clicked();
         assert!(menu.list.is_visible());
@@ -3581,7 +3654,7 @@ mod auth_transport_ui_tests {
                 s.input.choices.clone(),
             )
         };
-        assert_eq!(entry.password.text(), "f");
+        assert_eq!(secret_buffer::typed(&entry.password), "f");
         let list = |sequence| AuthEvent::ChoiceQuery {
             sequence,
             prompt: "Select a certificate".into(),
@@ -3704,6 +3777,24 @@ mod auth_transport_ui_tests {
             .emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
     }
 
+    /// Where AT-SPI puts `widget` in its window, and where it is drawn.
+    /// GTK adds up each ancestor's position within its parent's content,
+    /// which loses every ancestor's CSS padding and border
+    /// (docs/upstream-reports/gtk-atspi-extents-ignore-padding.md).
+    fn announced_and_drawn(widget: &gtk::Widget) -> ((f32, f32), (f32, f32)) {
+        let at = |of: &gtk::Widget, within: &gtk::Widget| {
+            let bounds = of.compute_bounds(within).expect("a laid out widget");
+            (bounds.x(), bounds.y())
+        };
+        let (mut child, mut announced) = (widget.clone(), (0.0, 0.0));
+        while let Some(parent) = child.parent() {
+            let (x, y) = at(&child, &parent);
+            announced = (announced.0 + x, announced.1 + y);
+            child = parent;
+        }
+        (announced, at(widget, &child))
+    }
+
     fn wheel_down(window: &gtk::Window) {
         controller::<gtk::EventControllerScroll>(window)
             .emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]);
@@ -3712,8 +3803,9 @@ mod auth_transport_ui_tests {
     /// The end-session confirmation on the lock screen (#365), with the
     /// production dialog behind it: modal for keys, clicks and the wheel;
     /// its countdown never runs unseen while the lock surfaces are gone;
-    /// and it moves to and from the overlay window as the session is
-    /// unlocked and locked.
+    /// it moves to and from the overlay window as the session is unlocked
+    /// and locked; and what the lock screen doesn't offer waits for the
+    /// unlock, unseen and unanswered.
     ///
     /// GTK runs on one thread of a process, so this runs only where the
     /// gtk-shell job admits it, alone; the job requires the pass marker,
@@ -3727,6 +3819,13 @@ mod auth_transport_ui_tests {
         }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
             false, false, 1.0,
         ));
@@ -3753,10 +3852,22 @@ mod auth_transport_ui_tests {
         };
 
         // Modal: only the card's own keys do anything.
+        calls.restart.set(true);
         power.open_restart(60);
         let (card, cancel, confirm, curtain) = parts();
         assert!(card.is_visible() && cancel.is_focus());
         assert!(!power.open_state().1, "no overlay behind the lock");
+        // A pointer driven by AT-SPI extents hits the card's buttons.
+        assert!(pump_until(Duration::from_secs(3), || cancel.width() > 0));
+        for button in [&cancel, &confirm] {
+            let (announced, drawn) = announced_and_drawn(button.upcast_ref());
+            assert_eq!(
+                announced,
+                drawn,
+                "{:?} is announced off itself",
+                button.label()
+            );
+        }
         assert!(press(&window, Key::a));
         click(&window);
         wheel_down(&window);
@@ -3911,13 +4022,55 @@ mod auth_transport_ui_tests {
         ui.wants_lock.set(true);
         let window = ui.screen(None, None);
         window.present();
-        let (card, _, confirm, curtain) = parts();
+        let (card, _, confirm, _) = parts();
         assert!(pump_until(Duration::from_secs(3), || card.is_visible()));
         assert!(!power.open_state().1, "the overlay stayed behind the lock");
         assert!(power.open_state().0.is_some());
         confirm.emit_clicked();
         assert!(!card.is_visible());
         assert_eq!(power.open_state().0, None, "confirmed");
+
+        // Opened before the lock, and not to be had from the lock screen:
+        // it isn't shown there, its countdown waits, and it is back after.
+        calls.restart.set(false);
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        for action in [crate::power::Action::Restart, crate::power::Action::LogOut] {
+            power.open_action(action, 2);
+            assert!(power.open_state().1);
+            ui.wants_lock.set(true);
+            let window = ui.screen(None, None);
+            window.present();
+            let (card, ..) = parts();
+            pump(3500);
+            assert!(!card.is_visible(), "{action:?} is on the lock screen");
+            assert_eq!(power.open_state(), (Some(2), false), "{action:?} ran out");
+            ui.release_screens();
+            ui.wants_lock.set(false);
+            assert!(
+                pump_until(Duration::from_secs(3), || power.open_state().1),
+                "{action:?} is gone after the unlock"
+            );
+            power.cancel_from_lock();
+        }
+
+        // The setting is followed while the card is up, and a card it no
+        // longer allows can't be confirmed.
+        ui.wants_lock.set(true);
+        let window = ui.screen(None, None);
+        window.present();
+        calls.restart.set(true);
+        power.open_restart(60);
+        let (card, _, confirm, curtain) = parts();
+        assert!(card.is_visible());
+        calls.restart.set(false);
+        confirm.emit_clicked();
+        assert!(!card.is_visible(), "the card stayed up");
+        assert!(power.open_state().0.is_some(), "a stale card was confirmed");
+        calls.restart.set(true);
+        power.lock_rule_changed();
+        assert!(card.is_visible(), "the setting is back, the card isn't");
+        power.cancel_from_lock();
 
         // Control: without the card the same input lifts the curtain.
         assert_eq!(curtain.active(), Page::Clock);
@@ -3930,7 +4083,7 @@ mod auth_transport_ui_tests {
         assert!(press(&window, Key::a));
         assert_eq!(curtain.active(), Page::Prompt);
         println!(
-            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
+            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock; without restart-enabled it waits for the unlock instead"
         );
     }
 
@@ -4137,10 +4290,15 @@ mod auth_transport_ui_tests {
         assert!(soon(&|| focused(&window, &shown)));
 
         // The end-session confirmation goes over it, and gives the focus
-        // back.
+        // back. The lock screen asks it only for what it offers.
+        calls.restart.set(true);
         power.open_restart(60);
-        let confirm = ui.screens.borrow()[0].card_cancel.clone();
-        assert!(confirm.is_focus());
+        let (confirm_card, cancel) = {
+            let screens = ui.screens.borrow();
+            (screens[0].card.clone(), screens[0].card_cancel.clone())
+        };
+        assert!(confirm_card.is_visible(), "no confirmation over the dialog");
+        assert!(cancel.is_focus(), "the confirmation opens on Cancel");
         assert!(press(&window, Key::a));
         assert!(press(&window, Key::Escape));
         assert_eq!(power.open_state().0, None);
@@ -4277,7 +4435,7 @@ mod auth_transport_ui_tests {
         let enters = [Key::Return, Key::KP_Enter, Key::ISO_Enter];
         for (name, control) in [
             ("Power", toggle.upcast_ref::<gtk::Widget>()),
-            ("Restart…", &row),
+            ("Suspend", &row),
             ("the switch-user button", other_user.upcast_ref()),
         ] {
             assert!(control.grab_focus(), "{name} takes no focus");
@@ -4567,6 +4725,8 @@ mod lock_power_tests {
         assert!(!visible(false, &both, true));
         assert!(visible(true, &both, true));
         assert!(!visible(true, &both, false));
-        assert!(!visible(true, &[Action::Suspend], true));
+        // Suspend alone keeps the Power toggle, whatever the key and policy.
+        assert!(visible(false, &[Action::Suspend], false));
+        assert!(!visible(true, &[Action::LogOut], true));
     }
 }

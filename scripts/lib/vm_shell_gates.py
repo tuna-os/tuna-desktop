@@ -40,7 +40,7 @@ checking the same user-visible claim on the real Marlin session:
                                  digest, test image ID and package name; the
                                  evidence adds package versions and the
                                  module's sha256
-  V-SOUND-PROFILE     P-SN-01    (report-only) with a multichannel USB card
+  V-SOUND-PROFILE     P-SN-01    with a multichannel USB card
                                  plugged into the VM, real keys on stock
                                  Settings' Configuration row change the card's
                                  active PipeWire profile, the default output
@@ -59,12 +59,27 @@ checking the same user-visible claim on the real Marlin session:
                                  stays when real keys move the shell's
                                  quick-settings volume slider, on the device's
                                  active Route and on the sink node
-  V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
-                                 and logged in again, the same card comes back
+  V-SOUND-PROFILE-RESTART P-SN-01 after the guest has rebooted and logged in
+                                 again, the same card comes back
                                  with the profile chosen in Settings. The
                                  evidence has the stored profile before the
                                  reboot, after the login and with the card
                                  back, and the audio services' journal
+  V-SETTINGS-USERS    P-ST-10    (report-only) a new Full Name typed into
+                                 stock Settings' Users panel reaches
+                                 AccountsService and the shell's Log Out dialog,
+                                 which is cancelled
+  V-SETTINGS-REGION   P-ST-10    (report-only) another format picked in stock
+                                 Settings' Formats chooser is stored in
+                                 org.gnome.system.locale region, then restored.
+                                 It applies at the next login and the shell
+                                 does not read it (app-owned)
+  V-SETTINGS-PRINTER-ADD P-ST-10 (report-only) stock Settings' Printers panel
+                                 is unlocked through the shell's polkit dialog;
+                                 its Add Printer dialog is given the address of
+                                 a print server on the guest's loopback and adds
+                                 that queue. CUPS has it, the shell's Printers
+                                 tile names it, and it is removed
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -131,22 +146,31 @@ from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
          "V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-TOUCHPAD-SWIPE",
-         "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE")
+         "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE", "V-SOUND-PROFILE",
+         "V-SOUND-PROFILE-RESTART")
+# Judged after the guest's reboot by run_sound_profile_restart, not by run().
+# The lane fails it if that is never reached.
+RESTART_GATE = "V-SOUND-PROFILE-RESTART"
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SETTINGS-USERS", "V-SETTINGS-REGION", "V-SETTINGS-PRINTER-ADD",
+                     "V-SETTINGS-NETWORK")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
 # while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
 # per canonical profile of a port, and Settings hides the row below two: the
-# lane's stereo hda-duplex has only output:analog-stereo.
-PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+# lane's stereo hda-duplex has only output:analog-stereo. The guest names the
+# card after its USB port, so both halves plug it into the same one (QEMU would
+# pick the first free port); usb-tablet and usb-kbd hold the first two.
+PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True,
+                "port": "4"}
 PROFILE_CARD_LABEL = "USB Audio"
 # The Configuration to choose when the list offers it: the card has a native
-# six-channel setting. The report prints the last 8 KB of the evidence.
+# six-channel setting. The evidence, which repeats the card's profiles and two
+# journals, is kept small enough to read whole.
 PREFERRED_PROFILE, PROFILE_EVIDENCE_BYTES = "output:analog-surround-51", 8000
 SETTINGS_APP_ID = "org.gnome.Settings"
 SOUND_MENU_BUTTON = "Open sound output menu"
@@ -162,6 +186,25 @@ UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 WIRED, NM_DISCONNECTED, NM_ACTIVATED, NETWORK_DRIVER = "Wired", 30, 100, "virtio_net"
 # The settings-network report job prints only the last 8 KB of the evidence.
 NETWORK_EVIDENCE_BYTES = 6000
+# V-SETTINGS-USERS: the Full Name typed into Settings' Name row, the shell's
+# power menu button and row, the text only its end-session dialog has, and the
+# title of its polkit dialog.
+NEW_NAME, POWER_BUTTON, LOG_OUT_ROW = "Tuna Renamed", "Power Off Menu", "Log Out\u2026"
+END_SESSION_TEXT, AUTHENTICATION = "automatically in", "Authentication Required"
+USERS_EVIDENCE_BYTES = 6000
+# V-SETTINGS-REGION and V-SETTINGS-PRINTER-ADD, by the names the settings probe
+# recorded (ci run 51728625142). The format is one of the chooser's Common
+# Formats; the password is the lane's tuna-test account's (Containerfile).
+FORMAT_LABEL, FORMAT_REGION, FORMAT_CLICKS = "Germany (German)", "de_DE.UTF-8", 3
+UNLOCK_BUTTON, ADD_PRINTER_BUTTON, ADMIN_PASSWORD = "Unlock\u2026", "Add Printer\u2026", "tuna"
+# The dialog's frame and empty page as ci run 51782434998 dumped them. The
+# searching page's title is pp-new-printer-dialog.ui's: it was not recorded.
+ADD_DIALOG, NO_PRINTERS, SEARCHING = "Add Printer", "No Printers Found", "Searching for Printers"
+# How far into that page the first row of the device list is: GtkTreeView rows
+# are not in the accessibility tree.
+FIRST_ROW_Y = 24
+QMP_KEYS = {".": ("dot",), ":": ("shift", "semicolon")}
+PANEL_EVIDENCE_BYTES = 6000
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -180,7 +223,8 @@ GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
 FRAME_LAYERS = {"Top Bar": "tuna-panel", "Search": "tuna-shell-overview", "Dash": "tuna-shell-dash",
-                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners"}
+                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners",
+                "Volume is busy": "tuna-mount-operation", "Authentication Required": "tuna-mount-operation"}
 # GNOME Shell 51 at 1280x800 (overview.rs thumbnails_strip_matches_gnome_51).
 THUMBNAIL, CARD, STRIP_Y, CARD_Y, PITCH = (43, 26), (849, 509), 102, 152, 49
 # GNOME Shell 51 workspacesView.js WORKSPACE_ANIMATION_TIME.
@@ -716,18 +760,24 @@ def hda_sink_problems(sink):
     return problems
 
 
+def capture_problems(name, case, defaults):
+    """A monitor capture of the default sink, over its whole window."""
+    problems, pcm = [], case["pcm"]
+    if [case["sink"]] != defaults:
+        problems.append(f"{name}: captured {case['sink']}, not the default sink {defaults}")
+    if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
+        problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+    return problems
+
+
 def sound_feedback_problems(identity, positive, control):
     """The dialog sounds with the module and not without it, on the same real
     sink, backend and capture window."""
     problems = sound_identity_problems(identity)
     for name, case in (("positive", positive), ("control", control)):
-        pcm = case["pcm"]
         if case["shown"] is not True:
             problems.append(f"{name}: the dialog was not shown")
-        if [case["sink"]] != identity["sink"]["defaults"]:
-            problems.append(f"{name}: captured {case['sink']}, not the default sink {identity['sink']['defaults']}")
-        if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
-            problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+        problems += capture_problems(name, case, identity["sink"]["defaults"])
     if positive["backend"] != control["backend"]:
         problems.append(f"the cases' backends differ: {positive['backend']} and {control['backend']}")
     if identity["module"]["realpath"] not in positive["module_maps"]:
@@ -903,6 +953,31 @@ def balance_problems(before, after):
     if any(abs(a - b) > SHARE_TOLERANCE for a, b in zip(node, new)):
         problems.append(f"the sink node's levels {node} disagree with the Route's {new}")
     return problems
+
+
+def name_entry(nodes):
+    """The text entry of Settings' Name row, as the settings probe recorded it, or None."""
+    found = [node for node in nodes if (node["role"], node["name"]) == ("text", "Name")]
+    if len(found) > 1:
+        raise GateError(f"{len(found)} Name entries in Settings' Users panel, not one")
+    return found[0] if found else None
+
+
+def users_conclusion(diagnosis):
+    """Why AccountsService kept the old name."""
+    if diagnosis["authentication"]:
+        return f"the Name row could not be edited without authentication: the shell showed {AUTHENTICATION}"
+    lines = (diagnosis.get("journal") or {}).get("lines") or []
+    refusal = next((line for line in reversed(lines) if re.search(r"not authorized|not permitted", line, re.I)), None)
+    if refusal is not None:
+        return f"the Name row could not be edited, refused: {refusal[-160:]}"
+    now = (diagnosis.get("reading") or {}).get("real_name")
+    return f"AccountsService RealName stayed {now!r} after Return in the Name row"
+
+
+def named_node(nodes, role, name):
+    """The first node of that role and name in a preorder dump, or None."""
+    return next((n for n in nodes if (canonical_role(n["role"]), n["name"]) == (canonical_role(role), name)), None)
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -1844,6 +1919,339 @@ class ShellGates(Gates):
                 f"{start['interface']} down and up again on {start['connection']['id']!r} in NetworkManager, and the "
                 "shell's Wired tile went off and on with it (shell-gates/settings-network.json)")
 
+    # ---- V-SETTINGS-USERS -------------------------------------------------
+    def users(self, action):
+        return self.guest("gates-users", action, self.key, timeout=60)
+
+    def click_name_entry(self, evidence):
+        """Click the Name row's entry with the pointer, once two reads in a row
+        have it at the same place, and require it to take the keyboard focus."""
+        self.settings_focused()
+        deadline, extents = time.monotonic() + 20, None
+        while True:
+            entry, before = name_entry(self.settings_tree()), extents
+            extents = entry["extents"] if entry else None
+            if extents is not None and extents == before:
+                break
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Users panel has no Name entry" if entry is None else
+                                "Settings' Name entry never settled")
+            time.sleep(0.5)
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError("Settings lost the focus before the click on its Name row")
+        point = widget_point(window["rect"], extents)
+        evidence["press"] = {"point": list(point), "window": window["rect"], "extents": extents}
+        self.qmp.click(*point)
+        deadline = time.monotonic() + 10
+        while not (name_entry(self.settings_tree()) or {}).get("focused"):
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Name row did not take the keyboard focus after a click, "
+                                "so it was not edited")
+            time.sleep(0.5)
+
+    def type_name(self, name):
+        self.qmp.keys("ctrl", "a")
+        for char in name:
+            if char == " ":
+                self.qmp.keys("spc")
+            elif char.isupper():
+                self.qmp.keys("shift", char.lower())
+            else:
+                self.qmp.keys(char)
+        self.qmp.keys("ret")
+
+    def await_new_name(self, evidence):
+        deadline = time.monotonic() + 15
+        while True:
+            now = self.users("read")
+            if now["real_name"] == NEW_NAME:
+                return now
+            authentication = has(self.dump()["nodes"], AUTHENTICATION)
+            if authentication or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        diagnosis = evidence["diagnosis"] = {"authentication": authentication, "reading": now}
+        self.attempt(lambda: self.frame("settings-users-failed"))
+        for name, action in (("journal", "journal"), ("settings_log", "settings-log")):
+            diagnosis[name] = self.attempt(lambda action=action: self.users(action))
+        raise GateError(users_conclusion(diagnosis))
+
+    def cancel_end_session(self):
+        """Escape, which cancels the end-session dialog, until none shows: it
+        must never count down to a Log Out."""
+        for _ in range(5):
+            self.qmp.keys("esc")
+            time.sleep(0.5)
+            if not any(END_SESSION_TEXT in node["name"] for node in self.dump()["nodes"]):
+                return
+        raise GateError("the Log Out dialog is still counting down")
+
+    def log_out_dialog_names(self, evidence, name):
+        """Open the shell's Log Out dialog from its power menu by keys, require
+        it to name the user `name`, and cancel it."""
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: has(n, POWER_BUTTON, "Top Bar"), "Super+S did not show quick settings")
+        self.focus_node(lambda n: n.get("name") == POWER_BUTTON, [(("tab",), 40)],
+                        "Tab never focused the Power Off Menu button")
+        self.qmp.keys("ret")
+        self.see(lambda n: has(n, LOG_OUT_ROW, "Top Bar"), "Power Off Menu did not open")
+        self.focus_node(lambda n: n.get("name") == LOG_OUT_ROW, [(("tab",), 40)], "Tab never focused Log Out\u2026")
+        titles = []
+
+        def named(nodes):
+            titles[:] = [node["name"] for node in nodes if node["name"].startswith("Log Out ")]
+            return f"Log Out {name}" in titles
+        try:
+            self.qmp.keys("ret")
+            try:
+                self.see(named, "", timeout=15)
+            except GateError as error:
+                raise GateError(f"the shell's Log Out dialog did not name {name!r}; it shows {titles}") from error
+            evidence["dialog"] = f"Log Out {name}"
+            self.frame("settings-users-log-out")
+        finally:
+            self.cancel_end_session()
+
+    def settings_users(self):
+        evidence = {}
+        try:
+            return self.user_renamed(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            if "diagnosis" not in evidence:
+                self.attempt(lambda: self.frame("settings-users-failed"))
+            raise
+        finally:
+            try:
+                self.cancel_authentication()
+                self.close_quick_settings(POWER_BUTTON)
+            finally:
+                try:
+                    evidence["released"] = self.users("release")
+                    restored = evidence["released"]["restored"]
+                    if restored and restored["real_name"] != evidence["start"]["real_name"]:
+                        raise GateError(f"the original name was not restored: AccountsService RealName is "
+                                        f"{restored['real_name']!r}")
+                finally:
+                    self.save("settings-users.json", cut_logs(evidence, USERS_EVIDENCE_BYTES))
+
+    def user_renamed(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.users("start")
+        if start["real_name"] == NEW_NAME:
+            raise GateError(f"the user is already called {NEW_NAME!r}")
+        self.users("settings")
+        self.click_name_entry(evidence)
+        self.type_name(NEW_NAME)
+        evidence["renamed"] = self.await_new_name(evidence)
+        self.log_out_dialog_names(evidence, NEW_NAME)
+        return (f"the Name row of stock Settings' Users panel, edited by pointer and keys without unlocking, set "
+                f"{start['user_name']}'s AccountsService RealName to {NEW_NAME!r}, and the shell's Log Out dialog "
+                "named the user by it; the dialog was cancelled (shell-gates/settings-users.json)")
+
+    def cancel_authentication(self):
+        for _ in range(3):  # a polkit prompt would hold the keyboard from every later gate
+            if not has(self.dump()["nodes"], AUTHENTICATION):
+                break
+            self.qmp.keys("esc")
+            time.sleep(0.6)
+
+    # ---- V-SETTINGS-REGION and V-SETTINGS-PRINTER-ADD ---------------------
+    def settled_settings_node(self, role, name, timeout=20, toplevel=None):
+        """Settings' `role` called `name`, once two reads in a row have it at the same place."""
+        deadline, extents = time.monotonic() + timeout, None
+        while True:
+            try:
+                nodes = self.settings_tree()
+            except GateError as error:
+                # Settings has its window before it is on the accessibility bus.
+                if "accessibility root is not unique" not in str(error) or time.monotonic() > deadline:
+                    raise
+                nodes = []
+            if toplevel:
+                nodes = [n for n in nodes if n.get("toplevel") == toplevel]
+            found, before = named_node(nodes, role, name), extents
+            extents = found["extents"] if found else None
+            if extents is not None and extents == before:
+                return found
+            if time.monotonic() > deadline:
+                raise GateError(f"Settings never showed a settled {role} {name!r}")
+            time.sleep(0.5)
+
+    def click_settings(self, role, name, toplevel=None):
+        self.settings_focused()
+        self.click_extents(self.settled_settings_node(role, name, toplevel=toplevel)["extents"], name or role)
+
+    def click_extents(self, extents, name):
+        """Click the middle of `extents` in Settings' focused window."""
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError(f"Settings lost the focus before the click on {name!r}")
+        self.qmp.click(*widget_point(window["rect"], extents))
+
+    def settings_until(self, predicate, message, timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            nodes = self.settings_tree()
+            if predicate(nodes):
+                return nodes
+            if time.monotonic() > deadline:
+                raise GateError(message)
+            time.sleep(0.5)
+
+    def dump_panel(self, report, evidence):
+        """Settings' and the shell's accessibility trees as they are, for names not yet recorded."""
+        trees = {"settings": self.attempt(lambda: {"nodes": self.settings_tree()}),
+                 "shell": self.attempt(self.dump)}
+        lines = [f"{n['role']} {n['name']}" for n in trees["settings"].get("nodes", []) if n["name"]]
+        evidence.setdefault("diagnosis", {})["tree"] = {"lines": lines}
+        self.attempt(lambda: self.save(f"{report}-tree.json", trees))
+        self.attempt(lambda: self.frame(f"{report}-failed"))
+
+    def panel_gate(self, report, body, release):
+        """`body(evidence)`, with both trees dumped on a failure; then any
+        polkit prompt is cancelled and `release(evidence)` cleans up."""
+        evidence = {}
+        try:
+            return body(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            self.dump_panel(report, evidence)
+            raise
+        finally:
+            try:
+                self.cancel_authentication()
+            finally:
+                try:
+                    release(evidence)
+                finally:
+                    self.save(f"{report}.json", cut_logs(evidence, PANEL_EVIDENCE_BYTES))
+
+    def region(self, action):
+        return self.guest("gates-region", action, self.key, timeout=60)
+
+    def settings_region(self):
+        def release(evidence):
+            evidence["released"] = self.region("release")
+            restored = evidence["released"]["restored"]
+            if restored and restored["region"] != evidence["start"]["region"]:
+                raise GateError(f"the original format was not restored: region is {restored['region']!r}")
+        return self.panel_gate("settings-region", self.format_chosen, release)
+
+    def format_chosen(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.region("start")
+        if start["region"] == FORMAT_REGION:
+            raise GateError(f"the region is already {FORMAT_REGION}")
+        self.region("settings")
+        # The probe saw one click on this row change nothing, so it is retried.
+        for click in range(1, FORMAT_CLICKS + 1):
+            self.click_settings("button", "Formats")
+            evidence["formats_clicks"] = click
+            try:
+                self.settings_until(lambda n: named_node(n, "dialog", "Formats"), "", timeout=8)
+                break
+            except GateError as error:
+                if click == FORMAT_CLICKS:
+                    raise GateError(f"the Formats chooser never opened after {click} clicks") from error
+        self.click_settings("label", FORMAT_LABEL)
+        self.click_settings("button", "Select")
+        self.settings_until(lambda n: not named_node(n, "dialog", "Formats"), "Select left the Formats chooser open")
+        deadline = time.monotonic() + 15
+        while True:
+            now = evidence["chosen"] = self.region("read")
+            if now["region"] == FORMAT_REGION:
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"org.gnome.system.locale region stayed {now['region']!r}, not {FORMAT_REGION!r}")
+            time.sleep(0.5)
+        nodes = self.settings_tree()
+        row = named_node(nodes, "button", "Formats")
+        evidence["page"] = labels_under(nodes, nodes.index(row)) if row else []
+        self.frame("settings-region")
+        return (f"{FORMAT_LABEL!r} picked in stock Settings' Formats chooser set org.gnome.system.locale region to "
+                f"{FORMAT_REGION} (from {start['region']!r}), and it was restored. App-owned: the page applies it "
+                "at the next login and the shell does not read it (shell-gates/settings-region.json)")
+
+    def printers(self, action):
+        return self.guest("gates-printers", action, self.key, timeout=60)
+
+    def settings_printer_add(self):
+        def release(evidence):
+            evidence["released"] = self.printers("release")
+            if evidence["released"]["queues_left"]:
+                raise GateError(f"the queue was not removed: {evidence['released']['queues_left']}")
+        return self.panel_gate("settings-printer-add", self.printer_added, release)
+
+    def authenticate(self, prompt):
+        """The shell's polkit dialog, raised by `prompt`, answered with the password."""
+        self.see(lambda n: has(n, AUTHENTICATION), f"{prompt}: the shell showed no {AUTHENTICATION} dialog")
+        self.frame("settings-printer-add-polkit")
+        self.see(lambda n: has(n, "Password"), "the polkit dialog showed no Password entry")
+        time.sleep(1.0)  # the entry takes keys once polkit's helper has asked
+        self.type_name(ADMIN_PASSWORD)
+        self.see(lambda n: not has(n, AUTHENTICATION), "the polkit dialog stayed up after the password")
+
+    def find_printer(self, address):
+        """Give the Add Printer dialog a print server's address and add the
+        one queue it then lists."""
+        self.settings_until(lambda n: any(node.get("toplevel") == ADD_DIALOG for node in n),
+                            "Add Printer opened no dialog")
+        page = self.settled_settings_node("grouping", NO_PRINTERS, toplevel=ADD_DIALOG)["extents"]
+        self.click_settings("entry", "", toplevel=ADD_DIALOG)
+        for char in address:  # no Return: the entry searches as it changes
+            self.qmp.keys(*QMP_KEYS.get(char, (char,)))
+        self.settings_until(lambda n: not any(node["name"] in (NO_PRINTERS, SEARCHING) for node in n),
+                            f"the Add Printer dialog showed no printer at {address}", timeout=30)
+        time.sleep(2.0)  # the other searches of that address may still add rows
+        x, y, width, _ = page
+        self.click_extents([x, y, width, 2 * FIRST_ROW_Y], "the first printer")
+        self.frame("settings-printer-add-found")
+        self.click_settings("button", "Add", toplevel=ADD_DIALOG)
+
+    def await_queue(self, evidence):
+        """CUPS' new queue, by name; polkit may ask once more on the way."""
+        deadline, asked = time.monotonic() + 30, False
+        while True:
+            queues = evidence["added"] = self.printers("queue")["queues"]
+            if queues:
+                return next(iter(queues))
+            if not asked and has(self.dump()["nodes"], AUTHENTICATION):
+                asked = evidence["asked_again"] = True
+                self.authenticate("Add")
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Add Printer dialog added it, but CUPS has no queue for it")
+            time.sleep(0.5)
+
+    def printer_added(self, evidence):
+        self.idle_desktop()
+        address = self.printers("start")["address"]
+        try:
+            self.printers("settings")
+            self.click_settings("button", UNLOCK_BUTTON)
+            self.authenticate("Unlock")
+            self.settings_until(lambda n: not named_node(n, "button", UNLOCK_BUTTON),
+                                "Settings stayed locked after the authentication")
+            evidence["unlocked"] = True
+            self.click_settings("button", ADD_PRINTER_BUTTON)
+            self.find_printer(address)
+            queue = self.await_queue(evidence)
+            self.qmp.keys("meta_l", "s")
+            try:
+                self.see(lambda n: has(n, queue), f"the shell's Printers tile never named {queue}")
+                self.frame("settings-printer-add-shell")
+            finally:
+                self.close_quick_settings("Do Not Disturb")
+        except GateError:
+            evidence["journal"] = self.attempt(lambda: self.printers("journal"))
+            raise
+        return (f"stock Settings' Add Printer dialog, unlocked through the shell's polkit dialog, added the queue "
+                f"{queue} from a print server on the guest's loopback; CUPS had it, the shell's Printers tile named "
+                "it, and it was removed (shell-gates/settings-printer-add.json)")
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -2367,13 +2775,39 @@ def _report_only(self, name, filename, body):
     return _report(name, passed, detail, lambda value: self.save(filename, value))
 
 
-def run_sound_profile_restart(qmp, agent, out):
+def restart_conclusion(facts):
+    """What became of the stored choice, from the card name and the stored
+    value read before the replugged card could touch it. WirePlumber is blamed
+    only when the card was read running another profile."""
+    before, card = facts.get("card_before_reboot"), facts.get("card")
+    if card is not None and before is not None and card != before:
+        return f"the card name is {card!r}, not {before!r} as before the reboot"
+    if "stored_before_plug" not in facts:
+        return "the stored entry could not be read before the plug"
+    stored = facts["stored_before_plug"]
+    if stored != facts["chosen"]:
+        found = "missing" if stored is None else repr(stored)
+        return f"the stored entry was already {found} before the plug"
+    right = "the stored entry was right before the plug and"
+    if "card" not in facts:
+        return f"{right} the card could not be read"
+    if card is None:
+        return f"{right} the card was not in PipeWire when last read"
+    if facts.get("active") is None:
+        return f"{right} no active profile was read from the card"
+    if facts["active"] == facts["chosen"]:
+        return f"{right} the card ran the chosen profile, so the failure is something else"
+    return f"{right} WirePlumber did not apply it"
+
+
+def run_sound_profile_restart(qmp, agent, out, record):
     """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
     reboot: the replugged card returns to the profile chosen in Settings.
     Pass or fail, sound-profile-restart.json says whether the choice was not
     stored, was lost over the reboot or was not applied to the card.
-    Never raises, as the blocking power gates share this session."""
-    evidence, key = Path(out, "shell-gates"), uuid.uuid4().hex
+    Records its verdict, also when it cannot run, and never raises, as the
+    other blocking gates of this session must still run."""
+    evidence, key, facts = Path(out, "shell-gates"), uuid.uuid4().hex, {}
     attempt = ShellGates.attempt
 
     def guest(action, *args):
@@ -2381,6 +2815,16 @@ def run_sound_profile_restart(qmp, agent, out):
         if "gates_error" in value:
             raise GateError(value["gates_error"])
         return value
+
+    def short(value):
+        return None if value is None else str(value)[:200]
+
+    def note(reading):
+        """The result file's facts from a reading of the card."""
+        if "card" in reading:
+            card = reading["card"] or {}
+            facts.update(card=short(card.get("name")), active=short((card.get("active") or {}).get("name")),
+                         stored=short(reading.get("stored")))
 
     def came_back(chosen, readings):
         deadline = time.monotonic() + 15
@@ -2390,7 +2834,9 @@ def run_sound_profile_restart(qmp, agent, out):
             except Exception:
                 # A card without an output, or none: what is there explains it.
                 readings["after"] = attempt(lambda: guest("read"))
+                note(readings["after"])
                 raise
+            note(now)
             card = now["card"]
             active = ((card or {}).get("active") or {}).get("name")
             if active == chosen:
@@ -2413,13 +2859,30 @@ def run_sound_profile_restart(qmp, agent, out):
         readings = {"before_reboot": {"card": name, "chosen": chosen, "stored": changed["stored"]},
                     # Before the card is back, as WirePlumber may store another profile for it then.
                     "login": attempt(lambda: guest("stored", name))}
+        login = readings["login"]
+        facts.update(card_before_reboot=name, chosen=chosen)
+        if "stored" in login:
+            facts["stored_before_plug"] = short(login["stored"])
+        else:
+            facts["stored_error"] = short(login.get("error"))
         try:
             qmp.cmd("device_add", **PROFILE_CARD)
+            failed = False
             try:
                 return came_back(chosen, readings)
+            except Exception as error:
+                failed = True
+                # First, because annotations cut a long detail at its end.
+                raise GateError(f"{restart_conclusion(facts)}; {error}") from error
             finally:
                 # Before the card is unplugged, which the services log too.
-                readings["diagnosis"] = {"journal": attempt(lambda: guest("boot-journal"))}
+                journal = attempt(lambda: guest("boot-journal"))
+                readings["diagnosis"] = {"journal": journal}
+                if failed:
+                    if isinstance(journal.get("lines"), list):
+                        facts["journal"] = [str(line)[:200] for line in journal["lines"][-15:]]
+                    else:
+                        facts["journal_error"] = short(journal.get("error"))
                 qmp.cmd("device_del", id=PROFILE_CARD["id"])
                 readings["released"] = guest("release")
         finally:
@@ -2427,10 +2890,16 @@ def run_sound_profile_restart(qmp, agent, out):
                 json.dumps(bounded_profile_evidence(readings), indent=2))
     try:
         passed, detail = True, restored()
-    except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
+    except Exception as error:  # noqa: BLE001 - recorded: the detail says what happened
         passed, detail = False, f"{type(error).__name__}: {error}"
-    return _report("V-SOUND-PROFILE-RESTART", passed, detail, lambda value: (
-        evidence / "sound-profile-restart-result.json").write_text(json.dumps(value, indent=2)))
+    detail = detail[:900]
+    try:
+        (evidence / "sound-profile-restart-result.json").write_text(
+            json.dumps({"gate": RESTART_GATE, "passed": passed, "detail": detail, **facts}, indent=2))
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    record(RESTART_GATE, passed, detail)
+    return passed
 
 
 ShellGates.report_only = _report_only
@@ -2462,10 +2931,13 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
-        # Before V-SOUND-PROFILE: a blocking gate must not depend on the
-        # report-only gate's USB card being unplugged again.
+        # Before V-SOUND-PROFILE: it must not depend on that gate's USB card
+        # being unplugged again.
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
-        gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.gate("V-SOUND-PROFILE", gates.sound_profile)
+        gates.report_only("V-SETTINGS-USERS", "settings-users-result.json", gates.settings_users)
+        gates.report_only("V-SETTINGS-REGION", "settings-region-result.json", gates.settings_region)
+        gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.report_only("V-SETTINGS-NETWORK", "settings-network-result.json", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
@@ -2482,7 +2954,7 @@ def run(qmp, agent, out, record, read_ppm):
             cleanup_error = f"{type(error).__name__}: {error}"
         gates.save("steps.json", gates.log)
     for name in GATES:
-        if name not in gates.recorded:
+        if name not in gates.recorded and name != RESTART_GATE:
             record(name, False, f"not reached: {setup_error or cleanup_error}"[:900])
     if cleanup_error:
         raise RuntimeError(f"shell gate fixtures not retired: {cleanup_error}")

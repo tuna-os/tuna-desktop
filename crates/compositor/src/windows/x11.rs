@@ -8,11 +8,12 @@
 //! Override-redirect windows are never managed: see
 //! [`unmanaged`](super::unmanaged).
 
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use smithay::xwayland::X11Surface;
+use zbus::fdo::ConnectionCredentials;
 
-use super::x11_identity::X11Identity;
+use super::x11_identity::{pinned_client, X11Identity};
 use crate::xwayland::X11Frame;
 
 /// The managed X11 windows, and those waiting to become managed.
@@ -40,6 +41,9 @@ pub(super) struct X11Windows {
     /// The pinned client process of each X11 window that has one, by
     /// model id.
     identities: HashMap<u64, X11Identity>,
+    /// The pinned client process of each mapped override-redirect window
+    /// that has one, by X11 window id.
+    unmanaged: HashMap<u32, Arc<ConnectionCredentials>>,
     /// The running Xwayland's PID.
     server_pid: Option<u32>,
 }
@@ -106,9 +110,33 @@ impl X11Windows {
     }
 
     /// The PID `id`'s identity pins, while that process lives.
-    #[cfg(test)]
     pub(super) fn pinned_pid(&self, id: u64) -> Option<u32> {
         self.identities.get(&id)?.pinned_pid()
+    }
+
+    /// Pin the client process of override-redirect window `surface`,
+    /// which is being mapped. Two XRes round trips, so once per map only.
+    pub(super) fn identify_unmanaged(&mut self, surface: &X11Surface) {
+        let xid = surface.window_id();
+        match pinned_client(surface, self.server_pid) {
+            Some(credentials) => self.unmanaged.insert(xid, credentials),
+            None => self.unmanaged.remove(&xid),
+        };
+    }
+
+    /// Drop the client pinned for override-redirect window `xid`.
+    pub(super) fn forget_unmanaged(&mut self, xid: u32) {
+        self.unmanaged.remove(&xid);
+    }
+
+    /// Drop the clients pinned for every override-redirect window.
+    pub(super) fn clear_unmanaged(&mut self) {
+        self.unmanaged.clear();
+    }
+
+    /// The pinned PID of override-redirect window `xid`, while it lives.
+    pub(super) fn unmanaged_pid(&self, xid: u32) -> Option<u32> {
+        crate::capture_security::pinned_process_id(self.unmanaged.get(&xid)?)
     }
 
     /// Whether `id` has a pinned client process.

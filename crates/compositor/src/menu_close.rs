@@ -1,20 +1,22 @@
 //! GNOME 51's panel menu close (`boxpointer.js` `BoxPointer.close`, tag
 //! 51.0) for the GTK shell's panel popovers, its on-screen keyboard's
-//! popups and the login screen's menus (`tuna-greeter`, in greeter mode).
+//! popups, and the login screen's menus and keyboard popups
+//! (`tuna-greeter`, in greeter mode).
 //!
 //! GTK hides a popover at once: its `closed` signal, visibility, focus and
 //! accessible state all change in the same main-loop turn, and an outside
 //! click unmaps the xdg_popup before GTK even hears of it. So the shell
 //! closes its menus logically at once and the compositor draws the close:
-//! while a menu of such a layer ([`BoxPointerLayer::is_menu`]) is shown its
+//! while a menu of such a layer ([`BoxPointerLayer::menu_kind`]) is shown its
 //! last frame is retained (imported elements, no copy), and when the popup
 //! goes that frame is copied once into a texture and eased out over
 //! `POPUP_ANIMATION_TIME` with EASE_OUT_QUAD: opacity 1→0 and, unless the
 //! close is fade-only, a rise of `-arrow-rise` (6 px) and a shrink to 96%
 //! about the menu's top centre. A menu standing above its button (the
 //! login screen's bottom row, a popup above its key) has its arrow at the
-//! bottom: it drops 6 px and shrinks about its bottom centre. The ghost is
-//! never an input target.
+//! bottom: it drops 6 px and shrinks about its bottom centre. The
+//! keyboard's extended-key popup drops 10 px ([`rise`]). The ghost is never
+//! an input target.
 //!
 //! `PopupMenu.close` animates FULL by default; `PopupMenuManager` closes
 //! the old menu fade-only when another menu takes over, which here is a
@@ -26,8 +28,9 @@
 //!
 //! The keyboard's extended-key and language popups (`keyboard.js`
 //! `NoGrabPopup`) take no grab, and every close of theirs is FULL. Those of
-//! the login screen's keyboard share its layer with tooltips, so nothing
-//! tells them apart and they close at once.
+//! the login screen's keyboard (extended keys only: its prompt has no
+//! language menu) share its layer with tooltips, which get no ghost: the
+//! popup's positioner tells them apart ([`BoxPointerLayer::menu_kind`]).
 //!
 //! A panel button hidden under its open menu closes it without animation
 //! (`PanelMenu.Button.vfunc_hide`, `js/ui/panelMenu.js:149-154`:
@@ -37,7 +40,7 @@
 //! on different sockets, so the panel popup that goes within
 //! [`UNANIMATED_PAIRING`] of the request gets no ghost, whichever came
 //! first. A popup of another layer never answers the request.
-use crate::layer::BoxPointerLayer;
+use crate::layer::{BoxPointerLayer, MenuKind};
 use crate::size_change::{RectF, Snapshot};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -53,6 +56,19 @@ pub const MENU_MS: f64 = 150.0;
 pub const RISE: f64 = 6.0;
 /// `BoxPointer.close` shrinks the menu to 96%.
 pub const SCALE: f64 = 0.96;
+/// `-arrow-rise` of the extended-key popup's BoxPointer.
+pub const SUBKEYS_RISE: f64 = tuna_shell_control::SUBKEYS_RISE;
+pub use tuna_shell_control::SUBKEYS_OFFSET;
+
+/// How far a closing menu of `kind` rises, told by its positioner's offset.
+pub fn rise(kind: MenuKind, offset: Point<i32, Logical>) -> f64 {
+    if kind == MenuKind::NoGrab && offset == Point::from(SUBKEYS_OFFSET) {
+        SUBKEYS_RISE
+    } else {
+        RISE
+    }
+}
+
 /// Retained copies are bounded like window destroy effects.
 const MAX_GHOSTS: usize = 8;
 /// How far apart (real time) a `CloseMenuUnanimated` and the popup going
@@ -113,14 +129,19 @@ pub struct Frame {
 /// `BoxPointer.close` at linear `progress`: all properties ease out quad
 /// from rest; `motion` is `useMotion && animate & SLIDE`.
 pub fn frame(progress: f64, motion: bool, side: Side) -> Frame {
+    frame_rising(progress, motion, side, RISE)
+}
+
+/// [`frame`] for a menu whose arrow rises `rise` pixels.
+pub fn frame_rising(progress: f64, motion: bool, side: Side, rise: f64) -> Frame {
     let p = progress.clamp(0.0, 1.0);
     let e = 1.0 - (1.0 - p).powi(2);
     Frame {
         alpha: 1.0 - e,
         dy: match side {
             _ if !motion => 0.0,
-            Side::Below => -RISE * e,
-            Side::Above => RISE * e,
+            Side::Below => -rise * e,
+            Side::Above => rise * e,
         },
         scale: if motion { 1.0 - (1.0 - SCALE) * e } else { 1.0 },
     }
@@ -139,17 +160,18 @@ pub fn transformed(rect: RectF, pivot: (f64, f64), f: Frame) -> RectF {
     )
 }
 
-/// Whether an open popup replaces the close of an earlier one of the same
-/// `layer`: it is the same surface, or the same menu made anew
-/// ([`BoxPointerLayer::reopens_by_anchor`]).
-fn replaces_close(layer: BoxPointerLayer, same_surface: bool, same_anchor: bool) -> bool {
-    same_surface || (same_anchor && layer.reopens_by_anchor())
+/// Whether an open popup replaces the close of an earlier menu of this
+/// `kind`: it is the same surface, or the same menu made anew
+/// ([`MenuKind::reopens_by_anchor`]).
+fn replaces_close(kind: MenuKind, same_surface: bool, same_anchor: bool) -> bool {
+    same_surface || (same_anchor && kind.reopens_by_anchor())
 }
 
 /// Whether the close of a menu is fade-only: another menu of the same bar
-/// holds the grab (`PopupMenuManager` switching, `close({fadeOnly})`).
-pub fn fade_only(sibling_grabbed: bool) -> bool {
-    sibling_grabbed
+/// holds the grab (`PopupMenuManager` switching, `close({fadeOnly})`). A
+/// keyboard's popup is no `PopupMenuManager` menu: its close is FULL.
+pub fn fade_only(kind: MenuKind, sibling_grabbed: bool) -> bool {
+    kind == MenuKind::Grabbed && sibling_grabbed
 }
 
 /// An open popup: its surface, its parent and the rectangle it hangs off.
@@ -162,9 +184,11 @@ struct Open {
 struct Retained {
     parent: WlSurface,
     layer: BoxPointerLayer,
+    kind: MenuKind,
     anchor: Option<Rectangle<i32, Logical>>,
     rect: Rectangle<i32, Logical>,
     side: Side,
+    rise: f64,
     pivot: (f64, f64),
     scale: f64,
     elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
@@ -174,9 +198,11 @@ pub struct Ghost {
     surface: WlSurface,
     parent: WlSurface,
     layer: BoxPointerLayer,
+    kind: MenuKind,
     anchor: Option<Rectangle<i32, Logical>>,
     rect: RectF,
     side: Side,
+    rise: f64,
     pivot: (f64, f64),
     snapshot: Snapshot,
     motion: bool,
@@ -212,7 +238,7 @@ impl MenuClose {
     }
 
     fn ghost_frame(&self, ghost: &Ghost) -> Frame {
-        frame(self.progress(ghost), ghost.motion, ghost.side)
+        frame_rising(self.progress(ghost), ghost.motion, ghost.side, ghost.rise)
     }
 
     /// Closing menus of the layer `parent`, bottom to top.
@@ -366,9 +392,13 @@ impl MenuClose {
                     grabbed_parents.insert(parent.clone());
                 }
                 // A menu stays one after an outside click releases its grab.
-                if !layer.is_menu(grabbed) && !previous.contains_key(&surface) {
+                let Some(kind) = previous
+                    .get(&surface)
+                    .map(|old| old.kind)
+                    .or_else(|| layer.menu_kind(grabbed, crate::popup::positioned_above(&popup)))
+                else {
                     continue;
-                }
+                };
                 let buffer =
                     smithay::backend::renderer::utils::with_renderer_surface_state(&surface, |s| {
                         s.surface_size()
@@ -409,9 +439,11 @@ impl MenuClose {
                             Retained {
                                 parent: parent.clone(),
                                 layer,
+                                kind,
                                 anchor,
                                 rect,
                                 side,
+                                rise: rise(kind, crate::popup::positioner_offset(&popup)),
                                 pivot,
                                 scale,
                                 elements,
@@ -429,20 +461,20 @@ impl MenuClose {
             }
         }
         // Opening again replaces the close (BoxPointer.open eases from 0).
-        let reopened = |surface: &WlSurface, parent: &WlSurface, layer, anchor: Option<_>| {
+        let reopened = |surface: &WlSurface, parent: &WlSurface, kind, anchor: Option<_>| {
             present.iter().any(|open| {
                 let same_anchor =
                     &open.parent == parent && anchor.is_some() && open.anchor == anchor;
-                replaces_close(layer, &open.surface == surface, same_anchor)
+                replaces_close(kind, &open.surface == surface, same_anchor)
             })
         };
         self.ghosts
-            .retain(|g| !reopened(&g.surface, &g.parent, g.layer, g.anchor));
+            .retain(|g| !reopened(&g.surface, &g.parent, g.kind, g.anchor));
         for (surface, old) in previous {
-            if reopened(&surface, &old.parent, old.layer, old.anchor) {
+            if reopened(&surface, &old.parent, old.kind, old.anchor) {
                 continue;
             }
-            let fade_only = fade_only(grabbed_parents.contains(&old.parent));
+            let fade_only = fade_only(old.kind, grabbed_parents.contains(&old.parent));
             if self.take_unanimated(old.layer, went) {
                 self.record("unanimated", fade_only);
                 continue;
@@ -460,9 +492,11 @@ impl MenuClose {
                 surface,
                 parent: old.parent,
                 layer: old.layer,
+                kind: old.kind,
                 anchor: old.anchor,
                 rect: old.rect.to_f64(),
                 side: old.side,
+                rise: old.rise,
                 pivot: old.pivot,
                 snapshot: Snapshot {
                     texture,
@@ -602,11 +636,77 @@ mod tests {
         }
     }
 
+    /// The extended-key popup gnome-shell 51.2 closed
+    /// (`tests/gnome-reference/message-motion.js`), dropping toward its key.
+    #[test]
+    fn an_extended_key_popup_closes_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/message-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["key-popup-close"];
+        let eased: Vec<_> = gnome["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                assert_eq!(t["duration_ms"], MENU_MS, "{t}");
+                assert_eq!(t["delay_ms"], 0, "{t}");
+                assert_eq!(t["mode"], "EASE_OUT_QUAD", "{t}");
+                t["property"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            eased,
+            [
+                "opacity",
+                "translation-x",
+                "translation-y",
+                "scale-x",
+                "scale-y"
+            ]
+        );
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 50.0, 75.0, 100.0, 150.0]);
+        for (sample, ms) in samples.iter().zip(times) {
+            let popup = &sample["popup"];
+            let near = |what: &str, tuna: f64, gnome: f64, tolerance: f64| {
+                assert!(
+                    (tuna - gnome).abs() <= tolerance,
+                    "{ms} ms: {what} {tuna}, GNOME {gnome}"
+                );
+            };
+            let f = frame_rising(ms / MENU_MS, true, Side::Above, SUBKEYS_RISE);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
+            // GNOME keeps opacity as a whole number up to 255.
+            near("alpha", f.alpha, number(&popup["opacity"]) / 255.0, 0.005);
+            near("scale x", f.scale, number(&popup["scale"][0]), 0.001);
+            near("scale y", f.scale, number(&popup["scale"][1]), 0.001);
+            near("dx", 0.0, number(&popup["translation"][0]), 0.001);
+            near("dy", f.dy, number(&popup["translation"][1]), 0.001);
+        }
+    }
+
+    #[test]
+    fn only_the_extended_key_popup_rises_ten_pixels() {
+        let marked = Point::from(SUBKEYS_OFFSET);
+        assert_eq!(rise(MenuKind::NoGrab, marked), SUBKEYS_RISE);
+        // The language popup and every grabbed menu keep the panel's rise.
+        assert_eq!(rise(MenuKind::NoGrab, Point::from((0, 0))), RISE);
+        assert_eq!(rise(MenuKind::Grabbed, marked), RISE);
+    }
+
     #[test]
     fn fade_only_and_reduced_motion_drop_the_rise() {
         // PopupMenuManager switching closes the old menu fade-only.
-        assert!(fade_only(true));
-        assert!(!fade_only(false));
+        assert!(fade_only(MenuKind::Grabbed, true));
+        assert!(!fade_only(MenuKind::Grabbed, false));
+        // A keyboard's popup closing as a login menu opens is still FULL.
+        assert!(!fade_only(MenuKind::NoGrab, true));
         let faded = frame(0.5, false, Side::Below);
         assert!(near(faded.alpha, 0.25));
         assert_eq!((faded.dy, faded.scale), (0.0, 1.0));
@@ -704,12 +804,11 @@ mod tests {
 
     #[test]
     fn a_keyboard_popup_opened_again_on_its_key_replaces_the_close() {
-        // The keyboard makes a new popup each time it opens one.
-        assert!(replaces_close(BoxPointerLayer::Keyboard, false, true));
-        assert!(!replaces_close(BoxPointerLayer::Keyboard, false, false));
-        for layer in [BoxPointerLayer::Panel, BoxPointerLayer::LoginScreen] {
-            assert!(replaces_close(layer, true, true), "{layer:?}");
-            assert!(!replaces_close(layer, false, true), "{layer:?}");
-        }
+        // Either keyboard makes a new popup each time it opens one.
+        assert!(replaces_close(MenuKind::NoGrab, false, true));
+        assert!(!replaces_close(MenuKind::NoGrab, false, false));
+        // A grabbed menu, the login screen's included, keeps its surface.
+        assert!(replaces_close(MenuKind::Grabbed, true, true));
+        assert!(!replaces_close(MenuKind::Grabbed, false, true));
     }
 }

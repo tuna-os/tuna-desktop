@@ -1,0 +1,32 @@
+[package]
+name = "tuna-assisted"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. No capture or app yet (ADR 0028 step 2, #1825)"
+
+[dependencies]
+# No default features: that leaves the port mapper (UPnP, PCP, NAT-PMP) out of
+# the build. Pinned because ADR 0023's review read this version's TLS setup.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+# mDNS. Pinned because ADR 0023's review read how both handle packets.
+# swarm-discovery is named only to hold the version the other one uses.
+iroh-mdns-address-lookup = "=0.6.1"
+# To read the mDNS crate's event stream.
+n0-future = "0.3"
+swarm-discovery = "=0.6.6"
+# Only for VerifyingKey and Signature, as in tuna-assist.
+p2panda-core = { version = "0.8.3", default-features = false }
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tuna-assist = { path = "../assist" }
+# org.tunaos.Assist1. Its default runtime, not its tokio feature, which would
+# change the runtime of every crate in the workspace.
+zbus.workspace = true
+serde = "1"
+# The interfaces to listen on. iroh already links it.
+netdev = "0.48"
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net"] }

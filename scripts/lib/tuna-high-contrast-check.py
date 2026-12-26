@@ -2,12 +2,15 @@
 """G-A11Y-HIGH-CONTRAST's frame check (tuna-a11y-focus-proof.sh, #351).
 
 Usage:
-  tuna-high-contrast-check.py controls DUMP.json STATE.json OFF ON AGAIN NAME...
+  tuna-high-contrast-check.py controls DUMP.json STATE.json ON_DUMP.json ON_STATE.json OFF ON AGAIN NAME...
   tuna-high-contrast-check.py text DUMP.json OFF ON AGAIN NAME
+  tuna-high-contrast-check.py dash STATE.json OFF ON AGAIN
 
 OFF, ON and AGAIN are frames (PNG) of one open surface with
 org.gnome.desktop.a11y.interface high-contrast off, on, and off again.
-DUMP is the shell's accessible tree with that surface open.
+DUMP is the shell's accessible tree with that surface open; ON_DUMP and
+ON_STATE are taken again with high contrast on, as the menu then changes
+size and its buttons move (#2980).
 
 `controls` takes unchecked buttons of the open panel menu. STATE is the
 compositor's state: GTK reports a popover's bounds in its own frame, so
@@ -19,7 +22,11 @@ darker menu.
 screen's. Its text must stand out from the dialog's card more in ON than
 in OFF.
 
-Both must be in AGAIN as they were in OFF. Only the named nodes' own
+`dash` takes the open overview. The compositor's state places the dash's
+layer, and its top padding is read: no edge in OFF, one well above its
+fill in ON.
+
+Each must be in AGAIN as they were in OFF. Only the named nodes' own
 rectangles are read, so a clock or a status that changes by itself does
 not count.
 """
@@ -92,10 +99,11 @@ def restored(off, again, rect):
                for a, b in zip(off(i, j), again(i, j)))
 
 
-def control_problem(off, on, again, rect):
-    """Why the button at RECT did not turn high contrast and back, or None."""
+def control_problem(off, on, again, rect, rect_on=None):
+    """Why the button at RECT (at RECT_ON with high contrast on) did not turn
+    high contrast and back, or None."""
     menu, fill, peak = button_look(off, rect)
-    menu_on, fill_on, peak_on = button_look(on, rect)
+    menu_on, fill_on, peak_on = button_look(on, rect_on or rect)
     print(f"  menu {menu:.0f} -> {menu_on:.0f}, fill {fill:.0f} -> {fill_on:.0f}, "
           f"outline {peak:.0f} -> {peak_on:.0f}")
     if fill - menu < FLAT:
@@ -107,6 +115,36 @@ def control_problem(off, on, again, rect):
     if menu - menu_on < DARKER:
         return "high contrast did not darken the menu behind it"
     return None if restored(off, again, rect) else "it did not return to its look with high contrast off"
+
+
+def dash_rect(state):
+    """The rectangle of the dash's layer surface, on the screen."""
+    found = [layer["rect"] for layer in state["layers"]
+             if layer.get("namespace") == "tuna-shell-dash"]
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} dash layers, not one")
+    return found[0]
+
+
+def dash_problem(off, on, again, rect):
+    """Why the dash at RECT did not gain and lose its edge, or None."""
+    x, y, width, _ = rect
+    middle = x + width // 2
+
+    def look(pixel):
+        # Down from the surface's top, short of the icons 12px below it.
+        column = [luminance(pixel(middle, y + row)) for row in range(8)]
+        return column[-1], max(column)
+
+    (fill, peak), (fill_on, peak_on) = look(off), look(on)
+    print(f"  fill {fill:.0f} -> {fill_on:.0f}, outline {peak:.0f} -> {peak_on:.0f}")
+    if peak - fill > FLAT:
+        return "it is outlined with high contrast off"
+    if peak_on - fill_on < OUTLINE:
+        return "high contrast gave it no outline"
+    # `restored` reads 4px around what it is given.
+    strip = [middle - 16, y + 4, 32, 4]
+    return None if restored(off, again, strip) else "it did not return to its look with high contrast off"
 
 
 def text_problem(off, on, again, rect):
@@ -133,12 +171,15 @@ def main(argv):
     def frame(path):
         return Image.open(path).convert("RGB")
 
-    if argv[:1] == ["controls"] and len(argv) >= 7:
-        nodes, state = load(argv[1]), load(argv[2])
-        paths, names, check = argv[3:6], argv[6:], control_problem
+    if argv[:1] == ["controls"] and len(argv) >= 9:
+        dumps = [(load(argv[1]), load(argv[2])), (load(argv[3]), load(argv[4]))]
+        paths, names, check = argv[5:8], argv[8:], control_problem
     elif argv[:1] == ["text"] and len(argv) == 6:
-        nodes, state = load(argv[1]), None
+        dumps = [(load(argv[1]), None)]
         paths, names, check = argv[2:5], argv[5:], text_problem
+    elif argv[:1] == ["dash"] and len(argv) == 5:
+        dumps = [(None, load(argv[1]))]
+        paths, names, check = argv[2:5], ["dash"], dash_problem
     else:
         print(__doc__, file=sys.stderr)
         return 2
@@ -147,11 +188,11 @@ def main(argv):
     for name in names:
         print(f"tuna-high-contrast-check: {name}")
         try:
-            if state is None:
-                rect = bounds(nodes, name)
-            else:
-                rect = in_popup(nodes, state, bounds(nodes, name, ("button", "push button", "toggle button")))
-            problem = check(*pixels, rect)
+            rects = [dash_rect(state) if nodes is None else
+                     bounds(nodes, name) if state is None else
+                     in_popup(nodes, state, bounds(nodes, name, ("button", "push button", "toggle button")))
+                     for nodes, state in dumps]
+            problem = check(*pixels, *rects)
         except (ValueError, IndexError) as error:
             problem = str(error)
         if problem:

@@ -472,7 +472,7 @@ pub fn drawn_roots(
     }
     let mut roots = Vec::new();
     let mut parents = Vec::new();
-    for (window, geometry) in manager.visible_windows() {
+    for (window, geometry) in manager.scale_targets() {
         if let Some(surface) = window.wl_surface() {
             let center = smithay::utils::Point::from((
                 geometry.loc.x + geometry.size.w / 2,
@@ -506,6 +506,13 @@ impl State {
     /// Now on the presentation clock (CLOCK_MONOTONIC).
     pub fn presentation_now(&self) -> Time<Monotonic> {
         self.frame_timing.clock.now()
+    }
+
+    /// The timestamp of an input event the compositor makes itself: the
+    /// milliseconds of [`Self::presentation_now`], the clock the backends
+    /// stamp real input with, so a client's seat time never jumps (#3241).
+    pub fn input_time_ms(&self) -> u32 {
+        Duration::from(self.presentation_now()).as_millis() as u32
     }
 
     /// One refresh cycle happened at `time`: release every fifo

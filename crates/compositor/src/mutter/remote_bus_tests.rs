@@ -158,6 +158,7 @@ fn only_the_installed_remote_desktop_daemon_may_create_sessions() {
         remote: remote.clone(),
         captures: sessions.clone(),
         outputs: Default::default(),
+        keyboard: Default::default(),
         to_loop: to_loop.clone(),
         next_id: next_id.clone(),
         scan: Default::default(),
@@ -239,6 +240,7 @@ fn session_clipboard_and_keysyms_are_owned_bounded_and_revocable() {
                     authority: authority.clone(),
                     captures: Default::default(),
                     outputs: Default::default(),
+                    keyboard: Default::default(),
                     to_loop,
                 },
             )
@@ -729,6 +731,7 @@ fn linked_screencast_records_after_remote_start_and_serves_stream_start_stop() {
                     authority: authority.clone(),
                     captures: captures.clone(),
                     outputs: Default::default(),
+                    keyboard: Default::default(),
                     to_loop: to_loop.clone(),
                 },
             )
@@ -1014,6 +1017,7 @@ fn remote_access_lists_started_grants_and_stop_revokes_them_for_good() {
                     authority: authority.clone(),
                     captures: sessions.clone(),
                     outputs: Default::default(),
+                    keyboard: Default::default(),
                     to_loop: to_loop.clone(),
                 },
             )
@@ -1165,4 +1169,419 @@ fn remote_access_lists_started_grants_and_stop_revokes_them_for_good() {
     stops.apply(&remote, &sessions, &captures);
     assert!(other.stopped.load(Ordering::SeqCst));
     assert_eq!(handles().len(), 1);
+}
+
+/// An evdev-rules US keymap, its Caps Lock and Num Lock masks taken from
+/// the keymap itself.
+fn us_keymap() -> (String, u32, u32) {
+    use smithay::input::keyboard::xkb;
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap =
+        xkb::Keymap::new_from_names(&context, "", "", "us", "", None, xkb::COMPILE_NO_FLAGS)
+            .expect("system XKB us keymap");
+    (
+        keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1),
+        1 << keymap.mod_get_index(xkb::MOD_NAME_CAPS),
+        1 << keymap.mod_get_index(xkb::MOD_NAME_NUM),
+    )
+}
+
+/// mutter 51's read-only `CapsLockState` and `NumLockState`: the owner of
+/// an unrevoked grant in an unlocked session reads them and hears them
+/// change; nobody else reads or hears anything.
+#[test]
+fn lock_key_state_is_readable_and_announced_to_the_session_owner_alone() {
+    use zbus::fdo;
+    let bus = bus();
+    let owner = connect(&bus);
+    let foreign = connect(&bus);
+    let authority = crate::capture_security::Authority::default();
+    let grant = remote_desktop::RemoteGrant::new(
+        1,
+        owner.unique_name().unwrap().to_string(),
+        CaptureCaller::Portal,
+    );
+    let (keymap, caps, num) = us_keymap();
+    let keyboard = remote_desktop::Keyboard::default();
+    *keyboard.keymap.lock().unwrap() = keymap.into();
+    let lock = |mask: u32| keyboard.modifiers.lock().unwrap().locked = mask;
+    let (to_loop, _from_dbus) = calloop::channel::channel();
+    let server = zbus::block_on(
+        zbus::connection::Builder::address(bus.1.as_str())
+            .serve_at(
+                PATH,
+                remote_desktop::RemoteSession {
+                    grant: grant.clone(),
+                    authority: authority.clone(),
+                    captures: Default::default(),
+                    outputs: Default::default(),
+                    keyboard: keyboard.clone(),
+                    to_loop,
+                },
+            )
+            .name(RD)
+            .build(),
+    )
+    .unwrap();
+    const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+    let get = |conn: &Connection, name: &str| call(conn, PATH, PROPERTIES, "Get", &(SESSION, name));
+    let read = |name: &str| {
+        let value: OwnedVariant = get(&owner, name).unwrap().body().deserialize().unwrap();
+        bool::try_from(value).unwrap()
+    };
+    let all = |conn: &Connection| -> HashMap<String, OwnedVariant> {
+        call(conn, PATH, PROPERTIES, "GetAll", &SESSION)
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap()
+    };
+    let changes = |conn: &Connection| {
+        let proxy = zbus::block_on(
+            fdo::PropertiesProxy::builder(conn)
+                .destination(server.unique_name().unwrap().to_owned())
+                .path(PATH)
+                .build(),
+        )
+        .unwrap();
+        let mut stream = zbus::block_on(proxy.receive_properties_changed()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use futures_lite::StreamExt as _;
+            zbus::block_on(async {
+                while let Some(signal) = stream.next().await {
+                    let changed: std::collections::BTreeMap<String, bool> = signal
+                        .args()
+                        .unwrap()
+                        .changed_properties()
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), bool::try_from(value).unwrap()))
+                        .collect();
+                    if tx.send(changed).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        rx
+    };
+    let heard = changes(&owner);
+    let overheard = changes(&foreign);
+    let signals = crate::dbus_signals::SignalQueue::new("test-lock-signals");
+    let publish = |grant: &remote_desktop::RemoteGrant| {
+        remote_desktop::publish_keyboard_changes(&server, [grant], &keyboard, &authority, &signals)
+    };
+    let next = || heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    let silent = || heard.recv_timeout(Duration::from_millis(300)).is_err();
+    let one = |name: &str, on: bool| std::collections::BTreeMap::from([(name.to_owned(), on)]);
+
+    // Off, on and off again, each change announced once.
+    for (mask, caps_on, num_on) in [(0, false, false), (caps, true, false), (0, false, false)] {
+        lock(mask);
+        assert_eq!(read("CapsLockState"), caps_on);
+        assert_eq!(read("NumLockState"), num_on);
+        let properties = all(&owner);
+        assert_eq!(
+            bool::try_from(&properties["CapsLockState"]).unwrap(),
+            caps_on
+        );
+        publish(&grant);
+    }
+    assert_eq!(next(), one("CapsLockState", true));
+    assert_eq!(next(), one("CapsLockState", false));
+    lock(num);
+    assert!(read("NumLockState"));
+    publish(&grant);
+    publish(&grant);
+    assert_eq!(next(), one("NumLockState", true));
+    assert!(silent(), "an unchanged state is not announced");
+
+    let refused = |conn: &Connection| {
+        for name in ["CapsLockState", "NumLockState"] {
+            assert_error(get(conn, name), "AccessDenied");
+            assert!(!all(conn).contains_key(name), "{name} leaked by GetAll");
+        }
+        assert!(all(conn).contains_key("SessionId"));
+    };
+    refused(&foreign);
+
+    authority.publish(true, std::iter::empty());
+    refused(&owner);
+    lock(caps);
+    publish(&grant);
+    assert!(silent(), "nothing while locked");
+    authority.publish(false, std::iter::empty());
+
+    grant.stopped.store(true, Ordering::SeqCst);
+    refused(&owner);
+    publish(&grant);
+    assert!(silent(), "nothing after revocation");
+    assert!(
+        overheard.try_recv().is_err(),
+        "signals go to the owner only"
+    );
+}
+
+/// mutter 51's keymap members exist and are gated like the session's other
+/// calls: the owner reads what is supported, a foreign caller is refused.
+#[test]
+fn keymap_members_are_served_to_the_session_owner_alone() {
+    let bus = bus();
+    let owner = connect(&bus);
+    let foreign = connect(&bus);
+    let grant = remote_desktop::RemoteGrant::new(
+        1,
+        owner.unique_name().unwrap().to_string(),
+        CaptureCaller::Portal,
+    );
+    let (to_loop, _from_dbus) = calloop::channel::channel();
+    let _server = zbus::block_on(
+        zbus::connection::Builder::address(bus.1.as_str())
+            .serve_at(
+                PATH,
+                remote_desktop::RemoteSession {
+                    grant,
+                    authority: Default::default(),
+                    captures: Default::default(),
+                    outputs: Default::default(),
+                    keyboard: Default::default(),
+                    to_loop,
+                },
+            )
+            .name(RD)
+            .build(),
+    )
+    .unwrap();
+    const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+    let get = |conn: &Connection, name: &str| call(conn, PATH, PROPERTIES, "Get", &(SESSION, name));
+    let capabilities: OwnedVariant = get(&owner, "KeymapCapabilities")
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    let capabilities = HashMap::<String, OwnedVariant>::try_from(capabilities).unwrap();
+    let list = |name: &str| Vec::<u32>::try_from(capabilities[name].try_clone().unwrap()).unwrap();
+    assert_eq!(list("supported-keymap-types"), [0]);
+    assert_eq!(list("supported-xkb-keymap-formats"), [1]);
+    for name in ["KeymapCapabilities", "CurrentKeymap"] {
+        assert_error(get(&foreign, name), "AccessDenied");
+    }
+    assert_error(
+        session(&foreign, "SetKeymap", &no_options()),
+        "AccessDenied",
+    );
+    assert_error(
+        session(&foreign, "SetKeymapLayoutIndex", &0u32),
+        "AccessDenied",
+    );
+}
+
+/// `SetKeymap` options as gnome-remote-desktop sends them.
+fn keymap_options<'a>(file: &'a std::fs::File) -> HashMap<&'static str, Variant<'a>> {
+    use std::os::fd::AsFd;
+    HashMap::from([
+        ("keymap-type", Variant::from(0u32)),
+        ("xkb-keymap-format", Variant::from(1u32)),
+        ("xkb-keymap", Variant::from(zbus::Fd::from(file.as_fd()))),
+    ])
+}
+fn file_with(name: &str, bytes: &[u8]) -> std::fs::File {
+    let path = std::env::temp_dir().join(format!("tuna-keymap-{}-{name}", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    file
+}
+
+/// The four keymap members over a private bus: what reaches the loop, what
+/// is refused before it, and who may call.
+#[test]
+fn keymap_requests_are_validated_before_they_reach_the_loop() {
+    use remote_keymap::{KeymapChange, KeymapError, MAX_KEYMAP_BYTES};
+    let bus = bus();
+    let owner = connect(&bus);
+    let foreign = connect(&bus);
+    let authority = crate::capture_security::Authority::default();
+    let grant = remote_desktop::RemoteGrant::new(
+        1,
+        owner.unique_name().unwrap().to_string(),
+        CaptureCaller::Portal,
+    );
+    let keyboard = remote_desktop::Keyboard::default();
+    let (to_loop, from_dbus) = calloop::channel::channel();
+    let server = zbus::block_on(
+        zbus::connection::Builder::address(bus.1.as_str())
+            .serve_at(
+                PATH,
+                remote_desktop::RemoteSession {
+                    grant: grant.clone(),
+                    authority: authority.clone(),
+                    captures: Default::default(),
+                    outputs: Default::default(),
+                    keyboard: keyboard.clone(),
+                    to_loop,
+                },
+            )
+            .name(RD)
+            .build(),
+    )
+    .unwrap();
+    // The loop: records each change and refuses a layout change.
+    let (seen, changes) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut event_loop: calloop::EventLoop<bool> = calloop::EventLoop::try_new().unwrap();
+        event_loop
+            .handle()
+            .insert_source(from_dbus, move |event, _, closed| match event {
+                calloop::channel::Event::Msg(ToLoop::SetRemoteKeymap { change, reply, .. }) => {
+                    let answer = match change {
+                        KeymapChange::Layout(_) => Err(KeymapError::NotCurrent),
+                        _ => Ok(()),
+                    };
+                    let _ = seen.send(change);
+                    let _ = reply.send(answer);
+                }
+                calloop::channel::Event::Msg(_) => {}
+                calloop::channel::Event::Closed => *closed = true,
+            })
+            .unwrap();
+        let mut closed = false;
+        while !closed {
+            event_loop.dispatch(None, &mut closed).unwrap();
+        }
+    });
+    let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let untouched = || assert!(changes.try_recv().is_err(), "the seat was asked");
+
+    let (text, ..) = us_keymap();
+    // grd's memfd is NUL-terminated; its offset is left at the end.
+    let good = file_with("good", format!("{text}\0").as_bytes());
+    std::io::Seek::seek(&mut &good, std::io::SeekFrom::End(0)).unwrap();
+    let mut options = keymap_options(&good);
+    options.insert("lock-keymap", Variant::from(true));
+    session(&owner, "SetKeymap", &options).unwrap();
+    let KeymapChange::Set {
+        keymap,
+        layout: 0,
+        lock: true,
+    } = next()
+    else {
+        panic!("expected a locked keymap");
+    };
+    assert!(keymap.starts_with("xkb_keymap"));
+
+    session(&owner, "SetKeymap", &no_options()).unwrap();
+    assert_eq!(next(), KeymapChange::Reset);
+    let message = assert_error(session(&owner, "SetKeymapLayoutIndex", &3u32), "Failed");
+    assert_eq!(message, "Invalid current keymap");
+    assert_eq!(next(), KeymapChange::Layout(3));
+
+    let with = |name: &'static str, value: Variant<'static>| {
+        let mut options = keymap_options(&good);
+        options.insert(name, value);
+        session(&owner, "SetKeymap", &options)
+    };
+    assert_error(with("keymap-type", Variant::from(1u32)), "InvalidArgs");
+    assert_error(with("keymap-type", Variant::from("xkb")), "InvalidArgs");
+    assert_error(
+        with("xkb-keymap-format", Variant::from(3u32)),
+        "InvalidArgs",
+    );
+    assert_error(
+        with("xkb-keymap-format", Variant::from(2u32)),
+        "NotSupported",
+    );
+    assert_error(with("xkb-keymap", Variant::from(5u32)), "Failed");
+    assert_error(
+        with("xkb-keymap-layout-index", Variant::from(1u32)),
+        "InvalidArgs",
+    );
+    assert_error(with("lock-keymap", Variant::from(1u32)), "InvalidArgs");
+    for (name, bytes, error) in [
+        ("garbage", b"xkb_keymap { nonsense".to_vec(), "Failed"),
+        ("binary", vec![0xff; 64], "Failed"),
+        ("huge", vec![b' '; MAX_KEYMAP_BYTES + 1], "LimitsExceeded"),
+    ] {
+        let file = file_with(name, &bytes);
+        assert_error(session(&owner, "SetKeymap", &keymap_options(&file)), error);
+    }
+    // A pipe nobody writes would block a read for good.
+    let (reader, _writer) = std::io::pipe().unwrap();
+    let pipe = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+    assert_error(
+        session(&owner, "SetKeymap", &keymap_options(&pipe)),
+        "InvalidArgs",
+    );
+    untouched();
+
+    // Who may call, and when.
+    let refused = |conn: &Connection| {
+        assert_error(
+            session(conn, "SetKeymap", &keymap_options(&good)),
+            "AccessDenied",
+        );
+        assert_error(session(conn, "SetKeymap", &no_options()), "AccessDenied");
+        assert_error(session(conn, "SetKeymapLayoutIndex", &0u32), "AccessDenied");
+        untouched();
+    };
+    refused(&foreign);
+    authority.publish(true, std::iter::empty());
+    refused(&owner);
+    authority.publish(false, std::iter::empty());
+
+    // `CurrentKeymap` follows the loop, and tells the owner alone.
+    const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+    let current = || {
+        let value: OwnedVariant =
+            call(&owner, PATH, PROPERTIES, "Get", &(SESSION, "CurrentKeymap"))
+                .unwrap()
+                .body()
+                .deserialize()
+                .unwrap();
+        let dict = HashMap::<String, OwnedVariant>::try_from(value).unwrap();
+        (
+            dict.get("name")
+                .map(|name| String::try_from(name.try_clone().unwrap()).unwrap()),
+            u32::try_from(&dict["source"]).unwrap(),
+        )
+    };
+    assert_eq!(current(), (None, 0));
+    let rule = |conn: &Connection| {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface(PROPERTIES)
+            .build()
+            .unwrap();
+        let mut stream =
+            zbus::block_on(zbus::MessageStream::for_match_rule(rule, conn, None)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use futures_lite::StreamExt as _;
+            zbus::block_on(async {
+                while let Some(Ok(message)) = stream.next().await {
+                    if tx.send(message).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        rx
+    };
+    let heard = rule(&owner);
+    let overheard = rule(&foreign);
+    *keyboard.current.lock().unwrap() = remote_keymap::CurrentKeymap {
+        name: "French".into(),
+        session: Some(1),
+    };
+    assert_eq!(current(), (Some("French".into()), 1));
+    let signals = crate::dbus_signals::SignalQueue::new("test-keymap-signals");
+    remote_desktop::publish_keyboard_changes(&server, [&grant], &keyboard, &authority, &signals);
+    let message = heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (_, changed, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
+        message.body().deserialize().unwrap();
+    assert!(changed.contains_key("CurrentKeymap"));
+    assert!(overheard.recv_timeout(Duration::from_millis(300)).is_err());
+
+    grant.stopped.store(true, Ordering::SeqCst);
+    refused(&owner);
 }

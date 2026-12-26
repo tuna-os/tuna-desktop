@@ -5,12 +5,17 @@
 # tuna-flavor GDM steps (tunaos.toml [desktops.tuna] after_install, run in that
 # order), vendored byte-for-byte in tunaos/ from tuna-os/tunaOS
 # d98ed1e09b61635a2a9b115ce559944e42f97d74, except tuna-greeter.sh, which
-# comes from the tunaOS change that replaces tuna-gdm-theme.sh (#1164):
+# comes from the tunaOS change that replaces tuna-gdm-theme.sh (#1164), and
+# tuna-gdm-smartcard.sh with tuna-sssd.sysusers, from tuna-os/tunaOS
+# ddc672f3e00d58fb2d441212237bf61d66e35118 (tunaOS#6149):
 #
 #   - tuna-greeter.sh: the Tuna login screen in place of GNOME Shell's
 #     greeter: the package's gnome-login.session.conf copied over GDM's
 #     drop-in of that name in /etc, so GDM's greeter session starts
 #     tuna-greeter.service (tuna-compositor --greeter) and no gnome-shell;
+#   - tuna-gdm-smartcard.sh: GDM's gdm-smartcard PAM service through sssd's
+#     pam_sss.so, with sssd, opensc, pcsclite, ccid and pcscd.socket; no sssd
+#     is configured, so the service denies;
 #   - tuna-gdm-default-session.sh: [daemon] FallbackSession=tuna, with
 #     explicit empty [User] Session= in global AccountsService templates
 #     only for installed GDM 51+ with that fallback capability; legacy GDM
@@ -72,13 +77,16 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constrain
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c /build/tuna-vm-shortcuts-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-documents-client.c /build/tuna-vm-documents-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-remote-eis-client.c /build/tuna-vm-remote-eis-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-xcb-client.c /build/tuna-vm-xcb-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
 COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-tick.c
-RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols glib2 libxcb xorgproto flatpak ostree \
+RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols glib2 libxcb xorgproto flatpak ostree libei \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
-    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
+    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build \
+    && cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-remote-eis-client.c -o /usr/libexec/tuna-vm-remote-eis-client \
+         $(pkg-config --cflags --libs libei-1.0)
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
@@ -91,6 +99,8 @@ COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm
 # also holds V-PICKER-FLATPAK's caller (installed in the booted guest, not here).
 COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-sandbox-client
 COPY --from=constraint-builder /usr/libexec/tuna-vm-shortcuts-client /usr/libexec/tuna-vm-shortcuts-client
+# V-REMOTE-LOCK's libei sender; libei itself is installed below.
+COPY --from=constraint-builder /usr/libexec/tuna-vm-remote-eis-client /usr/libexec/tuna-vm-remote-eis-client
 COPY --from=constraint-builder /usr/libexec/tuna-vm-xcb-client /usr/libexec/tuna-vm-xcb-client
 COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
 COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
@@ -160,7 +170,9 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gdb libnotify usbguard fprintd \
+    && install -Dm0644 /tmp/tunaos/tuna-sssd.sysusers /usr/lib/sysusers.d/00-tunaos-sssd.conf \
+    && systemd-sysusers 00-tunaos-sssd.conf \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd sssd opensc pcsclite ccid \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
@@ -169,6 +181,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && sed -i -E 's/^Name=Tuna Desktop \(preview\)$/Name=Tuna Desktop/' /usr/share/wayland-sessions/tuna.desktop \
     && grep -qx 'Name=Tuna Desktop' /usr/share/wayland-sessions/tuna.desktop \
     && bash /tmp/tunaos/tuna-greeter.sh \
+    && bash /tmp/tunaos/tuna-gdm-smartcard.sh \
     && bash /tmp/tunaos/tuna-gdm-default-session.sh \
     && bash /tmp/tunaos/tuna-hide-other-sessions.sh \
     && rm -rf /tmp/tunaos \
@@ -203,7 +216,9 @@ RUN mkdir -p /usr/share/tuna-vm \
          '# CI-only anonymous overview action-to-scanout trace, capped at 64 actions.' \
          'TUNA_PERF_TRACE=1' \
          '# Fixed public-query/catalog diagnostics only in this controlled CI session.' \
-         'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' >> /usr/share/tuna-vm/environment.conf \
+         'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' \
+         '# The gates assert motion, which a software-rendered guest otherwise turns off.' \
+         'TUNA_FORCE_ANIMATIONS=1' >> /usr/share/tuna-vm/environment.conf \
     && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service \
     && systemctl enable tuna-vm-health.service tuna-vm-fresh-accounts.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \

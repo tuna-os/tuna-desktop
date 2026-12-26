@@ -12,8 +12,10 @@ use libadwaita::prelude::*;
 
 use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
 
+use crate::layout_mode::Layout;
 use crate::shortcuts_overlay::{
-    entries, key_caps, own_bindings, visible, Category, Entry, Watched, NAMESPACE, TITLE,
+    empty_state, entries, key_caps, own_bindings, visible, Category, Entry, Watched, NAMESPACE,
+    TITLE, TOURS,
 };
 
 const CSS: &str = "
@@ -29,6 +31,7 @@ const CSS: &str = "
 .tuna-shortcuts .tuna-shortcuts-sidebar { background: transparent; padding: 6px; }
 .tuna-shortcuts .tuna-shortcuts-results { padding: 12px 18px 18px 18px; }
 .tuna-shortcuts .tuna-shortcuts-modifiers { padding: 0 18px 12px 18px; }
+.tuna-shortcuts .tuna-shortcuts-footer { padding: 9px 18px; }
 .tuna-keycap {
   min-width: 20px;
   min-height: 24px;
@@ -368,6 +371,9 @@ fn mods_from_state(state: gtk::gdk::ModifierType) -> u32 {
     bits
 }
 
+/// Starts a layout's tour.
+type StartTour = Rc<dyn Fn(Layout)>;
+
 /// The overlay.
 pub struct ShortcutsOverlay {
     window: gtk::Window,
@@ -384,6 +390,13 @@ pub struct ShortcutsOverlay {
     category: Cell<Category>,
     /// Modifiers physically held in the overlay.
     held: Cell<u32>,
+    /// The footer with the tours' controls, hidden until [`Self::set_tour`].
+    footer: gtk::Box,
+    take_tour: [(Layout, gtk::Button); 3],
+    /// Starts a layout's tour.
+    tour: RefCell<Option<StartTour>>,
+    /// A tour was asked for, and starts once the overlay is gone.
+    tour_due: Cell<Option<Layout>>,
 }
 
 impl ShortcutsOverlay {
@@ -521,6 +534,23 @@ impl ShortcutsOverlay {
         results_scroll.set_child(Some(&results_fit));
         body.append(&results_scroll);
         card.append(&body);
+        let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        footer.set_visible(false);
+        footer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let footer_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        footer_row.add_css_class("tuna-shortcuts-footer");
+        let take_tour = TOURS.map(|(layout, title, _)| {
+            let button = gtk::Button::with_label(title);
+            button.update_property(&[gtk::accessible::Property::Label(title)]);
+            button.add_css_class("tuna-shortcuts-tour");
+            button.set_halign(gtk::Align::End);
+            footer_row.append(&button);
+            (layout, button)
+        });
+        // All at the end of the row.
+        take_tour[0].1.set_hexpand(true);
+        footer.append(&footer_row);
+        card.append(&footer);
         let fit = gtk::Box::new(gtk::Orientation::Vertical, 0);
         fit.set_halign(gtk::Align::Center);
         fit.set_valign(gtk::Align::Center);
@@ -551,6 +581,10 @@ impl ShortcutsOverlay {
             row_keys,
             category: Cell::new(Category::Popular),
             held: Cell::new(0),
+            footer,
+            take_tour,
+            tour: RefCell::default(),
+            tour_due: Cell::default(),
         });
         ui.connect();
         ui
@@ -645,6 +679,36 @@ impl ShortcutsOverlay {
                 glib::Propagation::Stop
             });
         }
+        for (layout, button) in &self.take_tour {
+            let (weak, layout) = (Rc::downgrade(self), *layout);
+            button.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.tour_due.set(Some(layout));
+                    ui.close();
+                }
+            });
+        }
+        // The tour starts only once the faded-out overlay is unmapped, and
+        // the compositor knows it: until then it holds the keyboard.
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_unmap(move |window| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let Some(layout) = ui.tour_due.take() else {
+                    return;
+                };
+                let Some(start) = ui.tour.borrow().clone() else {
+                    return;
+                };
+                let display = gtk::prelude::WidgetExt::display(window);
+                glib::idle_add_local_once(move || {
+                    display.sync();
+                    start(layout);
+                });
+            });
+        }
         // Live: a rebinding while open shows at once.
         for settings in self.watched.all() {
             let weak = Rc::downgrade(self);
@@ -669,6 +733,21 @@ impl ShortcutsOverlay {
         })
     }
 
+    /// The card, taken out of the layer window for a test's own window.
+    #[cfg(test)]
+    pub(crate) fn take_content(&self) -> gtk::Widget {
+        let content = self.window.child().expect("the card");
+        self.window.set_child(None::<&gtk::Widget>);
+        content
+    }
+
+    /// Offer the layout tours in the footer; `start` starts one. Not called
+    /// where they cannot run, so the controls stay hidden.
+    pub fn set_tour(&self, start: impl Fn(Layout) + 'static) {
+        self.tour.replace(Some(Rc::new(start)));
+        self.footer.set_visible(true);
+    }
+
     pub fn is_open(&self) -> bool {
         self.window.is_visible()
     }
@@ -685,6 +764,7 @@ impl ShortcutsOverlay {
     pub fn open(&self) {
         self.search.set_text("");
         self.held.set(0);
+        self.tour_due.set(None);
         for (_, toggle) in &self.modifier_caps {
             toggle.set_active(false);
         }
@@ -696,8 +776,9 @@ impl ShortcutsOverlay {
         self.fade.present();
         self.search.grab_focus();
         eprintln!(
-            "tuna-shell-gtk: keyboard shortcuts overlay open: {} shortcuts",
-            self.entries.borrow().len()
+            "tuna-shell-gtk: keyboard shortcuts overlay open: {} shortcuts, tour footer visible: {}",
+            self.entries.borrow().len(),
+            self.footer.get_visible()
         );
     }
 
@@ -705,7 +786,7 @@ impl ShortcutsOverlay {
         self.fade.hide();
     }
 
-    fn reload(&self) {
+    pub(crate) fn reload(&self) {
         *self.entries.borrow_mut() = entries(&self.watched.read());
         self.render();
     }
@@ -721,10 +802,11 @@ impl ShortcutsOverlay {
         let mut rows = Vec::new();
         let mut row_keys = Vec::new();
         if shown.is_empty() {
+            let (title, description) = empty_state(&query, self.tour.borrow().is_some());
             let empty = adw::StatusPage::builder()
                 .icon_name("edit-find-symbolic")
-                .title("No Results Found")
-                .description("Try a different search")
+                .title(title)
+                .description(description)
                 .vexpand(true)
                 .build();
             self.results.append(&empty);
@@ -1005,6 +1087,14 @@ mod gtk_layout_tests {
                     ));
                 }
             }
+            for (layout, tour) in &ui.take_tour {
+                let button = tour.compute_bounds(&card).unwrap();
+                if !tour.is_mapped() || button.y() + button.height() > at.height() {
+                    failures.push(format!(
+                        "{context} {category:?}: {layout:?}'s tour button is cut off at {button:?}"
+                    ));
+                }
+            }
             let mut widgets = Vec::new();
             descendants(&card, &mut widgets);
             for widget in widgets.iter().filter(|w| w.is_mapped()) {
@@ -1071,6 +1161,15 @@ mod gtk_layout_tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         let ui = ShortcutsOverlay::new(&app);
+        let started = Rc::new(Cell::new(None));
+        ui.set_tour({
+            let (started, ui) = (started.clone(), Rc::downgrade(&ui));
+            // The overlay is gone by the time the tour starts.
+            move |layout| {
+                let closed = ui.upgrade().is_some_and(|ui| !ui.is_open());
+                started.set(closed.then_some(layout));
+            }
+        });
         ui.reload();
         let content = ui.window.child().unwrap();
         ui.window.set_child(None::<&gtk::Widget>);
@@ -1086,6 +1185,27 @@ mod gtk_layout_tests {
             );
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+        ui.window.set_child(Some(&content));
+        // Shift+Tab from the search entry goes to Scrolling's button, then
+        // Mosaic's and the whole tour's: the proofs' keyboard route.
+        ui.open();
+        assert!(pump_until(|| ui.take_tour[0].1.is_mapped()));
+        for (_, tour) in ui.take_tour.iter().rev() {
+            ui.window.child_focus(gtk::DirectionType::TabBackward);
+            let focused = gtk::prelude::GtkWindowExt::focus(&ui.window);
+            assert_eq!(focused.as_ref(), Some(tour.upcast_ref()));
+        }
+        ui.close();
+        for (layout, tour) in &ui.take_tour {
+            ui.open();
+            assert!(pump_until(|| tour.is_mapped()));
+            started.set(None);
+            tour.emit_clicked();
+            assert!(
+                pump_until(|| started.get() == Some(*layout)),
+                "{layout:?}'s tour did not start"
+            );
+        }
         println!(
             "SHORTCUTS-LAYOUT pass the shortcuts card, its controls and chords fit 1024x768 and 1280x800 at text scale 1.5 without squeezing a label, and at 1920x1080 the card keeps its full width"
         );

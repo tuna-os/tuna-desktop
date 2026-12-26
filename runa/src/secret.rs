@@ -8,8 +8,9 @@ use std::fmt;
 
 use rune::edit::{Key, KeyEvent};
 use rune::*;
+use tuna_shell_agents::Secret as NetworkSecret;
 
-use crate::network_secrets::{Field, Secret as NetworkSecret};
+use crate::network_secrets::Field;
 
 /// Text somebody typed as an answer, also when it was not masked.
 pub struct Typed(SecretString);

@@ -55,6 +55,7 @@
 #                        sends no SelectSession and starts Tuna
 #   G-GREETER-WRONG-PASSWORD GDM's problem shows, gdm-password begins
 #                        again, and the retry with the right password logs in
+#   G-GREETER-ENTRY-DOTS the typed password reads as dots to assistive technology
 #   G-GREETER-PASSWORD   the typed secret reaches AnswerQuery (its SHA-256
 #                        matches; it is in no log or artifact)
 #   G-GREETER-START      StartSessionWhenReady(gdm-password, true) after
@@ -166,6 +167,14 @@
 #                        log), and stops it
 #   G-GREETER-OSK        Screen Keyboard opens the prompt's keyboard on the
 #                        password entry; its keys type the answer GDM gets
+#   G-GREETER-OSK-POPUP-CLOSE
+#                        that keyboard's extended-key popup, which takes no
+#                        grab, closes as BoxPointer.close, drawn by the
+#                        compositor and sampled at 0/75/150 ms; reopening it
+#                        on the same key replaces the close
+#   G-GREETER-TOOLTIP-CLOSE
+#                        a tooltip on the same layer, below its button,
+#                        is retained as no menu and leaves no close
 #   G-GREETER-POWER      quick settings show the battery, the wired
 #                        connection and Suspend/Restart…/Power Off…;
 #                        Suspend and the end-session dialog's Power Off
@@ -222,7 +231,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --orca-only) ORCA_ONLY=1; shift ;;
-        --help|-h) sed -n '2,207p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,216p' "$0"; exit 0 ;;
         *) echo "tuna-greeter-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -324,7 +333,7 @@ fail() {
     FAILED_GATE="$1"
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-greeter-proof: $1 FAIL: $2" >&2
-    tail -40 "$LOG" >&2 2>/dev/null || true
+    grep -v '^\[' "$LOG" 2>/dev/null | tail -40 >&2 || true
     exit 1
 }
 
@@ -347,6 +356,11 @@ stop_pid() {
     for _ in $(seq 1 50); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
     kill -9 "$1" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
+}
+
+# The wire trace carries what was typed, as keycodes and text: not kept.
+strip_typed_wire() {
+    sed -i -E '/(wl_keyboard|zwp_text_input[a-z0-9_]*)[#@][0-9]+\./d' "$LOG"
 }
 
 finish() {
@@ -376,6 +390,7 @@ finish() {
     owned_pids
     cp "$ARTIFACTS/owned-pids.txt" "$ARTIFACTS/leftover-pids.txt"
     rm -rf "$RUN_PRIV"
+    strip_typed_wire
     leftover="$(tr '\n' ' ' <"$ARTIFACTS/leftover-pids.txt")"
     if [ -n "$leftover" ]; then
         echo "CLEANUP fail processes outlived the proof: $leftover" >>"$ASSERTIONS"
@@ -872,7 +887,9 @@ start_login_screen() {
     [ -n "$WID" ] || fail "$CURRENT_GATE" "no nested window"
     xdotool windowfocus --sync "$WID"
 }
-start_login_screen "tuna-greeter-$$" NOTIFY_SOCKET="$RUN_PRIV/notify"
+# WAYLAND_DEBUG records, in $LOG, whether a hover's wl_pointer.motion reached
+# the greeter and whether its wl_surface.frame was answered (#3083).
+start_login_screen "tuna-greeter-$$" NOTIFY_SOCKET="$RUN_PRIV/notify" WAYLAND_DEBUG=client
 
 # --- helpers of the chrome gates (F) and G-GREETER-ORCA -------------------
 gs() { gsettings "$@" 2>>"$ARTIFACTS/gsettings.err"; }
@@ -1520,6 +1537,59 @@ for key in d a v e; do
     showing F-osk-3 "$key" || fail G-GREETER-OSK "the screen keyboard's '$key' is not showing over the prompt"
 done
 shot F-4-osk
+CURRENT_GATE=G-GREETER-OSK-POPUP-CLOSE
+# Long-press e until its extended keys are up and have landed (dump $1).
+hold_e() {
+    read -r ex ey ew eh <<EOF
+$(bounds F-osk-4-keys e)
+EOF
+    [ -n "$eh" ] || fail G-GREETER-OSK-POPUP-CLOSE "no bounds for the e key"
+    m="$(mark)"
+    xdotool mousemove --window "$WID" $((ex + ew / 2)) $((ey + eh / 2)) mousedown 1
+    sleep 0.8
+    xdotool mouseup 1
+    he_end=$(($(date +%s) + 10))
+    until tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-greeter: greeter menu settled '; do
+        [ "$(date +%s)" -lt "$he_end" ] || fail G-GREETER-OSK-POPUP-CLOSE "the extended-key popup did not open ($1)"
+        sleep 0.2
+    done
+    dump "$1"
+    showing "$1" "è" || fail G-GREETER-OSK-POPUP-CLOSE "è is not in the accessible tree ($1)"
+    cstate '.menu_close.retained == 1' 10 ||
+        fail G-GREETER-OSK-POPUP-CLOSE "the compositor holds no frame of the popup ($1): $(jq -c .menu_close "$CSTATE")"
+}
+sleep 0.5
+dump F-osk-4-keys
+anim_clock 0
+cstate '.animation_clock_manual' 10 || fail G-GREETER-OSK-POPUP-CLOSE "the animation clock did not freeze"
+started='.duration_ms == 150 and .motion and (.fade_only | not)'
+hold_e F-osk-popup-1
+dump F-osk-popup-2 --press "è"
+menu_ghost ".elapsed_ms == 0 and $started and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1" ||
+    fail G-GREETER-OSK-POPUP-CLOSE "choosing è did not start a frozen 150 ms close: $(jq -c .menu_close "$CSTATE")"
+dump F-osk-popup-3
+hidden F-osk-popup-3 "è" || fail G-GREETER-OSK-POPUP-CLOSE "the popup stayed in the accessible tree during its close"
+anim_clock 75
+# Above its key, so it drops toward it.
+menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy - 7.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9' ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the popup was not three quarters closed 75 ms in: $(jq -c .menu_close "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/F-osk-popup-75ms.json"
+# The same key's popup, made anew, replaces the close.
+hold_e F-osk-popup-4
+cstate '(.menu_close.closing | length) == 0' 10 ||
+    fail G-GREETER-OSK-POPUP-CLOSE "reopening on the same key kept the old close: $(jq -c .menu_close "$CSTATE")"
+dump F-osk-popup-5 --press "è"
+menu_ghost ".elapsed_ms == 0 and $started" ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the reopened popup did not close: $(jq -c .menu_close "$CSTATE")"
+anim_clock 225
+cstate '(.menu_close.closing | length) == 0 and (.menu_close.history[-1] | .outcome == "started" and .motion)' 10 ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the close had not finished 150 ms in"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' 10 || fail G-GREETER-OSK-POPUP-CLOSE "real time did not resume"
+# The two è typed into the Username entry.
+xdotool key BackSpace BackSpace
+pass G-GREETER-OSK-POPUP-CLOSE "the login keyboard's extended-key popup, holding no grab, left the accessible tree at once while the compositor drew BoxPointer.close (alpha 1->0.25->gone, dy 0->+7.5 px, scale 1->0.97 at 0/75/150 ms); reopening on e replaced the close"
+CURRENT_GATE=G-GREETER-OSK
 for key in d a v e Enter; do dump "F-osk-key-$key" --press "$key"; sleep 0.3; done
 gwait "$g" "$(call BeginVerificationForUser '.args == ["gdm-password", "dave"]')" 10 ||
     fail G-GREETER-OSK "the username typed on the screen keyboard did not begin gdm-password for dave"
@@ -1541,6 +1611,85 @@ a11y_toggle F-osk-7 "Screen Keyboard"
 twait "$m" "greeter a11y screen-keyboard=false" 10 >/dev/null || fail G-GREETER-OSK "Screen Keyboard did not turn off"
 a11y_menu F-osk-8
 pass G-GREETER-OSK "Screen Keyboard opened the prompt's keyboard (F-4-osk.png): 'dave' tapped on it began gdm-password for dave and 'osk' + Enter reached AnswerQuery (SHA-256 matches)"
+
+CURRENT_GATE=G-GREETER-TOOLTIP-CLOSE
+# The Accessibility button's tooltip: GTK asks for it below, and it opens
+# there, in the margin under the button, clear of the pointer.
+sleep 1
+dump F-tip-0
+read -r ax ay aw ah <<EOF
+$(bounds F-tip-0 Accessibility)
+EOF
+[ -n "$ah" ] || fail G-GREETER-TOOLTIP-CLOSE "no bounds for the Accessibility button"
+# The tooltip's surface as the compositor maps it: a popup of the greeter's
+# layer below the button's middle and across its centre (menus stand above).
+tip_count="[.layers[] | select(.namespace == \"tuna-greeter\") | .popups[].rect | select(.[1] > $((ay + ah / 2)) and .[0] <= $((ax + aw / 2)) and .[0] + .[2] > $((ax + aw / 2)))] | length"
+# Screenshot $1 until at least $2 and fewer than $3 pixels of the strip below
+# the button differ from F-tip-before: a mapped or unmapped surface is on
+# screen only once the compositor has drawn its next frame.
+tip_shot() {
+    tip_end=$(($(date +%s) + 10))
+    while :; do
+        shot "$1"
+        tip_px="$(pixels_differ F-tip-before "$1" $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
+        [ "$tip_px" -ge "$2" ] && [ "$tip_px" -lt "$3" ] && return 0
+        [ "$(date +%s)" -lt "$tip_end" ] || return 1
+        sleep 0.2
+    done
+}
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+cstate "($tip_count) == 0" 10 || fail G-GREETER-TOOLTIP-CLOSE "a tooltip was up before the hover"
+sleep 0.8
+shot F-tip-before
+anim_clock 0
+cstate '.animation_clock_manual and (.menu_close.closing | length) == 0 and .menu_close.retained == 0' 10 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the clock did not freeze with every menu closed: $(jq -c .menu_close "$CSTATE")"
+history="$(jq -c .menu_close.history "$CSTATE")"
+# What the greeter's GTK sees of the hover, counted per trace line.
+m="$(mark)"
+hover_seen() {
+    tail -n "+$((m + 1))" "$LOG" | grep -E '^tuna-greeter: greeter a11y (hover|tooltip)' |
+        sed 's/^tuna-greeter: greeter a11y //' | sort | uniq -c | tr -s ' \n' ' '
+}
+# Pointer motions on the greeter's wire since the hover began.
+wire_motions() { tail -n "+$((m + 1))" "$LOG" | grep -cE 'wl_pointer[#@][0-9]+\.motion\('; }
+xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
+sleep 0.2
+xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
+# The window-level pointer trace since the hover began: what GTK dispatched
+# and the widgets it picked (#3241).
+pointer_seen() {
+    tail -n "+$((m + 1))" "$LOG" | sed -n 's/^tuna-greeter: greeter pointer //p' | tail -6 | tr '\n' ';'
+}
+# Fail the gate with what was seen. Then, for diagnosis only, free the
+# animation clock and hover again: the gate has failed either way.
+tooltip_never_mapped() {
+    why="the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen); wl_pointer.motion received: $(wire_motions); GTK dispatched: $(pointer_seen); unanswered frame callbacks: $("$PY" "$ROOT/scripts/lib/tuna-wire-frames.py" "$LOG")"
+    rm -f "$TUNA_ANIMATION_CLOCK"
+    m="$(mark)"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+    sleep 1
+    xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
+    retry="no tooltip"
+    cstate "($tip_count) == 1" 20 && retry="the tooltip mapped"
+    fail G-GREETER-TOOLTIP-CLOSE "$why; with the clock freed, a second hover: $retry; the greeter saw:$(hover_seen); GTK dispatched: $(pointer_seen)"
+}
+# GTK waits 500 ms of hover, then a loaded host takes its time to map it.
+cstate "($tip_count) == 1" 20 || tooltip_never_mapped
+twait "$m" "greeter a11y tooltip query" 5 >/dev/null ||
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip mapped with no traced query; the greeter saw:$(hover_seen)"
+tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
+shown_px="$tip_px"
+cstate '.menu_close.retained == 0' 5 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip was retained as a menu: $(jq -c .menu_close "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+cstate "($tip_count) == 0" 10 || fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface did not go"
+tip_shot F-tip-gone 0 100 || fail G-GREETER-TOOLTIP-CLOSE "the tooltip did not go ($tip_px pixels differ)"
+cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $history" 5 ||
+    fail G-GREETER-TOOLTIP-CLOSE "a close was drawn for the tooltip: $(jq -c .menu_close "$CSTATE")"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' 10 || fail G-GREETER-TOOLTIP-CLOSE "real time did not resume"
+pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, below it ($shown_px pixels), was retained as no menu and went without a close"
 
 CURRENT_GATE=G-GREETER-POWER
 dump F-power-0 --press "System"
@@ -1739,7 +1888,21 @@ gwait "$gw" "$(call SelectSession '.args == ["gnome"] and .outcome == "ok"')" 10
 
 CURRENT_GATE=G-GREETER-PASSWORD
 gp="$(gmark)"
-type_password C-6-retry "$ADA_PASSWORD"
+"$PY" "$ROOT/scripts/lib/tuna_agent/readout.py" --events 4 >"$RUN_PRIV/readout" &
+readout=$!
+sleep 1
+focused C-6-retry "Password" || fail G-GREETER-PASSWORD "the Password entry does not have the keyboard focus"
+xdotool type --delay 40 "$ADA_PASSWORD"
+wait "$readout" || fail G-GREETER-ENTRY-DOTS "the accessible text could not be read"
+! grep -qF -- "$ADA_PASSWORD" "$RUN_PRIV/readout" || fail G-GREETER-ENTRY-DOTS "the typed password can be read"
+grep -q "Password: \['$(printf '●%.0s' $(seq "${#ADA_PASSWORD}"))'" "$RUN_PRIV/readout" ||
+    fail G-GREETER-ENTRY-DOTS "the typed password does not read as dots"
+grep -q "^TextChanged.*insert.*●" "$RUN_PRIV/readout" ||
+    fail G-GREETER-ENTRY-DOTS "typing was not announced"
+! grep "^TextChanged.*insert" "$RUN_PRIV/readout" | grep -qv "●" ||
+    fail G-GREETER-ENTRY-DOTS "typing was announced letter by letter"
+pass G-GREETER-ENTRY-DOTS "the typed password reads, and is announced, as dots to assistive technology"
+xdotool key Return
 gwait "$gp" "$(call AnswerQuery ".detail.matches_password == true and .detail.user == \"ada\" and .detail.answer_sha256 == \"$(sha "$ADA_PASSWORD")\"")" 10 ||
     fail G-GREETER-PASSWORD "ada's password did not reach AnswerQuery"
 pass G-GREETER-PASSWORD "the typed password reached AnswerQuery(gdm-password) on GDM's peer channel (SHA-256 matches ada's)"
@@ -2702,6 +2865,7 @@ pass G-GREETER-ACCESS-DENIED "OpenSession AccessDenied exited non-zero ($denied_
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_GATE=G-GREETER-HYGIENE
+strip_typed_wire
 if grep -rlF -e "$ADA_PASSWORD" -e "$GRACE_PASSWORD" -e "$KATHERINE_PASSWORD" -e "$WRONG_PASSWORD" \
     -e "$DOROTHY_PASSWORD" -e "$DOROTHY_CODE" -e "$MARY_PASSWORD" -e "$ANNIE_PASSWORD" \
     -e "$HEDY_PASSWORD" -e "$JOAN_PASSWORD" -e "$CARD_PIN" -e "$PASSKEY_PIN" \

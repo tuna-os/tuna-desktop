@@ -9,7 +9,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -184,6 +187,250 @@ class LiveProc(unittest.TestCase):
         self.assertGreater(vol + invol, 0)
 
 
+class Attribution(unittest.TestCase):
+    """Which desktop processes and threads a phase's CPU and wakeups are."""
+
+    def test_deltas_by_process_and_thread_name(self):
+        def with_threads(p, threads):
+            return {**p, "threads": threads}
+
+        a = snap(0, [with_threads(proc(1, "tuna-compositor", "desktop", 100, vol=10),
+                                  {"1": ("tuna-compositor", 100, 10), "2": ("llvmpipe-0", 0, 0)})])
+        b = snap(10_000_000, [
+            with_threads(proc(1, "tuna-compositor", "desktop", 400, vol=50),
+                         {"1": ("tuna-compositor", 200, 40), "2": ("llvmpipe-0", 100, 5),
+                          "3": ("llvmpipe-1", 50, 5)}),
+            with_threads(proc(2, "tuna-ext-valent", "desktop", 5, vol=40), {"2b": ("tuna-ext-valent", 5, 40)}),
+            proc(3, "nautilus", None, 900),
+        ])
+        out = wl.attribution(a, b, "desktop")
+        hz = wl.HZ
+        self.assertEqual(out["by_process"], [
+            {"process": "tuna-compositor", "cpu_s": round(300 / hz, 3), "wakeups": 40},
+            {"process": "tuna-ext-valent", "cpu_s": round(5 / hz, 3), "wakeups": 40}])
+        self.assertEqual(out["by_thread"][0], {"process": "tuna-compositor", "thread": "llvmpipe",
+                                               "cpu_s": round(150 / hz, 3), "wakeups": 10})
+
+    def test_threads_of_this_process(self):
+        time.sleep(0.01)  # one voluntary switch at least
+        threads = wl.thread_stats(os.getpid())
+        name, cpu, vol = threads[str(os.getpid())]
+        self.assertTrue(name)
+        self.assertGreaterEqual(cpu, 0)
+        self.assertGreater(vol, 0)
+
+    def test_summary_carries_it_for_the_budgeted_phases(self):
+        class Sampler:
+            battery_w, display = [], {}
+        b = snap(1_000_000, [proc(1, "tuna-compositor", "desktop", 1)])
+        for name in ("idle1", "overview", "appgrid"):
+            self.assertIn("by_process", wl.summarise(name, snap(0, []), b, [], {}, Sampler())["desktop"])
+        self.assertNotIn("by_process", wl.summarise("typing", snap(0, []), b, [], {}, Sampler())["desktop"])
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class PowerStates(unittest.TestCase):
+    """Fixture debugfs trees: what keeps the package awake (#2926)."""
+
+    CSTATES = "Package C2 : 0x1a2b\nPackage C6 : 0x100\nPackage C8 : 0x0\nPackage C10 : 0x0\n"
+
+    def test_reads_fixture_debugfs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write(root / "pmc_core/package_cstate_show", self.CSTATES)
+            write(root / "dri/0/i915_fbc_status", "FBC disabled: no suitable CRTC\n")
+            write(root / "dri/0/i915_edp_psr_status", "Sink support: PSR = yes\nPSR mode: PSR2 enabled\n")
+            self.assertEqual(wl.package_cstates(root), {"C2": 0x1a2b, "C6": 0x100, "C8": 0, "C10": 0})
+            self.assertEqual(wl.display_status("i915_fbc_status", root), "FBC disabled: no suitable CRTC")
+            self.assertIn("PSR mode: PSR2 enabled", wl.display_status("i915_edp_psr_status", root))
+
+    def test_absent_files_are_unreadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(wl.package_cstates(root), "unreadable")
+            self.assertEqual(wl.display_status("i915_fbc_status", root), "unreadable")
+            self.assertEqual(wl.cstate_delta("unreadable", "unreadable"),
+                             {"package_cstates": "unreadable", "deepest_package_cstate": "unreadable"})
+
+    def test_deepest_state_is_the_deepest_whose_counter_advanced(self):
+        a = {"C2": 10, "C6": 5, "C10": 7}
+        b = {"C2": 30, "C6": 9, "C10": 7}
+        self.assertEqual(wl.cstate_delta(a, b),
+                         {"package_cstates": {"C2": 20, "C6": 4, "C10": 0}, "deepest_package_cstate": 6})
+        # Readable, and none entered: shallower than C2, not "no data".
+        self.assertEqual(wl.cstate_delta(a, a)["deepest_package_cstate"], 0)
+
+    def test_phase_summary_records_the_states(self):
+        class Sampler:
+            battery_w = []
+            display = {"idle1": {"i915_fbc_status": "FBC enabled", "i915_edp_psr_status": "unreadable"}}
+        a = snap(0, [])
+        b = snap(5_000_000, [])
+        a.update(energy={}, cstates={"C2": 1, "C8": 1})
+        b.update(energy={}, cstates={"C2": 2, "C8": 3})
+        states = wl.summarise("idle1", a, b, [], {}, Sampler())["power_states"]
+        self.assertEqual(states["deepest_package_cstate"], 8)
+        self.assertEqual(states["i915_fbc_status"], "FBC enabled")
+        self.assertEqual(states["i915_edp_psr_status"], "unreadable")
+        # A run without --power records none of it.
+        self.assertNotIn("power_states", wl.summarise("idle1", snap(0, []), snap(1_000_000, []), [], {}, Sampler()))
+
+    def test_spinner_is_a_phase(self):
+        self.assertIn("spinner", wl.PHASES)
+        self.assertIn("spinner", wl.PHASE_FN)
+
+    def test_status_is_sampled_counting_from_the_phase_and_its_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            sampler = wl.Sampler(os.getuid(), "tuna", None, 5, Path(d) / "s.csv")
+            sampler.phase = "typing"
+            self.assertEqual([n for n in range(1, 66) if sampler.display_due()], [5, 35, 65])
+            # A load that starts late: what was read before it does not count.
+            sampler.display["typing"] = {"i915_fbc_status": "before the load"}
+            sampler.load_started()
+            self.assertNotIn("typing", sampler.display)
+            self.assertEqual([n for n in range(1, 10) if sampler.display_due()], [5])
+            sampler.csv.close()
+
+    def test_sampler_is_in_the_phase_only_between_its_snapshots(self):
+        seen = {}
+
+        class Sampler:
+            phase = "settle"
+            rows, battery_w, display = [], [], {}
+
+            def snapshot(self):
+                seen.setdefault("snapshots", []).append(self.phase)
+                return snap(1_000_000 * len(seen["snapshots"]), [])
+
+        sampler = Sampler()
+        ctx = SimpleNamespace(
+            flips=SimpleNamespace(count=lambda: None),
+            apps=SimpleNamespace(screensaver_active=lambda: seen.setdefault("after", sampler.phase) and False))
+
+        def before(_ctx):
+            seen["before"] = sampler.phase
+            return False
+
+        def body(_ctx):
+            seen["during"] = sampler.phase
+            return {}
+
+        with mock.patch.object(wl, "ensure_desktop", before), mock.patch.dict(wl.PHASE_FN, idle1=body), \
+                mock.patch.object(wl, "shot", lambda _name: None):
+            wl.run_phase(ctx, sampler, "idle1")
+        self.assertNotEqual(seen["before"], "idle1")
+        self.assertEqual(seen["during"], "idle1")
+        self.assertNotEqual(seen["after"], "idle1")
+
+    def test_spinner_that_dies_is_not_mapped(self):
+        for running in (True, False):
+            apps = SimpleNamespace(start=lambda *_: "marker", mapped=lambda _m: True,
+                                   running=lambda _u, r=running: r, stop=lambda _u: None)
+            ctx = SimpleNamespace(apps=apps, sampler=SimpleNamespace(load_started=lambda: None),
+                                  args=SimpleNamespace(spinner_seconds=0))
+            with mock.patch.object(wl, "shot", lambda _name: None):
+                self.assertEqual(wl.phase_spinner(ctx)["mapped"], running)
+
+    def test_every_short_pass_shortens_the_spinner(self):
+        for path in (HERE.parents[1] / ".github/workflows/bench-vs-gnome.yml", HERE.parent / "himachal-bench.sh"):
+            text = path.read_text()
+            self.assertEqual(text.count("--type-seconds"), text.count("--spinner-seconds"), path.name)
+
+
+class Regression(unittest.TestCase):
+    def tree(self, d, watts, deepest, label="tuna", run=1, mapped=True, screensaver=False, on_ac=False,
+             psr="PSR mode: PSR2 enabled"):
+        phases = [{"name": p, "desktop": {}, "system": {}, "screensaver_active": screensaver,
+                   "workload": {"mapped": mapped} if p == "spinner" else {},
+                   "power": {"intel-rapl:0:package-0": {"watts": watts}, "battery": {"watts_mean": watts}},
+                   "power_states": {"deepest_package_cstate": deepest, "i915_fbc_status": "FBC enabled",
+                                    "i915_edp_psr_status": psr}} for p in wl.PHASES]
+        write(Path(d) / f"{label}-{run}" / "summary.json",
+              json.dumps({"label": label, "complete": True, "phases": phases, "checks": {"on_ac_at_start": on_ac}}))
+
+    def compare(self, new_runs, old_runs):
+        """Each run is (watts, deepest) or (watts, deepest, {tree options})."""
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as prev:
+            for root, runs in ((d, new_runs), (prev, old_runs)):
+                for i, (watts, deepest, *kw) in enumerate(runs, 1):
+                    self.tree(root, watts, deepest, run=i, **(kw[0] if kw else {}))
+            return subprocess.run([sys.executable, str(HERE / "bench_report.py"), d, "--previous", prev],
+                                  capture_output=True, text=True)
+
+    def test_no_package_state_at_all_is_the_worst_regression(self):
+        for new in ([(2.0, 0)], [(2.0, 0), (2.0, 0), (2.0, 10)]):
+            r = self.compare(new, [(2.0, 10)])
+            self.assertEqual(r.returncode, 3, r.stdout)
+            self.assertIn("REGRESSION tuna idle1: deepest package state C10 -> none", r.stdout)
+            self.assertIn("| tuna | tuna-1 | idle1 | none |", r.stdout)
+
+    def test_unmapped_spinner_is_shown_and_not_compared(self):
+        bad = (1.0, 10, {"mapped": False})
+        r = self.compare([bad], [(2.0, 10)])
+        self.assertIn("not compared: tuna spinner: package watts (this release: tuna-1 spinner window not mapped)",
+                      r.stdout)
+        self.assertIn("| Spinner mapped |", r.stdout)
+        self.assertIn("| False |", r.stdout)
+        # Nor as the baseline, where it would raise a false regression.
+        r = self.compare([(2.0, 10)], [bad])
+        self.assertNotIn("REGRESSION tuna spinner", r.stdout)
+        self.assertIn("previous release: tuna-1 spinner window not mapped", r.stdout)
+        # The mapped runs of a variant still count, and the others are named.
+        r = self.compare([(3.0, 10), (1.0, 10, {"mapped": False, "screensaver": False})], [(2.0, 10)])
+        self.assertIn("REGRESSION tuna spinner: package watts 2.00 -> 3.00", r.stdout)
+        self.assertIn("left out: tuna spinner: package watts (this release: tuna-2 spinner window not mapped)",
+                      r.stdout)
+
+    def test_blanked_screen_and_ac_battery_are_not_compared(self):
+        r = self.compare([(2.0, 10)], [(1.0, 10, {"screensaver": True})])
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("previous release: tuna-1 screensaver on", r.stdout)
+        r = self.compare([(2.0, 10)], [(1.0, 10, {"on_ac": True})])
+        self.assertNotIn("battery watts 1.00 -> 2.00", r.stdout)
+        self.assertIn("REGRESSION tuna idle1: package watts", r.stdout)
+        self.assertIn("previous release: tuna-1 on AC power", r.stdout)
+
+    def test_psr_status_without_a_mode_line_is_shown(self):
+        r = self.compare([(2.0, 10, {"psr": "Sink support: PSR = no"})], [(2.0, 10)])
+        self.assertIn("| FBC enabled | Sink support: PSR = no |", r.stdout)
+
+    def report(self, new, old, **old_kw):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as prev:
+            self.tree(d, *new)
+            self.tree(prev, *old, **old_kw)
+            return subprocess.run([sys.executable, str(HERE / "bench_report.py"), d, "--previous", prev],
+                                  capture_output=True, text=True)
+
+    def test_higher_idle_watts(self):
+        r = self.report((3.0, 10), (2.0, 10))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("REGRESSION tuna idle1: package watts 2.00 -> 3.00", r.stdout)
+        self.assertIn("REGRESSION tuna idle2: package watts", r.stdout)
+        self.assertNotIn("REGRESSION tuna typing", r.stdout)
+
+    def test_shallower_package_state(self):
+        r = self.report((2.0, 6), (2.0, 10))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("REGRESSION tuna idle1: deepest package state C10 -> C6", r.stdout)
+
+    def test_noise_and_improvements_pass(self):
+        for new in ((2.05, 10), (1.0, 10)):
+            r = self.report(new, (2.0, 8))
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertNotIn("REGRESSION", r.stdout)
+        self.assertIn("No regression", r.stdout)
+        self.assertIn("| tuna | tuna-1 | idle1 | C10 | FBC enabled | PSR mode: PSR2 enabled |", r.stdout)
+
+    def test_nothing_to_compare_is_not_a_pass(self):
+        r = self.report((2.0, 10), (2.0, 10), label="gnome")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("No regression", r.stdout)
+
+
 class Report(unittest.TestCase):
     def test_median_and_spread(self):
         def summary(label, pss, cpu, complete=True):
@@ -211,6 +458,133 @@ class Report(unittest.TestCase):
         self.assertIn("Dakota GNOME (default extensions) | 1 |", out)
         self.assertIn("ohio-x: incomplete", out)
         self.assertLess(out.index("Dakota GNOME"), out.index("Ohio Tuna"))
+
+
+class FakeSession:
+    """gsettings and dconf of a session with both of Tuna's blur sources:
+    org.tuna.shell.blur's `enabled`, and Blur my Shell in an extension list
+    the user set. `user` and `system` are dconf's two layers."""
+
+    TUNA_KEY = "/org/tuna/shell/blur/enabled"
+    LIST_KEY = "/org/gnome/shell/enabled-extensions"
+    BMS = "blur-my-shell@aunetx"
+
+    def __init__(self, user=None, system=None, stuck=(), broken_restore=()):
+        self.user, self.system = dict(user or {}), dict(system or {})
+        self.stuck, self.broken_restore = stuck, broken_restore
+        self.before = dict(self.user)
+        self.writes = []
+        self.blur_in_phase = None
+
+    def __call__(self, ctx, *cmd):
+        if cmd[0] == "dconf":
+            path = cmd[-1]
+            if "-d" in cmd:
+                return self.system.get(path, "")
+            return self.user.get(path, self.system.get(path, ""))
+        verb, schema, key = cmd[1:4]
+        path = "/" + schema.replace(".", "/") + "/" + key
+        if verb == "get":
+            return self.user.get(path, self.system.get(path, "false" if path == self.TUNA_KEY else "@as []"))
+        self.writes.append((verb, path))
+        if path in self.stuck:
+            return ""
+        restoring = any(p == path for _, p in self.writes[:-1])
+        if restoring and path in self.broken_restore:
+            raise RuntimeError("restore failed")
+        if verb == "reset":
+            self.user.pop(path, None)
+        else:
+            self.user[path] = cmd[4]
+        return ""
+
+    def blurred(self):
+        own = self.user.get(self.LIST_KEY, "")
+        by_extension = own != self.system.get(self.LIST_KEY, "") and f"'{self.BMS}'" in own
+        return by_extension or self.user.get(self.TUNA_KEY, self.system.get(self.TUNA_KEY)) == "true"
+
+    def log(self):
+        return f"overview blur: {'Some(OverviewBlur)' if self.blurred() else 'None'}\n"
+
+
+class BlurOffControl(unittest.TestCase):
+    """The blur-off control turns every blur source off and leaves the
+    session's settings as it found them."""
+
+    TUNA_KEY, LIST_KEY = FakeSession.TUNA_KEY, FakeSession.LIST_KEY
+    BOTH = f"['dash-to-dock@micxgx.gmail.com', '{FakeSession.BMS}']"
+
+    def control(self, session, phase_error=None):
+        def phase(ctx, sampler, name):
+            self.assertEqual(name, "overview-noblur")
+            session.blur_in_phase = session.blurred()
+            if phase_error:
+                raise phase_error
+            return {"name": name, "desktop": {"cpu_s": 4.0}}, None
+
+        with mock.patch.object(wl, "in_session", session), mock.patch.object(wl, "run_phase", phase), \
+                mock.patch.object(wl, "compositor_log", session.log), mock.patch.object(wl.time, "sleep"):
+            return wl.overview_blur_off(SimpleNamespace(), None)
+
+    def assert_off_then_restored(self, session):
+        result = self.control(session)
+        self.assertIs(session.blur_in_phase, False)
+        self.assertTrue(result["applied"], result)
+        self.assertEqual(result["desktop"]["cpu_s"], 4.0)
+        self.assertEqual(session.user, session.before)
+
+    def test_blur_from_the_images_tuna_key_is_turned_off(self):
+        session = FakeSession(system={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH})
+        self.assert_off_then_restored(session)
+        # The image's extension list is not the user's: leave it alone, so
+        # its other extensions do not become user-enabled.
+        self.assertNotIn(self.LIST_KEY, [path for _, path in session.writes])
+
+    def test_blur_from_a_schema_override_alone_is_turned_off(self):
+        # A glib override is in neither dconf layer.
+        session = FakeSession(user={self.TUNA_KEY: "true"})
+        self.assert_off_then_restored(session)
+
+    def test_blur_from_both_of_the_users_settings_is_turned_off(self):
+        session = FakeSession(user={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH},
+                              system={self.LIST_KEY: "['x']"})
+        self.assert_off_then_restored(session)
+
+    def test_a_value_equal_to_the_system_default_is_reset(self):
+        same = {self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH}
+        session = FakeSession(system=same)
+        self.control(session)
+        self.assertEqual(session.writes[-1], ("reset", self.TUNA_KEY))
+        self.assertEqual(session.user, {})
+
+    def test_settings_are_restored_when_the_phase_fails(self):
+        session = FakeSession(user={self.LIST_KEY: self.BOTH}, system={self.TUNA_KEY: "true"})
+        result = self.control(session, phase_error=RuntimeError("boom"))
+        self.assertIn("boom", result["error"])
+        self.assertEqual(session.user, session.before)
+
+    def test_one_failed_restore_does_not_skip_the_other(self):
+        for broken, restored in ((self.TUNA_KEY, self.LIST_KEY), (self.LIST_KEY, self.TUNA_KEY)):
+            session = FakeSession(user={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH},
+                                  broken_restore=(broken,))
+            result = self.control(session)
+            self.assertIn("restore failed", result["error"])
+            self.assertEqual(session.user[restored], session.before[restored])
+
+    def test_blur_still_on_is_not_applied(self):
+        session = FakeSession(system={self.TUNA_KEY: "true"}, stuck=(self.TUNA_KEY,))
+        self.assertFalse(self.control(session)["applied"])
+
+
+class Version(unittest.TestCase):
+    def test_a_missing_or_hung_compositor_binary_gives_no_version(self):
+        for error in (FileNotFoundError("tuna-compositor"), subprocess.TimeoutExpired("tuna-compositor", 60)):
+            with mock.patch.object(wl, "run", side_effect=error):
+                self.assertIsNone(wl.compositor_version())
+
+    def test_the_last_word_is_the_version(self):
+        with mock.patch.object(wl, "run", return_value=SimpleNamespace(stdout="tuna-compositor 51.2\n")):
+            self.assertEqual(wl.compositor_version(), "51.2")
 
 
 class Parity(unittest.TestCase):
@@ -264,6 +638,71 @@ class Parity(unittest.TestCase):
         self.assertIn("image_gnome=abababababab", line)
         self.assertIn("image_tuna=", line)
         self.assertLess(r.stdout.index("SUMMARY"), r.stdout.index("PASS"))
+
+    def test_top_contributors(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["phases"][0]["desktop"].update(
+                by_process=[{"process": "tuna-ext-tailscale", "cpu_s": 0.1, "wakeups": 3000},
+                            {"process": "tuna-compositor", "cpu_s": 1.2, "wakeups": 600}],
+                by_thread=[{"process": "tuna-compositor", "thread": "llvmpipe", "cpu_s": 1.0, "wakeups": 90}])
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        top = [l for l in lines if l.startswith("TOP ")]
+        self.assertEqual(top, [
+            "TOP idle1 processes: cpu_s tuna-compositor=1.20 tuna-ext-tailscale=0.10"
+            " | wakeups tuna-ext-tailscale=3000 tuna-compositor=600",
+            "TOP idle1 threads: cpu_s tuna-compositor/llvmpipe=1.00 | wakeups tuna-compositor/llvmpipe=90"])
+        self.assertEqual(lines.index(top[-1]) + 1, next(i for i, l in enumerate(lines) if l.startswith("SUMMARY")))
+
+    def test_blur_off_control_is_printed_and_never_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            # The control is far over budget: it must not count.
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 14, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["meta"] = {"tuna_version": "1.2.3+gabc"}
+            j["controls"] = {"overview_blur_off": {"applied": True, "desktop": {"cpu_s": 90.5},
+                                                   "workload": {"flips_total": 640}}}
+            j["phases"][1]["workload"]["flips_total"] = 770
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("SUMMARY"))
+        self.assertEqual(lines[at + 1], "CONTROL overview blur off (tuna, not budgeted): cpu_s=90.50"
+                                        " (blur on 14.00) flips=640 (blur on 770) runs=1/1")
+        self.assertIn("tuna_version=1.2.3+gabc", lines[at])
+
+    def test_blur_on_is_taken_from_the_runs_the_control_applied_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 14, 2)})
+            first = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(first.read_text())
+            j["controls"] = {"overview_blur_off": {"applied": True, "desktop": {"cpu_s": 9.0}}}
+            first.write_text(json.dumps(j))
+            (Path(d) / "ohio-2").mkdir()
+            j["controls"] = {"overview_blur_off": {"applied": False}}
+            j["phases"][1]["desktop"]["cpu_s"] = 30
+            (Path(d) / "ohio-2" / "summary.json").write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertIn("cpu_s=9.00 (blur on 14.00)", r.stdout)
+        self.assertIn("runs=1/2", r.stdout)
+
+    def test_blur_off_control_that_did_not_apply_gives_no_figures(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["controls"] = {"overview_blur_off": {"applied": False, "desktop": {"cpu_s": 9.0}}}
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("CONTROL overview blur off (tuna, not budgeted): no valid run (0/1)", r.stdout)
 
     def test_missing(self):
         self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)

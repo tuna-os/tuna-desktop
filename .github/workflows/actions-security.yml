@@ -1,15 +1,11 @@
 name: actions-security
 
-# Both jobs read only .github/ (workflows, local composite actions, the lock
-# file, dependabot/zizmor config) plus any nested .github/ tree or action.yml
-# zizmor may discover, so a pull request that changes none of those cannot
-# change either result and the run is not started. Pushes to main and
-# manual runs are unfiltered. Not a required check, so a skipped run blocks
-# nothing.
+# The organization ruleset requires checks named exactly `lockfile` and
+# `zizmor` (#2983), so every pull request and merge queue entry reports both:
+# no paths filter, and no caller in ci.yml, which would prefix the names.
 on:
-  # Pull requests: ci.yml calls this workflow behind ci-gate when the
-  # change touches the paths scripts/ci-select-workflows lists for it.
-  workflow_call:
+  pull_request:
+  merge_group:
   push:
     branches:
       - main
@@ -20,7 +16,7 @@ permissions: {}
 # A newer push to the same pull request supersedes the stale run; main and
 # dispatch runs are never cancelled.
 concurrency:
-  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  # Its own prefix, so it never shares a group with ci.
   group: actions-security-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

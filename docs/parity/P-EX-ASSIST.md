@@ -14,6 +14,41 @@
 - proof:G-ASSIST-PAIR
 - proof:G-ASSIST-TAMPER
 - proof:G-ASSIST-CPACE
+- proof:G-ASSIST-LAN-PAIR
+- proof:G-ASSIST-LAN-WRONG-CODE
+- proof:G-ASSIST-LAN-EARLY-DATA
+- proof:G-ASSIST-LAN-LIMITS
+- proof:G-ASSIST-LAN-KEYS
+- proof:G-ASSIST-LAN-FILTER
+- proof:G-ASSIST-LAN-ANNOUNCE
+- proof:G-ASSIST-LAN-DISCOVERY
+- proof:G-ASSIST-SESSION
+- proof:G-ASSIST-SERVICE
+- proof:G-ASSIST-SERVICE-HELPER
+- proof:G-ASSIST-SERVICE-SESSION
+- proof:G-ASSIST-NET-PAIR
+- proof:G-ASSIST-NET-SESSION
+- proof:G-ASSIST-NET-WRONG-CODE
+- proof:G-ASSIST-NET-NO-EGRESS
+- proof:G-ASSIST-NET-RECORDS
+- proof:G-ASSIST-NET-STOPPED
+- proof:G-ASSIST-NET-QUERIES
+- proof:G-ASSIST-NET-HOSTILE-HELPER
+- proof:G-ASSIST-NET-HOSTILE-HOST
+- proof:G-ASSIST-INSTALL
+- proof:G-ASSIST-INSTALLED-SIGN
+- proof:G-IDENTITY-ASSIST-SIGN
+- proof:G-IDENTITY-ASSIST-REFUSED
+- cargo:the_assist_signed_bytes_match_the_pairing_library
+- cargo:a_pairing_signature_is_no_binding_or_operation_signature
+- cargo:bad_pairing_fields_are_refused
+- cargo:only_the_unwritable_executable_of_the_required_owner_is_admitted
+- cargo:another_file_named_by_the_admitted_path_is_refused
+- cargo:the_shipped_policy_is_the_root_owned_installed_assist_service
+- cargo:no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read
+- cargo:the_identity_service_signs_a_pairing_for_the_admitted_assist_service
+- cargo:the_built_daemon_refuses_to_sign_a_pairing_for_another_executable
+- cargo:no_pairing_is_signed_without_a_bound_identity
 - cargo:an_invitation_code_is_ten_crockford_characters_in_two_groups
 - cargo:every_invitation_code_character_is_equally_likely
 - cargo:two_invitation_codes_differ
@@ -66,10 +101,86 @@
 - cargo:a_failed_random_source_is_an_error_and_never_a_weaker_one
 - cargo:the_handshake_hash_and_confirmation_tags_match_fixed_values
 - cargo:the_signed_bytes_match_fixed_values
+- cargo:two_endpoints_pair_and_each_gets_the_others_identity_key
+- cargo:a_wrong_code_does_not_pair_and_spends_an_attempt
+- cargo:each_run_has_a_new_helper_endpoint_key_and_each_invitation_a_new_host_key
+- cargo:message_one_sent_as_early_data_is_not_read
+- cargo:an_oversized_message_is_refused_before_it_is_read
+- cargo:connections_that_send_nothing_are_capped_and_time_out
+- cargo:a_stalled_run_times_out
+- cargo:the_third_concurrent_run_is_refused
+- cargo:a_refused_connection_keeps_its_place_while_the_refusal_is_delivered
+- cargo:a_helper_that_loses_gets_the_refusal
+- cargo:relay_urls_and_addresses_outside_the_local_subnets_are_dropped
+- cargo:an_empty_or_boundless_subnet_admits_nothing
+- cargo:the_hosts_and_their_addresses_are_capped
+- cargo:a_host_with_no_local_address_is_not_listed
+- cargo:the_label_comes_from_the_invitation_and_the_endpoint_key
+- cargo:one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen
+- cargo:a_full_list_still_warns_about_a_second_endpoint_key
+- cargo:a_discovery_event_lists_updates_and_removes_a_host
+- cargo:malformed_or_over_long_user_data_is_not_listed
+- cargo:a_copied_identifier_stays_warned_about_while_a_copy_is_announced
+- cargo:a_host_heard_beyond_the_cap_still_counts_and_moves_up
+- cargo:the_invitation_identifier_is_announced_as_hex_and_read_strictly
+- cargo:both_sides_use_our_service_name_and_only_the_host_advertises
+- cargo:an_announcement_holds_the_identifier_and_addresses_and_ends_when_dropped
+- cargo:announcing_stops_when_the_invitation_is_claimed
+- cargo:announcing_stops_when_the_attempts_are_spent
+- cargo:announcing_stops_when_the_invitation_expires
+- cargo:a_cancelled_invitation_is_never_announced
+- cargo:announcing_stops_when_the_host_is_dropped
+- cargo:a_claimed_invitation_is_unannounced_before_a_stalled_loser_is_given_up
+- cargo:announcing_stops_on_expiry_while_a_connection_lives_on
+- cargo:a_helper_pairs_and_only_the_caller_is_told_who
+- cargo:an_unverified_matrix_id_is_not_reported
+- cargo:start_without_an_account_fails_and_announces_nothing
+- cargo:start_without_a_local_address_fails_and_announces_nothing
+- cargo:a_second_invitation_is_refused_while_one_waits
+- cargo:another_connection_cannot_cancel_or_read_the_invitation
+- cargo:a_caller_that_leaves_the_bus_ends_its_invitation
+- cargo:the_service_stopping_ends_the_invitation
+- cargo:a_signing_failure_claims_nothing
+- cargo:a_helper_pairs_with_the_host_the_person_chose
+- cargo:a_wrong_code_fails_after_exactly_one_run
+- cargo:an_unknown_id_or_a_malformed_code_starts_no_run
+- cargo:another_connection_cannot_browse_list_or_pair
+- cargo:a_caller_that_leaves_the_bus_ends_browsing
+- cargo:the_service_stopping_ends_browsing
+- cargo:a_contested_host_is_reported_as_contested
+- cargo:one_pairing_runs_at_a_time_and_stopping_ends_it
+- cargo:browsing_without_an_account_or_a_local_network_is_refused
+- cargo:only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on
+- cargo:only_local_network_addresses_are_listened_on
+- cargo:a_caller_that_leaves_the_bus_ends_its_pairing
+- cargo:the_service_stopping_ends_its_pairing
+- cargo:stopping_while_the_host_signs_still_reports_the_pairing
+- cargo:stopping_after_the_claim_still_reports_the_pairing
+- cargo:the_service_stopping_waits_for_a_run_the_host_may_claim
+- cargo:cancelling_refuses_a_helper_in_a_run
+- cargo:a_caller_that_leaves_refuses_a_helper_in_a_run
+- cargo:the_service_stopping_refuses_a_helper_in_a_run
+- cargo:cancelling_after_a_claim_keeps_the_pairing
+- cargo:a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_else
+- cargo:a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer
+- cargo:an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else
+- cargo:every_interface_gets_a_place_before_any_gets_a_second
+- cargo:places_left_over_go_to_ipv4_first
 
 **Evidence:**
 
-Only a library exists (`crates/assist`): the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
+The packages install `tuna-assisted` (ADR 0023 step 3c-ii), with no app to use it. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
-Nothing is user-visible, networked or installed: there is no transport, signing service, app, consent dialog or screen sharing yet. Consent stays with the portal.
-Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).
+`tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. `G-IDENTITY-ASSIST-SIGN` tests the accepted path with a policy that admits the test process.
+`G-ASSIST-INSTALLED-SIGN` tests it with the shipped policy: the built `tuna-identityd` and `tuna-assisted`, installed root-owned with mode 0755 in `/usr/bin`, pair a host and a helper through `org.tunaos.Assist1`, each with its own session bus and Matrix account, and each gets the other's identity key and Matrix ID. A direct `SignAssistPairing` call from the test process is refused. Online Accounts, the Secret Service and the homeserver are stand-ins, and the test makes the cross-signing keys a Matrix client would. Both run on one machine in one network namespace, so this shows nothing about traffic between machines. It installs the built binaries, not a package (`G-ASSIST-INSTALL` covers the package), and starts them directly, not through D-Bus activation or the systemd units.
+The Arch package, the Fedora RPM and the `.deb` install `/usr/bin/tuna-assisted` with a D-Bus activation file for `org.tunaos.Assist1` and a systemd user unit; nothing enables it, so it runs only when a client calls it. `G-ASSIST-INSTALL` checks a clean Ubuntu install of the `.deb`: owner and mode, both files, nothing enabling it, and activation on a private bus with no UDP socket open afterwards. `scripts/check-assist-install` runs in the Arch and Fedora package lanes too, which record no gate. The activation is by `dbus-daemon`, not through the systemd unit.
+The `tuna-assisted` binary (step 3b-ii) serves both sides of `org.tunaos.Assist1`. The host starts, cancels and reports one invitation; the helper browses, lists the hosts and pairs with the one the person chose. Both use local-network addresses only. Its cargo tests use a private bus, a stand-in `org.tunaos.Identity1` and stand-ins for mDNS, so they show neither network behaviour nor a signature from the real daemon.
+`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its cargo tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it (see the network proof below).
+It also has mDNS discovery (step 3b-i): a host can announce its waiting invitation, and a helper can list the announced hosts. CI runs these tests without multicast, with a stand-in for the mDNS crate and events made by the test.
+`scripts/tuna-assist-net-proof` (step 3c-i) runs two built binaries, each in its own network namespace with a stand-in `org.tunaos.Identity1`, and captures the bridge between them: they find each other over real multicast and pair, and the capture holds no relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's records, no record once the invitation stops waiting, and only queries from the helper. The pairing case covers one pairing on IPv4 with honest peers.
+In the hostile cases a test-only peer offers canary addresses for NAT traversal before it proves the code. The built host and helper probe those on their local subnet and send nothing to those off it; controls without the subnet binding do probe off it ([what is measured](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
+The proof does not cover IPv6, replies to a spoofed or routed source address, or a signature from the real daemon.
+Nothing is user-visible: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.
+Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its steps 1 and 2 are built.
+The session channel (`G-ASSIST-SESSION`) is a library in `crates/assisted`: after pairing on its own ALPN, both sides keep the connection and exchange only control messages, with no capture and no frame. Its tests use loopback. One of them shows that the path check does not see a path that migrates off the local subnets.
+The service holds that session (ADR 0028 step 2). The host's caller may `Allow` (which grants nothing yet), `Refuse` or `End`; with no answer 60 s after the claim it ends; the helper's caller may `End` it or stop its search. `G-ASSIST-SERVICE-SESSION` tests who may do so and every ending on a private bus with stand-ins, and that the service gives its sessions the shipped limits and the subnets they are bound on. `G-ASSIST-NET-SESSION` holds a session between two built binaries, cuts a link, and checks the capture: it tries no path migration, and covers IPv4 only. This is partial: nothing is visible to a user and nothing is shared.

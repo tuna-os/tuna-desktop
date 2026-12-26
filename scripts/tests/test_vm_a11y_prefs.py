@@ -14,6 +14,10 @@ The simulated GNOME follows GNOME Shell 51.0's source:
 - js/ui/main.js `_shouldEnableAnimations`: software rendering inhibits
   animations whatever enable-animations says
 - js/misc/introspect.js: AnimationsEnabled is the value after that inhibition
+- js/ui/panel.js: Escape in the bar only focuses the default window, so with
+  none open the key focus stays
+- js/ui/main.js `pushModal`/`popModal`: closing the overview restores it
+- mutter src/core/window.c `meta_window_focus`: a window taking focus drops it
 Its tree is that of tests/a11y/gnome51/*.json."""
 import contextlib
 import functools
@@ -50,7 +54,7 @@ class Session:
     overview ignores reduced-motion and Tuna's snaps at `reduce`. `broken`
     names the one thing that goes wrong, `capture` how long a screendump
     takes, `software` a session without hardware rendering, where GNOME
-    inhibits animations and Tuna does not."""
+    inhibits animations and Tuna's are forced on."""
     BAR = {"start": (0, 0, 62, 32), "centre": (570, 0, 140, 32), "a11y": (1150, 0, 40, 32), "end": (1190, 0, 90, 32)}
 
     def __init__(self, profile="gnome", broken=None, capture=0.03, software=False):
@@ -63,6 +67,7 @@ class Session:
         self.original = dict(self.settings)
         self.menu, self.focus, self.lit_at = False, None, 0.0
         self.overview, self.moved_at = False, -10.0
+        self.client, self.before_overview = None, None
         self.names = {"start": "Activities", "centre": "Date and Time" if self.tuna else "",
                       "a11y": "Accessibility", "end": "System"}
 
@@ -88,12 +93,16 @@ class Session:
                 self.menu = self.broken == "menu stays"
             elif self.overview:
                 self.toggle()
-            elif self.broken != "escape keeps focus":
+            elif self.tuna:
                 self.focus = None
         self.lit_at = self.now
 
     def toggle(self):
-        self.overview, self.moved_at, self.focus = not self.overview, self.now, None
+        self.overview, self.moved_at = not self.overview, self.now
+        if self.overview:
+            self.before_overview, self.focus = self.focus, None
+        else:
+            self.focus = None if self.tuna else self.before_overview
 
     def click(self, x, y):
         left, top, width, height = self.BAR["a11y"]
@@ -182,6 +191,8 @@ class Session:
         def add(depth, role, name="", extents=(0, 0, 0, 0), checked=False, focused=False):
             nodes.append({"depth": depth, "role": role, "name": name, "extents": list(extents), "checked": checked,
                           "focused": focused, "toplevel": "Top Bar" if self.tuna else "Main stage"})
+        if self.client:  # fullscreen, so no top bar shows
+            return {"shell": "simulated", "nodes": nodes}
         # GNOME's roles and nesting are those of tests/a11y/gnome51/*.json.
         if self.tuna:
             add(1, "frame", "Top Bar", (0, 0, WIDTH, 32))
@@ -231,6 +242,19 @@ class Session:
             if self.broken == "no introspection":
                 return {"gates_error": "CalledProcessError: gdbus"}
             return {"enabled": self.animations_enabled()}
+        if action == "aids-start":
+            assert self.client is None
+            self.client = args[0]
+            if self.broken == "no client":
+                return {"gates_error": "RuntimeError: the recording client never took focus fullscreen"}
+            if self.broken != "client keeps focus":
+                self.focus = None
+            return {}
+        if action == "aids-stop":
+            if self.client is not None:
+                assert args[0] == self.client
+                self.client = None
+            return {"confirmed": True}
         assert action == "prefs-settings", action
         if args[0] == "set":
             _, name, value = args
@@ -485,7 +509,8 @@ class Collect(unittest.TestCase):
 
     def assertPutBack(self, session):
         self.assertEqual(session.settings, session.original)
-        self.assertEqual((session.menu, session.focus, session.overview, session.held), (False, None, False, set()))
+        self.assertEqual((session.menu, session.focus, session.overview, session.held, session.client),
+                         (False, None, False, set(), None))
 
     def test_a_working_session_is_complete_and_put_back(self):
         for profile in ("gnome", "tuna"):
@@ -501,12 +526,24 @@ class Collect(unittest.TestCase):
                 self.assertEqual("motion-reduce-open-intermediate.png" in self.files, profile == "gnome")
                 self.assertFalse([name for name in self.files if name.endswith(".ppm")])
 
-    def test_escape_that_keeps_focus_still_leaves_the_top_bar(self):
-        session = Session("gnome", broken="escape keeps focus")
-        value = self.collect(session, "gnome")
-        self.assertTrue(value["complete"], value["error"])
-        self.assertIn("overview", value["measured"]["focus"]["left_by"])
-        self.assertPutBack(session)
+    def test_a_client_window_takes_the_keyboard_gnomes_escape_and_overview_keep(self):
+        for profile, way in (("gnome", "client window"), ("tuna", "escape")):
+            with self.subTest(profile):
+                session = Session(profile)
+                value = self.collect(session, profile)
+                self.assertTrue(value["complete"], value["error"])
+                self.assertEqual(value["measured"]["focus"]["left_by"], [way, way])
+                self.assertPutBack(session)
+
+    def test_a_top_bar_that_cannot_be_left_is_recorded_and_the_client_closed(self):
+        for broken, named in (("no client", "never took focus"), ("client keeps focus", "kept the keyboard")):
+            with self.subTest(broken):
+                session = Session("gnome", broken=broken)
+                value = self.collect(session, "gnome")
+                self.assertFalse(value["complete"])
+                self.assertIn(named, value["observed"] and value["error"])
+                self.assertNotIn("0", value["observed"]["focus"])
+                self.assertIsNone(session.client)
 
     def test_a_broken_step_is_recorded_incomplete_and_everything_put_back(self):
         for broken in ("no indicator", "indicator stays", "no focus state", "super does nothing", "key fails",
@@ -517,6 +554,8 @@ class Collect(unittest.TestCase):
                     value = self.collect(session, profile)
                     self.assertFalse(value["complete"])
                     self.assertTrue(value["error"])
+                    if broken == "no focus state":
+                        session.focus = None  # AT-SPI hides it, so the lane cannot know to leave
                     self.assertPutBack(session)
 
     def test_an_error_at_any_guest_or_qmp_call_never_raises_and_restores(self):
@@ -625,12 +664,19 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("tuna-vm-a11y-prefs", (GUEST.parent / "Containerfile").read_text())
         self.assertTrue(os.access(GUEST, os.X_OK))
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("- run: python3 scripts/tests/test_vm_a11y_prefs.py\n", ci)
+        self.assertIn(" python3 scripts/tests/test_vm_a11y_prefs.py\n", ci)
         self.assertRegex(ci, r"if: \$\{\{ !cancelled\(\) \}\}\n\s+run: >-\n\s+"
                              r"python3 scripts/lib/vm_a11y_prefs\.py compare --report-only\s+"
                              r"--gnome native-reference-in/gnome/a11y-prefs/member\.json\s+"
                              r"--tuna native-reference-in/tuna/a11y-prefs/member\.json\s+"
                              r"--out native-reference-context\n")
+
+    def test_the_reference_fixture_forces_tunas_animations(self):
+        # Both members render in software, where Tuna too would turn its
+        # animations off and the pair would FAIL on motion (#1542).
+        image = (GUEST.parent / "Containerfile.reference").read_text()
+        self.assertRegex(image, r"echo TUNA_FORCE_ANIMATIONS=1 \\\n\s+"
+                                r"> /usr/lib/environment\.d/90-tuna-vm-reference\.conf")
 
     def test_the_ledger_row_stays_partial_and_cites_no_pair_run(self):
         row = (ROOT / "docs" / "parity" / "P-A11Y-05.md").read_text()

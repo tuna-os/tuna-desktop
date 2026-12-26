@@ -4173,7 +4173,11 @@ mod tests {
         let mut client = ControlClient::connect(&path).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         hello_from(&mut peer, &mut client, 97);
-        drop(peer);
+        // A child forked by a parallel test holds a copy until it execs.
+        let _inherited = peer.try_clone().unwrap();
+        // Not just a drop: that leaves the connection open while a copy of
+        // the socket lives.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
 
         assert!(matches!(
             client.focus_strip_column(1),
@@ -4975,6 +4979,110 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer).len(), 1);
     }
 
+    /// Blur my Shell's refraction sampling (#1946): a compositor without
+    /// the feature is sent nothing beyond the 0.91 styles.
+    #[test]
+    fn a_compositor_without_refraction_sampling_is_sent_nothing() {
+        use tuna_shell_control::features::refraction_sampling::RefractionSampling;
+        let sampling = RefractionSampling::default();
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&sampling),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["static_blur"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&sampling).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["refraction_sampling"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&sampling).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
+    /// Blur my Shell's refraction shape (#1946): a compositor without the
+    /// feature is sent nothing.
+    #[test]
+    fn a_compositor_without_refraction_shape_is_sent_nothing() {
+        use tuna_shell_control::features::refraction_shape::RefractionShape;
+        let shape = RefractionShape::default();
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&shape),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["refraction_sampling"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&shape).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["refraction_shape"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&shape).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
+    /// Blur my Shell's refraction lighting (#1946): a compositor without
+    /// the feature is sent nothing.
+    #[test]
+    fn a_compositor_without_refraction_lighting_is_sent_nothing() {
+        use tuna_shell_control::features::refraction_lighting::RefractionLighting;
+        let lighting = RefractionLighting::default();
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&lighting),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["refraction_sampling"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&lighting).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["refraction_lighting"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&lighting).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
+    /// Blur my Shell's lockscreen effects (#1946): without the feature
+    /// nothing is sent, and that counts as sent; until the list comes it is
+    /// asked again.
+    #[test]
+    fn a_compositor_without_lock_effects_is_sent_nothing() {
+        use tuna_shell_control::features::lock_effects::LockEffects;
+        let tinted = LockEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            ..LockEffects::NEUTRAL
+        };
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&tinted),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["test_other"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&tinted).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["lock_effects"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&tinted).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
     #[test]
     fn a_payload_reaches_the_caller_and_an_unknown_name_keeps_the_connection() {
         let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
@@ -5013,7 +5121,11 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer), [ours()]);
         assert_eq!(client.peer_supports::<Level>(), Some(true));
 
-        drop(peer);
+        // A child forked by a parallel test holds a copy until it execs.
+        let _inherited = peer.try_clone().unwrap();
+        // Not just a drop: that leaves the connection open while a copy of
+        // the socket lives.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         // Chosen for the old peer: not replayed to the new one.
         assert!(matches!(
             client.send_feature(&Level(5)),
@@ -5029,7 +5141,7 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer), []);
 
         // And back to a current one: our list goes out again.
-        drop(peer);
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(client.poll().is_err());
         let (mut peer, _) = listener.accept().unwrap();
         write(&mut peer, &hello(CURRENT_VERSION.minor));

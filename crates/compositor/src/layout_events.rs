@@ -32,6 +32,11 @@ pub struct Column {
     pub width: Width,
 }
 
+/// Where a [`Snapshot`] keeps the columns shown on every workspace, those
+/// of secondary outputs under `workspaces-only-on-primary`. No
+/// [`WorkspaceKeys`] key is 0.
+pub const EVERY_WORKSPACE: u64 = 0;
+
 /// Scroll mode's layout at one moment. Workspaces go by their
 /// [`WorkspaceKeys`] key.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -39,7 +44,8 @@ pub struct Snapshot {
     pub active: u64,
     /// The fixed number of workspaces, if it is fixed.
     pub fixed_workspaces: Option<u32>,
-    /// Each workspace's columns, left to right.
+    /// Each workspace's columns, left to right, and under
+    /// [`EVERY_WORKSPACE`] those shown on all of them.
     pub workspaces: BTreeMap<u64, Vec<Column>>,
     /// Every window, with the ones no column shows: dialogs, minimized
     /// windows and those on all workspaces.
@@ -77,17 +83,27 @@ impl Snapshot {
         places
     }
 
-    /// The active workspace's columns.
+    /// The columns in sight that hold the focused window: the active
+    /// workspace's, or else those shown on every workspace.
     fn columns(&self) -> &[Column] {
-        self.workspaces.get(&self.active).map_or(&[], Vec::as_slice)
+        let place = self
+            .focused_column()
+            .map_or(self.active, |(place, _)| place);
+        self.workspaces.get(&place).map_or(&[], Vec::as_slice)
     }
 
-    /// The focused column's index on the active workspace.
-    fn focused_column(&self) -> Option<usize> {
+    /// Where the focused column in sight is, and its index there.
+    fn focused_column(&self) -> Option<(u64, usize)> {
         let focused = self.focused?;
-        self.columns()
-            .iter()
-            .position(|column| column.windows.contains(&focused))
+        [self.active, EVERY_WORKSPACE]
+            .into_iter()
+            .find_map(|place| {
+                let columns = self.workspaces.get(&place)?;
+                let index = columns
+                    .iter()
+                    .position(|column| column.windows.contains(&focused))?;
+                Some((place, index))
+            })
     }
 }
 
@@ -116,6 +132,8 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
     let moved: Vec<u64> = moved
         .into_iter()
         .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
+        // To or from another output is no move to another workspace.
+        .filter(|window| was[window].0 != EVERY_WORKSPACE && is[window].0 != EVERY_WORKSPACE)
         .collect();
     if !moved.is_empty() {
         events.push(LayoutEvent::WindowMovedToWorkspace);
@@ -252,6 +270,8 @@ pub struct LayoutEvents {
     last: Option<Snapshot>,
     /// This slide of the view was reported.
     slide_told: bool,
+    /// The screen's edge sliding the view under a held window was reported.
+    drag_told: bool,
 }
 
 impl LayoutEvents {
@@ -264,9 +284,16 @@ impl LayoutEvents {
         };
         let mut now = now;
         if let Some(now) = now.as_mut() {
-            // A drag or resize counts once it is committed.
+            // A drag or resize counts once it is committed. The view the
+            // screen's edge slides under a held window is the exception:
+            // the drop may put it back or move the window with it.
             if now.grabbed {
-                return Vec::new();
+                let slid = now.sliding
+                    && now.slides != last.slides
+                    && now.active == last.active
+                    && !self.drag_told;
+                self.drag_told |= slid;
+                return slid.then_some(LayoutEvent::ViewMoved).into_iter().collect();
             }
             // Focus that went to the shell or nowhere comes back to its
             // column without the user having focused another.
@@ -280,6 +307,9 @@ impl LayoutEvents {
         // still settles after they let go.
         if !last.sliding {
             self.slide_told = false;
+        }
+        if std::mem::take(&mut self.drag_told) {
+            events.retain(|event| *event != LayoutEvent::ViewMoved);
         }
         if events.contains(&LayoutEvent::ViewMoved) {
             if self.slide_told {
@@ -752,11 +782,22 @@ mod tests {
         // Escape puts everything back.
         assert_eq!(events.observe(Some(grabbed(&own(400)))), []);
         assert_eq!(events.observe(Some(own(330))), []);
-        // Dropped in its place, after the screen's edge moved the view.
-        let edge = with(slid(&own(330), 50.0), |s| s.sliding = true);
-        assert_eq!(events.observe(Some(grabbed(&edge))), []);
-        let dropped = with(edge, |s| s.sliding = false);
-        assert_eq!(events.observe(Some(dropped)), [E::ViewMoved]);
+        // The screen's edge slides the view under a held window: said once,
+        // at once, and not again for a view the drop leaves there.
+        let edge = |offset| with(slid(&own(330), offset), |s| s.sliding = true);
+        assert_eq!(events.observe(Some(grabbed(&edge(50.0)))), [E::ViewMoved]);
+        assert_eq!(events.observe(Some(grabbed(&edge(60.0)))), []);
+        let dropped = with(edge(60.0), |s| s.sliding = false);
+        assert_eq!(events.observe(Some(dropped.clone())), []);
+        // The next drag to the edge counts again, though its drop moves the
+        // column and restores nothing of the view.
+        let again = with(slid(&dropped, 90.0), |s| s.sliding = true);
+        assert_eq!(events.observe(Some(grabbed(&again))), [E::ViewMoved]);
+        let moved = with(again, |s| {
+            s.workspaces.get_mut(&1).unwrap().reverse();
+            s.sliding = false;
+        });
+        assert_eq!(events.observe(Some(moved)), [E::ColumnMoved]);
     }
 
     #[test]

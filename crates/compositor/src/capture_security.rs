@@ -217,6 +217,13 @@ impl Authority {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             shell_names.map(str::to_owned).collect();
     }
+    /// The supervised shell's declared unique names, as last published.
+    pub(crate) fn shell_names(&self) -> Vec<String> {
+        self.shell_names
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
     /// Whether `sender` is a unique name the supervised shell declared.
     fn is_shell(&self, sender: &str) -> bool {
         self.shell_names

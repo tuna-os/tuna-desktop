@@ -1,0 +1,763 @@
+//! Large Text and always-visible scrollbars in the shell's dialogs and
+//! menus (P-A11Y-05, #351), on the widgets the shell itself builds.
+//!
+//! In the binary, not under `tests/`: the dialogs and menus are private to
+//! it. X11 has no layer shell, so the dialogs open as ordinary windows, and
+//! the menus are popped up from a button in a window of their own.
+//!
+//! The gtk-shell job runs both under a private 1920x1080 Xvfb; anywhere
+//! else they skip.
+
+use super::*;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tuna_shell_control::{ClipItem, ClipKind};
+use tuna_shell_host::notifications::{NotificationCenter, Urgency};
+
+const SCREEN: (i32, i32) = (1920, 1080);
+
+fn admitted(variable: &str) -> bool {
+    if std::env::var(variable).as_deref() != Ok("1") {
+        eprintln!("skipping: needs {variable}=1");
+        return false;
+    }
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    true
+}
+
+fn pump(duration: Duration) {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        while glib::MainContext::default().iteration(false) {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn set_scale(scale: f64) {
+    gtk::Settings::default()
+        .expect("GTK settings")
+        .set_gtk_xft_dpi(fonts::xft_dpi(scale));
+    // Restyled and laid out again; motion is off.
+    pump(Duration::from_millis(200));
+}
+
+/// The application and the production stylesheet, in the default font.
+fn app(id: &str) -> adw::Application {
+    adw::init().expect("actual GTK display required");
+    let settings = gtk::Settings::default().expect("GTK settings");
+    settings.set_gtk_font_name(Some(fonts::DEFAULT_FONT));
+    // Nothing here is about motion, and a mid-fade card has no size.
+    settings.set_gtk_enable_animations(false);
+    motion::set(tuna_shell_control::MotionPolicy::new(
+        tuna_shell_control::MotionLevel::Off,
+        1.0,
+    ));
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&fonts::shell_css(fonts::DEFAULT_FONT));
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let app = adw::Application::builder()
+        .application_id(id)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    app
+}
+
+fn descendants(root: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    out.push(root.clone());
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        descendants(&widget, out);
+        child = widget.next_sibling();
+    }
+}
+
+fn all<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
+    let mut widgets = Vec::new();
+    descendants(root, &mut widgets);
+    widgets
+        .into_iter()
+        .filter_map(|w| w.downcast::<T>().ok())
+        .collect()
+}
+
+/// A shell surface on screen: `root` is what is measured, `keep` what has
+/// to stay alive for it.
+struct Surface {
+    name: &'static str,
+    root: gtk::Widget,
+    keep: Vec<Box<dyn std::any::Any>>,
+}
+
+/// Pops `popover` up from a button at the top of a screen-sized window.
+fn menu(name: &'static str, popover: &gtk::Popover, keep: Vec<Box<dyn std::any::Any>>) -> Surface {
+    // The indicator that already owns the popover, or one as the panel makes.
+    let button = popover
+        .parent()
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap_or_else(|| panel_menu_button(&gtk::Label::new(Some(name)), name, popover));
+    button.set_visible(true);
+    button.set_halign(gtk::Align::Center);
+    button.set_valign(gtk::Align::Start);
+    let window = gtk::Window::new();
+    window.set_default_size(SCREEN.0, SCREEN.1);
+    window.set_child(Some(&button));
+    window.present();
+    pump(Duration::from_millis(200));
+    popover.set_autohide(false);
+    button.popup();
+    pump(Duration::from_millis(400));
+    assert!(
+        popover.is_mapped(),
+        "{name}: the menu did not open (button mapped {}, popover visible {}, parent {:?})",
+        button.is_mapped(),
+        popover.is_visible(),
+        popover.parent()
+    );
+    let mut keep = keep;
+    keep.push(Box::new(window));
+    Surface {
+        name,
+        root: popover.clone().upcast(),
+        keep,
+    }
+}
+
+/// The one mapped window carrying `class`.
+fn window(name: &'static str, class: &str, keep: Vec<Box<dyn std::any::Any>>) -> Surface {
+    pump(Duration::from_millis(400));
+    let root = gtk::Window::list_toplevels()
+        .into_iter()
+        .find(|w| w.has_css_class(class) && w.is_mapped())
+        .unwrap_or_else(|| panic!("{name}: the dialog did not open"));
+    Surface { name, root, keep }
+}
+
+fn close(surface: Surface) {
+    let toplevel = surface
+        .root
+        .root()
+        .and_downcast::<gtk::Window>()
+        .expect("a toplevel");
+    if let Some(popover) = surface.root.downcast_ref::<gtk::Popover>() {
+        popover.popdown();
+    }
+    toplevel.set_visible(false);
+    drop(surface.keep);
+    pump(Duration::from_millis(200));
+}
+
+fn notifications(app: &adw::Application, count: usize) -> Rc<notify::NotifyUi> {
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = notify::NotifyUi::build(app.upcast_ref(), center.clone(), false);
+    ui.set_banner_blocked(true);
+    for i in 0..count {
+        center.lock().unwrap().notify(
+            &format!("Text App {i}"),
+            &format!("Notification {i}"),
+            "A body long enough to wrap onto a second line of the card in the list",
+            Vec::new(),
+            Urgency::Normal,
+            None,
+        );
+    }
+    ui.refresh();
+    ui
+}
+
+fn date_menu(app: &adw::Application, count: usize) -> Surface {
+    let ui = notifications(app, count);
+    let apps = live_apps::LiveApps::new();
+    let (popover, calendar) = calendar_popover(ui.pane(), &apps);
+    menu(
+        "date menu",
+        &popover,
+        vec![Box::new(ui), Box::new(calendar), Box::new(apps)],
+    )
+}
+
+fn quick_settings(app: &adw::Application) -> Surface {
+    let shell = Rc::new(RefCell::new(Shell {
+        control: None,
+        switch_wait: Rc::default(),
+        pills: ws_dots::Indicator::new(gtk::Box::new(gtk::Orientation::Horizontal, 0)),
+        pill_state: Vec::new(),
+    }));
+    let notify = notifications(app, 0);
+    let power = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
+    let brightness = brightness_service::start(Rc::new(Vec::new), 0.3);
+    let extensions = extensions::Host::new(notify.clone());
+    let image = gtk::Image::new;
+    let gauge_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let gauge_icon = image();
+    gauge_row.append(&gauge_icon);
+    let gauge = battery_gauge::Gauge::beside(&gauge_row, &gauge_icon);
+    let (popover, power_saver, tour) = quick_settings_popover(
+        app,
+        &shell,
+        &notify,
+        &power,
+        &brightness,
+        PanelIcons {
+            mic: image(),
+            camera: image(),
+            network: image(),
+            location: image(),
+            dnd: image(),
+            airplane: image(),
+            caffeine: image(),
+            strip_position: image(),
+            strip_focus_mode: image(),
+            updates: image(),
+            volume: image(),
+            power_profile: image(),
+            battery: gtk::Box::new(gtk::Orientation::Horizontal, 0),
+            battery_icon: image(),
+            battery_gauge: gauge,
+            battery_percentage: gtk::Label::new(None),
+            shutdown: image(),
+        },
+        &extensions,
+    );
+    menu(
+        "quick settings",
+        &popover,
+        vec![
+            Box::new(shell),
+            Box::new(notify),
+            Box::new(power),
+            Box::new(brightness),
+            Box::new(extensions),
+            Box::new(power_saver),
+            Box::new(tour),
+        ],
+    )
+}
+
+fn clipboard_menu(count: usize) -> Surface {
+    let ui = clipboard::Clipboard::new(Rc::new(|_| {}));
+    let items: Vec<ClipItem> = (0..count)
+        .map(|i| ClipItem {
+            id: i as u64 + 1,
+            kind: ClipKind::Text,
+            preview: format!("Copied line {i}"),
+            copied_at: 0,
+            thumbnail: None,
+        })
+        .collect();
+    ui.update(items.first().cloned(), items);
+    let popover = ui.popover().clone();
+    menu("clipboard history", &popover, vec![Box::new(ui)])
+}
+
+fn run_command(app: &adw::Application) -> Surface {
+    let ui = run_dialog::RunDialog::new(app.upcast_ref(), Rc::new(|| false));
+    assert!(ui.open(), "Run a Command was refused");
+    window("Run a Command", "tuna-run-dialog", vec![Box::new(ui)])
+}
+
+/// Restart's dialog, listing `count` busy applications and other users.
+fn end_session(app: &adw::Application, count: usize) -> Surface {
+    let ui = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
+    ui.open_restart(60);
+    ui.list_preview(count);
+    window("end-session dialog", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn uninstall(app: &adw::Application) -> Surface {
+    app_remove::dialog(
+        app.upcast_ref(),
+        "Uninstall Text Editor?",
+        "You can keep the application's data or delete it with the application.",
+        Some(Rc::new(|_| {})),
+    );
+    window("uninstall dialog", "tuna-app-remove", Vec::new())
+}
+
+fn polkit_prompt(app: &adw::Application) -> Surface {
+    let ui = polkit::PolkitAgent::new(app.upcast_ref());
+    ui.preview(
+        "Authentication is required to install, remove or update software packages \
+         on this computer, including the ones shared with every other user",
+        "Alexandra Featherstonehaugh-Worthington",
+        "Sorry, that didn’t work. Please try again.",
+    );
+    window("polkit dialog", "tuna-polkit", vec![Box::new(ui)])
+}
+
+fn keyring_prompt(app: &adw::Application) -> Surface {
+    let ui = keyring_dialog::KeyringDialog::new(app.upcast_ref(), Rc::new(|_| {}));
+    ui.show(&keyring_prompter::View {
+        kind: keyring_prompter::Kind::Password,
+        props: keyring_prompter::Props {
+            message: "Choose password for new keyring".to_owned(),
+            description: "An application wants to create a new keyring called \
+                          “Work accounts and certificates”. Choose the password \
+                          you want to use for it."
+                .to_owned(),
+            warning: "Passwords do not match".to_owned(),
+            choice_label: "Automatically unlock this keyring whenever I’m logged in".to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            continue_label: "Continue".to_owned(),
+            password_new: true,
+            ..Default::default()
+        },
+    });
+    window("keyring prompt", "tuna-keyring-prompt", vec![Box::new(ui)])
+}
+
+fn network_prompt(app: &adw::Application) -> Surface {
+    let ui = network_agent::NetworkAgent::preview(
+        app.upcast_ref(),
+        &network_agent::wifi_message("Conference Centre Guest Network 5 GHz"),
+        vec![network_secrets::Field {
+            key: Some("psk".to_owned()),
+            label: "Password".to_owned(),
+            value: Default::default(),
+            password: true,
+            validator: None,
+        }],
+    );
+    window("network prompt", "tuna-network-agent", vec![Box::new(ui)])
+}
+
+fn mount_password(app: &adw::Application) -> Surface {
+    let ui = mount_operation::PasswordDialog::new(
+        app.upcast_ref(),
+        "Authentication Required\nEnter a passphrase to unlock the volume \
+         “Holiday photographs and family videos”",
+        gio::AskPasswordFlags::TCRYPT | gio::AskPasswordFlags::SAVING_SUPPORTED,
+    );
+    ui.open();
+    window("mount password", "tuna-mount-operation", vec![Box::new(ui)])
+}
+
+/// The busy-volume question, listing `count` applications.
+fn mount_processes(app: &adw::Application, count: usize) -> Surface {
+    let apps: Vec<tuna_shell_host::apps::AppEntry> = (0..count)
+        .map(|i| tuna_shell_host::apps::AppEntry {
+            app_id: format!("org.example.App{i}.desktop"),
+            name: format!("Photograph Library and Video Editor {i}"),
+            generic_name: None,
+            keywords: Vec::new(),
+            argv: Vec::new(),
+            icon: None,
+            categories: Vec::new(),
+            new_window: Default::default(),
+            terminal: false,
+            startup_wm_class: None,
+        })
+        .collect();
+    let ui = mount_operation::QuestionDialog::open(
+        app.upcast_ref(),
+        "Volume is busy\nOne or more applications are keeping the volume busy",
+        &apps,
+        &["Cancel".to_owned(), "Unmount Anyway".to_owned()],
+        Rc::new(|_| {}),
+    );
+    window(
+        "mount processes",
+        "tuna-mount-operation",
+        vec![Box::new(ui)],
+    )
+}
+
+fn close_prompt(app: &adw::Application) -> Surface {
+    let ui = close_dialog::CloseDialogs::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    let request = tuna_shell_host::control::CloseDialogRequest {
+        window: 1,
+        app_id: None,
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 700,
+        connector: None,
+    };
+    ui.apply(vec![close_dialog::Update::Show(request)], |_| {
+        "Photograph Library and Video Editor".to_owned()
+    });
+    window("close dialog", "tuna-close-dialog", vec![Box::new(ui)])
+}
+
+fn audio_devices(app: &adw::Application) -> Surface {
+    use audio_selection_service::Device;
+    let ui = audio_selection::preview(
+        app.upcast_ref(),
+        &[Device::Headphones, Device::Headset, Device::Microphone],
+    );
+    window("audio devices", "tuna-audio-device-selection", vec![ui])
+}
+
+/// An application with a long name and no desktop entry.
+const LONG_APP: &str = "org.example.PhotographLibraryAndVideoEditor";
+
+fn clipboard_access(app: &adw::Application) -> Surface {
+    let ui = clipboard_consent::Consent::new(app.upcast_ref(), None, Rc::new(|_, _| {}));
+    ui.sync(Some((1, LONG_APP.to_owned())));
+    window("clipboard consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn windows_access(app: &adw::Application) -> Surface {
+    let ui = windows_consent::Consent::new(app.upcast_ref(), None);
+    ui.prompt(LONG_APP);
+    window("windows consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn location_access(app: &adw::Application) -> Surface {
+    let ui = location::LocationPrompt::new(|chosen| {
+        consent_window::ConsentWindow::build(
+            app.upcast_ref(),
+            "Location access",
+            "tuna-location-consent",
+            chosen,
+        )
+    });
+    ui.show(LONG_APP.to_owned(), 8, Rc::new(|_| {}));
+    window("location consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn shortcut_access(app: &adw::Application) -> Surface {
+    let ui = shortcut_consent::Consent::new(
+        |chosen| {
+            consent_window::ConsentWindow::build(
+                app.upcast_ref(),
+                "Allow inhibiting shortcuts",
+                tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE,
+                chosen,
+            )
+        },
+        Rc::new(|_, _| {}),
+    );
+    ui.sync(Some((1, LONG_APP.to_owned())));
+    window("shortcut consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn display_change_prompt(app: &adw::Application) -> Surface {
+    let ui = display_change::DisplayChange::new(app.upcast_ref(), Rc::new(|_| {}));
+    ui.preview(20);
+    window("display change", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn keyboard_aid(app: &adw::Application) -> Surface {
+    let ui = kbd_a11y::KbdA11yDialog::new(app.upcast_ref());
+    ui.ask(tuna_shell_control::KeyboardAid::StickyKeys, false);
+    window(
+        "keyboard accessibility",
+        "tuna-end-session",
+        vec![Box::new(ui)],
+    )
+}
+
+fn held_files(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::held_preview(app.upcast_ref(), count);
+    window("held files", "tuna-mount-operation", vec![ui])
+}
+
+fn remove_folder(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::removal_preview(app.upcast_ref(), count);
+    window("remove folder", "tuna-mount-operation", vec![ui])
+}
+
+fn welcome_prompt(app: &adw::Application) -> Surface {
+    welcome::preview(
+        app.upcast_ref(),
+        "Bluefin LTS Developer Experience (Version 10.20261225)",
+    );
+    window("welcome dialog", "tuna-end-session", Vec::new())
+}
+
+fn tour_offer(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_offer(layout_mode::Layout::Mosaic);
+    window("layout tour offer", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+fn tour_step(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_step(
+        (1, 3),
+        (2, 6),
+        "Drag a window to the left or right edge of the screen to fill that half of it",
+    );
+    window("layout tour step", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+/// A dialog's or tour's card is no larger than the screen.
+fn fits(surface: &Surface, failures: &mut Vec<String>) {
+    let mut widgets = Vec::new();
+    descendants(&surface.root, &mut widgets);
+    for card in widgets
+        .iter()
+        .filter(|w| w.has_css_class("modal-dialog") || w.has_css_class("layout-tour"))
+    {
+        // With its padding and border, which `width()` leaves out and
+        // `measure` counts.
+        let width = card
+            .compute_bounds(&surface.root)
+            .expect("in the surface")
+            .width()
+            .ceil() as i32;
+        let (_, height, _, _) = card.measure(gtk::Orientation::Vertical, width);
+        if width == 0 || width > SCREEN.0 || height > SCREEN.1 {
+            failures.push(format!(
+                "{}: the card is {width}x{height} on a {}x{} screen",
+                surface.name, SCREEN.0, SCREEN.1
+            ));
+        }
+    }
+}
+
+/// One mapped label: its text's size, and whether it is ellipsized.
+#[derive(Clone, Debug, PartialEq)]
+struct Text {
+    text: String,
+    height: i32,
+    ellipsized: bool,
+}
+
+/// Whether `widget` lies inside `container`, sideways and (with `both`)
+/// downwards too. Both are compared as their ancestors place them.
+fn within(widget: &gtk::Widget, container: &gtk::Widget, both: bool) -> bool {
+    let top = widget.root().expect("on screen").upcast::<gtk::Widget>();
+    let inner = widget.compute_bounds(&top).expect("same window");
+    let outer = container.compute_bounds(&top).expect("same window");
+    let sideways = inner.x() >= outer.x() - 1.0
+        && inner.x() + inner.width() <= outer.x() + outer.width() + 1.0;
+    let downwards = inner.y() >= outer.y() - 1.0
+        && inner.y() + inner.height() <= outer.y() + outer.height() + 1.0;
+    sideways && (!both || downwards)
+}
+
+/// The surface's labels, and what is cut off.
+fn measure(surface: &Surface, scale: f64, failures: &mut Vec<String>) -> Vec<Text> {
+    let context = format!("{} at text {scale}", surface.name);
+    let root = &surface.root;
+    let mut texts = Vec::new();
+    for label in all::<gtk::Label>(root) {
+        if !label.is_mapped() || label.text().is_empty() || label.width() == 0 {
+            continue;
+        }
+        let layout = label.layout();
+        let (width, height) = layout.pixel_size();
+        let text = label.text().to_string();
+        if height > label.height() + 1 || (!layout.is_ellipsized() && width > label.width() + 1) {
+            failures.push(format!(
+                "{context}: {text:?} needs {width}x{height} and has {}x{}",
+                label.width(),
+                label.height()
+            ));
+        }
+        // Inside the surface and inside its button. What a scrolled window
+        // holds may run past it downwards, never sideways.
+        match label
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .filter(|scroller| scroller.is_ancestor(root) || scroller == root)
+        {
+            Some(scroller) => {
+                if !within(label.upcast_ref(), &scroller, false) {
+                    failures.push(format!("{context}: {text:?} is cut off at the side"));
+                }
+            }
+            None => {
+                if !within(label.upcast_ref(), root, true) {
+                    failures.push(format!("{context}: {text:?} leaves the surface"));
+                }
+            }
+        }
+        if let Some(button) = label.ancestor(gtk::Button::static_type()) {
+            if !within(label.upcast_ref(), &button, true) {
+                failures.push(format!("{context}: {text:?} leaves its button"));
+            }
+        }
+        texts.push(Text {
+            text,
+            height,
+            ellipsized: layout.is_ellipsized(),
+        });
+    }
+    texts
+}
+
+#[test]
+fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
+    if !admitted("TUNA_REQUIRE_TEXT_SCALE") {
+        return;
+    }
+    let app = app("org.tuna.TextScaleProof");
+    let builders: [&dyn Fn() -> Surface; 25] = [
+        &|| run_command(&app),
+        &|| end_session(&app, 2),
+        &|| uninstall(&app),
+        &|| quick_settings(&app),
+        &|| date_menu(&app, 2),
+        &|| clipboard_menu(3),
+        &|| shortcuts(&app, SCREEN),
+        &|| polkit_prompt(&app),
+        &|| keyring_prompt(&app),
+        &|| network_prompt(&app),
+        &|| mount_password(&app),
+        &|| mount_processes(&app, 3),
+        &|| close_prompt(&app),
+        &|| audio_devices(&app),
+        &|| clipboard_access(&app),
+        &|| windows_access(&app),
+        &|| location_access(&app),
+        &|| shortcut_access(&app),
+        &|| display_change_prompt(&app),
+        &|| keyboard_aid(&app),
+        &|| held_files(&app, 3),
+        &|| remove_folder(&app, 3),
+        &|| welcome_prompt(&app),
+        &|| tour_offer(&app),
+        &|| tour_step(&app),
+    ];
+    let mut failures = Vec::new();
+    for build in builders {
+        set_scale(1.0);
+        // Open before the key changes: the shell follows it live.
+        let surface = build();
+        let before = measure(&surface, 1.0, &mut failures);
+        assert!(!before.is_empty(), "{}: no text", surface.name);
+        set_scale(1.5);
+        let large = measure(&surface, 1.5, &mut failures);
+        fits(&surface, &mut failures);
+        set_scale(1.0);
+        let after = measure(&surface, 1.0, &mut failures);
+        let shown: Vec<&str> = before.iter().map(|t| t.text.as_str()).collect();
+        eprintln!("text scale {}: {shown:?}", surface.name);
+        for old in &before {
+            match large.iter().find(|new| new.text == old.text) {
+                Some(new) if new.height <= old.height => failures.push(format!(
+                    "{}: {:?} stays {}px high at text 1.5",
+                    surface.name, old.text, new.height
+                )),
+                Some(new) if new.ellipsized && !old.ellipsized => failures.push(format!(
+                    "{}: {:?} is cut to an ellipsis at text 1.5",
+                    surface.name, old.text
+                )),
+                Some(_) => {}
+                None => failures.push(format!(
+                    "{}: {:?} is gone at text 1.5",
+                    surface.name, old.text
+                )),
+            }
+        }
+        if before != after {
+            failures.push(format!(
+                "{}: the reset did not restore the text: {before:?} then {after:?}",
+                surface.name
+            ));
+        }
+        close(surface);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change, keyboard accessibility, held files, remove folder and welcome dialogs, the layout tour offer and step cards, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog and tour cards fit 1920x1080, and the text returns on reset");
+}
+
+/// The overlay's card in a window of `size`, standing in for its layer.
+fn shortcuts(app: &adw::Application, size: (i32, i32)) -> Surface {
+    let ui = shortcuts_window::ShortcutsOverlay::new(app.upcast_ref());
+    ui.reload();
+    let content = ui.take_content();
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(size.0, size.1);
+    window.set_child(Some(&content));
+    window.present();
+    pump(Duration::from_millis(400));
+    Surface {
+        name: "shortcuts overlay",
+        root: window.upcast(),
+        keep: vec![Box::new(ui)],
+    }
+}
+
+/// Every overflowing, bar-showing scroller's vertical bar, against what the
+/// `overlay` setting asks of it. Returns how many were checked.
+fn scrollbars(surface: &Surface, overlay: bool, failures: &mut Vec<String>) -> usize {
+    let mut checked = 0;
+    for scroller in all::<gtk::ScrolledWindow>(&surface.root) {
+        let adjustment = scroller.vadjustment();
+        let policy = scroller.vscrollbar_policy();
+        if !scroller.is_mapped()
+            || matches!(policy, gtk::PolicyType::External | gtk::PolicyType::Never)
+            || adjustment.upper() <= adjustment.page_size() + 1.0
+        {
+            continue;
+        }
+        checked += 1;
+        let context = format!("{} with overlay scrolling {overlay}", surface.name);
+        let bar = scroller.vscrollbar();
+        let content = scroller.child().expect("content");
+        // A bar of its own takes width from the content; an overlay one
+        // is drawn over it.
+        let beside = content.width() < scroller.width();
+        if bar.has_css_class("overlay-indicator") != overlay {
+            failures.push(format!("{context}: the bar's kind did not follow"));
+        }
+        if !overlay && (!bar.is_mapped() || bar.width() == 0 || bar.opacity() == 0.0 || !beside) {
+            failures.push(format!(
+                "{context}: no visible bar beside the content (mapped {}, {}px wide, content {} of {}px)",
+                bar.is_mapped(),
+                bar.width(),
+                content.width(),
+                scroller.width()
+            ));
+        }
+    }
+    checked
+}
+
+#[test]
+fn actual_gtk_scrollbars_follow_overlay_scrolling() {
+    if !admitted("TUNA_REQUIRE_SCROLLBARS") {
+        return;
+    }
+    let app = app("org.tuna.ScrollbarProof");
+    let settings = gtk::Settings::default().expect("GTK settings");
+    let builders: [&dyn Fn() -> Surface; 8] = [
+        &|| date_menu(&app, 24),
+        &|| clipboard_menu(40),
+        &|| shortcuts(&app, (1024, 500)),
+        &|| mount_processes(&app, 24),
+        &|| end_session(&app, 8),
+        &|| held_files(&app, 40),
+        &|| remove_folder(&app, 40),
+        &|| {
+            let surface = quick_settings(&app);
+            // A short monitor, as the menu's own show handler caps it.
+            for scroller in all::<gtk::ScrolledWindow>(&surface.root) {
+                if scroller.max_content_height() > 0 {
+                    scroller.set_max_content_height(120);
+                }
+            }
+            surface
+        },
+    ];
+    let mut failures = Vec::new();
+    for build in builders {
+        settings.set_gtk_overlay_scrolling(true);
+        let surface = build();
+        pump(Duration::from_millis(300));
+        // The control: GTK's default draws overlay bars.
+        let overlaid = scrollbars(&surface, true, &mut failures);
+        settings.set_gtk_overlay_scrolling(false);
+        pump(Duration::from_millis(300));
+        let shown = scrollbars(&surface, false, &mut failures);
+        eprintln!("scrollbars {}: {shown} overflowing", surface.name);
+        if shown == 0 || shown != overlaid {
+            failures.push(format!(
+                "{}: {overlaid} then {shown} overflowing scrollers",
+                surface.name
+            ));
+        }
+        close(surface);
+    }
+    settings.set_gtk_overlay_scrolling(true);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes, end-session applications and users held files and remove folder lists, show a bar beside overflowing content with overlay scrolling off");
+}

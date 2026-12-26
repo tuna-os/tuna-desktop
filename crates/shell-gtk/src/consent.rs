@@ -4,16 +4,7 @@
 
 use std::rc::Rc;
 
-/// What the user did with the question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Choice {
-    Allow,
-    Deny,
-    /// Deny's key.
-    Escape,
-    /// The window went away without a button.
-    Close,
-}
+pub use tuna_shell_agents::shortcut_consent::Choice;
 
 /// Hands on the user's choice.
 pub type OnChoice = Rc<dyn Fn(Choice)>;

@@ -12,17 +12,19 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gio::prelude::*;
+use tuna_shell_agents::Secret;
+use tuna_shell_agents::location::LocationAgent;
 use tuna_shell_control::gsettings;
 use zeroize::Zeroizing;
 
 use crate::bus_names::private_session_bus;
 use crate::consent::{self, Choice};
 use crate::keyring_prompter::{self as keyring, Kind};
-use crate::location::{LocationAgent, LocationPrompt};
+use crate::location::{self, LocationPrompt};
 use crate::mount_handler;
 use crate::mount_rules;
 use crate::network_agent::{self as network, NetworkAgent};
-use crate::network_secrets::{Field, Secret};
+use crate::network_secrets::Field;
 use crate::polkit::{self, PolkitAgent};
 use crate::secret::Typed;
 use crate::session::{Cmd, Dialog, FieldKind, Needs, Prompt, PromptField};
@@ -399,7 +401,7 @@ impl Prompts {
         let location = LocationAgent::new();
         location.set_indicator(located);
         let ask = LocationPrompt::new(permission(Topic::Location));
-        location.on_prompt(move |app, accuracy, respond| ask.show(app, accuracy, respond));
+        location::ask_with(&location, ask);
         let lockdown = gsettings::settings("org.gnome.desktop.lockdown");
         if let Some(s) = &lockdown {
             let changed = changed.clone();

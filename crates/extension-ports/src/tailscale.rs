@@ -39,7 +39,7 @@ use tuna_extension::limits::MAX_TEXT;
 use tuna_extension::protocol::{
     Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, Request,
 };
-use tuna_extension::sdk::Extension;
+use tuna_extension::sdk::{Extension, Sender};
 use tuna_extension::Capability;
 
 use crate::http;
@@ -877,7 +877,7 @@ impl LocalApi {
 }
 
 /// Open Ohio's setup app, or say how to set up by hand.
-fn setup(ext: &Extension) -> io::Result<()> {
+fn setup(ext: &Sender) -> io::Result<()> {
     use gio::prelude::*;
     // gio 0.22 has no DesktopAppInfo: find the app among the installed.
     let launched = gio::AppInfo::all()
@@ -897,8 +897,8 @@ fn setup(ext: &Extension) -> io::Result<()> {
 }
 
 /// Show, update or remove the top-bar icons that changed.
-fn publish_icons(ext: &Extension, old: Icons, new: Icons) -> io::Result<()> {
-    if !ext.granted(Capability::AddIndicator) {
+fn publish_icons(ext: &Sender, granted: bool, old: Icons, new: Icons) -> io::Result<()> {
+    if !granted {
         return Ok(());
     }
     for ((key, was), (_, now)) in old.requests().into_iter().zip(new.requests()) {
@@ -943,9 +943,12 @@ enum Found {
     Failed(String),
 }
 
-/// How often the loop looks for the daemon thread's results between
-/// events from the shell.
-const TICK: Duration = Duration::from_millis(100);
+/// What the loop sleeps on: the daemon thread's results and the shell's
+/// events.
+enum Message {
+    Found(Found),
+    Shell(io::Result<Option<Event>>),
+}
 
 /// The extension's loop: publish the toggle and the top-bar icons when
 /// they change and act on input. Everything that talks to tailscaled
@@ -954,10 +957,11 @@ const TICK: Duration = Duration::from_millis(100);
 /// shell's heartbeat (a missed ping counts as a hang, and three in a
 /// minute turn the extension off). Whatever way the loop ends, the
 /// bookmark goes.
-pub fn run(ext: &mut Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
+pub fn run(ext: Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
     use std::sync::{mpsc, Arc, Mutex};
     let (jobs, job_rx) = mpsc::channel();
-    let (found_tx, found) = mpsc::channel();
+    let (found_tx, messages) = mpsc::channel();
+    let shell_tx = found_tx.clone();
     {
         let (api, desktop) = (api.clone(), desktop.clone());
         std::thread::spawn(move || daemon_thread(&api, &desktop, &job_rx, &found_tx));
@@ -979,7 +983,14 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str, desktop: &Desktop) -
             }
         });
     }
-    let result = run_loop(ext, user, desktop, &jobs, &found, &received);
+    let sender = ext.sender();
+    let indicators = ext.granted(Capability::AddIndicator);
+    crate::forward_events(ext, move |event| {
+        shell_tx.send(Message::Shell(event)).is_ok()
+    });
+    let result = run_loop(
+        &sender, indicators, user, desktop, &jobs, &messages, &received,
+    );
     // Dropping the job sender ends the daemon thread after its call.
     drop(jobs);
     if let Err(e) = desktop.bookmarks.set(None) {
@@ -994,7 +1005,7 @@ fn daemon_thread(
     api: &LocalApi,
     desktop: &Desktop,
     jobs: &std::sync::mpsc::Receiver<Job>,
-    found: &std::sync::mpsc::Sender<Found>,
+    found: &std::sync::mpsc::Sender<Message>,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut next = Instant::now();
@@ -1005,7 +1016,10 @@ fn daemon_thread(
                 Poll::Ok { status, .. } if files::has_cap(status, CAP_DRIVE_SHARE) => api.shares(),
                 _ => Value::Null,
             };
-            if found.send(Found::Polled(poll, shares)).is_err() {
+            if found
+                .send(Message::Found(Found::Polled(poll, shares)))
+                .is_err()
+            {
                 return;
             }
             next = Instant::now() + POLL;
@@ -1029,7 +1043,7 @@ fn daemon_thread(
                     Action::Setup | Action::Nothing => None,
                 };
                 if let Some(why) = failed {
-                    if found.send(Found::Failed(why)).is_err() {
+                    if found.send(Message::Found(Found::Failed(why))).is_err() {
                         return;
                     }
                 }
@@ -1044,11 +1058,12 @@ fn daemon_thread(
 }
 
 fn run_loop(
-    ext: &mut Extension,
+    ext: &Sender,
+    indicators: bool,
     user: &str,
     desktop: &Desktop,
     jobs: &std::sync::mpsc::Sender<Job>,
-    found: &std::sync::mpsc::Receiver<Found>,
+    messages: &std::sync::mpsc::Receiver<Message>,
     received: &std::sync::Mutex<Vec<PathBuf>>,
 ) -> io::Result<()> {
     let mut shown: Option<View> = None;
@@ -1057,47 +1072,48 @@ fn run_loop(
     let mut bookmarked: Option<Option<String>> = None;
     let mut force = false;
     loop {
-        while let Ok(result) = found.try_recv() {
-            let (poll, shares) = match result {
-                Found::Polled(poll, shares) => (poll, shares),
-                Found::Failed(why) => {
-                    ext.send(&Request::Notify {
-                        title: "Tailscale".into(),
-                        body: clean(&why),
-                        icon: LOGO_ICON.into(),
-                        id: String::new(),
-                        actions: Vec::new(),
-                    })?;
-                    continue;
-                }
-            };
-            let input = FilesInput {
-                public_dir: desktop.public_dir.clone(),
-                shares,
-            };
-            let view = view_with(&poll, user, &input);
-            match (&view, &shown) {
-                (Some(v), Some(old)) if v.request == old.request && !force => {}
-                (Some(v), _) => ext.send(&v.request)?,
-                (None, Some(_)) => ext.send(&Request::Remove { key: KEY.into() })?,
-                (None, None) => {}
+        // Blocks: nothing to do until the daemon or the shell says so.
+        let event = match messages.recv() {
+            Ok(Message::Shell(event)) => match event? {
+                None => return Ok(()),
+                Some(event) => event,
+            },
+            Ok(Message::Found(Found::Failed(why))) => {
+                ext.send(&Request::Notify {
+                    title: "Tailscale".into(),
+                    body: clean(&why),
+                    icon: LOGO_ICON.into(),
+                    id: String::new(),
+                    actions: Vec::new(),
+                })?;
+                continue;
             }
-            let icons = |v: &Option<View>| v.as_ref().map(|v| v.icons).unwrap_or_default();
-            publish_icons(ext, icons(&shown), icons(&view))?;
-            let want = view.as_ref().and_then(|v| v.bookmark.clone());
-            if bookmarked.as_ref() != Some(&want) {
-                match desktop.bookmarks.set(want.as_deref()) {
-                    Ok(()) => bookmarked = Some(want),
-                    Err(e) => eprintln!("tuna-ext-tailscale: Tailnet bookmark: {e}"),
+            Ok(Message::Found(Found::Polled(poll, shares))) => {
+                let input = FilesInput {
+                    public_dir: desktop.public_dir.clone(),
+                    shares,
+                };
+                let view = view_with(&poll, user, &input);
+                match (&view, &shown) {
+                    (Some(v), Some(old)) if v.request == old.request && !force => {}
+                    (Some(v), _) => ext.send(&v.request)?,
+                    (None, Some(_)) => ext.send(&Request::Remove { key: KEY.into() })?,
+                    (None, None) => {}
                 }
+                let icons = |v: &Option<View>| v.as_ref().map(|v| v.icons).unwrap_or_default();
+                publish_icons(ext, indicators, icons(&shown), icons(&view))?;
+                let want = view.as_ref().and_then(|v| v.bookmark.clone());
+                if bookmarked.as_ref() != Some(&want) {
+                    match desktop.bookmarks.set(want.as_deref()) {
+                        Ok(()) => bookmarked = Some(want),
+                        Err(e) => eprintln!("tuna-ext-tailscale: Tailnet bookmark: {e}"),
+                    }
+                }
+                shown = view;
+                force = false;
+                continue;
             }
-            shown = view;
-            force = false;
-        }
-        let event = match ext.next_event_timeout(TICK)? {
-            None => return Ok(()),
-            Some(None) => continue,
-            Some(Some(event)) => event,
+            Err(_) => return Err(io::Error::other("the event threads stopped")),
         };
         // A notice's button works whatever the toggle shows.
         if let Event::NotificationAction { id, action } = &event {

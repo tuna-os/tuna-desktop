@@ -471,6 +471,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   background method only while its reader waits, and G-LOCK-OTHER-USER that
   "Log in as another user" switches to GDM's login session (a mocked logind
   seat, `scripts/lib/tuna-seat-mock.py`) and leaves this one locked.
+  G-SWITCH-USER-LOCK checks that Switch User… in the power menu switches
+  only after the compositor's lock, and not at all when that is late.
   `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
@@ -487,19 +489,27 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   worker, not the compositor or the private helper, holds the reader; a finger
   that does not match stays locked and is asked again, a finger that matches
   unlocks with no password typed, and without enrolled prints nothing claims
-  the reader and the password unlocks.
-- `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-MISSING (marlin-vm, KVM, CI only,
-  source-built image; `scripts/lib/vm_lock_smartcard.py`): the `gdm-smartcard`
-  service of the GDM installed in the VM is GDM's Arch file, which runs
-  `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs
-  `pam_pkcs11.so`. The gate records that and proves the lock fails closed on
-  it, with nothing emulated: Smartcard chosen by keyboard in Login Options runs
-  in GDM's worker, ends unavailable without a question and is not tried again,
-  the session stays locked and the password unlocks. It proves no smart-card
-  unlock.
-- `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only, source-built
-  image; `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
-  GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. GDM's password login
+  the reader and the password unlocks. Around the first match, the login
+  keyring the password login unlocked stays unlocked in the same daemon with
+  no prompt; the gate never locks it. An fprintd that vanishes mid-scan (the
+  mock stopped, the real service still masked) leaves the session locked and
+  the password unlocks; the returned mock is verified against on the next
+  lock. That is not a USB reader unplugged.
+- `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-UNCONFIGURED (marlin-vm, KVM, CI
+  only, source-built image; `scripts/lib/vm_lock_smartcard.py`): the image
+  carries tunaOS's `/etc/pam.d/gdm-smartcard` (tunaOS#6149: `pam_sss.so` with
+  `require_cert_auth`) and no sssd is configured. The gate proves the lock fails
+  closed on it, with nothing emulated: Smartcard chosen by keyboard in Login
+  Options runs in GDM's worker, where `pam_sss` asks to insert a card; what is
+  typed there unlocks nothing, the card ends unavailable and is not tried
+  again, the session stays locked and the password unlocks. It proves no
+  smart-card unlock.
+- `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
+  GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. It runs on the
+  source-built image, and is wired for the published image from the first
+  release whose harness contains it; no published run has happened yet.
+  GDM's password login
   leaves it unlocked; locked over D-Bus, it stays locked with the session, one
   wrong password opens neither, and the right one opens both without a prompt.
   The unlock is the module's auth phase in GDM's reauthentication worker: it
@@ -511,6 +521,19 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   which has `XDG_RUNTIME_DIR` from `pam_systemd`. Tuna sends nothing to the
   keyring itself.
 
+- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_user_switch.py`): Switch User… locks the session and
+  goes to GDM's login window. The same user's password is verified there over
+  GDM's re-authentication channel; a wrong one leaves the session locked and
+  the right one returns to the same logind session and compositor, unlocked.
+  It runs on the source-built image, and is wired for a published image that
+  ships the Tuna greeter ([greeter.md](../greeter.md)), from the first release
+  whose harness contains that; no published run has happened yet.
+- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (marlin-vm, KVM, CI only,
+  source-built image; `scripts/lib/vm_lock_second_user.py`): a second account
+  logs in at that login window while the first session stays locked, then
+  switches back. Its password does not unlock the first session; the first
+  user's does.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked
@@ -596,12 +619,14 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   PIN stays locked, the second certificate's PIN unlocks. A keypad, a card put
   in or pulled and the setting off are not driven there.
 
-Not covered: smart-card unlock on an installed image (the installed
-`gdm-smartcard` cannot run, V-LOCK-SMARTCARD-MISSING), real readers and the
-real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a real GDM, web login through a real
-GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
-real FIDO2 key, SSSD's smart card through a real GDM and sssd or with a real
-card or keypad, SSSD's password mechanism (not relayed on the lock), the login
-keyring after an unlock without the password (fingerprint, smart card, web
-login or passkey) or without GDM (the private helper), and installed PAM stacks,
-the keyring's among them, on the published image.
+Not covered: smart-card unlock on an installed image with a configured sssd
+and a card (#3132), real readers and the
+real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a
+real GDM, web login through a real GDM, sssd or identity provider, a passkey
+through a real GDM and sssd or with a real FIDO2 key, SSSD's smart card
+through a real GDM and sssd or with a real card or keypad, SSSD's password
+mechanism (not relayed on the lock), a login keyring locked before a
+fingerprint unlock (V-LOCK-FPRINT, with fprintd and the reader emulated,
+covers only one already unlocked), the login keyring after a smart-card, web
+login or passkey unlock or without GDM (the private helper), and installed PAM
+stacks, the keyring's among them, on the published image.

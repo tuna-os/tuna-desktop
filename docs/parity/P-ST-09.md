@@ -30,6 +30,8 @@
 - cargo:a_gio_launch_names_only_the_process_it_started
 - proof:G-MOUNT-HANDLER
 - proof:MOUNT-PROCESSES
+- cargo:actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents
+- proof:MOUNT-BUTTON-EXTENTS
 - proof:V-INTROSPECT-SANDBOX
 - proof:V-INTROSPECT-TRANSIENT
 - proof:V-INTROSPECT-PICK
@@ -40,6 +42,8 @@
 - cargo:x11_sandbox_identity_is_published_apart_from_a_forged_wm_class
 - proof:V-GLOBAL-SHORTCUTS
 - proof:V-REMOVABLE-MEDIA
+- proof:V-MOUNT-HANDLER
+- proof:V-ENCRYPTED-MEDIA
 
 **Evidence:**
 
@@ -61,6 +65,13 @@ GNOME Settings' per-app list is empty on the image (libmalcontent without the ma
 The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
 ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
 In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
-not yet exercised from a real gvfs or sandboxed client.
+that client used the wrong interface name (`org.gtk.…`), so until this was corrected to GTK's `org.Gtk.MountOperationHandler` the shell refused every real GTK caller.
+V-MOUNT-HANDLER drives it on the source-built Marlin image with a real GTK 4 client and gvfs: unmounting a busy emulated USB stick must open the shell's own dialog naming the app that holds it, Cancel must leave the stick mounted, and closing that app must finish the unmount and end the dialog unanswered once the client exits.
+gvfs finds the busy processes with `lsof`, and without it the dialog names no app and the gate fails. tuna-os/tunaOS#6158 has since added `lsof` to the image package lists, and `packaging/marlin/Containerfile` also installs it, so the gate does not depend on the base image.
+V-ENCRYPTED-MEDIA hotplugs an emulated USB stick holding a LUKS2 volume with FAT inside on the source-built Marlin image and answers the shell's passphrase dialog with real input: a wrong passphrase must leave it locked and be asked again in the same dialog, the right one must unlock and mount it, and Cancel must leave it locked.
+Main run 51656705652 (commit 5a7e6bb1, source-built Marlin image; the run as a whole failed) passed V-REMOVABLE-MEDIA and failed the other two media gates.
+V-MOUNT-HANDLER failed twice over: the image had no `lsof`, so the dialog named no app, and the click on Cancel landed above the button, so the app's unmount call never ended. The release half was not reached, and `gvfs-udisks2-volume-monitor` crashed (SIGSEGV) while the case was being cleaned up.
+V-ENCRYPTED-MEDIA opened the passphrase dialog with the stick locked, but the clicks on Unlock and on Cancel landed above the buttons: the dialog did not ask again and was still open after Cancel.
+The clicks missed because GTK's AT-SPI extents leave out every ancestor's CSS padding. The mount dialogs now space their card with margins, and MOUNT-BUTTON-EXTENTS checks on real GTK that each button's accessible extents lie on the drawn button. Both gates passed in the `marlin-vm-integration` job of main run 51697866030 (commit caea43ee).
 Runa Tuna runs the same files under dialogs of its own; `runa/prompts` drives the handler in a session.
-Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image), the mount handler driven by a real gvfs or sandboxed client, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image, tuna-os/tunaOS#6122), a sandboxed caller of the mount handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))

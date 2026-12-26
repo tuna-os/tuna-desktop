@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use gio::prelude::*;
 use rune::Pixels;
+use tuna_shell_agents::clipboard_consent;
 use tuna_shell_control::{ClipItem, ClipboardHistoryAction, Secret};
 use tuna_shell_host::control::ControlClient;
 
-use crate::client_grants::{self, CLIPBOARD};
 use crate::clipboard_rules::{self as rules, should_flash, wire_settings};
 use crate::session::Same;
 
@@ -127,7 +127,7 @@ impl Clipboard {
     pub fn new(changed: impl Fn() + Clone + 'static) -> Self {
         let new = Self {
             settings: settings(),
-            grants: client_grants::settings(CLIPBOARD),
+            grants: clipboard_consent::settings(),
             ..Self::default()
         };
         for s in [&new.settings, &new.grants].into_iter().flatten() {
@@ -153,7 +153,7 @@ impl Clipboard {
                 self.told.limits = Some((to, limits));
             }
         }
-        let clients = client_grants::read_clients(self.grants.as_ref(), CLIPBOARD);
+        let clients = clipboard_consent::read_clients(self.grants.as_ref());
         if self.told.clients.as_ref() != Some(&(to, clients.clone())) {
             let (allowed, denied) = clients.clone();
             if control

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
 the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
-G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER and
-G-SHELL-BLUR-LOCK on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
+G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-SWITCHER, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER,
+G-SHELL-BLUR-LOCK, G-SHELL-BLUR-LOCK-EFFECTS and
+G-SHELL-BLUR-OVERVIEW-STYLE on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
 opaque keys, behind a modal dialog's vignette and card, behind the screenshot
-UI's panel, behind the resize popup, and blurred on the lock screen."""
+UI's panel, behind the resize popup and the window switcher's list, and blurred on the lock screen."""
 import importlib.util
 import re
 import unittest
@@ -18,11 +19,11 @@ shell_blur = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shell_blur)
 
 RED, GREEN, GREY = (255, 0, 0), (0, 255, 0), (128, 128, 128)
-BLUR_RS = HERE.parent.parent / "crates/shell-gtk/src/blur.rs"
+BLUR_RS = HERE.parent.parent / "crates/shell-gtk/src/blur_state.rs"
 
 
 def tint(name):
-    """The shell's own colour over the blur, from blur.rs (the parity
+    """The shell's own colour over the blur, from blur_state.rs (the parity
     container mounts scripts/lib alone: then the values it held)."""
     if not BLUR_RS.exists():
         return {"PANEL_TINT": ((0, 0, 0), 0.72), "MENU_TINT": ((54, 54, 58), 0.8)}[name]
@@ -551,6 +552,140 @@ class StaticBlur(unittest.TestCase):
         black = BAR_KEPT.copy()
         black.paste(0, (0, 0, W, BAR[3]))
         self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, black)))
+
+
+def lock_rgb(rgb):
+    return Image.new("RGB", (W, H), rgb)
+
+
+PLAIN_LOCK = lock_rgb((38, 38, 38))
+RED_LOCK = lock_rgb((166, 8, 8))
+
+
+class LockEffects(unittest.TestCase):
+    def verdict(self, before=PLAIN_LOCK, tinted=RED_LOCK, after=PLAIN_LOCK, effects=True,
+                left=False, locked=True):
+        state = {"color_rgba_milli": [1000, 0, 0, 800]}
+        metas = [dict(lock_meta(PIPELINE, locked), lock_effects=value)
+                 for value in (None, state if effects else None, state if left else None)]
+        return shell_blur.judge_lock_effects(*metas, before, tinted, after)[0]
+
+    def test_a_tint_within_the_cap_that_goes_away_again_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_tint_that_draws_nothing_fails(self):
+        self.assertFalse(self.verdict(tinted=PLAIN_LOCK))
+
+    def test_a_tint_brighter_than_gnomes_lock_fails(self):
+        self.assertFalse(self.verdict(tinted=lock_rgb((212, 8, 8))))
+
+    def test_one_pixel_over_the_cap_fails(self):
+        bright = RED_LOCK.copy()
+        bright.putpixel((20, H // 2), (200, 8, 8))
+        self.assertFalse(self.verdict(tinted=bright))
+
+    def test_a_tint_that_stays_fails(self):
+        self.assertFalse(self.verdict(after=RED_LOCK))
+        self.assertFalse(self.verdict(left=True))
+
+    def test_effects_that_never_reach_the_compositor_fail(self):
+        self.assertFalse(self.verdict(effects=False))
+
+    def test_an_unlocked_capture_fails(self):
+        self.assertFalse(self.verdict(locked=False))
+
+
+SWITCHER_LAYER = [200, 40, 240, 160]
+LIST = [16, 16, 208, 128]
+
+
+def switcher_frame(value):
+    """The stripes, with the switcher's list drawn as value(x) over them."""
+    x0, y0 = SWITCHER_LAYER[0] + LIST[0], SWITCHER_LAYER[1] + LIST[1]
+    image = Image.new("L", (W, H))
+    for x in range(W):
+        for y in range(H):
+            inside = x0 <= x < x0 + LIST[2] and y0 <= y < y0 + LIST[3]
+            image.putpixel((x, y), round(value(x) if inside else 255 * (x % 2)))
+    return image
+
+
+def switcher_meta(region=True, icons=False, shown=True):
+    layers = [
+        {"namespace": "tuna-shell-switcher", "rect": SWITCHER_LAYER,
+         "blur_region": [LIST] if region else None},
+        {"namespace": "tuna-shell-switcher-icons", "rect": SWITCHER_LAYER,
+         "blur_region": [LIST] if icons else None}]
+    return {"layers": layers if shown else []}
+
+
+LIST_BLURRED = switcher_frame(lambda x: tinted(127))
+LIST_TINT_ONLY = switcher_frame(lambda x: tinted(255 * (x % 2)))
+LIST_OPAQUE = switcher_frame(lambda x: TINT)
+
+
+class WindowSwitcher(unittest.TestCase):
+    def verdict(self, on=LIST_BLURRED, off=LIST_OPAQUE, on_meta=None, off_meta=None):
+        return shell_blur.judge_switcher(on_meta or switcher_meta(),
+                                         off_meta or switcher_meta(region=False), on, off)[0]
+
+    def test_a_blurred_list_that_turns_opaque_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_stripes_seen_through_the_tint_fail(self):
+        self.assertFalse(self.verdict(on=LIST_TINT_ONLY))
+        self.assertFalse(self.verdict(on=LIST_OPAQUE))
+
+    def test_a_list_without_a_region_fails(self):
+        self.assertFalse(self.verdict(on_meta=switcher_meta(region=False)))
+
+    def test_a_region_on_the_icons_fails(self):
+        self.assertFalse(self.verdict(on_meta=switcher_meta(icons=True)))
+        self.assertFalse(self.verdict(off_meta=switcher_meta(region=False, icons=True)))
+
+    def test_a_region_that_stays_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off_meta=switcher_meta()))
+
+    def test_a_list_left_translucent_with_the_switch_off_fails(self):
+        self.assertFalse(self.verdict(off=LIST_BLURRED))
+
+    def test_a_missing_switcher_fails(self):
+        self.assertFalse(self.verdict(on_meta=switcher_meta(shown=False)))
+        self.assertFalse(self.verdict(off_meta=switcher_meta(shown=False)))
+
+    def test_a_backdrop_too_light_for_white_text_fails(self):
+        self.assertFalse(self.verdict(on=switcher_frame(lambda x: 150)))
+
+
+class OverviewStyle(unittest.TestCase):
+    RECT = [20, 10, 370, 37]
+
+    def verdict(self, light=219, dark=55, off=65, shown=True):
+        metas, images = [], []
+        for grey in (light, dark, off):
+            layers = [{"namespace": "tuna-shell-overview", "rect": self.RECT}] if shown else []
+            metas.append({"layers": layers})
+            images.append(Image.new("L", (420, 60), grey))
+        return shell_blur.judge_overview_style(metas, images)[0]
+
+    def test_light_dark_and_gnomes_look_pass(self):
+        self.assertTrue(self.verdict())
+
+    def test_one_look_for_light_and_dark_is_rejected(self):
+        self.assertFalse(self.verdict(light=55))
+        self.assertFalse(self.verdict(dark=219))
+
+    def test_a_style_left_on_with_the_override_off_is_rejected(self):
+        self.assertFalse(self.verdict(off=55))
+        self.assertFalse(self.verdict(off=219))
+
+    def test_unreadable_text_is_rejected(self):
+        # White text on the dark entry, dark text on the light one.
+        self.assertFalse(self.verdict(dark=130, light=230))
+        self.assertFalse(self.verdict(light=120, dark=20))
+
+    def test_a_missing_search_entry_is_rejected(self):
+        self.assertFalse(self.verdict(shown=False))
 
 
 if __name__ == "__main__":

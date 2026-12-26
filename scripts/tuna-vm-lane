@@ -598,28 +598,30 @@ def await_shell_controls(agent, predicate, timeout, what):
         time.sleep(0.25)
 
 
-def press_shell_control(qmp, agent, label, limit=32):
+def press_shell_control(qmp, agent, label, limit=32, press=True):
     """Physical Tab until the shell's own tree has `label` focused, then
-    physical Return: no guessed focus order."""
+    physical Return unless `press` is false: no guessed focus order."""
     for _ in range(limit):
         node = shell_control(agent.run("shell-controls")["public_controls"], label)
         if node is not None and node["focused"]:
-            qmp.keys("ret")
+            if press:
+                qmp.keys("ret")
             return
         qmp.keys("tab")
     raise RuntimeError(f"bounded physical Tab did not focus {label}")
 
 
-def open_power_menu_row(qmp, agent, row):
+def open_power_menu_row(qmp, agent, row, press=True):
     """Super+S opens quick settings, Return on its Power Off Menu button
-    opens the power menu and Return on `row` chooses it."""
+    opens the power menu and Return on `row` chooses it; with `press` false
+    the row is left focused."""
     qmp.keys("meta_l", "s")
     await_shell_controls(agent, lambda controls: shell_control(controls, "Power Off Menu") is not None,
                          10, "quick settings")
     press_shell_control(qmp, agent, "Power Off Menu")
     await_shell_controls(agent, lambda controls: all(shell_control(controls, label) for label in END_SESSION_ROWS),
                          10, "the power menu's rows")
-    press_shell_control(qmp, agent, row)
+    press_shell_control(qmp, agent, row, press=press)
 
 
 def countdown_showing(controls, case, seconds):
@@ -1142,7 +1144,7 @@ def report_verdicts():
     print("\n".join(report_only_lines(verdicts, 900)), flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
-        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+        print(annotation(level, "Report-only gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
 
 
 def finish(results, *, tour, video, serial, reached, ok, timeout):
@@ -1545,7 +1547,8 @@ def require_public_speech_window(start, end, before, after, samples):
 
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
-    labels = {"search", "disks", "take screenshot", "volume"}
+    labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
+              "run a command", "log out", "cancel", "password", "lock screen"}
     import re
     found = set()
     for entry in entries:
@@ -1555,6 +1558,21 @@ def public_speech_tokens(entries):
             text = entry["text"].casefold()
             found.update(label for label in labels if re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", text))
     return sorted(found)
+
+
+def password_typing_speech(entries, secret):
+    """What typing a password spoke, as a bullet count and a plaintext flag."""
+    bullets, plaintext = 0, False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RuntimeError("actual presenter entry is malformed")
+        if not isinstance(entry.get("text"), str):
+            continue
+        if entry.get("kind") == "speech":
+            bullets += entry["text"].count("\u25cf")
+        spoken = entry["text"].casefold().strip(" \t\r\n.,")
+        plaintext = plaintext or secret.casefold() in spoken or spoken in set(secret.casefold())
+    return {"bullet_characters": bullets, "plaintext_spoken": plaintext}
 
 
 def await_orca_keyboard(reader, read, observations, timeout=20):
@@ -1636,6 +1654,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     """Actual DRM/logind lifecycle on the final boot, with unchanged app identities."""
     evidence = os.path.join(out, "lifecycle")
     os.makedirs(evidence, exist_ok=True)
+
+    tuna_greeter = expects_tuna_greeter(out, published)
 
     def inventory(label, deadline=None):
         # Other lifecycle callers retain their original default behavior.
@@ -2130,6 +2150,21 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_notify_lock import run as prove_notify_lock
     prove_notify_lock(qmp, agent, evidence, record, password_unlock, frame)
 
+    # The unlocked per-app banner, list and disable policy (#348, P-NT-03),
+    # this early so that a later step's failure cannot leave it unreached.
+    from vm_notify_app import run as prove_notify_app
+    prove_notify_app(qmp, agent, evidence, record, password_unlock)
+
+    # Per-app notification sounds on the lane's HDA sink (#348, P-NT-03),
+    # before any sound gate plugs in a card or moves the default sink.
+    from vm_notify_sound import run as prove_notify_sound
+    prove_notify_sound(qmp, agent, evidence, record, password_unlock)
+
+    # GNOME Settings' own Notifications switches against the installed shell's
+    # per-app policy (#348, P-NT-03).
+    from vm_notify_settings import run as prove_notify_settings
+    prove_notify_settings(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -2255,8 +2290,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
                           lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
-    # GDM's gdm-smartcard service as installed names a PAM module that no
-    # package provides, so the smart card must fail closed (#366).
+    # tunaOS's gdm-smartcard service runs pam_sss and no sssd is configured,
+    # so the smart card must be denied and the password still unlock (#366).
     if not published:
         from vm_lock_smartcard import run as prove_lock_smartcard
         prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
@@ -2264,11 +2299,28 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                              lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
     # What the login password does to the login keyring at login and at the
-    # lock screen, with the real GDM, PAM module and gnome-keyring (#366).
+    # lock screen, with the real GDM, PAM module and gnome-keyring (#366), on
+    # both images.
+    from vm_lock_keyring import run as prove_lock_keyring
+    prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                       lock_password, password_unlock)
+
+    # Switch User… and back through GDM's login window, to the same session
+    # (#366). The second account exists for this gate alone. The gate judges
+    # Tuna's login screen, so it needs an image that ships it (tunaos#6203).
+    if tuna_greeter:
+        from vm_lock_user_switch import run as prove_lock_user_switch
+        prove_lock_user_switch(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
+
+    # A second account logs in while the first user is switched away, and
+    # switches back (#366). Source-built only.
     if not published:
-        from vm_lock_keyring import run as prove_lock_keyring
-        prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
-                           lock_password, password_unlock)
+        from vm_lock_second_user import SecondShell, run as prove_lock_second_user
+        prove_lock_second_user(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"),
+                               lambda: open_power_menu_row(qmp, SecondShell(agent), "Switch User…"),
+                               password_unlock)
 
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
@@ -2435,25 +2487,29 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 disks_base = agent.run("orca-disks-focus", disks_principal["pid"], disks_principal["start_ticks"])
                 navigation = []
 
-                def public_focus(label=None, controlled=False, timeout=8):
+                def public_focus(label=None, controlled=False, timeout=8, locked=False):
                     deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
                         actual = (agent.run("orca-shell-focus", "controlled-overview", shell_identity["pid"], shell_identity["start_ticks"])
-                                  if controlled else agent.run("orca-shell-focus"))
+                                  if controlled else agent.run("orca-unlock-focus" if locked else "orca-shell-focus"))
                         focus = actual["focus"]
                         navigation.append(actual)
                         if (not same_reader(actual["orca"]) or focus["principal"] != shell_identity
                                 or focus["atspi_owner"] != shell_owner):
                             raise RuntimeError("public navigation changed the original reader/shell authority")
                         roles = {"Search": {"entry", "text"}, "Disks": {"push button"},
-                                 "Take Screenshot": {"push button"}, "Volume": {"slider"}}
+                                 "Take Screenshot": {"push button"}, "Volume": {"slider"},
+                                 "Run a Command": {"entry", "text"}, "Cancel": {"push button"},
+                                 "Log Out": {"push button"}, "Password": {"password text"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
                         time.sleep(0.1)
                     raise RuntimeError("original public shell control did not receive physical keyboard focus")
 
-                def public_capture(label, expected, action):
+                def public_capture(label, expected, action, *also, derive=None):
+                    # With derive, only its values are kept from the speech and
+                    # no audio is written: the capture is of a password.
                     start = agent.run("orca-speech-start", "public-navigation")
                     before_trigger = None
                     after_trigger = None
@@ -2487,22 +2543,25 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         raise primary or cleanup_error
                     import base64, array, wave
                     pcm = base64.b64decode(end.pop("pcm"), validate=True)
-                    tokens = public_speech_tokens(end.pop("speech"))
-                    with wave.open(os.path.join(evidence, label + ".wav"), "wb") as stream:
-                        stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000); stream.writeframes(pcm)
+                    speech = end.pop("speech")
+                    tokens = public_speech_tokens(speech)
+                    derived = None if derive is None else derive(speech)
+                    if derive is None:
+                        with wave.open(os.path.join(evidence, label + ".wav"), "wb") as stream:
+                            stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000); stream.writeframes(pcm)
                     with open(os.path.join(evidence, label + ".json"), "w") as stream:
                         json.dump({"start": start, "trigger_before": before_trigger, "action": action_receipt,
                                    "trigger_after": after_trigger, "end": end, "public_speech_tokens": tokens,
-                                   "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
+                                   "derived": derived, "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
                     samples = array.array("h"); samples.frombytes(pcm)
                     require_public_speech_window(start, end, before_trigger, after_trigger, len(samples))
-                    if (expected not in tokens or len(samples) < 24000
+                    if (any(word not in tokens for word in (expected, *also) if word is not None) or len(samples) < 24000
                             or max((abs(value) for value in samples), default=0) <= 32):
                         raise RuntimeError("public focus lacked actual presenter label and fresh mixed-sink PCM")
                     for actual in (start["orca"], end["orca"], before_trigger["selection"]["orca"], after_trigger["selection"]["orca"]):
                         if not same_reader(actual):
                             raise RuntimeError("public speech capture changed the original genuine reader")
-                    return action_receipt
+                    return action_receipt if derive is None else derived
 
                 def restore_input():
                     for _ in range(8):
@@ -2525,6 +2584,30 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                     "focused_window": focused}
                         time.sleep(0.1)
                     raise RuntimeError("original client did not receive fresh public input after shell navigation")
+
+                privacy = []
+
+                def await_keyboard(stage, predicate):
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        actual = agent.run("orca-read")
+                        if not same_reader(actual):
+                            raise RuntimeError("lock/unlock replaced or lost the original genuine reader")
+                        if predicate(actual["keyboard"]):
+                            privacy.append({"stage": stage, "identity": original,
+                                            "keyboard": actual["keyboard"], "frames": actual["frames"]})
+                            return actual
+                        time.sleep(0.1)
+                    raise RuntimeError("native keyboard lock/reset readiness deadline exceeded")
+
+                def pam_unlock(wake=True):
+                    if wake:
+                        qmp.keys("ret")
+                    time.sleep(0.3)
+                    qmp.keys("ctrl", "a")
+                    qmp.type_text("tuna")
+                    qmp.keys("ret")
+                    await_state(lambda state: not state["state"]["locked"], timeout=15)
 
                 try:
                     def open_search():
@@ -2630,34 +2713,172 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                    "broader_spoken_navigation_qualified": False}, stream, indent=2)
                     record("V-ORCA-SHELL-QUICK-SETTINGS", True,
                            "physical Super+s/Tab/Escape reaches original public GTK buttons/Volume slider, paired original Orca presenter and fresh mixed-sink PCM, then restores actual client input")
+
+                    # A critical banner does not expire, so it is still there
+                    # for the Super+N capture; it is closed whatever happens.
+                    try:
+                        public_capture("orca-notification-arrival", "tuna orca notify",
+                                       lambda: agent.run("orca-notify"))
+                        public_capture("orca-notification-focus", "tuna orca notify",
+                                       lambda: qmp.keys("meta_l", "n"))
+                    finally:
+                        agent.run("orca-notify-close")
+                    restore_input()
+                    record("V-ORCA-SHELL-NOTIFY", True,
+                           "real Notify arrival and physical Super+N banner focus: fixed public summary in original Orca presenter with fresh mixed-sink PCM, banner closed and client input restored")
+
+                    # The dialog's entry takes the keyboard and is named by
+                    # its title. No command is typed and Enter is never sent.
+                    def open_run_dialog():
+                        qmp.keys("alt", "f2")
+                        return public_focus("Run a Command")
+
+                    def close_run_dialog():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if not any(node["label"] == "Run a Command" for node in controls):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the Run a Command dialog")
+
+                    try:
+                        public_capture("orca-run-dialog", "run a command", open_run_dialog)
+                    finally:
+                        close_run_dialog()
+                    restore_input()
+                    record("V-ORCA-SHELL-DIALOG", True,
+                           "physical Alt+F2 focuses the Run a Command entry, its fixed title in the original Orca presenter with fresh mixed-sink PCM; no command typed; Escape closes it and client input restored")
+
+                    # The Log Out dialog (#352). The menu row is focused and
+                    # left to finish speaking before the capture, or its name
+                    # would pass for the dialog's title. Nothing is pressed in
+                    # the dialog: the second capture leaves the confirm button
+                    # focused, and the 60 s countdown would end the session.
+                    def running_session():
+                        value = agent.run("inventory")
+                        return (value["session"]["Id"],
+                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
+                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
+
+                    def open_logout_dialog():
+                        qmp.keys("ret")
+                        return public_focus("Cancel")
+
+                    def focus_logout_confirm():
+                        qmp.keys("tab")
+                        return public_focus("Log Out")
+
+                    def close_logout_dialog():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if (shell_control(controls, "Cancel") is None
+                                    and shell_control(controls, "Log Out") is None
+                                    and not agent.run("end-session-layer")["showing"]):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the Log Out dialog")
+
+                    logout_session = running_session()
+                    open_power_menu_row(qmp, agent, END_SESSION_CASES["log-out"]["row"], press=False)
+                    time.sleep(2)
+                    try:
+                        public_capture("orca-logout-dialog", "log out", open_logout_dialog, "cancel")
+                        public_capture("orca-logout-confirm", "log out", focus_logout_confirm)
+                    finally:
+                        close_logout_dialog()
+                    if running_session() != logout_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("cancelling the Log Out dialog disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-LOGOUT", True,
+                           "physical Super+s/Tab/Return opens the Log Out dialog: its fixed title and Cancel, then the Log Out button after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels, same session, shell and reader")
+
+                    # The real keyring unlock prompt (#352), from the session's
+                    # own gnome-keyring. Nothing is typed into it: Escape
+                    # cancels, and the lock screen's password unlocks the
+                    # keyring again (V-LOCK-KEYRING).
+                    def keyring_guest(action):
+                        result = agent.run(action)
+                        if "fixture_error" in result:
+                            raise RuntimeError(f"{action}: {result['fixture_error']}")
+                        return result
+
+                    def keyring_locked(expected, timeout=15):
+                        deadline = time.monotonic() + timeout
+                        while time.monotonic() < deadline:
+                            if keyring_guest("keyring-state")["locked"] is expected:
+                                return True
+                            time.sleep(0.2)
+                        return False
+
+                    def open_keyring_prompt():
+                        keyring_guest("keyring-prompt-request")
+                        return public_focus("Password")
+
+                    def focus_keyring_cancel():
+                        # A choice check box may come between the entry and Cancel.
+                        for _ in range(3):
+                            qmp.keys("tab")
+                            actual = public_focus()
+                            cancel = shell_control(actual["focus"]["public_controls"], "Cancel")
+                            if cancel is not None and cancel["focused"]:
+                                return actual
+                        raise RuntimeError("physical Tab did not reach the keyring prompt's Cancel")
+
+                    def close_keyring_prompt():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if (not keyring_guest("keyring-state")["prompt"]
+                                    and shell_control(controls, "Password", "password text") is None):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the keyring prompt")
+
+                    def restore_login_keyring():
+                        # The client first: its prompt must not outlive this gate.
+                        keyring_guest("keyring-prompt-close")
+                        qmp.keys("meta_l", "l")
+                        await_state(lambda state: state["state"]["locked"])
+                        pam_unlock()
+                        if not keyring_locked(False):
+                            keyring_guest("keyring-unlock-fixture")
+                            raise RuntimeError("the lock screen password did not unlock the login keyring")
+                        await_keyboard("keyring-restored", lambda keyboard:
+                            not keyboard["locked"] and keyboard["resume_state"] == "ready")
+
+                    keyring_session = running_session()
+                    try:
+                        keyring_guest("keyring-lock")
+                        if not keyring_locked(True):
+                            raise RuntimeError("the login keyring did not lock")
+                        try:
+                            public_capture("orca-keyring-prompt", "password", open_keyring_prompt)
+                            public_capture("orca-keyring-cancel", "cancel", focus_keyring_cancel)
+                        finally:
+                            close_keyring_prompt()
+                        deadline = time.monotonic() + 8
+                        while keyring_guest("keyring-prompt-result")["completed"] != {"dismissed": True}:
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError("the keyring client was not told its prompt was dismissed")
+                            time.sleep(0.1)
+                        if keyring_guest("keyring-state")["locked"] is not True:
+                            raise RuntimeError("cancelling the prompt unlocked the login keyring")
+                        if running_session() != keyring_session or not same_reader(agent.run("orca-read")):
+                            raise RuntimeError("cancelling the keyring prompt disturbed the session or reader")
+                    finally:
+                        restore_login_keyring()
+                    restore_input()
+                    record("V-ORCA-SHELL-KEYRING", True,
+                           "a real Secret Service Unlock of the locked login keyring opens gnome-keyring's prompt: the focused Password entry, then Cancel after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels and the keyring stays locked; same session, shell and reader; the lock screen then unlocks it")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)
                     qmp.keys("esc")
-
-                privacy = []
-
-                def await_keyboard(stage, predicate):
-                    deadline = time.monotonic() + 15
-                    while time.monotonic() < deadline:
-                        actual = agent.run("orca-read")
-                        if not same_reader(actual):
-                            raise RuntimeError("lock/unlock replaced or lost the original genuine reader")
-                        if predicate(actual["keyboard"]):
-                            privacy.append({"stage": stage, "identity": original,
-                                            "keyboard": actual["keyboard"], "frames": actual["frames"]})
-                            return actual
-                        time.sleep(0.1)
-                    raise RuntimeError("native keyboard lock/reset readiness deadline exceeded")
-
-                def pam_unlock(wake=True):
-                    if wake:
-                        qmp.keys("ret")
-                    time.sleep(0.3)
-                    qmp.keys("ctrl", "a")
-                    qmp.type_text("tuna")
-                    qmp.keys("ret")
-                    await_state(lambda state: not state["state"]["locked"], timeout=15)
 
                 shortcut_before = agent.run("orca-read")
                 qmp.keys("meta_l", "l")
@@ -2670,6 +2891,62 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     raise RuntimeError("active-reader physical lock/PAM cycle stopped native frames")
                 record("V-ORCA-LOCK-SHORTCUT", True,
                        "physical Super+L with the same genuine active reader and no custom hold locks; real PAM unlocks without replacing the reader")
+
+                # Unlock prompt speech (#352), in its own lock cycle. The
+                # fixture's password is "tuna".
+                def prove_unlock_speech():
+                    def raise_prompt():
+                        # The lock window's title is spoken when it takes
+                        # focus, so lock inside the capture.
+                        qmp.keys("meta_l", "l")
+                        await_state(lambda state: state["state"]["locked"])
+                        await_keyboard("unlock-speech-locked", lambda keyboard: keyboard["locked"])
+                        # Let the lock screen settle before raising the prompt.
+                        time.sleep(1)
+                        qmp.keys("ret")
+                        return public_focus("Password", locked=True)
+
+                    def type_password():
+                        for character in "tuna":
+                            qmp.type_text(character)
+                            time.sleep(0.7)
+
+                    session = running_session()
+                    before = agent.run("orca-read")
+                    try:
+                        public_capture("orca-unlock-prompt", "password", raise_prompt, "lock screen")
+                        # Let the prompt's own speech finish before typing.
+                        time.sleep(2)
+                        typed = public_capture("orca-unlock-typing", None, type_password,
+                                               derive=lambda entries: password_typing_speech(entries, "tuna"))
+                        if typed["bullet_characters"] != len("tuna"):
+                            raise RuntimeError(f"{typed['bullet_characters']} bullet characters spoken "
+                                               "for a 4-character password")
+                        if typed["plaintext_spoken"]:
+                            raise RuntimeError("Orca spoke plaintext while the password was typed")
+                        qmp.keys("ret")
+                        await_state(lambda state: not state["state"]["locked"], timeout=15)
+                        unlocked = await_keyboard("unlock-speech-authenticated", lambda keyboard:
+                            not keyboard["locked"] and keyboard["resume_state"] == "ready")
+                        if unlocked["frames"] <= before["frames"]:
+                            raise RuntimeError("unlock prompt speech cycle stopped native frames")
+                        if running_session() != session or not same_reader(agent.run("orca-read")):
+                            raise RuntimeError("unlock prompt speech cycle disturbed the session or reader")
+                    finally:
+                        if agent.run("inventory")["state"]["locked"]:
+                            # Escape drops a half-typed prompt, so the cleanup
+                            # does not submit it as a wrong password.
+                            qmp.keys("esc")
+                            time.sleep(1)
+                            pam_unlock()
+                    restore_input()
+                    record("V-ORCA-SHELL-UNLOCK", True,
+                           "physical Super+L speaks the lock screen's title 'Lock Screen', then Return focuses the "
+                           "Password entry, spoken by the original reader; "
+                           "typing 4 characters speaks 4 bullets and no plaintext; Enter unlocks through PAM; "
+                           "same session, shell and reader")
+
+                prove_unlock_speech()
 
                 held = set()
 
@@ -3319,9 +3596,17 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
            f"fresh count/client repaint {keys_pixels} pixels")
 
-    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend")):
+    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend"),
+                          asleep=None, record_to=None, reference=None, base=None):
         # `request` asks for the suspend and returns its JSON receipt. No
         # guest-agent call may follow it: the guest is going to sleep.
+        # `asleep` holds the guest there before its wake. A later gate's own
+        # cycle takes the verdicts (`record_to`) and compares with its own
+        # inventory and desktop frame (`reference`, `base`).
+        note = record_to or record
+        expected = before if reference is None else reference
+        desktop = base_frame if base is None else base
+
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -3336,8 +3621,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
             caps = json.load(stream)["guest"]["gpu_pci_caps"]
         pm_ready = (len(caps) == 1 and all(item["pcie_capability"] and item["pm_capability"]
                                          and item["no_soft_reset"] for item in caps.values()))
-        record(f"{test_id}-GPU-PM", pm_ready,
-               "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
+        note(f"{test_id}-GPU-PM", pm_ready,
+             "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
         if not pm_ready:
             raise RuntimeError("guest GPU lacks the required actual PM preservation capability")
         gpu_events = ("virtio_gpu_cmd_set_scanout", "virtio_gpu_cmd_res_create_2d",
@@ -3360,13 +3645,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.2)
         if not suspended:
-            record(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
+            note(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
             raise RuntimeError("real suspend did not occur")
         suspended_frame = frame(f"{label}suspended")
         # What QEMU's display holds while the guest sleeps (non-gating:
         # virtio-gpu may show a placeholder rather than the last scanout).
         log(f"{test_id}-SUSPENDED-FRAME observation (non-gating): varied lock mask="
             f"{varied_mask(suspended_frame)}, desktop difference {difference(base_frame, suspended_frame):.2%}")
+        if asleep is not None:
+            asleep()
         wake_trace_offset = os.path.getsize(gpu_log) if os.path.exists(gpu_log) else 0
         with open(os.path.join(evidence, f"{label}gpu-trace-wake.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": wake_trace_offset}, stream, indent=2)
@@ -3387,7 +3674,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         resumed = inventory(f"{label}first-resume")
         resumed_frame = frame(f"{label}first-resume")
         if not resumed["state"]["locked"]:
-            record(test_id, False, "first resume snapshot exposed an unlocked session")
+            note(test_id, False, "first resume snapshot exposed an unlocked session")
             raise RuntimeError("first resume snapshot exposed an unlocked session")
         # QEMU's inactive-output placeholder differs from the desktop too. While
         # every state remains locked, observe whether the actual varied lock
@@ -3402,7 +3689,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.1)
             state = inventory(f"{label}resume-repaint")
-            if not state["state"]["locked"] or not same_apps(before, state):
+            if not state["state"]["locked"] or not same_apps(expected, state):
                 raise RuntimeError("resume repaint exposed or replaced the session")
             resumed_frame = frame(f"{label}resumed-locked")
         gpu_snapshot("post-resume")
@@ -3415,12 +3702,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         queues_alive = ("virtio_gpu_cmd_res_create_2d" in uploaded
                         and "virtio_gpu_cmd_res_back_attach" in uploaded
                         and bool(re.search(r"virtio_gpu_cmd_set_scanout id 0, res 0x[1-9a-f]", uploaded)))
-        record(f"{test_id}-GPU-UPLOAD", queues_alive,
-               "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
-        fail_closed = (same_apps(before, resumed)
-                       and difference(base_frame, resumed_frame) > 0.25)
-        record(test_id, fail_closed,
-               f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
+        note(f"{test_id}-GPU-UPLOAD", queues_alive,
+             "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
+        fail_closed = (same_apps(expected, resumed)
+                       and difference(desktop, resumed_frame) > 0.25)
+        note(test_id, fail_closed,
+             f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
         log(f"{test_id}-MASK observation (non-gating): real lock mask repainted={repainted}")
         if not fail_closed or not queues_alive:
             raise RuntimeError("resume exposed/replaced the session or fresh host GPU uploads are missing")
@@ -3991,6 +4278,25 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                      "Restart… by physical keys lists a second account's real logind session by its real "
                      "AccountsService name; a new name and avatar reach the open dialog, and Cancel leaves the session",
                      "end-session-users.json")
+    # V-BACKGROUND-SUSPEND (#360): one more S3 of its own, after every gate
+    # that compares with `before`, and before Log Out ends the session.
+    from vm_background_suspend import run as run_background_suspend
+
+    def background_unlock():
+        if agent.run("inventory")["state"]["locked"]:
+            qmp.keys("esc")
+            qmp.keys("ret")
+            time.sleep(1)
+            qmp.keys("ctrl", "a")
+            qmp.type_text("tuna")
+            qmp.keys("ret")
+            await_state(lambda state: not state["state"]["locked"])
+
+    def background_suspend(**hooks):
+        suspend_and_check("background-", "V-BACKGROUND-SUSPEND", reference=inventory("background-suspend-before"),
+                          base=frame("background-suspend-before"), **hooks)
+
+    run_background_suspend(qmp, agent, evidence, record, read_ppm, background_suspend, background_unlock)
     if orca_failure:
         departing_orca = None
         with open(os.path.join(evidence, "orca-before-logout.json"), "w") as stream:
@@ -4030,7 +4336,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # scanout or a uniform fill cannot. The current build's login screen is
     # Tuna's (#1164), so the greeter it returns to must be too.
     reference = read_ppm(os.path.join(out, "greeter-before-login.ppm"))
-    ready = greeter_ready if published else tuna_greeter_ready
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     while time.monotonic() < deadline:
         greeter = agent.run("greeter")
         if ready(greeter):
@@ -4057,7 +4363,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                   f"dialog opened")
     record("V-LOGOUT", greeter_visible and product_logout,
            f"product Log Out ({logout_how}) ends the session and returns to a painted GDM greeter surface "
-           f"{'' if published else '(Tuna login screen, V-GREETER-TUNA) '}under active GDM, with no original compositor")
+           f"{'(Tuna login screen, V-GREETER-TUNA) ' if tuna_greeter else ''}under active GDM, with no original compositor")
     if orca_failure:
         record("V-ORCA-LOGOUT", False, f"not exercised: Screen Reader activation failed ({orca_failure})")
     else:
@@ -4149,6 +4455,23 @@ def greeter_tuna_ok(greeter):
 def tuna_greeter_ready(greeter):
     """greeter_ready, with Tuna's login screen (V-GREETER-TUNA) on the seat."""
     return greeter_ready(greeter) and greeter_tuna_ok(greeter)[0]
+
+
+def ships_tuna_greeter(payload):
+    """Whether the shipped login screen is Tuna's: Containerfile.published
+    hashes /usr/bin/tuna-greeter only when the image enables it (tunaos#6203);
+    an older published image keeps GNOME Shell's."""
+    return any(line.endswith("  /usr/bin/tuna-greeter") for line in payload["payload_sha256"])
+
+
+def expects_tuna_greeter(out, published):
+    """Which login screen this boot's greeter gates expect: the source-built
+    image's is always Tuna's; a published image's is the one it ships, as
+    gdm_login saved it in shipped-payload.json."""
+    if not published:
+        return True
+    with open(os.path.join(out, "shipped-payload.json")) as stream:
+        return ships_tuna_greeter(json.load(stream))
 
 
 GREETER_SESSION = ["tuna", "Tuna Desktop"]
@@ -4280,8 +4603,9 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
 
     Paired DEV fixtures alone save a session choice; normal Tuna fixtures
     still prove the shipped fallback without preselection. With tuna_greeter
-    the login screen must be Tuna's (V-GREETER-TUNA, #1164); the reference
-    fixtures keep GNOME Shell's. With session_slice (the current build) the
+    the login screen must be Tuna's (V-GREETER-TUNA, #1164); None, on a
+    published image, asks its payload receipt whether it ships Tuna's. The
+    reference fixtures keep GNOME Shell's. With session_slice (the current build) the
     session must run in session.slice (V-SESSION-SLICE). at_greeter runs once
     with the guest agent, after the greeter settled and before any login key.
     """
@@ -4353,6 +4677,8 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
             record("V-GREETER-LIST", ok, detail)
             ok, detail = fallback_session_ok(greeter)
             record("V-GDM-FALLBACK", ok, detail)
+            if tuna_greeter is None:
+                tuna_greeter = ships_tuna_greeter(provenance)
             if tuna_greeter:
                 ok, detail = greeter_tuna_ok(greeter)
                 record("V-GREETER-TUNA", ok, detail)
@@ -4466,10 +4792,10 @@ def run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, adminis
            night_light.get("detail") or "the Night Light GeoClue stage never ran")
 
 
-def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, published=False, timeout=180):
+def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, tuna_greeter=True, timeout=180):
     """(agent, boot ID) once a boot other than `old_boot_id` shows a painted,
-    settled GDM greeter: Tuna's login screen in the current-build lane."""
-    ready = greeter_ready if published else tuna_greeter_ready
+    settled GDM greeter: Tuna's login screen where the image ships it."""
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     deadline = time.monotonic() + timeout
     agent, previous, last = None, None, "no guest answer"
     try:
@@ -4632,13 +4958,32 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
 
     V-PRIVACY-PERSIST (#356) sets privacy keys in the session that Restart…
     ends and reads them back in the next one; V-DATETIME-PERSIST (#359) does
-    the same with a time zone, and V-FOCUS-PERSIST (#347) with the focus
-    policy, set last."""
+    the same with a time zone, V-WORKSPACES-PERSIST (#337) with GNOME
+    Settings' Multitasking keys, and V-FOCUS-PERSIST (#347) with the focus
+    policy, set last. V-CUSTOM-SHORTCUTS and V-NUMLOCK-PERSIST (#346) add a
+    shortcut in Settings and turn Num Lock on there, and need both after the
+    next login. V-NOTIFY-PERSIST (#348) sets per-app notification keys before
+    the focus policy, and sends real notifications in the next session once
+    that policy is the user's own again. V-BACKGROUND-PERSIST (#360) keeps a slideshow and an SVG
+    background over the same reboot, set after all of these. The next session
+    is checked in reverse order: the background while the time zone
+    V-DATETIME-PERSIST set, which its XML's local start time needs, is still in
+    place, and the focus policy is the user's own again before Settings takes
+    keys."""
+    from vm_background_persist import BackgroundPersist
+    from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
     from vm_datetime_persist import DatetimePersist
     from vm_focus_persist import FocusPersist
+    from vm_multitasking import MultitaskingPersist
+    from vm_notify_persist import NotifyPersist
     from vm_retention import PrivacyPersist
-    persists = [kind(os.path.join(out, "lifecycle"), record)
-                for kind in (PrivacyPersist, DatetimePersist, FocusPersist)]
+    evidence = os.path.join(out, "lifecycle")
+    persists = [PrivacyPersist(evidence, record), DatetimePersist(evidence, record),
+                MultitaskingPersist(evidence, record), CustomShortcuts(evidence, record, qmp),
+                NumlockPersist(evidence, record, qmp)]
+    notify = NotifyPersist(evidence, record, qmp)
+    persists += [notify, FocusPersist(evidence, record)]
+    background = BackgroundPersist(qmp, evidence, record, read_ppm)
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
@@ -4653,30 +4998,40 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         return True
 
     def persistence(step):
-        for persist in persists:
+        order = [*persists, background]
+        for persist in order if step == "before" else reversed(order):
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
             # probe and the power gates go on with a fresh one, on which the
-            # focus policy first puts the user's values back.
-            if reconnect() and isinstance(persist, FocusPersist):
+            # gate that lost it first closes what it opened and puts the
+            # user's values back.
+            if reconnect() and (persist is background
+                                or isinstance(persist, (CustomShortcuts, NumlockPersist, FocusPersist,
+                                                        NotifyPersist))):
                 persist.recover(agent)
-                reconnect()
+                # Settings must not stay open to take the power menu's keys.
+                if reconnect() and isinstance(persist, CustomShortcuts):
+                    persist.dismiss(agent)
+                    reconnect()
     try:
+        tuna_greeter = expects_tuna_greeter(out, published)
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
         agent.request_reboot()
         agent.close()
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
-                                                            published=published)
+                                                            tuna_greeter=tuna_greeter)
         log_in_again(qmp, agent, out, serial_path, "restart")
-        # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
+        # Records V-SOUND-PROFILE-RESTART and never raises: the first new session
+        # since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
-        run_sound_profile_restart(qmp, agent, out)
+        run_sound_profile_restart(qmp, agent, out, record)
+        reconnect()  # a probe that timed out must not fail the gates below
         persistence("before")
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
-                                                           published=published)
+                                                           tuna_greeter=tuna_greeter)
         record(gate, True, "Restart… confirmed by physical keys: the session manager's logind Reboot restarts the "
                            f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
         gate = "V-POWER-OFF"
@@ -4692,8 +5047,20 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         record(gate, False, f"{type(error).__name__}: {error}")
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
+        # A failure here can leave `after` unrun: try the restore with what is
+        # left of the guest; it does nothing once the values are back. Best
+        # effort: the probes need the user's session for gsettings.
+        if agent is not None:
+            for persist in (background, notify):
+                # Waiting for the reboot closed the connection, or the last
+                # restore lost it.
+                try:
+                    reconnect()
+                except (OSError, RuntimeError, ValueError):
+                    pass  # no guest left to answer
+                persist.recover(agent)
     finally:
-        for persist in persists:
+        for persist in (*persists, background):
             persist.finish()
         if agent is not None:
             agent.close()
@@ -6197,7 +6564,7 @@ def main():
     try:
         qmp = (X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)
         try:
-            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published,
+            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=None if a.published else True,
                                  session_slice=not a.published, **at_greeter)
         except (OSError, RuntimeError, ValueError) as error:
             record("V-GDM-LOGIN", False, str(error))
@@ -6463,15 +6830,33 @@ def main():
                      *CONFIRMED_POWER_GATES):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
+        from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
         from vm_notify_lock import GATE as NOTIFY_LOCK_GATE
         results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
+        from vm_notify_app import GATE as NOTIFY_APP_GATE
+        results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
+        from vm_notify_sound import GATE as NOTIFY_SOUND_GATE
+        results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
+        from vm_notify_settings import GATE as NOTIFY_SETTINGS_GATE
+        results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
+        from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
+        results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
+        from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
+        from vm_background_suspend import GATE as BACKGROUND_SUSPEND_GATE
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
+        from vm_multitasking import PERSIST_GATE as WORKSPACES_PERSIST_GATE
         from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
         for gate in (RETENTION_GATE, PERSIST_GATE):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
         results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
+        results.setdefault(WORKSPACES_PERSIST_GATE,
+                           (False, NotReached("the lifecycle never reached the Multitasking restart gate")))
         results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
+        results.setdefault(BACKGROUND_PERSIST_GATE, (False, NotReached("the lifecycle never reached the background restart gate")))
+        results.setdefault(BACKGROUND_SUSPEND_GATE, (False, NotReached("the lifecycle never reached the background suspend gate")))
+        results.setdefault(CustomShortcuts.GATE, (False, NotReached("the lifecycle never reached the custom shortcut restart gate")))
+        results.setdefault(NumlockPersist.GATE, (False, NotReached("the lifecycle never reached the Num Lock restart gate")))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
         results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))

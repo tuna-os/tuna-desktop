@@ -7,17 +7,23 @@
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
+//! - [`mount::mount`] mounts a drive read-only at its public root, with
+//!   online-only files that download when opened. Nothing calls it yet.
 //! - [`service`] serves drives as `org.tuna.CloudDrive1`, and syncs them by
 //!   itself on a [`schedule::Schedule`] once told to start. It can also pause by
-//!   itself on a metered connection and in power-saver mode.
+//!   itself on a metered connection and in power-saver mode. It also answers the
+//!   shell's search with files found on the drives, and lists those modified
+//!   last (`ListRecent`).
 //! - [`accounts::follow`] gives a running service a drive for each Nextcloud
 //!   account in GNOME Online Accounts, and follows their changes.
 //!   [`accounts::open`] reads them only once.
+//! - [`open::open`] opens the stand-in of a web-only item in the browser.
 //! - [`process`] finds and checks the folders of the `tuna-clouddrive` binary
 //!   (`main.rs`), which runs all of this on the session bus.
 //!
-//! No package has the binary or its user unit, and nothing starts it. It has
-//! been tested only against stand-ins, not a real Online Accounts or Nextcloud.
+//! The packages ship the binary and its user unit, but nothing enables or
+//! starts it. It has been tested only against stand-ins, not a real Online
+//! Accounts or Nextcloud.
 
 // The mock remote in `tests/support` names this crate as the integration
 // tests do.
@@ -28,13 +34,17 @@ extern crate self as tuna_clouddrive;
 mod support;
 
 pub mod accounts;
+mod catalogue;
 mod conditions;
 pub mod drive;
 pub mod engine;
+pub mod mount;
+pub mod open;
 mod pause;
 pub mod process;
 pub mod schedule;
 pub mod service;
 mod store;
 mod tree;
+mod watch;
 pub mod webdav;

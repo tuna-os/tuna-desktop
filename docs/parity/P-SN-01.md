@@ -13,6 +13,8 @@
 - proof:V-AUDIO-AMPLIFICATION
 - proof:V-SOUND-FEEDBACK
 - proof:V-SOUND-BALANCE
+- proof:V-SOUND-PROFILE
+- proof:V-SOUND-PROFILE-RESTART
 - proof:G-MEDIA-VOLUME
 - proof:V-MEDIA-VOLUME
 - proof:G-AUDIO-HELPER-EXIT
@@ -89,11 +91,15 @@ The image had libcanberra `1:0.30+r2+gc0620e4-6`, gtk3 `1:3.24.52-2` and tuna-de
 With a Wayland client the default sink `alsa_output.pci-0000_00_05.0.analog-stereo` had a monitor peak of 3118 (RMS 230.66), and a peak of 0 with the module masked, when the client did not map it.
 This is the CI test image built on the Marlin base with an emulated HDA card, not the published image or physical hardware.
 The gate's first pass, in run [51437767671](https://github.com/tuna-os/tuna-desktop/actions/runs/51437767671), measured the same: peak 3118, RMS 230.66, and 0 when masked.
+V-SOUND-PROFILE and V-SOUND-PROFILE-RESTART drive stock Settings' Configuration row on a USB card hotplugged into the Marlin VM, whose HDA card has a single output profile and so no such row.
+Both passed in CI run [51846680659](https://github.com/tuna-os/tuna-desktop/actions/runs/51846680659) on main at `9eb7f8dff` (the run as a whole failed on the unrelated V-LOCK-FPRINT): the row changed the card's active profile and the shell's output list followed, and after the reboot the card `...-4-00` came back with `output:analog-surround-51`.
+This is the CI test image with an emulated USB card, not physical hardware, which stays with [#353](https://github.com/tuna-os/tuna-desktop/issues/353).
+Both are blocking marlin-vm gates.
 V-STOCK-SOUND-ALERT-VOLUME moves the System Sounds slider on that Volume Levels page with real keys: Settings stores it as PulseAudio's `sink-input-by-media-role:event` stream-restore entry, WirePlumber applies it to the next compositor bell and the next notification sound, which `canberra-gtk-play` really plays there, no device or playing application changes, an untouched page changes nothing, and the level survives the same restart.
 V-STOCK-SOUND-ALERT chooses an alert on that panel's Alert Sound page with real keys: Settings writes its `__custom` sound theme, the next bell from a Wayland client asks for that theme exactly once, reopening the page untouched changes nothing, and the choice survives the same restart.
 V-STOCK-SOUND-SURROUND drives the Fade and Subwoofer sliders in the same session: it chooses a six-channel null output on that panel and moves both with real keys. Fade lowers only the front channels and its centre restores them, Subwoofer lowers only LFE, the shell slider stays at the loudest channel after the fade, no other device or default changes, a stereo output shows neither slider, and an untouched panel changes nothing.
 Their scope is null devices in a nested session, not hardware.
 Sound playback in the `G-*` gates is a logging `canberra-gtk-play` stand-in, not real audio;
 the delivered nine-case audio proof ([native-sound-proof.md](../testing/native-sound-proof.md)) runs outside CI.
-Still missing: physical-device and installed-image qualification (the libcanberra GTK3 module is a declared deb/rpm dependency, with `check-deb-clean-install` asserting it is installed and loads; the module's version and digests on the CI-built installed image are recorded above; qualification of the published image stays with #1072 and physical hardware with #1049), and, in the stock Settings Sound panel, device profiles (V-SOUND-PROFILE and V-SOUND-PROFILE-RESTART drive the Configuration row on a USB card hotplugged into the Marlin VM, whose HDA card has a single output profile and so no such row; they are report-only marlin-vm gates, so neither counts as proof here. In the `marlin-vm` job of run [51555050830](https://github.com/tuna-os/tuna-desktop/actions/runs/51555050830), V-SOUND-PROFILE passed: the Configuration row moved the USB card from `output:analog-stereo` to `output:analog-surround-51`, the default output became that surround sink, and the shell's output list showed it. V-SOUND-PROFILE-RESTART failed there, its latest measurement: after the reboot the card ran `output:analog-stereo`, not the chosen `output:analog-surround-51`. Earlier, V-SOUND-PROFILE failed in run 51437767671, where the choice never became the card's active profile, and in run [51488601762](https://github.com/tuna-os/tuna-desktop/actions/runs/51488601762), which stopped before choosing because the keys reached another item, [#2367](https://github.com/tuna-os/tuna-desktop/issues/2367));
+Still missing: physical-device and installed-image qualification (the libcanberra GTK3 module is a declared deb/rpm dependency, with `check-deb-clean-install` asserting it is installed and loads; the module's version and digests on the CI-built installed image are recorded above; qualification of the published image stays with #1072 and physical hardware with #1049);
 the GTK proof's gsd-media-keys and gsd-xsettings are the runner distribution's, not 51.0 ([#353](https://github.com/tuna-os/tuna-desktop/issues/353))

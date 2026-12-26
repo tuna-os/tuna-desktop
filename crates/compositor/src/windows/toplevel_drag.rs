@@ -3,6 +3,9 @@
 //! (`start_window_drag` in `meta-wayland-toplevel-drag.c`, an unconstrained
 //! move under the drag grab's pointer).
 //!
+//! "The pointer" below is what drives the drag: the finger of a touch
+//! drag, else the mouse ([`WindowManager::client_dnd_pos`]).
+//!
 //! - A shown window attached during its source's drag starts moving at
 //!   once; one attached before it is shown is placed with the pointer at
 //!   its offset when it is (`calc_origin_for_dragged_window`) and moves
@@ -19,11 +22,11 @@
 //! - A window still maximized moves to the output whose work area has the
 //!   pointer in its top [`SHAKE_THRESHOLD`] pixels, maximized there, and
 //!   the drag goes on as if it had been attached at that point. So does one
-//!   shaken loose from maximized while edge tiling was off (`shaken_loose`),
-//!   maximized again there; neither the output it is on nor the one the
-//!   drag last maximized it on takes it, and it holds still in the top band of
-//!   any output. Mutter also does this for one shaken loose from a tile;
-//!   that is missing.
+//!   shaken loose from maximized or a tile while edge tiling was off
+//!   (`shaken_loose`), maximized again there; neither the output it is on
+//!   nor the one the drag last maximized it on takes it, and it holds still
+//!   in the top band of any output. The motion that frees it only restores
+//!   it.
 //! - The dragged window takes no part in the hit test (its actor is made
 //!   non-reactive), so the drag finds the targets beneath it.
 //! - The window drag raises and focuses the window as it begins
@@ -31,13 +34,27 @@
 //!   end only if it barely moved.
 //! - A drop leaves the window where it is, tiled or maximized if dropped
 //!   on a screen edge (`end_grab_op`); Escape returns it to where its drag
-//!   began, in the layout it had (`process_mouse_move_resize_grab`).
+//!   began, in the layout it had (`process_mouse_move_resize_grab`). One
+//!   still shaken loose that started tiled is maximized instead, where it
+//!   is; one that was tiled, then maximized again elsewhere, is tiled where
+//!   it was.
 //!   Destroying the toplevel drag, its source or the toplevel just stops.
+//! - However the drag ends, the output it leaves a window it moved on is
+//!   the one that window prefers when the monitors change.
+//!
+//! In scroll mode, which Mutter has no counterpart for, a window of the
+//! floating layer is dragged as above. A strip window leaves the layout
+//! and follows the pointer above the strip; a drop puts it in the strip
+//! there, as a strip move does, and Escape returns one that was shown to
+//! its column and view. A strip command, a workspace change or leaving
+//! scroll mode lets go of it. Launchers, dialogs on their parent and
+//! fullscreen columns stay put.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::{
-    floating_rect, snap_target_for_outputs_with_corners, Snap, WindowLayout, WindowManager,
+    floating_rect, snap_target_for_outputs_with_corners, SessionMode, Snap, StripPointer,
+    WindowLayout, WindowManager,
 };
 use crate::focus_policy::GRAB_RAISE_THRESHOLD;
 use crate::toplevel_drag::DragEnd;
@@ -64,25 +81,49 @@ pub(super) struct ToplevelWindowDrag {
     /// Whether it follows the pointer yet, or was held by its layout since
     /// the drag began.
     loose: bool,
-    /// Mutter's `shaken_loose`: freed from maximized with edge tiling off,
-    /// so the top of another output maximizes it again.
+    /// Mutter's `shaken_loose`: freed from maximized or a tile with edge
+    /// tiling off, so the top of another output maximizes it again.
     shaken_loose: bool,
+    /// Whether it was so freed from the tile its drag began in, which keeps
+    /// `start`, and so the output Escape tiles it on.
+    shaken_from_start_tile: bool,
     /// The output the window was last maximized on by the drag (Mutter's
     /// `target_monitor_number`), which does not take a shaken one again.
     maximized_on: Option<Rectangle<i32, Logical>>,
     /// The floating rectangle and the layout it had when the drag began.
     start: Rectangle<i32, Logical>,
     layout: WindowLayout,
+    /// Where the drag last was. A lifted finger is gone by the time its
+    /// drop is handled.
+    pos: Point<f64, Logical>,
     /// Pointer when the drag began, and the furthest it went on either
     /// axis since (Mutter's drag threshold for raising at the end).
     pointer_start: Point<f64, Logical>,
     distance: f64,
+    /// Set for a window taken out of scroll mode's strip.
+    strip: Option<StripLift>,
+}
+
+/// Where a strip window was taken from.
+#[derive(Debug, Clone, Copy)]
+struct StripLift {
+    workspace: u32,
+    /// The view offset, and whether the window was on screen, when the
+    /// drag began: Escape brings both back.
+    offset: f64,
+    shown: bool,
 }
 
 impl WindowManager {
     /// Whether `id` is the window moved with the drag.
     pub(super) fn toplevel_dragged(&self, id: u64) -> bool {
         self.toplevel_drag.is_some_and(|drag| drag.id == id)
+    }
+
+    /// The strip window the drag has taken out of the layout.
+    pub(super) fn toplevel_strip_dragged(&self) -> Option<u64> {
+        let drag = self.toplevel_drag.filter(|drag| drag.strip.is_some())?;
+        (self.window_layout(drag.id) == Some(WindowLayout::Strip)).then_some(drag.id)
     }
 
     /// Start moving toplevels attached since the last tick, if shown.
@@ -112,10 +153,13 @@ impl WindowManager {
         id: u64,
     ) -> Option<Point<i32, Logical>> {
         let (surface, offset) = state.protocols.toplevel_drag.target()?;
-        if self.toplevel_drag.is_some() || self.surface_of(id).as_ref() != Some(&surface) {
+        if self.toplevel_drag.is_some()
+            || self.surface_of(id).as_ref() != Some(&surface)
+            || self.stays_put_in_scroll_mode(id)
+        {
             return None;
         }
-        Some(self.pointer_hotspot(offset))
+        Some(hotspot(self.client_dnd_pos(state), offset))
     }
 
     /// Begin the window drag of `id` once it is placed.
@@ -127,12 +171,14 @@ impl WindowManager {
         }
     }
 
-    /// Pointer motion: the window follows at its offset, once loose.
-    pub(super) fn toplevel_drag_motion(&mut self, state: &mut State, pos: Point<f64, Logical>) {
+    /// The drag moved: the window follows at its offset, once loose.
+    pub(super) fn toplevel_drag_motion(&mut self, state: &mut State) {
         self.end_finished_toplevel_drag(state);
+        let pos = self.client_dnd_pos(state);
         let Some(drag) = self.toplevel_drag.as_mut() else {
             return;
         };
+        drag.pos = pos;
         drag.distance = drag
             .distance
             .max((pos.x - drag.pointer_start.x).abs())
@@ -144,21 +190,28 @@ impl WindowManager {
             anchor,
             ..
         } = *drag;
-        let was_maximized = self.window_layout(id) == Some(WindowLayout::Maximized);
+        if self.toplevel_drag.is_some_and(|drag| drag.strip.is_some()) {
+            self.follow_lifted(state, id, offset);
+            return;
+        }
+        let layout = self.window_layout(id);
         if !self.shake_loose(id, anchor) {
             self.move_held_to_pointer_output(state, id);
             return;
         }
-        if was_maximized {
+        let shaken = !self.workspace_policy.edge_tiling;
+        let from_tile = shaken && matches!(layout, Some(WindowLayout::Tiled(_)));
+        if from_tile || layout == Some(WindowLayout::Maximized) {
             // Freed by this motion, which only restores it.
-            let shaken = !self.workspace_policy.edge_tiling;
             if let Some(drag) = self.toplevel_drag.as_mut() {
                 drag.shaken_loose |= shaken;
+                drag.shaken_from_start_tile |=
+                    from_tile && matches!(drag.layout, WindowLayout::Tiled(_));
             }
         } else if self.move_held_to_pointer_output(state, id) {
             return;
         }
-        let pointer = self.pointer_hotspot((0, 0).into());
+        let pointer = hotspot(pos, (0, 0).into());
         if let Some(window) = self.windows.get_mut(&id) {
             let offset = match frame {
                 Some(frame) => scaled_hotspot(offset, frame, window.geometry.size),
@@ -178,7 +231,10 @@ impl WindowManager {
     /// Whether the window `id` floats, restoring a maximized or tiled one
     /// if the pointer is far enough from `anchor` (Mutter's `update_move`).
     fn shake_loose(&mut self, id: u64, anchor: Point<i32, Logical>) -> bool {
-        let travel = self.pointer_hotspot(anchor);
+        let Some(pos) = self.toplevel_drag.map(|drag| drag.pos) else {
+            return false;
+        };
+        let travel = hotspot(pos, anchor);
         let travel = match self.window_layout(id) {
             Some(WindowLayout::Floating) => return true,
             Some(WindowLayout::Maximized) => travel.y.unsigned_abs(),
@@ -194,9 +250,10 @@ impl WindowManager {
     /// the travel and the attach point count from here on. Returns whether
     /// the window stays where it is rather than follow the pointer.
     fn move_held_to_pointer_output(&mut self, state: &State, id: u64) -> bool {
-        let (shaken, maximized_on) = self
-            .toplevel_drag
-            .map_or((false, None), |drag| (drag.shaken_loose, drag.maximized_on));
+        let Some(drag) = self.toplevel_drag else {
+            return false;
+        };
+        let (shaken, maximized_on) = (drag.shaken_loose, drag.maximized_on);
         let Some(window) = self.windows.get(&id).filter(|window| {
             window.layout == WindowLayout::Maximized
                 || (shaken && window.layout == WindowLayout::Floating)
@@ -206,7 +263,7 @@ impl WindowManager {
         let loose = window.layout == WindowLayout::Floating;
         let old = window.geometry;
         let restore = floating_rect(window);
-        let pointer = self.pointer_hotspot((0, 0).into());
+        let pointer = hotspot(drag.pos, (0, 0).into());
         let outputs = state.output_slices();
         let Some((name, output, work)) = outputs.iter().find_map(|(name, output)| {
             let work = Self::placement_work_area(state, Some(*output));
@@ -238,8 +295,11 @@ impl WindowManager {
             drag.anchor = pointer;
             drag.offset = pointer - work.loc;
             drag.frame = Some(work.size);
-            // Escape maximizes it here from now on.
-            drag.start = restore;
+            // Escape maximizes it here from now on; one that started
+            // tiled goes back to its tile's output.
+            if !drag.shaken_from_start_tile {
+                drag.start = restore;
+            }
             drag.maximized_on = Some(*output);
             if loose {
                 // Held again, as one maximized all along.
@@ -262,14 +322,24 @@ impl WindowManager {
         };
         let surface = self.surface_of(drag.id);
         let target = state.protocols.toplevel_drag.target();
-        if surface.is_some() && target.map(|(s, _)| s) == surface {
+        let valid = self.toplevel_drag_valid(state, drag);
+        if valid && surface.is_some() && target.map(|(s, _)| s) == surface {
             return;
         }
-        self.toplevel_drag = None;
         let layout = self.window_layout(drag.id);
         let how = ended
             .filter(|(ended, _)| Some(ended) == surface.as_ref())
             .map(|(_, how)| how);
+        if drag.strip.is_some() {
+            // A drop, or a drag or source that went away, leaves it here.
+            let drop = valid && surface.is_some() && how != Some(DragEnd::Cancelled);
+            self.end_strip_toplevel_drag(state, drop);
+            return;
+        }
+        self.toplevel_drag = None;
+        if !valid {
+            return;
+        }
         match how {
             Some(DragEnd::Cancelled) => self.return_toplevel_dragged(state, drag),
             // Held by its layout to the end, or again, it keeps it.
@@ -280,7 +350,7 @@ impl WindowManager {
                     && !self.is_launcher(drag.id) =>
             {
                 match snap_target_for_outputs_with_corners(
-                    self.pointer_pos,
+                    drag.pos,
                     &state.output_slices(),
                     state.primary_size().w,
                     self.workspace_policy.corner_tiling,
@@ -296,11 +366,133 @@ impl WindowManager {
             }
             _ => {}
         }
+        // A drag that moved the window picks the output it returns to
+        // after a monitor change, however it ended (Escape included).
+        if drag.loose || drag.maximized_on.is_some() {
+            self.note_preferred_output(state, drag.id);
+        }
         if self.focus_policy.grab_raises_at_end(drag.distance)
             && self.windows.contains_key(&drag.id)
         {
             self.raise_family(drag.id);
         }
+    }
+
+    /// Whether the window can still be moved the way its drag began.
+    fn toplevel_drag_valid(&self, state: &State, drag: ToplevelWindowDrag) -> bool {
+        let Some(lift) = drag.strip else {
+            // Scroll mode moves only its floating layer like this.
+            return self.mode != SessionMode::Scroll
+                || (self.floats_over_strip(drag.id) && !self.stays_put_in_scroll_mode(drag.id));
+        };
+        self.mode == SessionMode::Scroll
+            && !self.overview_open
+            && !state.protocols.shortcut_locked
+            && self.model.active_workspace() == lift.workspace
+            && self
+                .model
+                .window(drag.id)
+                .is_some_and(|entry| entry.workspace == lift.workspace)
+            && self.strip_owner_present(drag.id)
+            && self.window_layout(drag.id) == Some(WindowLayout::Strip)
+    }
+
+    /// Let go of a strip window: with `drop`, into the strip where the
+    /// pointer is; else back into the column it is still a member of.
+    pub(super) fn end_strip_toplevel_drag(&mut self, state: &mut State, drop: bool) {
+        let Some((id, lift, pos)) = self
+            .toplevel_drag
+            .and_then(|drag| Some((drag.id, drag.strip?, drag.pos)))
+        else {
+            return;
+        };
+        self.toplevel_drag = None;
+        self.pointer_scene_dirty.set(true);
+        // Over another output the drop is cancelled, as a strip move's is.
+        if drop && !self.strip_drag_left_output(id, pos) {
+            let owner = StripPointer {
+                id,
+                button: crate::focus_policy::BUTTON_LEFT,
+                workspace: lift.workspace,
+                work: self.strip_owner_work_area(state, id),
+                offset: lift.offset,
+            };
+            self.commit_strip_move(state, owner, pos, true);
+        } else if self.mode == SessionMode::Scroll {
+            if lift.shown
+                && self.windows.contains_key(&id)
+                && self.model.active_workspace() == lift.workspace
+            {
+                self.strip_view_mut(self.strip_key_of(id)).offset = lift.offset;
+            } else {
+                // The column takes its place again before the view goes to
+                // the focused one.
+                self.relayout_strip(state);
+                self.follow_focus(state);
+            }
+            self.relayout_strip(state);
+        }
+    }
+
+    /// Take the strip window `id` out of the layout to follow the pointer.
+    fn start_strip_toplevel_drag(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        offset: Point<i32, Logical>,
+        shown: bool,
+    ) {
+        if !self.takes_column(id) {
+            return;
+        }
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let (geometry, layout) = (window.geometry, window.layout);
+        let pos = self.client_dnd_pos(state);
+        let drag = ToplevelWindowDrag {
+            id,
+            offset,
+            frame: None,
+            anchor: geometry.loc,
+            loose: true,
+            shaken_loose: false,
+            shaken_from_start_tile: false,
+            maximized_on: None,
+            start: geometry,
+            layout,
+            pos,
+            pointer_start: pos,
+            distance: 0.0,
+            strip: Some(StripLift {
+                workspace: self.model.active_workspace(),
+                offset: self.strip_offset_of(&self.strip_key_of(id)),
+                shown,
+            }),
+        };
+        if !self.toplevel_drag_valid(state, drag) {
+            return;
+        }
+        self.cancel_strip_pointer(state);
+        self.settle(id);
+        self.column_animations.remove(&id);
+        self.toplevel_drag = Some(drag);
+        self.apply_focus_raise(state, Some(id), false);
+        self.relayout_strip(state);
+        self.follow_lifted(state, id, offset);
+    }
+
+    /// Put the lifted strip window, and its dialogs, at the pointer.
+    fn follow_lifted(&mut self, state: &State, id: u64, offset: Point<i32, Logical>) {
+        let Some(pos) = self.toplevel_drag.map(|drag| drag.pos) else {
+            return;
+        };
+        let loc = hotspot(pos, offset);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry.loc = loc;
+        }
+        self.center_scroll_dialogs(state);
+        self.pointer_scene_dirty.set(true);
     }
 
     /// Escape: the window goes back to where its drag began, in the layout
@@ -310,6 +502,18 @@ impl WindowManager {
             return;
         };
         let layout = window.layout;
+        // Mutter's `shaken_loose` wins over the initial tile: the window is
+        // maximized on the output it is on.
+        if drag.shaken_loose
+            && matches!(drag.layout, WindowLayout::Tiled(_))
+            && matches!(
+                layout,
+                WindowLayout::Floating | WindowLayout::Maximized | WindowLayout::Tiled(_)
+            )
+        {
+            self.apply_layout(state, drag.id, WindowLayout::Maximized);
+            return;
+        }
         if layout == drag.layout && !drag.loose {
             return;
         }
@@ -340,8 +544,11 @@ impl WindowManager {
         offset: Point<i32, Logical>,
         shown: bool,
     ) {
-        // Scroll-mode columns have no Mutter counterpart: they stay put.
-        if self.mode == super::SessionMode::Scroll {
+        if self.stays_put_in_scroll_mode(id) {
+            return;
+        }
+        if self.mode == SessionMode::Scroll && !self.floats_over_strip(id) {
+            self.start_strip_toplevel_drag(state, id, offset, shown);
             return;
         }
         let Some((layout, geometry)) = self.windows.get(&id).map(|w| (w.layout, w.geometry)) else {
@@ -356,6 +563,7 @@ impl WindowManager {
         let Some(start) = self.windows.get(&id).map(floating_rect) else {
             return;
         };
+        let pos = self.client_dnd_pos(state);
         self.toplevel_drag = Some(ToplevelWindowDrag {
             id,
             offset,
@@ -368,25 +576,34 @@ impl WindowManager {
                 .into(),
             loose: !held,
             shaken_loose: false,
+            shaken_from_start_tile: false,
             maximized_on: None,
             start,
             layout,
-            pointer_start: self.pointer_pos,
+            pos,
+            pointer_start: pos,
             distance: 0.0,
+            strip: None,
         });
         let raise = self.focus_policy.grab_raises_at_start();
         self.apply_focus_raise(state, Some(id), raise);
     }
 
-    /// Window geometry origin with the pointer at `offset` inside it
-    /// (Mutter truncates the pointer position).
-    fn pointer_hotspot(&self, offset: Point<i32, Logical>) -> Point<i32, Logical> {
-        (
-            (self.pointer_pos.x as i32).saturating_sub(offset.x),
-            (self.pointer_pos.y as i32).saturating_sub(offset.y),
-        )
-            .into()
+    /// Whether scroll mode keeps `id` where it is during its drag: a
+    /// launcher, or a dialog on its parent, floated or not.
+    fn stays_put_in_scroll_mode(&self, id: u64) -> bool {
+        self.mode == SessionMode::Scroll && (self.is_launcher(id) || self.scroll_attached(id))
     }
+}
+
+/// Window geometry origin with the pointer at `pos` being `offset` inside
+/// it (Mutter truncates the pointer position).
+fn hotspot(pos: Point<f64, Logical>, offset: Point<i32, Logical>) -> Point<i32, Logical> {
+    (
+        (pos.x as i32).saturating_sub(offset.x),
+        (pos.y as i32).saturating_sub(offset.y),
+    )
+        .into()
 }
 
 /// The hotspot `offset` of a frame of size `from`, at the same proportion

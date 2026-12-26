@@ -42,6 +42,10 @@ case "$1" in
                     printf 'GREF keyring prompt error: 25-keyring-unlock.png is empty\n'
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = settings-scenes ]; then
+                    printf 'script %s\nGREF settings scenes done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = workspace-swipe ]; then
                     printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -139,6 +143,30 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = popup-motion ]; then
+                    printf 'script %s\nGREF popup motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = popup-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"switcher-popup-out","error":"fake switcher boom"}\n' >"${arg%:/out:Z}/popup-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = message-motion ]; then
+                    printf 'script %s\nGREF message motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = message-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"card-expand","error":"fake card boom"}\n' >"${arg%:/out:Z}/message-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = shield-motion ]; then
                     printf 'script %s\nGREF shield motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -159,6 +187,42 @@ case "$1" in
                     for arg in "$@"; do
                         case "$arg" in
                             *:/out:Z) printf '{"stage":"search-show","error":"fake search boom"}\n' >"${arg%:/out:Z}/overview-transitions.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-thumbnails ]; then
+                    printf 'script %s\nGREF overview thumbnails done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-thumbnails-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"thumbnail-add","error":"fake thumbnail boom"}\n' >"${arg%:/out:Z}/overview-thumbnails.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-drag ]; then
+                    printf 'script %s\nGREF overview drag done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-drag-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"drag-begin","error":"fake drag boom"}\n' >"${arg%:/out:Z}/overview-drag.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel ]; then
+                    printf 'script %s\nGREF overview hover panel done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"hover-leave","error":"fake hover boom"}\n' >"${arg%:/out:Z}/overview-hover-panel.json" ;;
                         esac
                     done
                     exit 1
@@ -532,11 +596,43 @@ check_failure_log desktop-motion 'GREF desktop motion done' --transient-motion
 grep -Fq "capture incomplete (no 'GREF transient motion done')" "$TMP/desktop-motion.stderr"
 check_failure_log transient-motion-error 'transient-motion.json: stage=osd-show error=fake osd boom' --transient-motion
 check_annotation transient-motion-error 'transient-motion.js stage=osd-show: fake osd boom'
-[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 3 ]
 node "$ROOT/scripts/lib/tuna-transient-motion-tests.mjs" "$TMP/fake-transient-motion"
 printf 'image synthetic\n' >"$TMP/fake-transient-motion/image.txt"
 python3 "$ROOT/scripts/tuna-transient-motion-reference" --capture "$TMP/fake-transient-motion" \
     --out "$TMP/fake-transient-motion-reference.json" >/dev/null
+
+# --popup-motion likewise.
+mkdir -p "$TMP/popup-motion"
+TUNA_GREF_TEST_MODE=popup-motion TUNA_GREF_TEST_DIR="$TMP/popup-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --popup-motion --out "$TMP/out-popup-motion" >"$TMP/popup-motion.stdout" 2>"$TMP/popup-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=popup-motion.js' "$TMP/out-popup-motion/gnome-shell.log"
+check_failure_log transient-motion 'GREF transient motion done' --popup-motion
+grep -Fq "capture incomplete (no 'GREF popup motion done')" "$TMP/transient-motion.stderr"
+check_failure_log popup-motion-error 'popup-motion.json: stage=switcher-popup-out error=fake switcher boom' --popup-motion
+check_annotation popup-motion-error 'popup-motion.js stage=switcher-popup-out: fake switcher boom'
+[ "$(grep -c 'popup-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+node "$ROOT/scripts/lib/tuna-popup-motion-tests.mjs" "$TMP/fake-popup-motion"
+printf 'image synthetic\n' >"$TMP/fake-popup-motion/image.txt"
+python3 "$ROOT/scripts/tuna-popup-motion-reference" --capture "$TMP/fake-popup-motion" \
+    --out "$TMP/fake-popup-motion-reference.json" >/dev/null
+
+# --message-motion likewise.
+mkdir -p "$TMP/message-motion"
+TUNA_GREF_TEST_MODE=message-motion TUNA_GREF_TEST_DIR="$TMP/message-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --message-motion --out "$TMP/out-message-motion" >"$TMP/message-motion.stdout" 2>"$TMP/message-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=message-motion.js' "$TMP/out-message-motion/gnome-shell.log"
+check_failure_log transient-motion 'GREF transient motion done' --message-motion
+grep -Fq "capture incomplete (no 'GREF message motion done')" "$TMP/transient-motion.stderr"
+check_failure_log message-motion-error 'message-motion.json: stage=card-expand error=fake card boom' --message-motion
+check_annotation message-motion-error 'message-motion.js stage=card-expand: fake card boom'
+[ "$(grep -c 'message-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+node "$ROOT/scripts/lib/tuna-message-motion-tests.mjs" "$TMP/fake-message-motion"
+printf 'image synthetic\n' >"$TMP/fake-message-motion/image.txt"
+python3 "$ROOT/scripts/tuna-message-motion-reference" --capture "$TMP/fake-message-motion" \
+    --out "$TMP/fake-message-motion-reference.json" >/dev/null
 
 # --shield-motion likewise.
 mkdir -p "$TMP/shield-motion"
@@ -560,7 +656,9 @@ python3 "$ROOT/scripts/tuna-shield-motion-reference" --capture "$TMP/fake-shield
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
 grep -Fq -- '# --transient-motion runs transient-motion.js' "$TMP/help"
+grep -Fq -- '# --popup-motion runs popup-motion.js' "$TMP/help"
 grep -Fq -- '# --shield-motion runs shield-motion.js' "$TMP/help"
+grep -Fq -- '# --message-motion runs message-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
 grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
@@ -780,6 +878,72 @@ node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview
 echo 'image fake' >"$TMP/fake-transitions/image.txt"
 "$ROOT/scripts/tuna-overview-transitions-reference" --capture "$TMP/fake-transitions" \
     --out "$TMP/fake-transitions/reference.json" >/dev/null
+
+# --overview-thumbnails likewise.
+mkdir -p "$TMP/overview-thumbnails"
+TUNA_GREF_TEST_MODE=overview-thumbnails TUNA_GREF_TEST_DIR="$TMP/overview-thumbnails" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-thumbnails --out "$TMP/out-overview-thumbnails" >"$TMP/overview-thumbnails.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-thumbnails.js' "$TMP/out-overview-thumbnails/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-thumbnails
+grep -Fq "capture incomplete (no 'GREF overview thumbnails done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-thumbnails-error \
+    'overview-thumbnails.json: stage=thumbnail-add error=fake thumbnail boom' --overview-thumbnails
+check_annotation overview-thumbnails-error 'overview-thumbnails.js stage=thumbnail-add: fake thumbnail boom'
+[ "$(grep -c 'overview-thumbnails\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-thumbnails runs overview-thumbnails.js' "$TMP/help"
+
+# overview-thumbnails.js itself, against a fake GNOME; the record it saves must
+# satisfy the distiller.
+mkdir "$TMP/fake-thumbnails"
+node "$ROOT/scripts/lib/tuna-overview-thumbnails-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-thumbnails.js" "$TMP/fake-thumbnails"
+echo 'image fake' >"$TMP/fake-thumbnails/image.txt"
+"$ROOT/scripts/tuna-overview-thumbnails-reference" --capture "$TMP/fake-thumbnails" \
+    --out "$TMP/fake-thumbnails/reference.json" >/dev/null
+
+# --overview-drag likewise.
+mkdir -p "$TMP/overview-drag"
+TUNA_GREF_TEST_MODE=overview-drag TUNA_GREF_TEST_DIR="$TMP/overview-drag" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-drag --out "$TMP/out-overview-drag" >"$TMP/overview-drag.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-drag.js' "$TMP/out-overview-drag/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-drag
+grep -Fq "capture incomplete (no 'GREF overview drag done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-drag-error \
+    'overview-drag.json: stage=drag-begin error=fake drag boom' --overview-drag
+check_annotation overview-drag-error 'overview-drag.js stage=drag-begin: fake drag boom'
+[ "$(grep -c 'overview-drag\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-drag runs overview-drag.js' "$TMP/help"
+
+# overview-drag.js itself, against a fake GNOME; the record it saves must
+# satisfy the distiller.
+mkdir "$TMP/fake-drag"
+node "$ROOT/scripts/lib/tuna-overview-drag-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-drag.js" "$TMP/fake-drag"
+echo 'image fake' >"$TMP/fake-drag/image.txt"
+"$ROOT/scripts/tuna-overview-drag-reference" --capture "$TMP/fake-drag" \
+    --out "$TMP/fake-drag/reference.json" >/dev/null
+
+# --overview-hover-panel likewise.
+mkdir -p "$TMP/overview-hover-panel"
+TUNA_GREF_TEST_MODE=overview-hover-panel TUNA_GREF_TEST_DIR="$TMP/overview-hover-panel" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-hover-panel --out "$TMP/out-overview-hover-panel" >"$TMP/overview-hover-panel.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-hover-panel.js' "$TMP/out-overview-hover-panel/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-hover-panel
+grep -Fq "capture incomplete (no 'GREF overview hover panel done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-hover-panel-error \
+    'overview-hover-panel.json: stage=hover-leave error=fake hover boom' --overview-hover-panel
+check_annotation overview-hover-panel-error 'overview-hover-panel.js stage=hover-leave: fake hover boom'
+[ "$(grep -c 'overview-hover-panel\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-hover-panel runs overview-hover-panel.js' "$TMP/help"
+mkdir "$TMP/fake-hover"
+node "$ROOT/scripts/lib/tuna-overview-hover-panel-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-hover-panel.js" "$TMP/fake-hover"
+echo 'image fake' >"$TMP/fake-hover/image.txt"
+"$ROOT/scripts/tuna-overview-hover-panel-reference" --capture "$TMP/fake-hover" \
+    --out "$TMP/fake-hover/reference.json" >/dev/null
 
 # --pointer-a11y runs its own script, with motion, and needs its own marker.
 mkdir -p "$TMP/pointer-a11y"
@@ -1131,6 +1295,14 @@ if compare_pair other-app '[320,206,640,420]' true || grep '^::' "$TMP/pair/stdo
     exit 1
 fi
 
+# --settings-scenes runs its own script and needs its own marker (P-ST-11, #365).
+node --input-type=module --check <"$ROOT/tests/gnome-reference/settings-scenes.js"
+mkdir -p "$TMP/settings-scenes"
+TUNA_GREF_TEST_MODE=settings-scenes TUNA_GREF_TEST_DIR="$TMP/settings-scenes" \
+    PATH="$TMP:$PATH" PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --settings-scenes --out "$TMP/out-settings-scenes" >/dev/null 2>&1
+grep -Fxq 'script GREF_SCRIPT=settings-scenes.js' "$TMP/out-settings-scenes/gnome-shell.log"
+
 # --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
 node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"
 mkdir -p "$TMP/keyring-prompt"
@@ -1240,7 +1412,10 @@ steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-c
     grid grid-first grid-next grid-up grid-close
     qs qs-next qs-next-2 qs-close
     switcher switcher-next switcher-release
-    notify notify-focus notify-close"
+    notify notify-focus notify-close
+    run-dialog run-dialog-close
+    logout-dialog logout-tab logout-tab-2 logout-close
+    keyring-dialog keyring-tab keyring-tab-2 keyring-close lock lock-prompt lock-type lock-leave"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -1275,9 +1450,16 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     exit 1
 fi
 [ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 10 ] # GitHub shows ten a step
+# A comma or colon ends a workflow command's property, cutting the title short.
+if grep '^::notice ' "$TMP/orca-complete.stdout" | sed 's/^::notice title=//; s/::.*//' | grep '[,:]'; then
+    echo 'a notice title holds a property separator' >&2
+    exit 1
+fi
 grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  | fake group-switcher%0A=== group-switcher-overview%0A  | fake group-switcher-overview' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
+    "$TMP/orca-complete.stdout"
+grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== keyring-dialog%0A  | fake keyring-dialog%0A=== keyring-tab%0A  | fake keyring-tab%0A=== keyring-tab-2%0A  | fake keyring-tab-2%0A=== keyring-close%0A  | fake keyring-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
@@ -1367,15 +1549,60 @@ const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 
 // failAt: the step whose mark throws. unmapped: a probe that never maps.
-function load({failAt = null, unmapped = null} = {}) {
-    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map();
+// shield: whether GNOME has a screen shield; prompts: whether Return raises
+// the unlock prompt; cancels: whether Escape cancels it.
+function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true,
+    logoutOpens = true, logoutCloses = true, keyringOpens = true, keyringCloses = true} = {}) {
+    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
+    // UnlockDialog, as far as the script sees it. _fail shows the curtain.
+    const dialog = {_promptBox: {}, _clock: {}, _authPrompt: null, _fail() {
+        this._activePage = this._clock;
+        events.push('curtain');
+    }};
+    dialog._activePage = dialog._clock;
+    let onFailed = null, onCancelled = null;
+    // EndSessionDialog, opened over D-Bus and closed by Escape.
+    const endSessionDialog = {state: 'closed'};
+    const up = () => dialog._activePage === dialog._promptBox;
+    // GNOME's keyring prompt, raised by the real client and left with Escape.
+    class Widget {
+        mapped = true;
+        constructor(style = null, children = []) { Object.assign(this, {style, children}); }
+        has_style_class_name(name) { return this.style === name; }
+        get_children() { return this.children; }
+    }
+    class Entry extends Widget {}
+    const keyringDialog = new Widget('prompt-dialog', [new Entry()]);
+    let keyring = false;
+    const screenShield = {
+        _dialog: dialog,
+        lock: animate => {
+            // Locking disables the shell's keyring component.
+            keyring = false;
+            events.push(`lock ${animate}`);
+        },
+        showDialog: () => events.push('show dialog'),
+    };
+    const raisePrompt = () => {
+        dialog._activePage = dialog._promptBox;
+        dialog._authPrompt = {
+            setMessage() {},
+            setQuestion: question => events.push(`question ${question}`),
+        };
+        // As GNOME 51's _ensureAuthPrompt(): both signals are bound to the
+        // _fail of this moment, so reassigning it later changes nothing.
+        onFailed = dialog._fail.bind(dialog);
+        onCancelled = dialog._fail.bind(dialog);
+        // The stubbed display manager fails the verification.
+        onFailed();
+    };
     const fakes = {
         Clutter: {
             InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'},
             KeyState: {PRESSED: '+', RELEASED: '-'},
             ...Object.fromEntries(['Super_L', 'Control_L', 'Alt_L', 'Shift_L', 'Tab', 'Escape', 'Left',
-                'Right', 'Up', 'Down', ...'avnsprobe'].map(key => [`KEY_${key}`, key])),
+                'Right', 'Up', 'Down', 'Return', 'F2', ...'avnsprobetuk'].map(key => [`KEY_${key}`, key])),
         },
         Gio: {
             _promisify() {},
@@ -1385,6 +1612,12 @@ function load({failAt = null, unmapped = null} = {}) {
             SubprocessFlags: {NONE: 0},
             Settings: class { set_boolean() {} },
             DBus: {session: {call: async (_name, _path, _iface, method, args) => {
+                if (method === 'Open') {
+                    if (!logoutOpens)
+                        throw new Error('fake Open refusal');
+                    endSessionDialog.state = 'opened';
+                    events.push(`${_path} ${method} ${args.type} ${JSON.stringify(args.value)}`);
+                }
                 if (method === 'Notify')
                     keys.push(args.value);
                 return {deepUnpack: () => [true]};
@@ -1395,10 +1628,18 @@ function load({failAt = null, unmapped = null} = {}) {
                     if (name === failAt)
                         throw new Error(`fake failure at ${name}`);
                     steps.set(name, keys = []);
+                    pages.set(name, up() ? 'prompt' : 'curtain');
                 },
                 close() {},
             })})},
             Subprocess: {new: argv => {
+                if (argv[0] === '/bin/sh') {
+                    assert.deepEqual(argv,
+                        ['/bin/sh', '/proof-lib/tuna-keyring-prompt-client.sh', 'unlock', '/fake/run']);
+                    keyring = keyringOpens;
+                    events.push('keyring client');
+                    return {force_exit: () => events.push('keyring client exit')};
+                }
                 assert.deepEqual(argv.slice(0, 3),
                     ['/usr/bin/python3', '/proof-lib/tuna-orca-speech.py', 'window']);
                 const title = argv[3];
@@ -1412,18 +1653,38 @@ function load({failAt = null, unmapped = null} = {}) {
         GLib: {
             getenv: () => null,
             get_monotonic_time: () => 0,
+            get_user_runtime_dir: () => '/fake/run',
             Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
         },
-        Main: {overview: {visible: false, hide() {}}},
+        Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null,
+            endSessionDialog},
+        ModalDialog: {State: {CLOSED: 'closed'}},
+        St: {Widget, Entry},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             display: {focus_window: null},
             get_window_actors: () => windows.map(title => ({meta_window: {get_title: () => title}})),
-            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+            stage: {mapped: true, get_children: () => keyring ? [keyringDialog] : [], context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
                 notify_keyval: (_time, key, state) => {
                     assert(key, 'an unknown key');
                     held[state === '+' ? 'add' : 'delete'](key);
                     keys?.push(`${state}${key}`);
+                    if (state !== '-')
+                        return;
+                    if (key === 'Return' && prompts)
+                        raisePrompt();
+                    else if (key === 'Escape' && endSessionDialog.state === 'opened') {
+                        if (logoutCloses)
+                            endSessionDialog.state = 'closed';
+                    } else if (key === 'Escape' && keyring) {
+                        if (keyringCloses)
+                            keyring = false;
+                    } else if (key === 'Escape') {
+                        if (up() && cancels)
+                            onCancelled();
+                    } else if (up()) {
+                        onFailed();
+                    }
                 },
             })})})}},
         },
@@ -1431,7 +1692,7 @@ function load({failAt = null, unmapped = null} = {}) {
     };
     const run = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
-    return {run, events, running, held, steps};
+    return {run, events, running, held, steps, pages, up};
 }
 
 const tap = key => `+${key} -${key}`;
@@ -1459,6 +1720,78 @@ const tests = {
         };
         assert.deepEqual(Object.fromEntries(Object.keys(want).map(name => [name, pressed[name]])), want);
         assert.equal(fake.events.at(-1), 'GREF orca done');
+    },
+    async 'the Log Out dialog is opened, walked with Tab and left with Escape'() {
+        const fake = load();
+        await fake.run();
+        const pressed = [...fake.steps]
+            .filter(([name]) => name.startsWith('logout-'))
+            .map(([name, keys]) => [name, keys.join(' ')]);
+        assert.deepEqual(pressed, [
+            ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
+            ['logout-close', tap('Escape')],
+        ]);
+        // Type 0 is Log Out; gnome-session gives it 60 seconds.
+        assert(fake.events.includes(
+            '/org/gnome/SessionManager/EndSessionDialog Open (uuuao) [0,0,60,[]]'));
+    },
+    async 'a Log Out dialog that does not open or close is named'() {
+        const refused = load({logoutOpens: false});
+        await assert.rejects(refused.run(), {message: 'fake Open refusal'});
+        assert(refused.steps.has('run-dialog-close') && !refused.steps.has('logout-tab'));
+        const stuck = load({logoutCloses: false});
+        await assert.rejects(stuck.run(), {message: 'Escape left the Log Out dialog up'});
+        assert(!stuck.steps.has('lock'));
+    },
+    async 'the run dialog, Log Out and the lock screen come last'() {
+        const fake = load();
+        await fake.run();
+        const pressed = [...fake.steps].slice(-14).map(([name, keys]) => [name, keys.join(' ')]);
+        assert.deepEqual(pressed, [
+            ['run-dialog', combo('Alt_L', 'F2')], ['run-dialog-close', tap('Escape')],
+            ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
+            ['logout-close', tap('Escape')],
+            ['keyring-dialog', ''], ['keyring-tab', tap('Tab')], ['keyring-tab-2', tap('Tab')],
+            ['keyring-close', tap('Escape')],
+            ['lock', ''], ['lock-prompt', tap('Return')],
+            ['lock-type', [...'tunaspeak'].map(tap).join(' ')], ['lock-leave', tap('Escape')],
+        ]);
+        assert(fake.events.includes('lock false'));
+        assert(fake.events.includes('question Password'));
+    },
+    async 'a keyring failure still records the lock screen, then fails the run'() {
+        for (const [options, message] of [
+            [{keyringOpens: false}, 'no keyring dialog with a password entry in 30 s'],
+            [{keyringCloses: false}, 'Escape left the keyring dialog up'],
+        ]) {
+            const fake = load(options);
+            await assert.rejects(fake.run(), {message});
+            assert(fake.steps.has('lock-leave'), message);
+            assert(fake.events.includes('keyring client exit'), message);
+            assert(!fake.events.includes('GREF orca done'), message);
+        }
+    },
+    async 'the prompt outlives the stubbed failure until Escape leaves it'() {
+        const fake = load();
+        await fake.run();
+        // The page each step starts on, and the one the run ends on.
+        assert.equal(fake.pages.get('lock-type'), 'prompt');
+        assert.equal(fake.pages.get('lock-leave'), 'prompt');
+        assert(!fake.up(), 'lock-leave never reached the curtain');
+        assert.equal(fake.events.filter(e => e === 'curtain').length, 1);
+    },
+    async 'an Escape that leaves the prompt up is named'() {
+        const fake = load({cancels: false});
+        await assert.rejects(fake.run(), {message: 'Escape left the unlock prompt up'});
+        assert(!fake.events.includes('GREF orca done'));
+    },
+    async 'no screen shield or no prompt is named'() {
+        const bare = load({shield: false});
+        await assert.rejects(bare.run(), {message: 'no screen shield to lock'});
+        assert(!bare.steps.has('lock-prompt'));
+        const silent = load({prompts: false});
+        await assert.rejects(silent.run(), {message: 'Return raised no unlock prompt'});
+        assert(!silent.steps.has('lock-type'));
     },
     async 'Alpha then Beta open between the group switcher and the top bar, and close at the end'() {
         const fake = load();
@@ -1687,9 +2020,15 @@ python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-transient-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-popup-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-message-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-thumbnails-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-drag-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-hover-panel-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-settings-scenes-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'

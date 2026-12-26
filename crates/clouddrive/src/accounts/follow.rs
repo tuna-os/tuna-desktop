@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::{pin, Pin};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -19,12 +21,33 @@ use zeroize::Zeroizing;
 use super::{list, open_drive, password, usable, Account, Error, Names, Usable};
 use super::{BUS_NAME, MANAGER_PATH};
 use crate::schedule::{Alarm, Woken};
-use crate::service::{Served, Service};
+use crate::service::{Served, Service, Take};
 
 /// The usual delay of [`follow`]: one change in Settings is several signals.
 pub const SETTLE: Duration = Duration::from_millis(500);
 
 const BUS: &str = "org.freedesktop.DBus";
+
+/// Moves a folder to the Trash. An error means that it is where it was.
+pub type Trash = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+
+/// The desktop's Trash, by `gio`, which renames or fails: it never copies or
+/// deletes.
+fn gio_trash(folder: &Path) -> io::Result<()> {
+    let status = Command::new("gio")
+        .arg("trash")
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // Its errors name the folder.
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("gio trash failed"))
+    }
+}
 
 /// Following of the accounts. Dropping it ends that, also a question for a
 /// password. The folders stay served.
@@ -39,7 +62,11 @@ impl Drop for Following {
 
 /// Serves a drive for each account that [`open`](super::open) would open one
 /// for, on a `connection` that [serves](crate::service::serve) no folders yet,
-/// and adds and removes folders as the accounts change. Goes on until the
+/// and adds and removes folders as the accounts change. A folder closed because
+/// its account is removed or has Files switched off has its unsynced files
+/// counted and signalled (`UnsyncedCounted`), and can be moved to the Trash
+/// (`RemoveFolder`) until the account is back or following ends. A restart
+/// forgets which folders these are. Goes on until the
 /// result is dropped or the connection closes. Call it once for a service: two
 /// drives must not share a folder.
 ///
@@ -63,22 +90,67 @@ pub async fn follow(
     state: &Path,
     settle: Duration,
 ) -> zbus::Result<Following> {
+    follow_with_trash(connection, home, state, settle, Arc::new(gio_trash)).await
+}
+
+/// [`follow`], with another Trash for `RemoveFolder`.
+pub async fn follow_with_trash(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    trash: Trash,
+) -> zbus::Result<Following> {
+    start(connection, home, state, settle, trash, None).await
+}
+
+/// [`follow`], with placeholders, as
+/// [`open_with_placeholders`](super::open_with_placeholders) has them.
+pub async fn follow_with_placeholders(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    data: &Path,
+) -> zbus::Result<Following> {
+    let data = Some(data.to_owned());
+    start(connection, home, state, settle, Arc::new(gio_trash), data).await
+}
+
+async fn start(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    trash: Trash,
+    data: Option<PathBuf>,
+) -> zbus::Result<Following> {
     let service = Service::on(connection).await?;
     // Before the first listing, so that no change between the two is lost.
     let signals = Signals::subscribe(connection).await?;
     let alarm = Arc::<Alarm>::default();
     let following = Following(alarm.clone());
+    // Also of accounts that are gone, which are never opened. A damaged file
+    // names none, and nothing is opened then.
+    if let Ok(names) = Names::read(home, state) {
+        for root in names.mounted_roots() {
+            service.refuse_removal(root);
+        }
+    }
     let follower = Follower {
         connection: connection.clone(),
         service,
         home: home.to_owned(),
         state: state.to_owned(),
+        data,
         settle,
         alarm,
         signals,
         due: None,
         listing: Some(Box::pin(list_first(connection.clone()))),
         slots: BTreeMap::new(),
+        trash,
+        names: Arc::default(),
     };
     std::thread::Builder::new()
         .name("clouddrive-accounts".into())
@@ -182,6 +254,9 @@ impl Signals {
 struct Slot {
     /// The account in the last listing, if it can be used.
     wanted: Option<Usable>,
+    /// The last listing does not have it with Files on: it was removed, or
+    /// Files was switched off.
+    gone: bool,
     /// The last listing was not acted upon yet: one try for each.
     due: bool,
     asking: Option<Asking>,
@@ -208,6 +283,8 @@ struct Follower {
     service: Service,
     home: PathBuf,
     state: PathBuf,
+    /// Of the content folders, with placeholders.
+    data: Option<PathBuf>,
     settle: Duration,
     alarm: Arc<Alarm>,
     signals: Signals,
@@ -215,6 +292,9 @@ struct Follower {
     due: Option<Instant>,
     listing: Option<Listing>,
     slots: BTreeMap<String, Slot>,
+    trash: Trash,
+    /// Held while the folder names are changed, also by a removal.
+    names: Arc<Mutex<()>>,
 }
 
 impl Follower {
@@ -227,10 +307,12 @@ impl Follower {
             self.advance(&mut cx);
             // A listing that is running comes before the next one.
             let due = self.due.filter(|_| self.listing.is_none());
-            if self.alarm.wait(due) == Woken::Stopped {
-                return;
+            if self.alarm.wait(due, None) == Woken::Stopped {
+                break;
             }
         }
+        // Nothing would notice any more that an account is back.
+        self.service.keep_all();
     }
 
     /// Goes on with everything as far as it can without waiting.
@@ -252,13 +334,18 @@ impl Follower {
             }
         }
         let mut slots = std::mem::take(&mut self.slots);
-        slots.retain(|_, slot| self.advance_slot(slot, cx));
+        slots.retain(|id, slot| self.advance_slot(id, slot, cx));
         self.slots = slots;
     }
 
     fn want(&mut self, accounts: Vec<Account>) {
-        for slot in self.slots.values_mut() {
+        for id in accounts.iter().filter_map(|account| account.id.as_deref()) {
+            self.service.keep(id);
+        }
+        for (id, slot) in &mut self.slots {
             slot.wanted = None;
+            // Also one that cannot be used, such as one that needs attention.
+            slot.gone = !accounts.iter().any(|a| a.id.as_ref() == Some(id));
         }
         for account in usable(accounts)
             .into_iter()
@@ -266,16 +353,22 @@ impl Follower {
         {
             let slot = self.slots.entry(account.id.clone()).or_default();
             slot.wanted = Some(account);
+            slot.gone = false;
             slot.due = true;
         }
     }
 
     /// Returns whether there is anything left to keep of the slot.
-    fn advance_slot(&self, slot: &mut Slot, cx: &mut Context<'_>) -> bool {
+    fn advance_slot(&self, id: &str, slot: &mut Slot, cx: &mut Context<'_>) -> bool {
         let identity = slot.wanted.as_ref().map(Usable::identity);
         let is_wanted = |of: &String| Some(of) == identity.as_ref();
         if let Some(open) = slot.open.take_if(|open| !is_wanted(&open.identity)) {
             self.service.remove(&open.served);
+            if slot.gone {
+                let take = self.take(id);
+                self.service.offer_removal(id, open.served.clone(), take);
+                self.service.count_unsynced(open.served);
+            }
         }
         // Dropping the question ends the wait for its answer.
         slot.asking.take_if(|asking| !is_wanted(&asking.identity));
@@ -308,9 +401,23 @@ impl Follower {
         true
     }
 
+    /// How the folder of the account `id` is removed.
+    fn take(&self, id: &str) -> Take {
+        let (home, state) = (self.home.clone(), self.state.clone());
+        let (trash, names, id) = (self.trash.clone(), self.names.clone(), id.to_owned());
+        Box::new(move |root| {
+            let _names = names.lock().unwrap_or_else(PoisonError::into_inner);
+            // Read first: with a damaged file nothing is moved.
+            let mut folders = Names::read(&home, &state).map_err(io::Error::other)?;
+            trash(Path::new(root))?;
+            Ok(folders.forget(&id).is_ok())
+        })
+    }
+
     /// `None` if the folder of the account is missing: that needs no password.
     fn ask(&self, account: &Usable) -> Option<Asking> {
         let names = Names::read(&self.home, &self.state).ok()?;
+        names.mountable(&account.id, self.data.as_deref()).ok()?;
         names.existing(&account.id).ok()?;
         let (connection, path) = (self.connection.clone(), account.path.clone());
         Some(Asking {
@@ -325,8 +432,12 @@ impl Follower {
         account: &Usable,
         password: Option<Zeroizing<String>>,
     ) -> Option<(Open, Arc<AtomicBool>)> {
+        let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names = Names::read(&self.home, &self.state).ok()?;
-        let folder = open_drive(account, password, &mut names).ok()?;
+        let folder = open_drive(account, password, &mut names, self.data.as_deref()).ok()?;
+        for root in names.mounted_roots() {
+            self.service.refuse_removal(root);
+        }
         let released = Arc::<AtomicBool>::default();
         let (tell, alarm) = (released.clone(), self.alarm.clone());
         let served = self.service.add(folder, move || {

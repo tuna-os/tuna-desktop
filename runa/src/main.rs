@@ -54,6 +54,7 @@ mod shared {
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
+    #[path = "../../shell-agents/src/keyring_exchange.rs"]
     pub mod keyring_exchange;
     pub mod launcher_entries;
     pub mod layout_mode;
@@ -72,6 +73,7 @@ mod shared {
     pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
+    #[path = "../../shell-agents/src/polkit_requests.rs"]
     pub mod polkit_requests;
     pub mod printers;
     pub mod privacy;
@@ -376,6 +378,7 @@ fn test_dispatch_guard() -> impl Drop {
 }
 
 fn main() {
+    tuna_shell_agents::set_program(NAME);
     words::start();
     guard::start();
     motion::start();

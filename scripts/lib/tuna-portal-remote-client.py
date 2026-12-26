@@ -182,6 +182,118 @@ elif mode == 'touch':
         process.wait()
         process.stdin.close()
         process.stdout.close()
+elif mode == 'refresh':
+    # R-EIS-REFRESH: the layout changes under a live libei connection.
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'refresh'], pass_fds=(fd,),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    def receipt(expected):
+        if not select.select([process.stdout], [], [], 20)[0]:
+            raise RuntimeError('libei refresh sender never reported ' + repr(expected))
+        line = process.stdout.readline()
+        if line != expected:
+            raise RuntimeError('expected ' + repr(expected) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+        print(line.decode(), end='', flush=True)
+    def pressed_keys():
+        return json.loads(Path('/out/compositor-state.json').read_text())['seat_pressed_key_count']
+    def layout(name):
+        # Where GNOME Settings writes it, which the shell reads.
+        subprocess.run(['gsettings', 'set', 'org.gnome.desktop.input-sources', 'sources',
+                        "[('xkb', '" + name + "')]"],
+                       env={**os.environ, 'GSETTINGS_BACKEND': 'dconf'}, check=True, timeout=10)
+    try:
+        receipt(b'libei keyboard resumed, Shift held\n')
+        wait_for(5, lambda: pressed_keys() == 1, 'held libei Shift never reached seat state')
+        layout('de')
+        process.stdin.write(b'\n')
+        receipt(b'libei keyboard replaced with a new keymap\n')
+        wait_for(5, lambda: pressed_keys() == 0, 'Shift stayed held across the device replacement')
+        # The GTK client takes the new wl_keyboard keymap.
+        time.sleep(1)
+        before = len(json.loads(Path('/out/input.json').read_text())['keys'])
+        process.stdin.write(b'\n')
+        receipt(b'libei key sent on the new keyboard\n')
+        def typed():
+            keys = json.loads(Path('/out/input.json').read_text())['keys'][before:]
+            # Evdev 44 is XKB 52; keyval 0x79 is a lowercase y.
+            return any(key == {'keyval': 0x79, 'keycode': 52} for key in keys)
+        wait_for(5, typed, 'the new keyboard did not type y in the GTK client')
+        out.with_suffix('.refresh-input.json').write_text(Path('/out/input.json').read_text())
+        process.stdin.write(b'\n')
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei refresh sender exited ' + str(process.returncode))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+        layout('us')
+elif mode == 'modifiers':
+    # R-EIS-MODIFIERS: the sender learns Caps Lock only from
+    # ei_keyboard.modifiers: off at first, then on, then off.
+    # R-REMOTE-LOCKSTATE: the portal backend owns the Mutter session, so this
+    # process may not read its lock state.
+    def mutter(path, iface, method, args):
+        return bus.call_sync('org.gnome.Mutter.RemoteDesktop', path, iface, method, args, None,
+                             Gio.DBusCallFlags.NONE, 10000, None).unpack()
+    parent = '/org/gnome/Mutter/RemoteDesktop/Session'
+    xml, = mutter(parent, 'org.freedesktop.DBus.Introspectable', 'Introspect', None)
+    paths = [parent + '/' + node.path for node in Gio.DBusNodeInfo.new_for_xml(xml).nodes]
+    if not paths: raise RuntimeError('no live Mutter remote session to read')
+    for path in paths:
+        for name in ('CapsLockState', 'NumLockState'):
+            try:
+                mutter(path, 'org.freedesktop.DBus.Properties', 'Get',
+                       GLib.Variant('(ss)', ('org.gnome.Mutter.RemoteDesktop.Session', name)))
+            except GLib.Error as error:
+                remote = Gio.DBusError.get_remote_error(error)
+                if remote != 'org.freedesktop.DBus.Error.AccessDenied':
+                    raise RuntimeError(name + ' refused with ' + str(remote) + ', not AccessDenied')
+            else: raise RuntimeError('a foreign caller read ' + name)
+        properties, = mutter(path, 'org.freedesktop.DBus.Properties', 'GetAll',
+                             GLib.Variant('(s)', ('org.gnome.Mutter.RemoteDesktop.Session',)))
+        if {'CapsLockState', 'NumLockState'} & set(properties):
+            raise RuntimeError('GetAll gave a foreign caller the lock state')
+    print('remote lock state: foreign reads denied', flush=True)
+    # R-REMOTE-KEYMAP: nor set the session's keymap or read it.
+    for path in paths:
+        for interface_name, method, args in (
+                ('org.gnome.Mutter.RemoteDesktop.Session', 'SetKeymap', GLib.Variant('(a{sv})', ({},))),
+                ('org.freedesktop.DBus.Properties', 'Get',
+                 GLib.Variant('(ss)', ('org.gnome.Mutter.RemoteDesktop.Session', 'CurrentKeymap')))):
+            try:
+                mutter(path, interface_name, method, args)
+            except GLib.Error as error:
+                remote = Gio.DBusError.get_remote_error(error)
+                if remote != 'org.freedesktop.DBus.Error.AccessDenied':
+                    raise RuntimeError(method + ' refused with ' + str(remote) + ', not AccessDenied')
+            else: raise RuntimeError('a foreign caller reached the keymap with ' + method)
+    print('remote keymap: foreign SetKeymap and CurrentKeymap denied', flush=True)
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'modifiers'], pass_fds=(fd,),
+                                   stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    try:
+        for state in (b'off', b'on', b'off again'):
+            if not select.select([process.stdout], [], [], 20)[0]:
+                raise RuntimeError('libei never saw Caps Lock ' + repr(state))
+            line = process.stdout.readline()
+            if line != b'libei modifiers: Caps Lock ' + state + b'\n':
+                raise RuntimeError('expected Caps Lock ' + repr(state) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+            print(line.decode(), end='', flush=True)
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei modifiers sender exited ' + str(process.returncode))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdout.close()
 elif mode in ('revoke', 'backend-disconnect'):
     # Require a clean seat baseline; expose only the aggregate count.
     # Legacy notify calls queue input; GTK's key-down delivery can be

@@ -1,0 +1,235 @@
+# ADR 0028: Consent and view-only for remote assistance
+
+- Status: Accepted. Delivery steps 1 and 2 are built; nothing is visible to a user and nothing is
+  shared. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
+  independent audit by a person. Step 2's path check does **not** see a helper that migrates its
+  path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
+  for step 4
+- Date: 2026-12-25
+- Owner: project
+- Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
+  [ADR 0022](0022-attended-remote-assistance.md),
+  [ADR 0023](0023-remote-assistance-pairing-handshake.md),
+  [design](../design/remote-assist.md), [capture security](../capture-security.md),
+  [remote desktop](../remote-desktop.md)
+
+This is slice 2 of the design. It decides how a paired helper gets to see the screen, and nothing
+about control. LAN only, attended only and no relay stay as ADR 0022 and ADR 0023 decided them.
+*(to verify)* marks what was not checked.
+
+## What existed when this was decided
+
+**Nothing survived a pairing.** The host sends message 6 and finishes the stream
+([`host.rs`](../../crates/assisted/src/host.rs), `connection`, through `wire::finish`), returns only
+a `Paired`, and `run_until` then closes the endpoint. The helper closes the connection (`run`) and
+then its endpoint (`pair_until`) in [`helper.rs`](../../crates/assisted/src/helper.rs). `Paired`
+holds one key, the peer's identity
+([`pairing.rs`](../../crates/assist/src/pairing.rs)). The endpoint also allows one bidirectional
+stream, no unidirectional stream and no datagrams
+([`wire.rs`](../../crates/assisted/src/wire.rs), `builder`).
+
+**Who is told.** [`service.rs`](../../crates/assisted/src/service.rs) records the helper's key and,
+only if `ResolveKey` verifies it within 10 seconds, the Matrix ID (`verified_user`). Only the D-Bus
+connection that started the invitation is told. There is no app.
+
+## Decisions
+
+### 1. The session keeps the authenticated connection
+
+- A session is the pairing's own QUIC connection. There is no reconnect and no resume: a lost
+  connection ends it, and a new one needs a new invitation and code. Reconnecting would need a
+  second way to authenticate.
+- It uses a new ALPN, `org.tunaos.assist.session/1`: the same handshake, after which neither side
+  closes. Both sides keep the `Endpoint` and the `Connection` in one session object. The bidirectional
+  stream is not finished after message 6 and carries control messages, framed and capped at 1 KiB as
+  today. The helper's endpoint accepts one unidirectional stream, from the host, for frames. The
+  host's accepts none.
+- Control messages: host to helper `alive`, `viewing` and `ended`; helper to host `alive`,
+  `keyframe` and `end`. There is no input, clipboard or file message. Any other message ends the
+  session. So do more than 20 messages from the peer within one second.
+- As built (step 1), each message is one byte in pairing's framing. A side that ends a session
+  closes the connection with a code that says why, so no further message is needed for that. `end`
+  and `ended` are sent only when a side chooses to stop, and are given 100 ms to arrive.
+- Once claimed, the invitation is unannounced, as today, and the endpoint must refuse other
+  connections.
+- **It ends** when either side says so, on Stop, lock, a refused or closed portal session, a protocol
+  error, a path off the local subnets, silence, or process or caller loss.
+- **Silence.** iroh 1.7.0 sends a keep-alive every 5 s and gives up a path after 15 s
+  (`HEARTBEAT_INTERVAL` and `PATH_MAX_IDLE_TIMEOUT` in its `socket.rs`), too slow for the
+  two-second bound. From the start of the session, the prompts included, each side sends `alive`
+  every 500 ms and ends the session after 1.5 s without one.
+- **How long.** The host has 60 s to answer the prompts, and a session lasts at most 60 minutes.
+  Both are Tuna's choices and easy to change. The invitation's 10 minutes still limits only the
+  wait for a helper.
+
+### 2. Two prompts: ours names the helper, the portal's grants the screen
+
+The ScreenCast portal has no option for a reason or other dialog text
+([interface](https://github.com/flatpak/xdg-desktop-portal/blob/main/data/org.freedesktop.portal.ScreenCast.xml)).
+The GNOME dialog's heading names the requesting app by its app ID, or says "An app" without one
+(`screencastwidget.c` in xdg-desktop-portal-gnome, `main` branch, not the pinned release). So it
+cannot show the helper. Which app ID `tuna-assisted` gets as a systemd user service is *(to
+verify)*.
+
+| | Our prompt, then the portal (chosen) | Change the portal backend |
+|---|---|---|
+| Work | One window in the host app | A fork or patch of xdg-desktop-portal-gnome, or our own ScreenCast backend and picker |
+| Standard portal | Kept | Needs a private option that the frontend would have to pass through |
+| Cost | Two clicks | A component of the trusted consent path to maintain ([capture security](../capture-security.md) admits the installed GNOME backend) |
+
+- The host app asks first: "View only" or "Refuse". "View and control" is slice 3. It calls an
+  `Allow` or `Refuse` method on `org.tunaos.Assist1`, accepted only from the connection that
+  started the invitation.
+- It shows the verified Matrix ID `@user:server`, in full, with a verified mark. "Verified" is
+  what [`ResolveKey`](../../crates/identityd/src/service.rs) reports: the profile field and the
+  cross-signing chain from our own verified identity. Without that it shows the whole identity key
+  in hex, in groups of four, not shortened, and no mark. An unverified Matrix ID is not shown. The
+  prompt waits for the lookup to finish.
+- Only after Allow does `tuna-assisted` call the portal, as an ordinary client: `CreateSession`,
+  `SelectSources` (one monitor, cursor embedded, `persist_mode` 0, no restore token), `Start`,
+  `OpenPipeWireRemote`. Every session asks again.
+- **There is no path to frames without the portal's grant.** `tuna-assisted` reads only the
+  PipeWire remote the portal gave it. It is not admitted to the compositor's ScreenCast interface,
+  and no executable is added to that admission. Our prompt grants nothing by itself. A native
+  process of the same user can call `Allow`; it still meets the portal dialog (ADR 0010 limits).
+- **View only is structural.** It is a ScreenCast session, never a RemoteDesktop one, and the
+  protocol has no input message.
+
+### 3. Media: our own frames from a portal stream, not tunnelled RDP
+
+The design says a new media protocol needs its own decision. **This is that decision: (b)**, a
+minimal frame stream over the paired connection. It replaces the design's Phase A.
+
+| | (a) gnome-remote-desktop RDP, tunnelled | (b) Portal ScreenCast, encoded by `tuna-assisted` (chosen) |
+|---|---|---|
+| Portal grant | None: grd calls Mutter's interfaces directly ([remote desktop](../remote-desktop.md)), admitted by its executable, bus name and Desktop Sharing setting | Required |
+| Published Marlin image | Does not ship grd | Ships `xdg-desktop-portal-gnome`, `gst-plugin-pipewire` and `gst-plugins-good` ([Containerfile](../../packaging/marlin/Containerfile)) |
+| Credentials | grd's own. We would have to set them, hand them to the helper, and restore the person's | None beyond the pairing |
+| Listening port | TCP 3389 by default, and the [schema](https://github.com/GNOME/gnome-remote-desktop/blob/main/src/org.gnome.desktop.remote-desktop.gschema.xml.in) has no bind address key, so it is reachable beside the tunnel *(to verify on a running grd)* | No new port |
+| View only | grd's `view-only` setting, the person's own, while grd holds a grant that can inject input | No input path exists |
+| Session scope | Turns on Desktop Sharing, which outlives a crash | Ends with the process |
+| Helper | Needs an RDP client and a local proxy | A small decoder window |
+| Cost to us | Little media code | An encoder, a framing, a viewer; no adaptive quality and no damage-based codec |
+
+Rules for (b):
+
+- The stream is VP8, the codec the screen recorder already uses
+  ([`screencast.rs`](../../crates/shell-gtk/src/screencast.rs)): `pipewiresrc`, `videoconvert`,
+  `vp8enc`, then an app sink. No new codec is written.
+- On the wire: a four-byte length, then one encoded frame, at most 4 MiB. The viewer refuses a
+  longer one, and frames over 7680×4320, before it allocates for them.
+- A slow link drops raw frames before encoding. At most one encoded frame waits to be sent.
+- Nothing is written to disk. The viewer offers no recording, but it cannot stop a helper from
+  recording their own screen.
+- **New dependencies**, to add in the step that uses them: the `gstreamer` and `gstreamer-app`
+  Rust crates (none is in the workspace today), with GStreamer development headers to build. At run
+  time, GStreamer with `videoconvert`, `vp8enc`, `vp8dec` and `pipewiresrc`. The packages that
+  install `tuna-assisted` must require these; Arch now lists the two plugin packages as optional
+  ([PKGBUILD](../../packaging/arch/PKGBUILD)). The Fedora, Debian and nixpkgs package names are
+  *(to verify)*. An in-process pipeline is chosen over a `gst-launch` child so that no encoder can
+  outlive the service.
+- How `vp8enc` performs at desktop resolutions, live, is *(to verify)*. If it is not usable, VA-API
+  or another codec is a change to this record.
+
+### 4. Withdrawal within two seconds
+
+On every ending, the host closes the portal session, stops the pipeline and resets the frame
+stream, which discards unsent data. It does not drain.
+
+| Event | What withdraws the stream |
+|---|---|
+| Lock | The compositor revokes the grant and removes the node ([capture security](../capture-security.md)). `tuna-assisted` sees the session `Closed` and ends. A lock before the grant must also end it: the portal refuses, and the service watches the lock state while the prompts are open *(source of that signal to verify)* |
+| Stop (orange "Stop Screen Sharing") | The same revocation; a ScreenCast portal grant is published to the indicator. Works even if `tuna-assisted` hangs |
+| Disconnect, either side's choice | The `end` or `ended` message, or the connection closing |
+| Silent network loss | The 1.5 s limit above |
+| `tuna-assisted` dies on the host | It leaves the session bus, the frontend closes its portal session and the node goes, as the portal-security lane proves for a client that disconnects |
+| Host app dies or leaves the bus | The service already ends an invitation with its caller; the same ends a session |
+| Helper's viewer or service dies | The viewer leaving its bus closes the connection; a dead service falls to the 1.5 s limit |
+| Portal backend or compositor lost | The existing revocation |
+
+The indicator while the shell restarts is *(to verify)*. Frames already delivered stay in the
+helper's memory; the viewer clears its picture when the session ends.
+
+## Threats
+
+| Attacker | Guarantee | Not covered |
+|---|---|---|
+| Malicious helper holding the code | Sees nothing before both prompts; sends no input; can only ask for a keyframe, stay or leave | Recording what is shown; talking the person into it |
+| Helper posing as someone else | Only a verified Matrix ID gets the mark | A person who accepts an unknown fingerprint; a look-alike Matrix ID |
+| Helper flooding the host | Control messages capped at 1 KiB and rate limited, one helper per invitation | Ending the invitation or session (denial of help) |
+| Malicious host | Only the chosen host, proved by the code; the viewer takes capped video and two messages, and runs nothing | A bug in the VP8 decoder; a misleading picture |
+| LAN attacker without the code | As ADR 0023: QUIC is authenticated to both endpoint keys and encrypted | Blocking or delaying traffic; seeing that traffic flows |
+| Off-subnet leak | The session ends if a path opened or selected has an address off the local subnets | A migrated path: see below |
+
+**The connection now lives longer, and ADR 0023's ruling did not cover that.** NAT traversal cannot
+be switched off, and replies to a routed or spoofed source address are not held to the subnet
+([limits of step 3a](0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)). That ruling
+measured probes before the code is proved, at most 10 s. A paired peer can now name addresses, or
+move its path, for the whole session (at most 60 minutes).
+
+**What step 2's check does.** Each side gives its session the subnets its endpoint is bound on.
+Nothing is written until the connection has a path and every open path's remote address is in one
+of them; after that, any open path outside them, selected or not, ends the session (`off-subnet`).
+It does not poll: `Connection::paths_stream` in iroh 1.7.0 wakes it when a path opens, closes or is
+selected.
+
+- **Delay.** The session closes when its task next runs after iroh records the change. This was not
+  measured. iroh selects the path before that task runs, so what was already queued can leave on it
+  first. In step 2 that is one-byte control messages and QUIC's own frames. How many datagrams that
+  is, is *(to verify)*.
+- **Not covered: connection migration, on the host.** iroh records a path's remote address when the
+  path opens (`path_watcher.rs`). When a peer with the same path starts to send from another
+  address, noq (`server_config.migration`, on by default; iroh 1.7.0's `ServerConfigBuilder` has no
+  way to turn it off) moves the path without any iroh event, and `Connection::paths` keeps the old
+  address. The test `a_migrated_path_is_not_seen_by_the_path_check` shows it over loopback: a
+  forwarder moves the helper's datagrams to an address outside the host's subnet, the host goes on
+  sending there, and neither side ends the session. A datagram with a source address is sent from
+  that socket wherever it goes, so with a real off-subnet address the kernel would route it (from
+  the source, not tested). The helper's side does not accept a server's migration after the
+  handshake (`peer_may_migrate` in noq-proto 1.7.0; from the source, not tested).
+- **So** a paired, hostile helper (or whoever can rewrite its datagrams on the way) can have the
+  host send the session's traffic off the local network for as long as the session lasts, up to 60
+  minutes, and this check will not notice. So far that traffic is `alive` and QUIC's own frames.
+  From step 4 it would be the screen. A helper can also forward what it receives by any other
+  means, which no check here can stop.
+- **Also not covered:** replies to a datagram with a routed or spoofed source address, as in ADR
+  0023; IPv6, which no test reaches; and probes of addresses on the local subnets.
+
+**Ruling of the security review of step 2** (the automated review of pull request
+[#3255](https://github.com/tuna-os/tuna-desktop/pull/3255), not an audit by a person): the gap is
+**accepted for step 2 only**, because the traffic is `alive` messages and QUIC's own frames. It is
+**not accepted for step 4**, where the traffic would be the screen: step 4 must close it or bring a
+new decision. Closing it needs iroh to report a
+migration or to let a server refuse it, or another way to hold the socket to the subnet; none was
+established here.
+
+## Delivery steps: one pull request each
+
+| Step | Content | Tests | Gate and lane | Security review |
+|---|---|---|---|---|
+| 1 | A live session in `crates/assisted`: the new ALPN, both sides keep the connection, control messages, silence limit and lifetime. Not wired into the service | Over loopback: both sides stay connected after pairing; each end reason reaches the other side; silence ends it within two seconds; an unknown or over-long message ends it; a second helper is refused | `G-ASSIST-SESSION`, `desktop-proofs` | Yes |
+| 2 (built) | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
+| 3 | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
+| 4 | Encode and send frames to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the size and queue limits; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
+| 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
+| 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
+
+As built (step 2), both sides of the service pair on the session ALPN and keep the session.
+`Allow` only records the answer: it sends no `viewing`, as there are no frames. The 60 s run from
+the claim; the Matrix ID lookup does not extend them, and `Allow` is refused until the pairing has
+been reported. A session that ends first cuts that lookup short, and the pairing is reported with
+no Matrix ID. The helper's session lives in its search, so `StopBrowsing` ends it too. The owning
+caller is told how it ended by the `SessionEnded` signal
+([`service.rs`](../../crates/assisted/src/service.rs) documents the interface). The network proof
+cuts the helper's link: both built sides ended the session 1.50 s later in one local run.
+
+Steps 1 and 2 put nothing on screen and send no frame. Each step also adds its rows to
+[P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
+
+## Consequences
+
+- We own a small media path: its limits, its quality and its decoder exposure.
+- The helper needs our viewer. An RDP client will not work.
+- Slice 3 adds input through a RemoteDesktop session and a second consent. Slice 4 must revisit
+  the codec, the bitrate and the silence limit for internet links.
+- gnome-remote-desktop and Settings' Desktop Sharing are not touched.

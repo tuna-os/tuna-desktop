@@ -2,16 +2,20 @@
 
 use adw::shell;
 use rune::*;
-use tuna_shell_host::apps;
+use tuna_shell_host::apps::{self, AppEntry};
 
 use crate::dialogs;
 use crate::popups::Popup;
 use crate::session::{Cmd, Same};
 use crate::shell_dbus::SHELL_VERSION;
-use crate::welcome_rules::{self as rules, DESCRIPTION, IMAGE_SIZE};
+use crate::welcome_rules::{self as rules, IMAGE_SIZE};
 use crate::words::{later, tr};
 
 pub const NAMESPACE: &str = "tuna-welcome";
+/// gnome-tour's desktop entry, as `WelcomeDialog._init` looks it up.
+const TOUR_DESKTOP_ID: &str = "org.gnome.Tour.desktop";
+/// `_buildLayout`'s, GNOME's msgid.
+const DESCRIPTION: &str = later("If you want to learn your way around, check out the tour");
 /// The button that Enter presses.
 pub const TOUR: &str = "tour";
 /// The card is 400 pixels wide, with its padding.
@@ -29,7 +33,7 @@ pub fn start(settings: &gio::Settings, open: impl FnOnce(Welcome) + 'static) {
     if !rules::wanted(settings) {
         return;
     }
-    if rules::tour_entry().is_some() {
+    if tour_entry().is_some() {
         let release = rules::os_release();
         let title = rules::title(&rules::os_name(&release, SHELL_VERSION));
         glib::spawn_future_local(async move {
@@ -49,8 +53,18 @@ pub fn start(settings: &gio::Settings, open: impl FnOnce(Welcome) + 'static) {
     rules::shown(settings, SHELL_VERSION);
 }
 
+/// `appSystem.lookup_app('org.gnome.Tour.desktop')`: the tour's entry from any application
+/// directory, NoDisplay included.
+fn tour_entry() -> Option<AppEntry> {
+    apps::default_app_dirs()
+        .into_iter()
+        .map(|dir| dir.join(TOUR_DESKTOP_ID))
+        .find(|path| path.is_file())
+        .and_then(|path| apps::handler_entry_from_file(&path))
+}
+
 pub fn take_tour() {
-    if let Some(tour) = rules::tour_entry()
+    if let Some(tour) = tour_entry()
         && let Err(e) = apps::launch(&tour)
     {
         eprintln!("runa-tuna: the tour did not start: {e}");

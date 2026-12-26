@@ -85,9 +85,11 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py"):
             with self.subTest(path=path):
                 self.assertIn("corral-tools", m.select([path]))
-        self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
+
+    def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
+        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress", "runa"])
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
@@ -176,9 +178,10 @@ class WorkflowSync(unittest.TestCase):
                         self.assertGreaterEqual(rank[granted.get(scope, "none")], rank[level])
 
     def test_no_other_workflow_triggers_on_pull_requests(self):
-        # One workflow run, one required check: ci.yml.
+        # One workflow run, one gate: ci.yml.
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            if path.name == "ci.yml":
+            # actions-security's checks are required by name (#2983).
+            if path.name in ("ci.yml", "actions-security.yml"):
                 continue
             if path.name == "gnome-orca-reference.yml":
                 # The non-gating GNOME 51 Orca recorder re-records on pull
@@ -187,11 +190,32 @@ class WorkflowSync(unittest.TestCase):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 self.assertEqual(set(on["pull_request"]), {"paths"})
                 continue
+            if path.name == "assist-net-pool.yml":
+                # The pool measurement of the attended-help network proof
+                # (#3114); AssistNetPool holds it to its own file.
+                continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 if isinstance(on, (str, list)):
                     on = {key: None for key in ([on] if isinstance(on, str) else on)}
                 self.assertNotIn("pull_request", on)
+
+    def test_lockfile_and_zizmor_report_on_every_pull_request_and_merge_group(self):
+        # The organization ruleset requires checks named exactly `lockfile`
+        # and `zizmor` (#2983): no filter, no caller prefix, no skip.
+        workflow = load("actions-security.yml")
+        on = triggers(workflow)
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.assertIn(event, on)
+                self.assertIsNone(on[event])
+        self.assertNotIn("workflow_call", on)
+        for name in ("lockfile", "zizmor"):
+            with self.subTest(job=name):
+                job = workflow["jobs"][name]
+                self.assertFalse({"name", "if", "needs", "strategy"} & set(job))
+        group = workflow["concurrency"]["group"]
+        self.assertTrue(group.startswith("actions-security-"), group)
 
     def test_only_the_schedule_gate_call_needs_no_lock_entry(self):
         name, job, ref = UNLOCKED
@@ -222,6 +246,76 @@ class WorkflowSync(unittest.TestCase):
                 for entry in entries:
                     self.assertIn(entry, deps)
         self.assertEqual(set(locked_workflows), expected_keys)
+
+
+class AssistNetPool(unittest.TestCase):
+    """assist-net-pool.yml measures the attended-help network proof on a
+    karnataka pod without a label (#3114)."""
+
+    STEP = "Verify attended-help pairing on an isolated network"
+
+    def setUp(self):
+        self.workflow = load("assist-net-pool.yml")
+        self.job, = self.workflow["jobs"].values()
+
+    def step(self, job):
+        return next(step for step in job["steps"] if step.get("name") == self.STEP)
+
+    def test_only_its_own_file_triggers_it_on_a_pull_request(self):
+        on = triggers(self.workflow)
+        self.assertEqual(set(on), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(on["pull_request"], {"paths": [".github/workflows/assist-net-pool.yml"]})
+
+    def test_it_runs_on_the_pool_with_the_gtk_shell_safeguards(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.job)
+        self.assertNotIn("secrets.", (ROOT / ".github/workflows/assist-net-pool.yml").read_text())
+        self.assertEqual(self.job["runs-on"], "tuna-ci-24.04")
+        self.assertEqual(
+            self.job["if"],
+            "${{ (vars.CI_RUNNERS != 'hosted' || (github.event_name == 'workflow_dispatch' && "
+            "inputs.ignore_hosted_switch)) && (github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository) }}")
+        self.assertIn("timeout-minutes", self.job)
+
+    def test_a_dispatch_ignores_the_hosted_switch_only_on_request(self):
+        inputs = triggers(self.workflow)["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"ignore_hosted_switch"})
+        self.assertEqual(inputs["ignore_hosted_switch"]["type"], "boolean")
+        self.assertIs(inputs["ignore_hosted_switch"]["default"], False)
+
+    def test_it_runs_the_proof_as_desktop_proofs_does(self):
+        lane = self.step(load("ci.yml")["jobs"]["desktop-proofs"])
+        # Without the ledger's assertion lines: this job feeds no ledger.
+        commands = lane["run"].split("\n{\n")[0].strip()
+        self.assertEqual(self.step(self.job)["run"].strip(), commands)
+        self.assertEqual(self.step(self.job)["env"], lane["env"])
+
+
+class PinnedRust(unittest.TestCase):
+    """A change to rust-toolchain.toml runs every path-filtered workflow that
+    builds with the pinned release (#2859), on its own pull request and push."""
+
+    def test_every_path_filter_of_a_rust_build_lists_the_pin(self):
+        callers = {job["uses"].removeprefix("$/.github/workflows/"): name
+                   for name, job in load("ci.yml")["jobs"].items() if "uses" in job}
+        checked = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            # RUSTUP_TOOLCHAIN overrides the file (fuzz's dated nightly).
+            if "RUSTUP_TOOLCHAIN:" in text or not re.search(r"\bcargo (?:build|test|clippy|llvm-cov)\b", text):
+                continue
+            filters = {}
+            push = (triggers(yaml.safe_load(text)).get("push") or {})
+            if "paths" in push:
+                filters["push"] = push["paths"]
+            if m.WORKFLOWS.get(callers.get(path.name)):
+                filters["pull_request"] = m.WORKFLOWS[callers[path.name]]
+            for event, patterns in filters.items():
+                checked.add((path.name, event))
+                with self.subTest(workflow=path.name, event=event):
+                    self.assertTrue(m.matches("rust-toolchain.toml", patterns))
+        self.assertIn(("measured-coverage.yml", "push"), checked)
 
 
 class RunaSettings(unittest.TestCase):
@@ -372,6 +466,34 @@ class RunaSpeech(unittest.TestCase):
                 capture_output=True, text=True, check=True)
         self.assertIn('never reached "Answer"', done.stderr)
         self.assertEqual(done.stderr.count("Open button"), 15)
+
+
+class RunaScale2(unittest.TestCase):
+    """The scale 2 comparison fails over a limit, and prove_limits zeroes the
+    limits of both scales (#3065)."""
+
+    def setUp(self):
+        self.steps = {step["id"]: step for step in load("runa.yml")["jobs"]["runa"]["steps"] if "id" in step}
+
+    def test_the_scale_2_comparison_is_held_to_limits(self):
+        step = self.steps["parity-2x"]
+        self.assertIn("--check", step["run"].split())
+        self.assertIn("steps.limits.outcome != 'failure'", step["if"])
+
+    def test_prove_limits_zeroes_both_limits_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runa").mkdir()
+            files = [root / "runa/parity.tsv", root / "runa/parity-2x.tsv"]
+            for path in files:
+                path.write_text("# element\tlimit\nmonth\t4.0\n")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            env = dict(os.environ, RUNNER_TEMP=directory)
+            subprocess.run(["bash", "-e", "-c", self.steps["limits"]["run"]], cwd=root, env=env,
+                           check=True, capture_output=True)
+            for path in files:
+                with self.subTest(file=path.name):
+                    self.assertEqual(path.read_text(), "# element\tlimit\nmonth\t0\n")
 
 
 if __name__ == "__main__":

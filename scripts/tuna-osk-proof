@@ -15,6 +15,9 @@
 #              focus leaving text hides it no sooner than that delay
 #   G-OSK-TYPE  tapping keys types their characters into the focused
 #              entry, read back from the client; focus stays there
+#   G-OSK-HIGH-CONTRAST the high-contrast key, switched live, lightens a
+#              key's fill and outlines it, and off again restores it, read
+#              from frames of the nested window without a shell restart
 #   G-OSK-SHIFT shift types one uppercase letter, then lowercase; the
 #              long-press caps latch types uppercase until tapped off
 #   G-OSK-SLIDE an entry the keyboard would cover slides its window up by
@@ -44,10 +47,11 @@
 #              composition without deleting committed text
 #   G-OSK-POPUP-MOTION the extended-key and language popups open as
 #              bottom-arrow BoxPointers (150 ms ease-out-quad fade,
-#              +6 px rise and 96% growth on the proof clock)
+#              +10 px rise for extended keys, as GNOME 51.2 was captured,
+#              and 96% growth on the proof clock)
 #   G-OSK-POPUP-CLOSE the same popups close as BoxPointer.close, drawn by the
-#              compositor once GTK has dropped them: fading out, 6 px down
-#              toward the key and to 96%, sampled at 0/75/150 ms; Reduced
+#              compositor once GTK has dropped them: fading out, down
+#              toward the key (extended keys 10 px) and to 96%, sampled at 0/75/150 ms; Reduced
 #              Motion keeps the fade alone, animations off draws none
 #   G-OSK-X11   over an X11 client on the session's XWayland, which has no
 #              text input to open the keyboard, the bottom-edge touch drag
@@ -110,6 +114,16 @@ HOME="$HOME_PRIV"
 GSETTINGS_BACKEND=keyfile
 XDG_CONFIG_HOME="$CONF_PRIV"
 export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK TUNA_PROOF_SWIPE_INPUT XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
+# GNOME 51's reduced-motion key (G-OSK-POPUP-CLOSE), where the system's
+# schemas predate it, as on CI. The shell reads the same schemas, so before
+# it starts.
+if ! gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/tests/settings/gnome51-a11y-interface.gschema.xml" "$ARTIFACTS/schemas/"
+    glib-compile-schemas --strict "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+    export GSETTINGS_SCHEMA_DIR
+fi
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -306,7 +320,8 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-OSK-SHOW "build identity failed"
-tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false ||
+    fail G-OSK-SHOW "could not turn screen-keyboard-enabled off"
 TUNA_IBUS_DEBUG=1 RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
     PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
     "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-osk-proof-$$" \
@@ -368,7 +383,8 @@ cstate '.focused_app_id == "tuna-osk-probe" and .text_input != null' "entry focu
 sleep 1.5
 "$PY" "$LIB" never "$WATCH" "$off_t" "$(now)" >"$ARTIFACTS/show-off.txt" ||
     fail G-OSK-SHOW "the keyboard showed with screen-keyboard-enabled off: $(cat "$ARTIFACTS/show-off.txt")"
-tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true ||
+    fail G-OSK-SHOW "could not turn screen-keyboard-enabled on"
 # GSettings' keyfile backend reaches the shell through file monitoring.
 sleep 3
 cstate "$OSK_GONE" 1 || fail G-OSK-SHOW "enabling alone opened the keyboard"
@@ -435,6 +451,39 @@ sleep 0.5
 scrot "$ARTIFACTS/osk-emoji.png" >/dev/null 2>&1 || true
 session_tap "ABC" G-OSK-TYPE
 sleep 0.5
+
+# ---- G-OSK-HIGH-CONTRAST (#351): the q key's pixels, switched live.
+# The pointer goes back over entry a, so no key is hovered.
+xdotool mousemove --window "$WID" "$AX" "$AY"
+read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+key_xy "On-Screen Keyboard" "$kx" "$ky" q G-OSK-HIGH-CONTRAST >/dev/null
+# The nested window's place on the X screen, where scrot reads.
+win_x="$(xdotool getwindowgeometry --shell "$WID" | sed -n 's/^X=//p')"
+win_y="$(xdotool getwindowgeometry --shell "$WID" | sed -n 's/^Y=//p')"
+q_rect="$("$PY" "$LIB" rect "$dump" "On-Screen Keyboard" $((kx + win_x)) $((ky + win_y)) q)" ||
+    fail G-OSK-HIGH-CONTRAST "no rectangle for the q key"
+hc_frame() {
+    sleep 1
+    scrot -o "$ARTIFACTS/osk-high-contrast-$1.png" >/dev/null ||
+        fail G-OSK-HIGH-CONTRAST "could not capture the $1 frame"
+}
+hc_frame off
+tuna_gsettings_set org.gnome.desktop.a11y.interface high-contrast true ||
+    fail G-OSK-HIGH-CONTRAST "could not turn high-contrast on"
+hc_frame on
+tuna_gsettings_set org.gnome.desktop.a11y.interface high-contrast false ||
+    fail G-OSK-HIGH-CONTRAST "could not turn high-contrast off"
+hc_frame again
+read -r qx qy qw qh <<EOF
+$q_rect
+EOF
+"$PY" "$LIB" high-contrast "$ARTIFACTS/osk-high-contrast-off.png" \
+    "$ARTIFACTS/osk-high-contrast-on.png" "$ARTIFACTS/osk-high-contrast-again.png" \
+    "$qx" "$qy" "$qw" "$qh" >"$ARTIFACTS/osk-high-contrast.txt" ||
+    fail G-OSK-HIGH-CONTRAST "q key: $(tr '\n' ' ' <"$ARTIFACTS/osk-high-contrast.txt")"
+pass G-OSK-HIGH-CONTRAST "q key with high-contrast off, on and off without a shell restart: $(head -n 1 "$ARTIFACTS/osk-high-contrast.txt")"
 
 # ---- G-OSK-SHIFT: Shift T u, long-press latch N A, unlatch s.
 press "$BX" "$BY" G-OSK-SHIFT
@@ -691,7 +740,8 @@ jq -es --argjson t "$xkb_start" 'all(.[]; .t < $t or .key != 120 or .pressed != 
 pass G-OSK-IBUS "real libpinyin OSK preedit/candidates and Space→你好; declined 1 exactly once; focus retirement and XKB native commit"
 
 # ---- G-OSK-POPUP-MOTION: extended-key and language popups open as
-# bottom-arrow BoxPointers (+6 px rise, 96% growth, 150 ms out-quad).
+# bottom-arrow BoxPointers (96% growth, 150 ms out-quad); the extended-key
+# popup rises 10 px (GNOME 51.2 capture), the language menu 6 px.
 osk_anim_clock() {
     printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
     mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
@@ -723,11 +773,11 @@ sleep 0.6
 xdotool mouseup 1
 osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
     { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not open with BoxPointer motion"; }
-osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=6\.00 scale=0\.9600$' 5 ||
-    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +6px rise and 96%"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=10\.00 scale=0\.9600$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +10px rise and 96%"; }
 osk_anim_clock 75
-osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=1\.50 scale=0\.9900$' 5 ||
-    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +1.5px / 99% at 75 ms"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=2\.50 scale=0\.9900$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +2.5px / 99% at 75 ms"; }
 osk_anim_clock 150
 osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu settled after 150 ms of 150 ms$' 5 ||
     { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not settle at 150 ms"; }
@@ -748,7 +798,7 @@ osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu settled after [0-
 jq -e 'any(.[]; .showing and .name == "Keyboard Settings")' "$ARTIFACTS/a11y-osk-lang.json" >/dev/null ||
     fail G-OSK-POPUP-MOTION "language popup did not show Keyboard Settings"
 session_tap Space G-OSK-POPUP-MOTION
-pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, +6->0 px rise, 0.96->1.0 scale over 150 ms)"
+pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, extended keys +10->0 px rise, 0.96->1.0 scale over 150 ms)"
 
 # ---- G-OSK-POPUP-CLOSE: the same popups close as BoxPointer.close, drawn
 # by the compositor from their last frame: GTK drops them at once.
@@ -828,7 +878,7 @@ osk_close_extended() {
 }
 cstate '.motion_policy == "full" and .menu_close.retained == 0 and (.menu_close.closing | length) == 0' 10 ||
     osk_close_fail "a popup was open, or motion was not full, before the gate"
-osk_close_extended full true 4.5 0.03
+osk_close_extended full true 7.5 0.03
 # The language popup, closed by a key beside it.
 osk_mark=$(($(wc -l < "$LOG") + 1))
 session_tap Language G-OSK-POPUP-CLOSE
@@ -847,13 +897,16 @@ cstate '(.menu_close.closing | length) == 0' 10 || osk_close_fail "the language 
 osk_thaw
 # Reduced Motion keeps the fade alone.
 osk_motion_changed=1
-tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion reduce
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion reduce ||
+    osk_close_fail "could not set reduced-motion"
 cstate '.motion_policy == "fade-only"' 10 || osk_close_fail "Reduced Motion did not reach the compositor"
 osk_close_extended reduced false 0 0
-tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion ||
+    osk_close_fail "could not reset reduced-motion"
 # Animations off: nothing is held, so nothing is drawn. On the frozen clock
 # a close would stay.
-tuna_gsettings_set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false ||
+    osk_close_fail "could not turn animations off"
 cstate '.motion_policy == "off"' 10 || osk_close_fail "enable-animations=false did not reach the compositor"
 osk_hold_e a11y-osk-close-off-open 'instant'
 osk_text="$(text_of a)"
@@ -865,11 +918,12 @@ osk_a11y a11y-osk-close-off
 ! osk_showing a11y-osk-close-off "è" || osk_close_fail "the popup did not close with animations off"
 cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $osk_history" 5 ||
     osk_close_fail "a close was drawn with animations off"
-tuna_gsettings_reset org.gnome.desktop.interface enable-animations
+tuna_gsettings_reset org.gnome.desktop.interface enable-animations ||
+    osk_close_fail "could not turn animations back on"
 osk_motion_restore
 cstate "(.animation_clock_manual | not) and .motion_policy == \"full\" and $OSK_MAPPED" 10 ||
     osk_close_fail "the clock, the animations or the keyboard did not come back"
-pass G-OSK-POPUP-CLOSE "the extended-key popup left the accessible tree at once and typed its key while the compositor drew BoxPointer.close (alpha 1->0.25->gone, 0->+4.5 px, 1->0.97 at 0/75/150 ms); the language popup starts the same close; Reduced Motion keeps the fade alone and enable-animations=false draws none"
+pass G-OSK-POPUP-CLOSE "the extended-key popup left the accessible tree at once and typed its key while the compositor drew BoxPointer.close (alpha 1->0.25->gone, 0->+7.5 px, 1->0.97 at 0/75/150 ms); the language popup starts the same close; Reduced Motion keeps the fade alone and enable-animations=false draws none"
 
 # ---- G-OSK-LOCK
 cstate "$OSK_MAPPED" 5 || fail G-OSK-LOCK "the session keyboard was not up before locking"

@@ -17,7 +17,7 @@
 - cargo:lockdown::tests::poll_syncs_all_three_switches_and_keeps_absent
 - cargo:privacy::tests::live_pw::live_enforcer_mutes_bypass_and_restores_devices
 - cargo:privacy::tests::live_pw::live_enforcer_cuts_apps_off_the_camera_and_keeps_it
-- cargo:audio_state::tests::privacy_scan_destroys_cameras_but_not_screen_shares
+- cargo:audio_state::tests::privacy_scan_cuts_off_what_a_camera_feeds_but_not_screen_shares
 - cargo:audio_state::tests::privacy_scan_requires_mute_on_every_unmuted_device
 - cargo:privacy::tests::plan_restore_unmutes_only_tracked_nodes
 - cargo:privacy::tests::restore_cycle::disable_beyond_per_tick_cap_restores_every_node
@@ -32,7 +32,7 @@
 
 The GTK shell publishes `disable-camera`, `disable-microphone` and `disable-sound-output` as the standard Lockdown portal backend (`crates/shell-host/src/lockdown.rs`, started by `crates/shell-gtk/src/privacy_portal.rs`), and the shipped `packaging/marlin/tuna-portals.conf` routes Lockdown to it, so xdg-desktop-portal denies new camera requests as GNOME 51 does;
 G-PRIVACY-PORTAL verifies this against the real portal in the nested proof and against the installed .deb (tuna-deb-installed-proof, CI run 38878636595).
-On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-gtk/src/privacy.rs`, `privacy_enforcer.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
+On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and cuts off what a v4l2/libcamera camera feeds while leaving the camera and screen shares alone (`crates/shell-gtk/src/privacy.rs`, `privacy_enforcer.rs`, `services.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
 these are deliberate extensions where GNOME has no enforcer, and the CI-required native-executor proof covers source mute/restore, apps on a camera and wrong-identity refusal.
 Runa Tuna runs the same files (`runa/wellbeing`).
 `usb-protection` and `usb-protection-level` are read by gnome-settings-daemon's usb-protection plugin, which the installed session now starts (V-GSD-PLUGINS);

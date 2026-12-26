@@ -23,6 +23,12 @@ pub const DAV_ROOT: &str = "/cloud/remote.php/dav/";
 /// Where the server has a collection of versions for each file id.
 pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 
+/// Where Nextcloud has its sharing API.
+pub const SHARES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares";
+
+/// Where Nextcloud searches for people and groups to share with.
+pub const SHAREES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees";
+
 /// One request, before its body is read.
 pub struct Received {
     pub method: String,
@@ -59,6 +65,15 @@ struct State {
     /// The file with earlier versions, and these. `None` without the versions app.
     versions: Option<(String, Vec<Earlier>)>,
     omit_current_version: bool,
+    /// What the versions that can be restored hold, by id.
+    contents: BTreeMap<String, Vec<u8>>,
+    /// Files whose time is not that of their last write: a restored one.
+    times: BTreeMap<String, String>,
+    /// The shares of each path, as XML elements. `None` without the sharing app.
+    shares: Option<BTreeMap<String, String>>,
+    /// What every search for recipients answers, as XML. `None` without the
+    /// sharing app.
+    sharees: Option<String>,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -70,6 +85,7 @@ impl State {
             self.folders.insert(path[..end].to_owned());
         }
         self.files.insert(path.to_owned(), (content, self.clock));
+        self.times.remove(path);
     }
 
     fn etag(&self, path: &str) -> Option<String> {
@@ -82,6 +98,9 @@ impl State {
     /// after the one before.
     fn modified(&self, path: &str) -> Option<String> {
         let (_, second) = self.files.get(path)?;
+        if let Some(restored) = self.times.get(path) {
+            return Some(restored.clone());
+        }
         assert!(*second < 60);
         Some(format!("Tue, 14 Nov 2023 22:13:{second:02} GMT"))
     }
@@ -203,6 +222,14 @@ impl DavServer {
         self.lock().files.keys().cloned().collect()
     }
 
+    /// Makes an empty folder, or puts one where a file is, as another device
+    /// would.
+    pub fn set_folder(&self, path: &str) {
+        let mut state = self.lock();
+        state.files.remove(path);
+        state.folders.insert(path.to_owned());
+    }
+
     pub fn set_extra_entries(&self, entries: &str) {
         self.lock().extra = entries.to_owned();
     }
@@ -226,6 +253,81 @@ impl DavServer {
     pub fn set_versions(&self, path: &str, versions: &[(&str, &str, usize)]) {
         let own = |&(id, date, size): &(&str, &str, usize)| (id.to_owned(), date.to_owned(), size);
         self.lock().versions = Some((path.to_owned(), versions.iter().map(own).collect()));
+    }
+
+    /// Turns the sharing app on and gives a file or folder these shares: the
+    /// share type, permissions and recipient's display name of each. Each also
+    /// has a token, an address and a recipient id, which are secrets. The
+    /// account made each, may change and remove it, and the shares are of the
+    /// [file id](Self::set_file_id) set before.
+    pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
+        let mut state = self.lock();
+        let item = match state.files.contains_key(path) {
+            true => "file",
+            false => "folder",
+        };
+        let file = state.file_id.clone().unwrap_or_default();
+        let elements = shares
+            .iter()
+            .zip(7..)
+            .map(|((kind, permissions, name), id)| {
+                format!(
+                    "<element><id>{id}</id><share_type>{kind}</share_type>\
+                 <stime>784111777</stime><displayname_owner>Alice</displayname_owner>\
+                 <label>for {id}</label>\
+                 <permissions>{permissions}</permissions><item_type>{item}</item_type>\
+                 <share_with>s3cret-id</share_with>\
+                 <share_with_displayname>{name}</share_with_displayname>\
+                 <file_source>{file}</file_source>\
+                 <uid_owner>alice-id</uid_owner><uid_file_owner>alice-id</uid_file_owner>\
+                 <can_edit>1</can_edit><can_delete>1</can_delete>\
+                 <token>s3cret-token</token>\
+                 <url>https://cloud.example/s/s3cret-token</url></element>"
+                )
+            });
+        let elements = elements.collect();
+        let all = state.shares.get_or_insert_with(BTreeMap::new);
+        all.insert(path.to_owned(), elements);
+    }
+
+    /// Replaces text in the XML of the shares of a path.
+    pub fn edit_shares(&self, path: &str, from: &str, to: &str) {
+        let mut state = self.lock();
+        let shares = state.shares.as_mut().and_then(|all| all.get_mut(path));
+        let shares = shares.unwrap();
+        assert!(shares.contains(from), "{from}");
+        *shares = shares.replace(from, to);
+    }
+
+    /// Turns the sharee search on. Whatever is searched, it finds these: the
+    /// share type, id, display name and whether it matches exactly. As XML, in
+    /// the shape `tuna-nextcloud-share-probe` checks on a real server.
+    pub fn set_sharees(&self, sharees: &[(u32, &str, &str, bool)]) {
+        let list = |name: &str, group: bool, exact: bool| {
+            let elements: String = sharees
+                .iter()
+                .filter(|found| (found.0 == 1) == group && found.3 == exact)
+                .map(|(kind, id, label, _)| {
+                    format!(
+                        "<element><label>{label}</label><value><shareType>{kind}</shareType>\
+                         <shareWith>{id}</shareWith></value></element>"
+                    )
+                })
+                .collect();
+            format!("<{name}>{elements}</{name}>")
+        };
+        self.lock().sharees = Some(format!(
+            "<exact>{}{}</exact>{}{}",
+            list("users", false, true),
+            list("groups", true, true),
+            list("users", false, false),
+            list("groups", true, false),
+        ));
+    }
+
+    /// What the version with this id holds, so that it can be restored.
+    pub fn set_version_content(&self, id: &str, content: &str) {
+        self.lock().contents.insert(id.to_owned(), content.into());
     }
 
     /// Leaves the current version out of the versions, as older servers do.
@@ -259,6 +361,16 @@ impl DavServer {
             }
             None
         });
+    }
+
+    /// Writes a file, for use inside a [rule](Self::answer).
+    pub fn writer(&self) -> impl Fn(&str, &str) + Send + 'static {
+        let state = Arc::downgrade(&self.state);
+        move |path, content| {
+            // The rule runs without the lock.
+            let state = state.upgrade().unwrap();
+            state.lock().unwrap().write(path, content.into());
+        }
     }
 
     /// The method and address of each request so far.
@@ -333,10 +445,61 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     (&stream).write_all(&answer)
 }
 
+/// An answer of Nextcloud's OCS API, version 2.
+pub fn ocs(line: &str, code: u32, data: &str) -> Vec<u8> {
+    let body = format!(
+        "<?xml version=\"1.0\"?><ocs><meta><status>x</status><statuscode>{code}</statuscode>\
+         </meta><data>{data}</data></ocs>"
+    );
+    respond(line, "", &body)
+}
+
+/// The shares of one path, as far as the engine asks for them.
+fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
+    if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    let Some(shares) = &state.shares else {
+        return ocs("404 Not Found", 998, "");
+    };
+    let path = query
+        .strip_prefix("?path=")
+        .and_then(|query| query.strip_suffix("&reshares=true"));
+    let Some(path) = path else {
+        return ocs("400 Bad Request", 400, "");
+    };
+    let path = percent_decode_str(path).decode_utf8().unwrap();
+    let path = path.trim_matches('/');
+    if state.etag(path).is_none() && !state.is_folder(path) {
+        return ocs("404 Not Found", 404, "");
+    }
+    ocs("200 OK", 200, shares.get(path).map_or("", String::as_str))
+}
+
+/// The answer of the sharee search.
+fn sharees(request: &Received, state: &State) -> Vec<u8> {
+    if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    match &state.sharees {
+        Some(found) => ocs("200 OK", 200, found),
+        None => ocs("404 Not Found", 998, ""),
+    }
+}
+
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
+    if request.target.starts_with(SHAREES) {
+        return sharees(request, state);
+    }
+    if let Some(query) = request.target.strip_prefix(SHARES) {
+        return shares(request, query, state);
+    }
     let decoded = percent_decode_str(&request.target).decode_utf8().unwrap();
     if let Some(id) = decoded.strip_prefix(VERSIONS) {
         return versions(request, &body, id.trim_matches('/'), state);
+    }
+    if decoded == DAV_ROOT && request.method == "SEARCH" {
+        return search(&body, state);
     }
     if decoded == DAV_ROOT {
         return principal(request, &body);
@@ -408,6 +571,89 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     }
 }
 
+/// Nextcloud's `SEARCH`, as far as the engine uses it: files below the scope
+/// whose name is `like` the literal, without regard to case.
+fn search(body: &[u8], state: &State) -> Vec<u8> {
+    let body = std::str::from_utf8(body).unwrap();
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return status("400 Bad Request");
+    };
+    let text = |name: &str| {
+        let mut nodes = document.descendants();
+        let node = nodes.find(|node| node.has_tag_name(("DAV:", name)))?;
+        Some(node.text().unwrap_or_default().to_owned())
+    };
+    // The scope is a path as it is, not an address.
+    let below = text("href").and_then(|scope| {
+        let below = scope.strip_prefix("/files/alice-id")?;
+        (below.is_empty() || below.starts_with('/')).then(|| below.trim_matches('/').to_owned())
+    });
+    let patterns: Vec<Vec<char>> = document
+        .descendants()
+        .filter(|node| node.has_tag_name(("DAV:", "literal")))
+        .map(|node| {
+            node.text()
+                .unwrap_or_default()
+                .to_lowercase()
+                .chars()
+                .collect()
+        })
+        .collect();
+    let recent = document
+        .descendants()
+        .any(|node| node.has_tag_name(("DAV:", "descending")));
+    let (Some(below), false) = (below, patterns.is_empty() && !recent) else {
+        return status("400 Bad Request");
+    };
+    let limit = text("nresults").map_or(usize::MAX, |limit| limit.parse().unwrap());
+    let matches = |path: &&String| {
+        let inside = below.is_empty() || path.starts_with(&format!("{below}/"));
+        let name = path.rsplit('/').next().unwrap().to_lowercase();
+        let name: Vec<char> = name.chars().collect();
+        inside && patterns.iter().all(|pattern| like(pattern, &name))
+    };
+    let mut found: Vec<&String> = state.files.keys().filter(matches).collect();
+    if recent {
+        // The newest first. All times here are within one minute.
+        found.sort_by_key(|path| std::cmp::Reverse(state.modified(path)));
+    }
+    let entries: String = found
+        .into_iter()
+        .take(limit)
+        .map(|path| {
+            let time = [("d:getlastmodified", &*state.modified(path).unwrap())];
+            let properties = format!("<d:resourcetype/>{}", asked_for(&document, &time));
+            entry(&href(COLLECTION, path), &properties)
+        })
+        .collect();
+    multistatus(&entries)
+}
+
+/// SQL's `LIKE`, with a backslash as the escape.
+fn like(pattern: &[char], name: &[char]) -> bool {
+    match pattern {
+        [] => name.is_empty(),
+        ['%', rest @ ..] => (0..=name.len()).any(|skip| like(rest, &name[skip..])),
+        ['_', rest @ ..] => !name.is_empty() && like(rest, &name[1..]),
+        ['\\', wanted, rest @ ..] | [wanted, rest @ ..] => {
+            name.first() == Some(wanted) && like(rest, &name[1..])
+        }
+    }
+}
+
+/// As [`asked`], for the properties that a search selects.
+fn asked_for(document: &roxmltree::Document, properties: &[(&str, &str)]) -> String {
+    let selects = |name: &str| {
+        let name = name.trim_start_matches("d:");
+        let mut nodes = document.descendants();
+        nodes.any(|node| node.has_tag_name(("DAV:", name)))
+    };
+    let asked = properties.iter().filter(|(name, _)| selects(name));
+    asked
+        .map(|(name, value)| format!("<{name}>{value}</{name}>"))
+        .collect()
+}
+
 /// `properties` as XML, but only those the request asks for.
 fn asked(body: &[u8], properties: &[(&str, &str)]) -> String {
     let body = std::str::from_utf8(body).unwrap();
@@ -428,8 +674,46 @@ fn principal(request: &Received, body: &[u8]) -> Vec<u8> {
     dav_root(&asked(body, &[("d:current-user-principal", &href)]))
 }
 
-/// The versions of the file with this id: read-only, and only as a whole.
-fn versions(request: &Received, body: &[u8], id: &str, state: &State) -> Vec<u8> {
+/// Puts a version back, as `apps/files_versions` of Nextcloud does: it keeps
+/// the current content as a version, unless one of the same time exists, and
+/// gives the file the time of the restored one.
+fn restore(request: &Received, id: &str, state: &mut State) -> Vec<u8> {
+    let host = request.header("host").unwrap();
+    let root = VERSIONS.strip_suffix("/versions").unwrap();
+    let target = format!("http://{host}{root}/restore/target");
+    if request.header("destination") != Some(&target) {
+        return status("403 Forbidden");
+    }
+    let file_id = state.file_id.clone().unwrap_or_default();
+    let version = id.strip_prefix(&format!("{file_id}/"));
+    let (Some(version), Some((path, earlier))) = (version, &state.versions) else {
+        return status("404 Not Found");
+    };
+    let path = path.clone();
+    let found = earlier.iter().find(|(id, ..)| id == version);
+    let (Some((_, date, _)), Some(content)) = (found, state.contents.get(version)) else {
+        return status("404 Not Found");
+    };
+    let (date, content) = (date.clone(), content.clone());
+    let current = state.modified(&path).unwrap();
+    let replaced = state.files[&path].0.clone();
+    let id = format!("replaced-{}", state.clock);
+    if let Some((_, earlier)) = &mut state.versions {
+        if earlier.iter().all(|(_, date, _)| *date != current) {
+            state.contents.insert(id.clone(), replaced.clone());
+            earlier.push((id, current, replaced.len()));
+        }
+    }
+    state.write(&path, content);
+    state.times.insert(path, date);
+    status("201 Created")
+}
+
+/// The versions of the file with this id: read as a whole, or restored one.
+fn versions(request: &Received, body: &[u8], id: &str, state: &mut State) -> Vec<u8> {
+    if request.method == "MOVE" {
+        return restore(request, id, state);
+    }
     let (path, earlier) = match &state.versions {
         Some((path, earlier)) if state.file_id.as_deref() == Some(id) => (path, earlier),
         _ => return status("404 Not Found"),

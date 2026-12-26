@@ -122,6 +122,11 @@ impl KbdA11yDialog {
             self.dismiss();
             return;
         }
+        self.ask(aid, enabled);
+    }
+
+    /// Put the confirmation of `aid`'s switch on screen.
+    pub(crate) fn ask(&self, aid: KeyboardAid, enabled: bool) {
         let (title, body, on, off) = dialog_text(aid, enabled);
         self.title.set_text(title);
         self.body.set_text(body);

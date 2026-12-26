@@ -734,6 +734,36 @@ def _grant(d, actor, relaunched):
             "permission_store": d.guest("desktop", "camera-permission", actor=actor)}
 
 
+def _camera_stream_lost(d, actor):
+    """Wait for Snapshot to report the lost stream, keeping what was on screen.
+
+    Run 51460800990 read no tree at all here, so take a frame while the
+    five-second toast can still be up, and on failure keep the unit states
+    and a second frame.
+    """
+    d.observe("camera-pipewire-loss-after-stop")
+    try:
+        return _wait_text(d, actor, "camera-real-pipewire-loss", "Could not play camera stream", timeout=30)
+    except Exception:
+        evidence = {}
+        for key, read in (("services", lambda: d.guest("media", "camera-service", mode="status")),
+                          ("frame", lambda: d.observe("camera-pipewire-loss-expired"))):
+            try:
+                evidence[key] = read()
+            except Exception as error:
+                evidence[key] = repr(error)[:2000]
+        d.retain("camera-pipewire-loss-diagnostic", evidence)
+        raise
+
+
+def _camera_outage_held(d):
+    """The stream stayed unavailable only if nothing restarted the backend."""
+    status = d.guest("media", "camera-service", mode="status")
+    _require(all(row["ActiveState"] == "inactive" for row in status["units"]),
+             "PipeWire came back during the camera loss proof: " + repr(status["units"]))
+    return status
+
+
 def _camera(d):
     device = d.guest("media", "camera-device", mode="prepare")
     d.guest("media", "camera-pattern", mode="bars")
@@ -807,12 +837,13 @@ def _camera(d):
         # window.rs toasts "Could not take picture", and the shutter it
         # disabled before the attempt stays disabled, as it is re-enabled
         # only once a picture is stored (camera.rs take_picture).
-        no_stream = _wait_text(d, actor, "camera-real-pipewire-loss", "Could not play camera stream", timeout=30)
+        no_stream = _camera_stream_lost(d, actor)
         _button(d, actor, "Take Picture")
         refused = d.await_state("camera-pipewire-loss-shutter-refused", lambda: d.tree(actor),
             lambda t: not any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(t)), timeout=30)
         no_output = _camera_inventory(d)
         _require(no_output == before_service_loss, "unavailable PipeWire produced unexpected camera output")
+        outage = _camera_outage_held(d)
     finally:
         service_restore = d.guest("media", "camera-service", mode="restore")
     live[0] = d.restart(actor, "Camera")
@@ -826,6 +857,7 @@ def _camera(d):
     restoration = _streaming(d, guard, live, restored_service)
     evidence["service_loss"] = {"baseline": service_baseline, "stop": stopped,
         "native_no_stream": no_stream, "shutter_refused": refused, "output_inventory": no_output,
+        "outage_held": outage,
         "restore": service_restore, "native_consumer": restoration["consumer"]}
     evidence["ime"] = restoration["ime"]
     def probe(current, phase):

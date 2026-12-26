@@ -56,5 +56,6 @@ pub mod notification_policy;
 pub mod notifications;
 pub mod search;
 pub mod settings;
+pub mod share_prompt;
 pub mod watcher;
 pub mod xdg;

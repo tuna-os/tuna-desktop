@@ -160,6 +160,12 @@ impl Accelerators {
             grab: Some(grab),
             mode,
         });
+        // With the shell's "accelerator" lines, names where a key that
+        // did nothing was lost (#3084).
+        eprintln!(
+            "tuna-compositor: accelerator {} fired, mode {mode}",
+            grab.0.accelerator.action
+        );
         self.accel_fired
             .push((grab.0.accelerator.action, time, mode));
     }
@@ -274,6 +280,21 @@ pub(super) fn accelerator_matches(
         && mods == grab_mods | MOD_SHIFT
         && modified == keysym
         && !raw.contains(&keysym)
+}
+
+/// What a key says in the current layout: its keysyms without modifiers, and
+/// the one with those that are held.
+pub(crate) fn key_syms(
+    xkb: &smithay::input::keyboard::Xkb,
+    code: smithay::input::keyboard::Keycode,
+) -> (Vec<u32>, u32) {
+    // SAFETY: the state is borrowed no longer than `xkb`, and no reference
+    // to it escapes this function.
+    let state = unsafe { xkb.state() };
+    let layout = smithay::input::keyboard::Layout(state.key_get_layout(code));
+    let raw = xkb.raw_syms_for_key_in_layout(code, layout);
+    let raw = raw.iter().map(|symbol| symbol.raw()).collect();
+    (raw, state.key_get_one_sym(code).raw())
 }
 
 /// The control schema's modifier bits for xkb's current modifiers.

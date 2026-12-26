@@ -35,6 +35,7 @@ mod remote_bus_tests;
 pub mod remote_clipboard;
 pub(crate) mod remote_desktop;
 mod remote_eis;
+pub mod remote_keymap;
 #[cfg(test)]
 mod service_channel_tests;
 pub use remote_desktop::Input as RemoteInput;
@@ -60,6 +61,14 @@ pub struct OutputSnapshot {
 
 /// The runtime keeps this current; D-Bus calls read it.
 pub type Outputs = Arc<Mutex<Vec<OutputSnapshot>>>;
+
+/// The seat's xkb keymap as text. The runtime replaces the value when the
+/// keymap changes; live EIS connections compare it.
+pub type Keymap = Arc<Mutex<Arc<str>>>;
+
+/// The seat's xkb modifier, lock and layout state. The runtime keeps it
+/// current while unlocked; live EIS connections report it.
+pub type Modifiers = Arc<Mutex<smithay::input::keyboard::SerializedMods>>;
 
 /// What one stream shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +211,14 @@ pub enum ToLoop {
         grant: Arc<AtomicBool>,
     },
     RemoteKeymap {
-        reply: std::sync::mpsc::Sender<String>,
+        reply: std::sync::mpsc::Sender<(Keymap, Modifiers)>,
+    },
+    /// A RemoteDesktop session's `SetKeymap` or `SetKeymapLayoutIndex`.
+    SetRemoteKeymap {
+        session_id: u64,
+        grant: Arc<AtomicBool>,
+        change: remote_keymap::KeymapChange,
+        reply: std::sync::mpsc::Sender<Result<(), remote_keymap::KeymapError>>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.
@@ -218,9 +234,8 @@ pub enum ToLoop {
         stream_id: u64,
         grant: Arc<AtomicBool>,
         target: CastTarget,
-        /// The request's `cursor-mode` was embedded: the frames carry the
-        /// pointer image.
-        embed_cursor: bool,
+        /// The request's `cursor-mode`.
+        cursor_mode: crate::screencast::CursorMode,
         /// The monitor a `RecordMonitor` stream was created for, as
         /// Mutter's MetaStreamMonitor holds its MetaMonitor.
         monitor: Option<OutputSnapshot>,
@@ -1110,8 +1125,7 @@ struct Stream {
     /// Recorded with `is-recording` (mutter's
     /// `META_SCREEN_CAST_FLAG_IS_RECORDING`).
     recording: bool,
-    /// `cursor-mode` was [`CURSOR_MODE_EMBEDDED`].
-    embed_cursor: bool,
+    cursor_mode: crate::screencast::CursorMode,
     /// Mutter's `meta_stream_is_started`.
     started: Arc<AtomicBool>,
     owner: String,
@@ -1149,10 +1163,6 @@ fn session_owner(
         ))
     }
 }
-
-/// Mutter's `MetaScreenCastCursorMode`: hidden (the default), drawn into
-/// the frames, or sent as stream metadata.
-pub(crate) const CURSOR_MODE_EMBEDDED: u32 = 1;
 
 #[derive(Debug, DeserializeDict, Type)]
 #[zbus(signature = "dict")]
@@ -1476,7 +1486,7 @@ impl Session {
         recording: bool,
         cursor_mode: Option<u32>,
     ) -> fdo::Result<OwnedObjectPath> {
-        let embed_cursor = cursor_mode == Some(CURSOR_MODE_EMBEDDED);
+        let cursor_mode = crate::screencast::CursorMode::from_request(cursor_mode);
         if self
             .streams
             .lock()
@@ -1494,7 +1504,7 @@ impl Session {
             id,
             source,
             recording,
-            embed_cursor,
+            cursor_mode,
             started: Arc::new(AtomicBool::new(false)),
             owner: self.owner.clone(),
             authority: self.authority.clone(),
@@ -1607,7 +1617,7 @@ impl Stream {
                 stream_id: self.id,
                 grant: self.stopped.clone(),
                 target: self.source.target(),
-                embed_cursor: self.embed_cursor,
+                cursor_mode: self.cursor_mode,
                 monitor: match &self.source {
                     StreamSource::Monitor(output, _) => Some(output.clone()),
                     StreamSource::Window(_) | StreamSource::Area(..) => None,
@@ -1981,6 +1991,7 @@ pub(crate) fn start(
     input_capture: input_capture::CaptureSessions,
     greeter: bool,
     stops: Arc<RemoteAccessStops>,
+    keyboard: remote_desktop::Keyboard,
 ) -> calloop::channel::Channel<ToLoop> {
     let (to_loop, from_dbus) = calloop::channel::channel();
     let _ = std::thread::Builder::new()
@@ -2028,6 +2039,7 @@ pub(crate) fn start(
                 remote: remote.clone(),
                 captures: sessions.clone(),
                 outputs: outputs.clone(),
+                keyboard: keyboard.clone(),
                 to_loop: to_loop.clone(),
                 next_id,
                 scan: scan.clone(),
@@ -2213,6 +2225,14 @@ pub(crate) fn start(
                         remote.remove(&remote_id);
                     }
                 }
+                // Grants revoked above are marked stopped and skipped.
+                let grants: Vec<_> = remote
+                    .lock()
+                    .map(|s| s.values().cloned().collect())
+                    .unwrap_or_default();
+                remote_desktop::publish_keyboard_changes(
+                    &conn, &grants, &keyboard, &authority, &signals,
+                );
                 let snapshot = sessions.lock().map(|s| s.clone()).unwrap_or_default();
                 let owners: Vec<String> = snapshot
                     .iter()

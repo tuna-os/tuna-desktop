@@ -158,7 +158,49 @@ pub fn menu_button() -> gtk::MenuButton {
     let (button, _) = menu("org.gnome.Settings-accessibility-symbolic");
     button.add_css_class("login-dialog-button");
     button.add_css_class("a11y-button");
+    trace_hover(&button);
     button
+}
+
+/// Trace what GTK sees of a hover over `button`, so that a tooltip that
+/// never maps (#3083) shows where it was lost.
+fn trace_hover(button: &gtk::MenuButton) {
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter(|c, _, _| {
+        crate::trace(&hover_line("enter", c.current_event_state()));
+    });
+    motion.connect_motion(|c, _, _| {
+        crate::trace(&hover_line("motion", c.current_event_state()));
+    });
+    motion.connect_leave(|c| crate::trace(&hover_line("leave", c.current_event_state())));
+    button.add_controller(motion);
+    // GTK asks on motion and again when its hover delay ends. `false`
+    // leaves the answer to the tooltip text.
+    button.connect_query_tooltip(|_, _, _, _, _| {
+        crate::trace("greeter a11y tooltip query");
+        false
+    });
+}
+
+/// One hover event and the pointer buttons GTK holds to be down.
+fn hover_line(event: &str, state: gtk::gdk::ModifierType) -> String {
+    use gtk::gdk::ModifierType;
+    let held: Vec<&str> = [
+        (ModifierType::BUTTON1_MASK, "1"),
+        (ModifierType::BUTTON2_MASK, "2"),
+        (ModifierType::BUTTON3_MASK, "3"),
+        (ModifierType::BUTTON4_MASK, "4"),
+        (ModifierType::BUTTON5_MASK, "5"),
+    ]
+    .into_iter()
+    .filter_map(|(mask, name)| state.contains(mask).then_some(name))
+    .collect();
+    let held = if held.is_empty() {
+        "none".to_string()
+    } else {
+        held.join(",")
+    };
+    format!("greeter a11y hover {event} held={held}")
 }
 
 /// The panel's accessibility indicator (`ATIndicator`) over the same
@@ -386,6 +428,14 @@ fn follow_motion() {
                 tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref());
             crate::trace(&format!("greeter a11y motion={}", policy.level.as_str()));
             boxpointer::set_motion(policy);
+            // GTK's own transitions follow only the settings, not a
+            // compositor that inhibits animations.
+            let inhibit = tuna_shell_control::motion::INHIBIT_ANIMATIONS_ENV;
+            if std::env::var(inhibit).is_ok_and(|value| value == "1") {
+                if let Some(gtk_settings) = gtk::Settings::default() {
+                    gtk_settings.set_gtk_enable_animations(false);
+                }
+            }
         }
     };
     apply();
@@ -515,6 +565,23 @@ mod tests {
     use tuna_shell_control::{CommandKind, Message};
 
     #[test]
+    fn the_hover_trace_names_the_held_pointer_buttons() {
+        use gtk::gdk::ModifierType;
+        assert_eq!(
+            hover_line("enter", ModifierType::SHIFT_MASK),
+            "greeter a11y hover enter held=none"
+        );
+        // GTK shows no tooltip for motion with a button down.
+        assert_eq!(
+            hover_line(
+                "motion",
+                ModifierType::BUTTON1_MASK | ModifierType::BUTTON3_MASK
+            ),
+            "greeter a11y hover motion held=1,3"
+        );
+    }
+
+    #[test]
     fn the_menu_has_gnomes_toggles_in_gnomes_order() {
         let titles: Vec<&str> = TOGGLES.iter().map(|t| t.title).collect();
         assert_eq!(
@@ -579,6 +646,34 @@ mod tests {
         assert_eq!(grabs[0].flags, wire::GRAB_IGNORE_AUTOREPEAT);
         assert_eq!(grabs[1].accelerator.keysym, 0xffc9, "F12");
         assert_eq!(grabs[1].accelerator.mods, wire::MOD_CTRL | wire::MOD_SHIFT);
+    }
+
+    /// The only greeter test that starts GTK or writes the environment.
+    #[test]
+    fn the_login_screen_turns_gtk_transitions_off_only_while_inhibited() {
+        if gtk::init().is_err() {
+            assert!(
+                std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
+                "TUNA_REQUIRE_DISPLAY is set and GTK did not start"
+            );
+            return;
+        }
+        let gtk_settings = gtk::Settings::default().unwrap();
+        let inhibit = tuna_shell_control::motion::INHIBIT_ANIMATIONS_ENV;
+        for (value, animates) in [(None, true), (Some("0"), true), (Some("1"), false)] {
+            match value {
+                Some(value) => std::env::set_var(inhibit, value),
+                None => std::env::remove_var(inhibit),
+            }
+            gtk_settings.set_gtk_enable_animations(true);
+            follow_motion();
+            assert_eq!(
+                gtk_settings.is_gtk_enable_animations(),
+                animates,
+                "{value:?}"
+            );
+        }
+        std::env::remove_var(inhibit);
     }
 
     #[test]

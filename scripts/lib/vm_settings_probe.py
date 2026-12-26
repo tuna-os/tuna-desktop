@@ -3,8 +3,9 @@
 Records what GNOME Settings shows for each service-backed panel of P-ST-10 on
 the installed image: the AT-SPI tree, the session's GSettings, the bus names
 and their owners, and a still. The V-SETTINGS gates are to be written against
-these records. The probe itself states no assertion, changes no setting and
-sends the guest no input.
+these records. The probe itself states no assertion and changes no setting.
+Its only input is one pointer click on Region's Formats row, to record the
+chooser that opens; nothing in it is chosen before Settings is closed.
 
 Each panel's record is also condensed into a digest: saved as PANEL.txt,
 printed, and in GitHub Actions published as one notice, which is readable
@@ -15,11 +16,17 @@ import os
 import time
 import unicodedata
 
+from vm_desktop_gates import widget_point
+
 # The guest's PANELS (packaging/marlin/vm-lane/tuna-vm-settings-probe) says how
 # each one is opened.
-PANELS = ("network", "bluetooth", "online-accounts", "sharing", "users", "region", "updates")
+PANELS = ("network", "bluetooth", "online-accounts", "sharing", "users", "region", "updates", "printers")
+# Region's follow-on record, and the row whose click opens it.
+FORMATS_RECORD = "region-formats"
+FORMATS_ROW = ("button", "Formats")
 # No panel is opened after this; one panel's own waits are bounded below.
-SECONDS = 420
+SECONDS = 480
+ERRORS = (OSError, RuntimeError, ValueError, KeyError)
 
 # One notice's whole workflow command stays under this.
 NOTICE_BYTES = 3500
@@ -180,17 +187,55 @@ def report(out, panel, row):
     publish(panel, lines)
 
 
+def save(qmp, out, name, reading):
+    with open(os.path.join(out, f"{name}.json"), "w") as stream:
+        json.dump(reading, stream, indent=1)
+    qmp.frame(os.path.join(out, f"{name}.png"))
+    return {"recorded": True, "nodes": len(reading["nodes"]), "settled": reading["settled"]}
+
+
 def record_panel(qmp, connect, out, panel):
     agent = connect()
     try:
         ask(agent, "settings-open", panel, timeout=40)
-        reading = ask(agent, "settings-read", panel, timeout=150)
-        with open(os.path.join(out, f"{panel}.json"), "w") as stream:
-            json.dump(reading, stream, indent=1)
-        qmp.frame(os.path.join(out, f"{panel}.png"))
-        return {"recorded": True, "nodes": len(reading["nodes"]), "settled": reading["settled"]}
+        return save(qmp, out, panel, ask(agent, "settings-read", panel, timeout=150))
     finally:
         agent.close()
+
+
+def shown(nodes):
+    return {(node["role"], node["name"], node["id"]) for node in nodes if "showing" in node["states"]}
+
+
+def record_formats(qmp, connect, out):
+    """With the Region page still open: click its Formats row once and record
+    what that opens."""
+    with open(os.path.join(out, "region.json")) as stream:
+        before = json.load(stream)["nodes"]
+    rows = [node for node in before if (node["role"], node["name"]) == FORMATS_ROW and node.get("extents")]
+    if len(rows) != 1:
+        raise ProbeError(f"{len(rows)} showing Formats rows on the Region page, not one")
+    agent = connect()
+    try:
+        window = ask(agent, "settings-window", timeout=40)["rect"]
+        qmp.click(*widget_point(window, rows[0]["extents"]))
+        reading = ask(agent, "settings-read", "region", timeout=150)
+        row = save(qmp, out, FORMATS_RECORD, reading)
+        if shown(reading["nodes"]) <= shown(before):
+            raise ProbeError("the click on the Formats row changed nothing")
+        return row
+    finally:
+        agent.close()
+
+
+def attempt(deadline, record, *arguments):
+    """A record's summary row: what `record` returns, or why there is none."""
+    if time.monotonic() >= deadline:
+        return {"recorded": False, "error": "not reached in time"}
+    try:
+        return record(*arguments)
+    except ERRORS as error:
+        return {"recorded": False, "error": f"{type(error).__name__}: {error}"}
 
 
 def close_panel(connect):
@@ -203,23 +248,23 @@ def close_panel(connect):
 
 
 def run(qmp, connect, out, seconds=SECONDS):
-    """Record every panel into `out`; {panel: whether it was, or why not}."""
+    """Record every panel into `out`; {record: whether it was made, or why not}."""
     os.makedirs(out, exist_ok=True)
     deadline, summary = time.monotonic() + seconds, {}
     for panel in PANELS:
-        if time.monotonic() >= deadline:
-            summary[panel] = {"recorded": False, "error": "not reached in time"}
-            report(out, panel, summary[panel])
-            continue
-        errors = (OSError, RuntimeError, ValueError, KeyError)
-        try:
-            summary[panel] = record_panel(qmp, connect, out, panel)
-        except errors as error:
-            summary[panel] = {"recorded": False, "error": f"{type(error).__name__}: {error}"}
+        opened = time.monotonic() < deadline
+        summary[panel] = attempt(deadline, record_panel, qmp, connect, out, panel)
         report(out, panel, summary[panel])
+        if panel == "region":
+            summary[FORMATS_RECORD] = (attempt(deadline, record_formats, qmp, connect, out)
+                                       if summary[panel]["recorded"] or time.monotonic() >= deadline else
+                                       {"recorded": False, "error": "Region was not recorded"})
+            report(out, FORMATS_RECORD, summary[FORMATS_RECORD])
+        if not opened:
+            continue
         try:
             close_panel(connect)
-        except errors as error:
+        except ERRORS as error:
             summary[panel]["close_error"] = f"{type(error).__name__}: {error}"
     with open(os.path.join(out, "summary.json"), "w") as stream:
         json.dump(summary, stream, indent=2)

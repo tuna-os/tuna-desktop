@@ -34,7 +34,7 @@ on the published image (Corral, marlin@sha256:ae6363c1, 2026-10-30) every gate b
 The `marlin-vm-autotz` leg runs the standalone native automatic-timezone consumer against this run's image with the GeoClue fixture and requires its complete qualification (V-AUTOTZ, [datetime-proof.md](../datetime-proof.md)):
 the session's own gsd-datetime moves the zone, `/etc/localtime` and the panel clock from Auckland to New York, and the zone stays put while either automatic time zone or Location Services is off.
 Its location is a static GeoClue source and its reverse geocoder a loopback stub, not GPS or the live provider.
-The shell's polkit agent reaches polkit's non-setuid helper through `/run/polkit/agent-helper.socket` (`crates/shell-gtk/src/polkit.rs`);
+The shell's polkit agent reaches polkit's non-setuid helper through `/run/polkit/agent-helper.socket` (`crates/shell-agents/src/polkit_helper.rs`);
 on the same published image with that shell sideloaded, a non-admin unlocked the panel with an administrator's password after a wrong one was refused ([evidence](../marlin/2026-10-30-polkit-884/polkit-884-vm.txt)).
 In the Marlin VM lane a zone set through timedate1 survives the real restart: timedate1, `/etc/localtime` and the next session's panel clock all keep it, with the RTC still in UTC (V-DATETIME-PERSIST, [vm-lifecycle.md](../vm-lifecycle.md)).
 On the published image marlin@sha256:7078d673 (tuna-desktop 1.0.0beta.3-1, 2026-12-24) all ten G-DATETIME gates passed on the one boot that runs them, but the nightly run as a whole failed, on V-LOGOUT and V-LIFECYCLE ([datetime-proof.md](../datetime-proof.md#published-image-evidence-2026-12-24)).

@@ -14,21 +14,73 @@
 - proof:G-CLOUDDRIVE-RESTART
 - proof:G-CLOUDDRIVE-NEWFILE
 - proof:G-CLOUDDRIVE-WEB-URL
+- proof:G-CLOUDDRIVE-GVFS-URL
 - proof:G-CLOUDDRIVE-VERSIONS
+- proof:G-CLOUDDRIVE-SHARES
+- proof:G-CLOUDDRIVE-SHARE-IDS
+- proof:G-CLOUDDRIVE-RECIPIENTS
+- cargo:recipients_of_a_webdav_drive_are_found_over_the_bus
+- cargo:a_recipient_with_an_unusable_id_or_name_fails_the_search
+- cargo:a_recipient_search_gives_at_most_20_people_and_groups
+- cargo:a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids
+- proof:G-CLOUDDRIVE-SHARE-REQUESTS
+- cargo:characters_that_reorder_text_or_are_not_seen_are_shown_as_replacements
 - proof:G-CLOUDDRIVE-WEB-ONLY
+- proof:G-CLOUDDRIVE-WEB-OPEN
 - proof:G-CLOUDDRIVE-FILES-MENU
+- proof:G-CLOUDDRIVE-FILES-VERSIONS
+- proof:G-CLOUDDRIVE-FILES-SHARES
+- proof:G-CLOUDDRIVE-FILES-SEND
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-WEBDAV-VERSIONS
+- proof:G-CLOUDDRIVE-RESTORE
+- proof:G-CLOUDDRIVE-WEBDAV-RESTORE
 - proof:G-CLOUDDRIVE-STATUS
+- proof:G-CLOUDDRIVE-SHELL-IDENTITY
+- proof:G-CLOUDDRIVE-SHARE-PROMPT-REFUSED
+- proof:G-CLOUDDRIVE-SHARE-PROMPT-DIALOG
+- proof:G-CLOUDDRIVE-WATCH
+- proof:G-CLOUDDRIVE-CATALOGUE-CORE
+- proof:G-CLOUDDRIVE-MOUNT
+- cargo:a_saved_file_is_uploaded_long_before_the_timer
+- cargo:files_in_new_and_moved_in_folders_are_uploaded
+- cargo:a_change_does_not_end_a_pause
+- cargo:a_change_does_not_shorten_the_wait_after_a_failed_sync
+- cargo:what_a_sync_writes_itself_starts_no_further_sync
+- cargo:what_is_left_out_of_a_sync_or_deleted_starts_none
+- cargo:the_watches_are_released_when_syncing_ends
+- cargo:changes_wake_after_the_quiet_period_but_not_before_the_earliest_time
+- cargo:writing_puts_the_sync_off_but_not_past_the_timer
 - proof:G-CLOUDDRIVE-SCHEDULE
 - proof:G-CLOUDDRIVE-AUTO-PAUSE
 - proof:G-CLOUDDRIVE-ACCOUNT
 - proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-CLOUDDRIVE-SERVICE
+- proof:G-CLOUDDRIVE-HELD
+- proof:G-CLOUDDRIVE-CLOSED-UNSYNCED
+- cargo:unsynced_files_are_counted_after_the_running_transfer
+- proof:G-CLOUDDRIVE-REMOVE-FOLDER
+- cargo:removal_moves_a_synced_folder_and_the_account_starts_over
+- cargo:removal_moves_unsynced_files_only_as_listed
+- cargo:removal_is_refused_if_the_unsynced_files_cannot_be_told
+- cargo:removal_that_cannot_use_the_trash_changes_nothing
+- cargo:removal_is_only_of_a_folder_closed_for_a_removed_or_disabled_account
+- cargo:removal_under_way_holds_back_an_account_that_is_switched_on_again
+- cargo:removal_waiting_for_a_transfer_is_refused_once_the_account_is_back
+- cargo:held_files_are_listed_and_upload_once_accepted_over_the_bus
+- cargo:a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus
+- proof:G-CLOUDDRIVE-SEARCH
+- proof:G-CLOUDDRIVE-RECENT
+- proof:G-CLOUDDRIVE-NEXTCLOUD-SHARES
+- proof:G-CLOUDDRIVE-DEB
+- proof:G-CLOUDDRIVE-FILES-DEB
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-REASON
 - proof:G-QS-CLOUD-DRIVES-ABSENT
 - proof:G-CLOUD-DRIVES-NOTIFY
+- proof:G-CLOUD-DRIVES-HELD
+- proof:G-CLOUD-DRIVES-UNSYNCED
+- proof:G-CLOUD-DRIVES-REMOVE
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -99,11 +151,44 @@
 - cargo:a_webdav_file_that_changes_while_its_versions_are_listed_is_a_mismatch
 - cargo:a_webdav_file_deleted_while_its_versions_are_listed_is_not_found
 - cargo:a_webdav_file_without_a_valid_time_works_but_its_versions_fail
+- cargo:a_version_is_restored_over_the_bus
+- cargo:a_webdav_version_is_restored_over_the_bus
+- cargo:restoring_a_version_of_a_placeholder_downloads_nothing
+- cargo:restoring_a_version_updates_the_local_file_and_keeps_the_pin
+- cargo:a_restore_over_unsynced_changes_is_refused
+- cargo:a_restore_of_a_held_file_is_refused
+- cargo:a_restore_that_cannot_be_made_is_told_apart
+- cargo:a_remote_change_during_a_restore_refuses_it
+- cargo:a_save_during_a_restore_becomes_a_conflict_copy
+- cargo:a_restore_whose_download_fails_is_fetched_by_a_later_sync
+- cargo:a_webdav_version_is_restored_with_a_move_into_restore_target
+- cargo:a_webdav_restore_of_an_unsafe_or_unlisted_id_sends_no_move
+- cargo:a_webdav_restore_of_a_changed_file_sends_no_move
+- cargo:a_webdav_restore_that_changes_nothing_fails
+- cargo:a_refused_webdav_restore_keeps_the_error_mapping
+- cargo:a_webdav_server_without_a_history_restores_nothing
 - cargo:an_http_date_is_read_as_unix_time
 - cargo:a_malformed_http_date_is_refused
 - cargo:the_versions_of_a_webdav_file_are_listed_over_the_bus
+- cargo:the_shares_of_a_webdav_file_are_listed_over_the_bus
+- cargo:a_refused_listing_of_shares_is_named_over_the_bus
+- cargo:shares_are_listed_without_a_download_and_a_link_has_no_name
+- cargo:a_share_with_an_unusable_name_is_refused_and_not_repeated
+- cargo:listing_shares_does_not_wait_for_a_transfer
+- cargo:webdav_shares_are_listed_without_their_links_and_tokens
+- cargo:listing_webdav_shares_only_sends_get
+- cargo:webdav_shares_of_a_folder_below_the_user_files_use_the_path_from_there
+- cargo:a_webdav_server_without_the_sharing_api_has_no_sharing
+- cargo:a_webdav_server_that_is_not_nextcloud_is_not_asked_for_shares
+- cargo:webdav_shares_of_a_missing_file_or_a_folder_are_not_found
+- cargo:malformed_webdav_shares_fail_the_whole_list
 - cargo:the_versions_of_a_file_are_listed_without_a_download_over_the_bus
+- cargo:a_gvfs_location_of_the_account_has_the_web_address_over_the_bus
 - cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
+- cargo:the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus
+- cargo:the_files_menu_lists_and_restores_versions_over_the_bus
+- cargo:the_files_menu_lists_shares_over_the_bus
+- cargo:the_files_menu_sends_a_file_into_a_drive_over_the_bus
 - cargo:a_web_only_item_is_never_downloaded
 - cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
 - cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
@@ -235,18 +320,99 @@
 - cargo:cloud_drives_show_both_versions_by_escaped_uri
 - cargo:cloud_drives_error_is_told_once_until_up_to_date
 - cargo:cloud_drives_error_needs_the_tile_and_ends_with_the_service
+- cargo:cloud_drives_held_menu_item_counts_and_names_the_drive
+- cargo:cloud_drives_held_files_of_listed_drives_only
+- cargo:cloud_drives_held_paths_show_relative_to_the_root_on_one_line
+- cargo:cloud_drives_upload_sends_exactly_the_listed_paths
+- cargo:cloud_drives_held_files_are_told_once_per_list
+- cargo:cloud_drives_unsynced_tells_only_a_count_or_a_failed_check
+- cargo:cloud_drives_unsynced_count_offers_removal_and_says_the_files_stay
+- cargo:cloud_drives_unsynced_names_the_folder_as_one_line_of_plain_text
+- cargo:a_cloud_search_returns_matching_files_labelled_with_the_drive
+- cargo:the_drives_take_turns_and_each_is_capped
+- cargo:xml_and_wildcard_characters_in_a_cloud_search_stay_literal
+- cargo:a_cloud_result_outside_the_drive_is_dropped
+- cargo:a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives
+- cargo:the_webdav_engine_finds_only_files_below_the_drive_and_no_more_than_asked
+- cargo:the_webdav_engine_sends_no_search_without_a_word_it_can_send
+- cargo:a_webdav_server_without_search_is_told_apart
+- cargo:the_webdav_engine_gives_up_a_search_on_a_stuck_server
+- cargo:the_service_checks_and_caps_what_an_engine_finds
+- cargo:typing_does_not_pile_up_searches_on_a_stuck_drive
+- cargo:the_last_query_typed_does_not_wait_for_a_slow_older_one
+- cargo:a_waiting_search_is_not_sent_once_files_is_switched_off
+- cargo:files_switched_off_while_the_user_id_is_asked_for_stops_the_search
+- cargo:a_short_cloud_search_sends_no_request
+- cargo:a_server_that_is_not_nextcloud_is_not_searched
+- cargo:an_account_with_files_off_is_not_searched
+- cargo:activating_a_cloud_result_opens_its_web_page_and_downloads_nothing
+- cargo:the_shipped_cloud_drive_provider_is_selected_and_matches_the_service
+- cargo:the_share_ids_of_a_webdav_file_are_listed_over_the_bus
+- cargo:share_prompt_declines_unless_unlocked_and_active
+- cargo:share_prompt_pauses_after_every_way_of_closing
+- cargo:share_prompt_takes_cancel_only_from_the_dialogs_caller
+- cargo:share_prompt_pauses_long_after_three_dialogs_without_a_yes
+- cargo:share_prompt_delay_counts_only_on_screen_with_focus
+- cargo:share_prompt_allows_one_link_offer_after_a_confirmed_public_link
+- cargo:share_prompt_allows_no_link_offer_without_that_confirmation
+- cargo:share_prompt_takes_only_an_https_address_without_a_user
+- cargo:share_prompt_is_busy_while_a_link_offer_is_open_for_two_minutes
+- cargo:share_prompt_hides_the_link_offer_and_holds_warnings_while_locked
+- cargo:share_prompt_refuses_missing_unknown_and_wrongly_typed_fields
+- cargo:share_prompt_refuses_control_characters_and_long_names
+- cargo:share_prompt_shows_invisible_characters_and_refuses_them_in_ids
+- cargo:share_prompt_takes_only_an_ascii_host
+- cargo:share_prompt_shows_who_and_what_access_in_the_shells_words
+- cargo:share_prompt_words_a_removal_as_the_end_of_one_share
+- cargo:share_prompt_links_only_what_the_open_dialog_asked_for
+- cargo:share_prompt_refuses_an_invalid_request_without_busy_or_a_dialog
+- cargo:share_prompt_refuses_empty_values_but_a_link_label
+- cargo:share_prompt_tells_links_apart_by_label_and_time_to_the_second
+- cargo:share_prompt_writes_each_dialog_line_for_line
+- cargo:share_prompt_warns_in_the_shells_words
+- cargo:share_prompt_caller_accepts_the_installed_service
+- cargo:share_prompt_caller_refuses_another_inode
+- cargo:share_prompt_caller_refuses_a_file_others_may_write_or_of_another_user
+- cargo:share_prompt_caller_refuses_without_a_pidfd
+- cargo:share_prompt_caller_refuses_another_or_an_exited_process
+- cargo:share_prompt_caller_refuses_a_sender_that_does_not_own_the_name
+- cargo:share_prompt_caller_refuses_what_is_not_beside_the_checker
+- cargo:share_prompter_refuses_a_caller_that_fails_the_check
+- cargo:share_prompter_does_not_implement_show_link_or_warn
+- cargo:share_prompter_replies_to_each_way_of_closing
+- cargo:share_prompter_ignores_cancel_and_leaving_of_another_connection
+- cargo:share_prompter_shows_nothing_unless_unlocked_and_active
+- cargo:share_prompter_refuses_bad_and_oversized_requests_without_a_dialog
+- cargo:share_prompter_press_counts_only_if_it_began_after_the_delay
+- cargo:share_prompter_dialog_on_real_widgets
+- cargo:share_prompter_dates_a_press_by_its_event
+- cargo:share_prompter_counts_as_active_only_if_logind_says_so
+- cargo:share_prompter_refuses_a_repeated_key_and_an_unknown_type
+- cargo:share_prompt_starts_no_pause_for_a_dialog_never_shown
 
 **Evidence:**
 
 The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
-The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; there is no file watch.
-A service binary, `tuna-clouddrive`, runs all of this for one person, and has a user unit (`share/systemd/user/tuna-clouddrive.service`). No package has either, and nothing starts or enables them. The built binary is tested as a child process on a private bus against stand-ins, not against a real GOA, a real Nextcloud or a real systemd user session.
+The service can sync its drives by itself on a timer, which backs off after failures and respects the pause. A file watch brings the next sync forward after a local change, once the drive has been quiet for 5 seconds, without overriding a pause, a backoff or the rest after a long sync (`G-CLOUDDRIVE-WATCH`); it has **not been tried with real applications**.
+A service binary, `tuna-clouddrive`, runs all of this for one person, and has a user unit (`share/systemd/user/tuna-clouddrive.service`). The packages ship both, but nothing enables or starts the service; `G-CLOUDDRIVE-DEB` checks this on a clean install of the `.deb`. The built binary is tested as a child process on a private bus against stand-ins, not against a real GOA, a real Nextcloud or a real systemd user session.
 The service can also pause by itself on a metered connection and in power-saver mode, gives the reason over D-Bus, and lets a person override it until the reason ends. This is tested only against stand-ins for NetworkManager and the power profiles service. The shell's tile names the metered connection or power saver as the reason and can override the pause, proved only against a stand-in for the service.
 The service opens a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. A running service follows accounts that are added, switched off or on, changed or removed, without a restart, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
-The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
-The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server, and no version can be restored.
-Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
-The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs` and `cloud_state.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
-Nothing is installed or user-visible yet: no package has the service, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
+The contract can move the folder of such an account to the Trash (`RemoveFolder`), with unsynced files only if the caller passes back exactly those `ListUnsynced` gives (`G-CLOUDDRIVE-REMOVE-FOLDER`). It is tested only against the stand-in for GOA, the WebDAV test server and a trash of the tests' own, so no automated test runs `gio trash`. The shell offers it from the notification about such a folder, in a dialog that lists the unsynced files and whose Move to Trash alone calls it (`G-CLOUD-DRIVES-REMOVE`, `cloud_drives_*`), proved only against a stand-in service.
+The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service. The .deb, Arch and Fedora packages install it (`G-CLOUDDRIVE-FILES-DEB` runs its unit tests on the copy in the `.deb`), but its items appear only while the service is running, which nothing starts yet, and it has not been tested inside a running Nautilus.
+The contract can also give the web address of a file at the GVfs location of a Nextcloud account (`ListLocations`, `GetLocationWebUrl`, `G-CLOUDDRIVE-GVFS-URL`, [#3089](https://github.com/tuna-os/tuna-desktop/issues/3089)); ADR 0020 lists which locations are mapped. The Files plugin offers Open in Browser and Copy Link, and nothing else, for one file on such a location; its functions are tested against the service. It has not been tested against a real GVfs mount or inside a running Nautilus.
+The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server.
+The contract can also restore an earlier version (`RestoreVersion`), which refuses a file with unsynced local changes, and the WebDAV engine does it with Nextcloud's `restore/target` move. Restore is tested only against stand-ins (the mock remote, the WebDAV test server and the stand-in for GOA), **not against a real Nextcloud**. The Files plugin's Version History lists a file's versions and, after a confirmation, restores one. Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
+The contract lists the files held because they may belong to another account (`ListHeld`), signals a new list (`HeldFilesChanged`) and lifts the hold for exactly that list (`AcceptLocalFiles`), tested only against the mock remote. The shell asks about them with a menu item, a notification and a dialog whose Upload alone accepts (`G-CLOUD-DRIVES-HELD`, `cloud_drives_*`), proved only against a stand-in service; users see nothing until something starts the service.
+Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. A listing puts a small stand-in, `<name>.tuna-web`, beside each, which Files opens in the browser through `tuna-clouddrive open` (`G-CLOUDDRIVE-WEB-OPEN`, with a fake `gio`). The only real engine, WebDAV, reports no web-only items yet, and this has **not been tried in a running Nautilus**.
+The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. The packages install the provider `.ini` and a "Cloud Drives" desktop file, which is visible in the app grid (a provider with a hidden app is ignored, as in GNOME) and opens the Online Accounts settings. Results appear only when a person has started the service by hand. There is no cloud content in Recent.
+The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share. The listing is tested only against stand-ins, **not against a real Nextcloud**. The server answers that ADR 0020 rests share changes on are measured against a real Nextcloud 35.0.4 (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`), without any code of the service. The Files plugin's Sharing shows the list in a read-only dialog, which says that only shares of the file itself are listed, so others may still have access (`G-CLOUDDRIVE-FILES-SHARES`, `the_files_menu_lists_shares_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
+For changing shares (ADR 0020, [#3175](https://github.com/tuna-os/tuna-desktop/issues/3175)), the shell prompter's logic exists (`crates/shell-host/src/share_prompt.rs` and `crates/shell-host/src/share_prompt/`, `share_prompt_*`): the dialog's pause rules, the fail-closed checks of a request, the dialog's content as data, the link offer's state and the 1 second delay. The fail-closed check of who may call it also exists (`share_prompt_caller_*`): the owner of `org.tuna.CloudDrive`, running the installed `tuna-clouddrive`, read through the bus's `ProcessFD`. So does the service's read-only `ListShareIds`, which gives each share's id, label, creator and creation time (`the_share_ids_of_a_webdav_file_are_listed_over_the_bus`, against the WebDAV test server), and the read-only `FindRecipients`, which searches the server of a file's drive for at most 20 people and groups (`G-CLOUDDRIVE-RECIPIENTS`); the shape of the server's answer is checked on a real Nextcloud 35.0.4 (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`), not the service against it. The GTK shell serves `Confirm` and `Cancel` of `org.tuna.Shell.SharePrompter1` with the dialog (`crates/shell-gtk/src/share_prompter.rs`, `share_prompter_*`). Its nested-shell gate shows only that callers failing the check are refused without a dialog (`G-CLOUDDRIVE-SHARE-PROMPT-REFUSED`); **the accept path is not proved in the nested shell**, only with a stand-in surface and widget tests. Those show on real GTK widgets under Xvfb what confirms and cancels the dialog (`G-CLOUDDRIVE-SHARE-PROMPT-DIALOG`), with the clock and event times set by the test; a press is dated by its event's own time, so one without a time on `CLOCK_MONOTONIC`, as from the on-screen keyboard, confirms nothing. `ShowLink` and `Warn` fail as not supported: the link offer and the warning are **missing**, as is the AT-SPI and XTEST test of ADR 0020's condition 2. `RequestShare`, `RequestShareChange` and `RequestShareRemoval` apply the rules of ADR 0020 that refuse a request; one that passes them is still refused with `NoConfirmation`, as the service cannot yet ask anyone to confirm it (`G-CLOUDDRIVE-SHARE-REQUESTS`, tested only against stand-ins). Nothing calls the prompter, `ListShareIds` or `FindRecipients`, and there is no call that creates, changes or removes a share.
+The Files plugin's Send to Cloud Drive copies local files into a chosen folder of a drive without replacing any, and the next sync uploads them (`G-CLOUDDRIVE-FILES-SEND`, `the_files_menu_sends_a_file_into_a_drive_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). The folder chooser has not been tested inside a running Nautilus. No share portal offers a cloud folder to other apps.
+
+The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs` and `cloud_state.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, one when syncing fails, and one that tells what was left unsynced in the folder of an account that was switched off or removed (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`). All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
+Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and switching an account off only tells what was left unsynced and offers to remove its folder, and there is no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
+By default placeholders are not on disk for anyone. With `--placeholders`, which the packaged unit does not pass, the service mounts a newly made drive folder read-only, records that in `folders.json` and mounts it again at the next start; such a folder cannot be removed yet, and a mount left by a stopped service is not detached ([ADR 0020](../adr/0020-cloud-drive-service.md#placeholders-on-disk), `G-CLOUDDRIVE-MOUNT`, against the mock remote; no test in a real session).
+What it needs from the core exists (`G-CLOUDDRIVE-CATALOGUE-CORE`): listings give size and modification time, a drive can keep its files in a content folder apart from its public root, and a catalogue in memory gives each listed item an inode number. Without the option the service uses one folder for both, and only the mount reads the catalogue. The layout record detects a mounted drive's content folder that was replaced while the service was stopped; a real folder's replacement is not detected.
+For a later share confirmation ([#3088](https://github.com/tuna-os/tuna-desktop/issues/3088)), the compositor serves `org.tuna.Shell.Identity1.ListShellNames`: the session-bus names the supervised shell declared. It takes the name only on the DRM backend outside greeter mode, and it cannot be replaced (`G-CLOUDDRIVE-SHELL-IDENTITY`, `shell_identity_dbus::tests`, `shell_identity_runtime`). The DRM case is tested only on a private bus, not in a hardware session, and nothing calls the interface yet.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

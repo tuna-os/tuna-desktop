@@ -38,7 +38,8 @@ impl Blur {
         let glass = Rc::new(Cell::new(Glass::NONE));
         let paint = {
             let (glass, changed) = (glass.clone(), changed.clone());
-            move |blurred: &Blurred, look| {
+            // The components' own styles (`style-components`) are not drawn.
+            move |blurred: &Blurred, look, _: Option<OverviewComponents>| {
                 let new = of(blurred, look);
                 if glass.replace(new) != new {
                     changed();

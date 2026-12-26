@@ -1,10 +1,13 @@
 # ADR 0016: Scroll mode stacks workspaces vertically
 
 - Status: Decision items 4 and 5 (the Page_Down/Up binds) accepted and
-  implemented (#2003). The vertical slide, the 300-unit swipe and per-output
-  strips are proposed (#1669); owner decision pending
+  implemented (#2003). The vertical slide (slice 1) and the 300-unit swipe
+  (slice 2) are accepted and implemented (#1669), ruled by hive-lite's
+  decider under the maintainer's delegation, and revisable. Per-output
+  strips (#1669) follow [ADR 0019](0019-scroll-mode-output-model.md),
+  accepted the same way; only its first slice is implemented
 - Date: 2026-12-21
-- Owner: project (decision pending)
+- Owner: project
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
   [P-WM-07](../parity/P-WM-07.md) and
   [P-WM-17](../parity/P-WM-17.md), #1648 (touchpad
@@ -16,10 +19,11 @@
 Scroll mode takes niri 26.04 as its reference. In niri each output has its
 own workspaces, stacked vertically. Tuna Desktop's scroll mode already
 switches workspaces with vertical input: a three-finger up or down swipe
-and Super+wheel down or up. The slide it draws is still GNOME's:
+and Super+wheel down or up. When this was decided, the slide it drew was
+still GNOME's:
 
-- `crates/compositor/src/workspace_slide.rs` places workspaces side by
-  side, one output width plus 100px apart, so a vertical swipe moves the
+- `crates/compositor/src/workspace_slide.rs` placed workspaces side by
+  side, one output width plus 100px apart, so a vertical swipe moved the
   screen sideways.
 - A workspace takes 400 touchpad units of travel, GNOME's
   `TOUCHPAD_BASE_WIDTH`. niri's `WORKSPACE_GESTURE_MOVEMENT` is 300
@@ -165,10 +169,9 @@ renumbers the rest:
 ### Per-output strips stay separate
 
 Strip geometry uses the primary output only, and all outputs share one
-workspace list. Independent strips and workspaces per output, as in niri,
-first need an output model in `crates/compositor/src/windows.rs`: which
-output owns a workspace, its strip and its offset, and what happens on
-unplug. Until then the vertical stack is one shared list. GNOME's
+workspace list. [ADR 0019](0019-scroll-mode-output-model.md) is the output
+model: it keeps the shared list and gives each output its own strip. It
+does not give each output its own workspaces, as niri does. GNOME's
 `workspaces-only-on-primary` still decides which outputs slide.
 
 ## Alternatives
@@ -189,10 +192,9 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 
 ## Consequences
 
-- `workspace_slide.rs` needs an axis for each motion, chosen by the input
-  that starts it and not by the layout mode alone. Drawing, output
-  clipping and the state snapshot must all use it, where today a placement
-  is a horizontal offset.
+- `workspace_slide.rs` keeps an axis for each motion, chosen by the input
+  that starts it and not by the layout mode alone. Drawing and the state
+  snapshot use it: a placement is an offset on both axes.
 - With the GTK shell running, Super+Shift+Page_Down/Up is one of the
   accelerators the shell grabs, and the compositor's built-in handler
   stands aside. The scroll-mode chord must win over that grab, and the
@@ -212,11 +214,11 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 
 ## Implementation slices
 
-Once the decision is accepted: in order, one pull request each, tracked in
-#1669. Test and assertion names are proposals. Each slice cites its own in
-row P-WM-17 when it lands.
+In order, one pull request each, tracked in #1669. Slices 1 to 4 are
+implemented; 5 remains, and is carried out through ADR 0019's slices. Test and assertion names are proposals. Each slice
+cites its own in row P-WM-17 when it lands.
 
-1. **Vertical slide drawing.**
+1. **Vertical slide drawing.** Implemented.
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
      workspace below, one output height plus the gap away, with no
      horizontal offset in scroll mode, and GNOME's horizontal placement
@@ -227,7 +229,7 @@ row P-WM-17 when it lands.
    - Lane: `gtk-shell`, `G-SCROLL-VERTICAL-SLIDE`. A switch frozen
      mid-flight in scroll mode reports and draws a vertical offset; the
      same switch in `windowed` and in `mosaic` is horizontal.
-2. **300-unit swipe.**
+2. **300-unit swipe.** Implemented.
    - Acceptance test: 150 units of vertical travel hold the slide halfway
      between two workspaces with `touchpad-swipe` at `niri`. Halfway takes
      200 sideways units, with a horizontal offset and no vertical one, for
@@ -268,8 +270,11 @@ row P-WM-17 when it lands.
    - Lane: `gtk-shell`, `G-SCROLL-MOVE-WORKSPACE`, with the shell's
      accelerators grabbed, checking that the shell does not also move the
      window, and that Super+Shift+Alt+Right moves the window alone.
-5. **Per-output strips.** Starts with the output model described above,
-   which needs its own design before code.
+5. **Per-output strips.** Carried out through
+   [ADR 0019's slices](0019-scroll-mode-output-model.md#implementation-slices),
+   which narrow the test below: switching workspace on one output leaves the
+   other alone only while `workspaces-only-on-primary` is on, and an unplug
+   moves columns, not workspaces, to the primary.
    - Acceptance test: in `crates/compositor/tests/windows.rs`, two outputs
      hold separate strips and offsets, scrolling or switching workspace on
      one leaves the other alone, and unplugging an output moves its
@@ -279,15 +284,39 @@ row P-WM-17 when it lands.
 
 ## Evidence
 
+Slice 1, the vertical slide, is implemented:
+
+- Unit tests in `crates/compositor/src/workspace_slide.rs`:
+  `a_vertical_switch_stacks_the_next_workspace_below`,
+  `right_to_left_mirrors_a_horizontal_switch_without_a_vertical_offset`,
+  `a_press_during_a_sideways_swipe_or_its_release_finishes_sideways`,
+  `a_vertical_swipe_during_a_sideways_release_settles_it_and_starts_vertical`
+  and `a_vertical_slide_stacks_the_wallpapers_with_a_band_between`.
+- `scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways`
+  in `crates/compositor/tests/windows.rs`.
+- The gtk-shell proof `G-SCROLL-VERTICAL-SLIDE`: the same switch in
+  `scrolling`, `windowed` and `mosaic`, sampled half way.
+
+Slice 2, the 300-unit swipe, is implemented:
+
+- Unit tests in `crates/compositor/src/workspace_slide.rs`:
+  `a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400`
+  and `a_swipes_release_uses_the_distance_of_its_axis`. Where a released
+  swipe lands is still GNOME's projection, counted in workspaces; the axis's
+  distance sets how far the fingers moved and how long the release takes.
+- The gtk-shell proofs `G-SCROLL-SWIPE` (vertical) and
+  `G-SCROLL-SWIPE-FINGERS` (sideways).
+
 Items 4 and 5 are covered by the `super_ctrl_page_keys_*`,
 `super_shift_page_*` and `reordering_*` tests in
 `crates/compositor/tests/windows.rs` and by `G-SCROLL-WORKSPACES`. The rest
-is not implemented, so no test or proof covers it yet. What it starts from:
+is not implemented, so no test or proof covers it yet. What the decision
+started from:
 
 - niri v26.04, read from source: `src/layout/monitor.rs` has
   `WORKSPACE_GESTURE_MOVEMENT` at 300 and `workspace_gap` at a tenth of the
   view's height; `resources/default-config.kdl` has the Page_Down/Up binds.
-- Today's slide: unit tests in `crates/compositor/src/workspace_slide.rs`,
+- GNOME's slide: unit tests in `crates/compositor/src/workspace_slide.rs`,
   among them `each_output_slides_by_its_own_width_plus_spacing` and
   `a_swipe_follows_the_fingers_then_finishes_on_its_velocity`.
 - Which swipes switch workspaces:
@@ -297,5 +326,4 @@ is not implemented, so no test or proof covers it yet. What it starts from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- Open: the owner decision, then slices 1, 2 and 5 with the tests and
-  proofs they name.
+- Open: slice 5, through ADR 0019's slices 2 to 8.

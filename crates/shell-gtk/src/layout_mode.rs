@@ -16,8 +16,12 @@ pub const TITLE: &str = "Window Layout";
 /// (`extension_settings::builtins`, #2017).
 pub const SETTINGS_TITLE: &str = "Window Layout Settings";
 pub const SETTINGS_PAGE: &str = "window-layout";
-/// The menu's item that starts the Scrolling tour (`layout_tour`, #2015).
+/// Starts the whole tour (`layout_tour`), from the shortcuts overlay.
+pub const WHOLE_TOUR_TITLE: &str = "Take the Tuna Tour";
+/// The menu's item that starts the Scrolling tour (#2015).
 pub const TOUR_TITLE: &str = "Take the Scrolling Tour";
+/// The one that starts the Mosaic tour.
+pub const MOSAIC_TOUR_TITLE: &str = "Take the Mosaic Tour";
 
 /// A window layout, in the tile's menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

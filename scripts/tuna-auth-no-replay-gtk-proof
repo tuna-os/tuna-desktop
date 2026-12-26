@@ -66,4 +66,4 @@ prove('lock::auth_transport_ui_tests::actual_gtk_sssd_smart_card_lists_its_certi
 # (#2468). GTK clamps windows to the screen, and xvfb-run's default is smaller.
 prove('lock::auth_transport_ui_tests::actual_gtk_web_login_dialog_fits_small_outputs','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login-fit','real GTK lock window size and focus under private X11; the session-lock surface is proven by W-WEB-LOGIN',('-s','-screen 0 1920x1080x24'))
 # Login Options: the smart card chosen instead of the password (#366).
-prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks; compositor relay and nested session proven separately')
+prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks and keyboard focus order at 1280x800; compositor relay and nested session proven separately',('-s','-screen 0 1920x1080x24'))

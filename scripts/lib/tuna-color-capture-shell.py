@@ -156,6 +156,65 @@ def capture_stream(prefix, target, connector, window, expected, hdr=False):
         call(destination, session, session_interface, 'Stop')
 
 
+def selected_window():
+    windows, = call('org.gnome.Shell.Introspect', '/org/gnome/Shell/Introspect',
+                    'org.gnome.Shell.Introspect', 'GetWindows')
+    selected = [key for key, value in windows.items()
+                if value.get('app-id', '').startswith('tuna-color-')
+                and value.get('has-focus')]
+    return selected[0] if len(selected) == 1 else None
+
+
+def watch_cursor(request):
+    """A cursor-mode stream held open, its native consumer logging what the
+    cursor metadata says until the proof has moved the pointer enough."""
+    destination = 'org.gnome.Mutter.ScreenCast'
+    session_interface = destination + '.Session'
+    session, = call(destination, '/org/gnome/Mutter/ScreenCast', destination,
+                    'CreateSession', '(a{sv})', ({},))
+    subscription = consumer = None
+    try:
+        options = {'cursor-mode': GLib.Variant('u', request['cursor_mode'])}
+        if request['target'] == 'area':
+            stream, = call(destination, session, session_interface, 'RecordArea',
+                           '(iiiia{sv})', (*request['area'], options))
+        elif request['target'] == 'window':
+            window = wait(selected_window, 'focused colour proof window')
+            stream, = call(destination, session, session_interface, 'RecordWindow',
+                           '(a{sv})', ({**options, 'window-id': GLib.Variant('t', window)},))
+        else:
+            _, monitors, _, _ = call(
+                'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                'org.gnome.Mutter.DisplayConfig', 'GetCurrentState')
+            stream, = call(destination, session, session_interface, 'RecordMonitor',
+                           '(sa{sv})', (monitors[0][0][0], options))
+        nodes = []
+        subscription = BUS.signal_subscribe(
+            None, destination + '.Stream', 'PipeWireStreamAdded', stream, None,
+            Gio.DBusSignalFlags.NONE,
+            lambda *args: nodes.append(args[5].unpack()[0]))
+        call(destination, session, session_interface, 'Start')
+        node = wait(lambda: nodes[0] if nodes else None, 'PipeWire node')
+        log = ART / f'{request["id"]}.jsonl'
+        consumer = subprocess.Popen(
+            [os.environ['TUNA_COLOR_CAST_CONSUMER'], '--cursor', str(node), str(log),
+             *map(str, request['at'])])
+
+        def done():
+            assert consumer.poll() is None, 'cursor consumer exited'
+            return (ART / f'{request["id"]}.done').exists()
+
+        wait(done, 'pointer moves', 90)
+        return {'node': node, 'log': str(log)}
+    finally:
+        if consumer is not None:
+            consumer.terminate()
+            consumer.wait(timeout=5)
+        if subscription is not None:
+            BUS.signal_unsubscribe(subscription)
+        call(destination, session, session_interface, 'Stop')
+
+
 def control_codec(*arguments, frame=None):
     return subprocess.check_output(
         [os.environ['TUNA_COLOR_CAST_CONSUMER'], *arguments],
@@ -273,6 +332,8 @@ def configure_hdr(request):
 
 
 def capture(request):
+    if request.get('action') == 'cursor':
+        return watch_cursor(request)
     if request.get('action') == 'observe-outputs':
         serial, monitors, logical, properties = call(
             'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
@@ -287,14 +348,6 @@ def capture(request):
         'org.gnome.Mutter.DisplayConfig', 'GetCurrentState')
     assert len(monitors) == 1, monitors
     connector = monitors[0][0][0]
-
-    def selected_window():
-        windows, = call('org.gnome.Shell.Introspect', '/org/gnome/Shell/Introspect',
-                        'org.gnome.Shell.Introspect', 'GetWindows')
-        selected = [key for key, value in windows.items()
-                    if value.get('app-id', '').startswith('tuna-color-')
-                    and value.get('has-focus')]
-        return selected[0] if len(selected) == 1 else None
 
     window = wait(selected_window, 'focused colour proof window')
     evidence = {'id': prefix, 'expected_rgb': expected, 'window': window,

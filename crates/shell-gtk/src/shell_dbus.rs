@@ -740,6 +740,8 @@ impl Service {
                 });
             if let Some((index, run)) = handler {
                 run(index, mode);
+            } else {
+                eprintln!("tuna-shell-gtk: accelerator {action} dropped: in no grab table");
             }
             return;
         }

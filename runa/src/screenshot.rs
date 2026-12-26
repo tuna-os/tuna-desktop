@@ -1,7 +1,7 @@
 //! The screenshot tool, as GNOME 51 has it: the frozen screen, dimmed around the chosen area, a
 //! window selector, and the panel. Pictures come from and go to `capture.rs`.
 //!
-//! The primary monitor has the panel, the area and the windows. The others show their own picture
+//! The primary monitor has the panel and the area. The others show their own picture
 //! and are chosen by a press.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use rune::*;
 use crate::capture::{Frozen, Shot};
 use crate::recording;
 use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
-use crate::screenshot_screens::{layout, neighbour, selected_on_open};
+use crate::screenshot_screens::{layout, neighbour, selected_on_open, window_neighbour};
 use crate::screenshot_selection::{Direction, Rect, SelectionKeys, initial_selection};
 use crate::session::{Cmd, Cmds, Same, Session};
 use crate::words::{tr, tr_or, trs};
@@ -116,6 +116,10 @@ struct Look {
     mode: Mode,
     chosen: usize,
     hovered: Option<usize>,
+    /// The window to take, on whichever monitor.
+    window: Option<usize>,
+    /// What it is marked with.
+    accent: Option<Color>,
     /// It records, and shows the screen as it is now.
     record: bool,
     /// The pointer is in the picture or the recording. Stays from one time to the next, as in
@@ -131,7 +135,6 @@ pub struct Tool {
     /// Stays from one time to the next, as in GNOME.
     area: Option<Rect>,
     keys: Option<SelectionKeys>,
-    window: Option<usize>,
     /// The monitors when one was chosen, and which.
     built: Vec<(String, Rect)>,
     name: Option<String>,
@@ -151,7 +154,6 @@ impl Tool {
             look: Look::default(),
             area: None,
             keys: None,
-            window: None,
             built: Vec::new(),
             name: None,
             grab: None,
@@ -219,8 +221,9 @@ impl Tool {
         self.look.chosen = chosen;
         self.look.hovered = None;
         self.name = outputs.get(chosen).map(|o| o.name.clone());
-        let windows: Vec<_> = frozen.windows.iter().map(|(w, _)| w.clone()).collect();
-        self.window = initially_selected(&windows);
+        let focused: Vec<bool> = frozen.windows.iter().map(|(w, _)| w.focused).collect();
+        self.look.window = initially_selected(&focused);
+        self.look.accent = hex(self.session.accent);
         let (w, h) = self.size();
         let fits = |r: &Rect| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h;
         self.area = self.area.filter(fits).or(Some(initial_selection(w, h)));
@@ -278,6 +281,11 @@ impl Tool {
         }
     }
 
+    fn choose_window(&mut self, window: usize) {
+        self.look.window = Some(window);
+        self.tell();
+    }
+
     fn hover(&mut self, screen: usize, on: bool) {
         let gone = !on && self.look.hovered == Some(screen);
         if on || gone {
@@ -311,7 +319,7 @@ impl Tool {
                 _ => return,
             },
             Mode::Screen => Shot::Screen(self.look.chosen, self.look.pointer),
-            Mode::Window => match self.window {
+            Mode::Window => match self.look.window {
                 Some(window) => Shot::Window(window),
                 None => return,
             },
@@ -372,11 +380,18 @@ impl Tool {
                 }
             }
             Mode::Window if plain => {
-                let (Some(open), Some(from)) = (&self.look.open, self.window) else {
+                let (Some(open), Some(from)) = (&self.look.open, self.look.window) else {
                     return;
                 };
-                let slots: Vec<Rect> = open.windows.iter().map(|(w, _)| w.slot).collect();
-                self.window = neighbour(&slots, from, to).or(self.window);
+                let monitors: Vec<Rect> = open.screens.iter().map(|(o, _)| o.rect).collect();
+                let slots: Vec<(usize, Rect)> = open
+                    .windows
+                    .iter()
+                    .map(|(w, _)| (open.screen_of(w), w.slot))
+                    .collect();
+                if let Some(next) = window_neighbour(&monitors, &slots, from, to) {
+                    self.choose_window(next);
+                }
             }
             _ => {}
         }
@@ -663,10 +678,21 @@ fn panel(t: &Tool) -> El {
     }
 }
 
+/// The windows to choose from on this monitor.
+fn windows(look: &Look, screen: usize) -> Vec<(usize, El)> {
+    let Some(open) = look.open.as_ref().filter(|_| look.mode == Mode::Window) else {
+        return Vec::new();
+    };
+    let here = |i: &usize| open.screen_of(&open.windows[*i].0) == screen;
+    let all = (0..open.windows.len()).filter(here);
+    all.map(|i| (i, window(look, open, i))).collect()
+}
+
 /// A window to choose, where the compositor laid it out.
-fn window(t: &Tool, open: &Frozen, i: usize, accent: Color) -> El {
+fn window(look: &Look, open: &Frozen, i: usize) -> El {
+    let accent = look.accent.unwrap_or(Color::srgb(0x3584e4));
     let (shot, picture) = &open.windows[i];
-    let on = t.window == Some(i);
+    let on = look.window == Some(i);
     let (w, h) = (px(shot.slot.w).max(1.0), px(shot.slot.h).max(1.0));
     let title = match shot.title.as_str() {
         "" => &tr("Window"),
@@ -682,8 +708,7 @@ fn window(t: &Tool, open: &Frozen, i: usize, accent: Color) -> El {
         .size(w + 2.0 * WINDOW_BORDER, h + 2.0 * WINDOW_BORDER)
         .radius(12.0)
         .border(WINDOW_BORDER, border)
-        .child(el().size(w, h).pixels(&picture.pixels))
-        .on_press(move |t: &mut Tool| t.window = Some(i));
+        .child(el().size(w, h).pixels(&picture.pixels));
     if on {
         let check = col()
             .size(48.0, 48.0)
@@ -730,11 +755,9 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
             canvas.child(frozen(&t.look, primary, size)).children(parts)
         }
     };
-    let accent = hex(t.session.accent).unwrap_or(Color::srgb(0x3584e4));
-    let windows = match t.look.mode {
-        Mode::Window => open.windows.len(),
-        _ => 0,
-    };
+    let windows = windows(&t.look, primary)
+        .into_iter()
+        .map(|(i, w)| w.on_press(move |t: &mut Tool| t.choose_window(i)));
     let at = (
         ((size.0 - PANEL.0) / 2.0).floor(),
         size.1 - PANEL_BOTTOM - PANEL.1,
@@ -763,7 +786,7 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
         .focusable(true)
         .on_key_preview(|t: &mut Tool, key, _| t.key(key))
         .child(canvas)
-        .children((0..windows).map(|i| window(t, open, i, accent)))
+        .children(windows)
         .child(panel(t).absolute(at.0, at.1))
         .child(close)
 }
@@ -790,7 +813,12 @@ pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
             }
         });
     match o.look.mode {
-        Mode::Window => page.child(backdrop(size)),
+        Mode::Window => {
+            let windows = windows(&o.look, o.screen)
+                .into_iter()
+                .map(|(i, w)| w.on_press(move |o: &mut Other| o.tell(move |t| t.choose_window(i))));
+            page.child(backdrop(size)).children(windows)
+        }
         Mode::Area => page.child(frozen(&o.look, o.screen, size)).child(
             el().absolute(0.0, 0.0)
                 .size(size.0, size.1)

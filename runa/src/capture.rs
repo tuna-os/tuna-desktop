@@ -76,6 +76,12 @@ impl Frozen {
         let primary = self.screens.iter().position(|(o, _)| o.primary);
         primary.unwrap_or(0)
     }
+
+    /// The monitor that a window is on.
+    pub fn screen_of(&self, window: &ShotWindow) -> usize {
+        let on = |(o, _): &(ShotOutput, Screen)| o.name == window.output;
+        self.screens.iter().position(on).unwrap_or(usize::MAX)
+    }
 }
 
 /// What the tool was opened with, until it is closed.
@@ -168,8 +174,8 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
     let windows = windows
         .await
         .map_or(Vec::new(), |reply| parse_windows(&reply));
-    let read = move || Frozen {
-        screens: outputs
+    let read = move || {
+        let screens: Vec<_> = outputs
             .into_iter()
             .filter_map(|o| {
                 // Both files go, whatever is in them.
@@ -178,11 +184,14 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
                 let plain = Picture::take(Path::new(&o.path))?;
                 Some((o, Screen { plain, pointer }))
             })
-            .collect(),
-        windows: windows
+            .collect();
+        let windows = windows
             .into_iter()
             .filter_map(|w| Picture::take(Path::new(&w.path)).map(|p| (w, p)))
-            .collect(),
+            // One on a monitor that isn't shown couldn't be chosen.
+            .filter(|(w, _)| screens.iter().any(|(o, _)| o.name == w.output))
+            .collect();
+        Frozen { screens, windows }
     };
     let frozen = gio::spawn_blocking(read).await.ok()?;
     if frozen.screens.is_empty() {

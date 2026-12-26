@@ -196,10 +196,12 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](../agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
+| `desktop-proofs` | `scripts/tuna-prompt-entries-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/prompt-entries"` | `libpam-wrapper python3-gi` | The password prompts of polkit, a keyring, a network, a volume and the lock screen read as dots to assistive technology and answer as typed, polkit's dialog leaves the accessible tree while locked, and the lock shortcut locks whatever the shell is doing; writes `assertions.txt`, uploaded as `prompt-entries` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server, and with two Matrix accounts the one chosen with `SetAccount` is bound to the same p2panda key and stays bound after a restart; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
 | `desktop-proofs` | `scripts/tuna-identity-live-proof --artifacts "$RUNNER_TEMP/identity"` | `dbus python3-venv`; the script installs Synapse itself (pinned by hash in `scripts/lib/synapse-requirements.txt`) | `tuna-identityd` against a real Synapse it starts on loopback, with two accounts and three machines: a peer's key is unverified before the user-signing signature a Matrix client makes after SAS, verified after it, and gone once the profile field is tampered with; a second machine restores the same key from 4S. Online Accounts and the Secret Service are stand-ins; fails if the server does not start or a live test is skipped. Locally: `just proof identity-live-proof`. Writes `synapse.log` and `live-test.log`, and appends G-IDENTITY-LIVE-VERIFY and G-IDENTITY-LIVE-RESTORE to `assertions.txt`, uploaded as `identity` |
 | `desktop-proofs` | `scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser CHROMIUM` | `apparmor bubblewrap flatpak openssl python3-gi xdg-desktop-portal-gtk`, `python3-venv` for Playwright's Chromium (pinned by hash in `scripts/lib/playwright-requirements.txt`), and what [`scripts/tuna-agent`](../agent-testing.md) needs | The Accounts portal in a nested session with an installed Flatpak built on the spot: the real Access dialog names the app and is allowed or denied with the pointer, nothing after revocation, `SignIn` opens Chromium with `login_hint` filled in, no token in any reply; only `org.tunaos.Identity1` is a stand-in; writes `assertions.txt`, uploaded as `accounts-flatpak` |
+| `clouddrive-mount` | `cargo test --locked -p tuna-clouddrive --features mount-tests --test mount`, then `cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder` | `fuse3`, `dbus`, and `/dev/fuse` | The read-only FUSE mount of a cloud drive over the mock remote: listing and `stat` download nothing, opening downloads the whole file, offline fails and creates nothing, changes are refused, web-only items stay out; with `--placeholders` a new account folder is mounted again after a restart, and a mounted folder opens no drive without the option and cannot be removed (G-CLOUDDRIVE-MOUNT); uploaded as `clouddrive-mount` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](ci-lanes.md#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -497,6 +499,19 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-CURSOR-PLANE-LANES` (P-IN-03, #1931,
+[ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md#as-built-the-flag-on-proof-passes))
+runs DRM pointer proofs a second time with `TUNA_HW_CURSOR=1`:
+`scripts/tuna-drm-dual` (`--artifacts drm-smoke-artifacts/dual-hw-cursor`),
+`scripts/tuna-dock-monitors-proof`
+(`--out hotplug-artifacts/dock-monitors-hw-cursor`), and, inside
+`scripts/tuna-drm-smoke`, the pointer-settings and hot-corner sessions (lines
+in `hw-cursor/assertions.txt`). The `parity-ledger` job combines the three
+files with `scripts/lib/drm_hw_cursor.py combine` into the one gate. To run a
+pass locally, put `TUNA_HW_CURSOR=1` before the command and give it a fresh
+directory. Only DRM-backend proofs read the flag; the nested ones do not, and
+none of this measures performance.
+
 `D-INPUT-THREAD` (P-IN-03, #1931, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md))
 runs in the `TUNA_HW_CURSOR=1` session below, before its other gates. It
 requires a thread named `tuna-input` in the compositor
@@ -556,6 +571,15 @@ Each stall counts only log lines newer than its request
 `scripts/tests/test_drm_dual.py`). The kernel's states are kept as
 `cursor-constrained-kernel-*.txt`.
 
+`D-CURSOR-SCALED` (P-IN-03, #1931) runs its own session after
+`D-SCANOUT-COST`, with `TUNA_HW_CURSOR=1` and `TUNA_SCALE=2`. It requires the
+output to be half the mode in logical pixels and a framebuffer on the kernel's
+cursor plane. 140,100 logical px of injected motion must move that plane by
+280,200 physical pixels, and 40,30 px during a 3000 ms main-loop stall by
+80,60. vkms has one output and this gate one integer scale; fractional scales
+are covered by unit tests only. The kernel's states are kept as
+`cursor-scaled-kernel-*.txt`.
+
 `D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
 `TUNA_DIRECT_SCANOUT=1`. A fullscreen client
 (`crates/compositor/examples/tuna-scanout-client.rs`) hides the pointer and
@@ -582,6 +606,19 @@ nulls, never zero. The gate sets no threshold and does not compare the two,
 because CI runners are noisy and vkms renders in software. Its figures are not
 a GPU measurement; [the steps for one](#measuring-direct-scanout-on-a-physical-gpu)
 are below.
+
+`D-CURSOR-COST` (P-SY-09, #1045) proves the same tool's pointer
+half. With `--motion` there is no client: the sampler adds an emulated mouse of
+its own, puts the pointer over the desktop and moves it back and forth for 5
+seconds. It reports CPU and GPU time per second and per injected motion event,
+the frames drawn, and where the pointer was after every batch of motion. The
+gate takes one sample in the `D-CURSOR-PLANE` session, which must read `plane`,
+and one in a session without `TUNA_HW_CURSOR`, which must read `composited`.
+Both must be complete, with all the motion counted and CPU time. It sets no
+threshold and does not compare them. The results are kept as
+`cursor-cost-plane.json` and `cursor-cost-composited.json`. The unit tests
+(`scripts/tests/test_drm_frame_cost.py`) also run `scripts/tuna-drm-cost`
+against stand-in binaries.
 
 `D-VRR` (P-DS-02, #2659) runs in the same session, which also sets
 `TUNA_VRR=1`, while that client is fullscreen. vkms reports no variable
@@ -724,6 +761,13 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-SCREENSHOT-WINDOWS-MULTI` (P-SY-05): the same monitors, a marker
+  client on B and a focused window on A; Print, W and Enter save A's
+  window alone; a click in the middle of B (where B's own window
+  selector puts its one window) and Enter save the marker window alone at
+  scale 2; Right, and Right then Left, move the check to B's window and
+  back. Each saved PNG is the window's logical size times its monitor's
+  scale.
 - `D-MAGNIFIER-MULTI` (P-A11Y-03): on the same layout, with the screen
   magnifier full-screen at factor 2 and the pointer tracked centred, the
   compositor state has one zoom region per connector, each over that
@@ -786,44 +830,15 @@ and daemon commands, not a real privileged mount:
 
 ### Measuring direct scanout on a physical GPU
 
-This takes the same two samples on real hardware. It has not been done yet.
-Use one monitor, close other programs that use the GPU, and build in the
-checkout:
+One run takes both of #1045's measurements, direct scanout and the cursor
+plane, on real hardware. It has not been
+done yet. Use one monitor at its usual mode, close other programs that use the
+GPU, install `python3-evdev` (the system `python3`'s, which sudo also runs),
+and build in the checkout:
 
 ```sh
 cargo build --release -p tuna-compositor -p tuna-shell-gtk
 cargo build --release -p tuna-compositor --example tuna-scanout-client
-```
-
-Save this as `measure.sh` in the checkout:
-
-```sh
-#!/bin/sh
-# Usage: measure.sh /dev/dri/cardN OUTPUT-DIR (an absolute path)
-card=$1
-out=$2
-mkdir -p "$out/config"
-# measure LABEL TUNA_DIRECT_SCANOUT
-measure() {
-    env -u DISPLAY -u WAYLAND_DISPLAY GSETTINGS_BACKEND=memory XDG_CONFIG_HOME="$out/config" \
-        TUNA_DRM_DEVICE="$card" TUNA_COMPOSITOR_STATE="$out/state-$1.json" \
-        TUNA_SCALE=1 TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT="$2" \
-        target/release/tuna-compositor --backend drm --socket "tuna-cost-$1" \
-        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$1.log" 2>&1 &
-    compositor=$!
-    sleep 10
-    env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$1" \
-        target/release/examples/tuna-scanout-client "$card" >"$out/client-$1.log" 2>&1 &
-    client=$!
-    sleep 5
-    python3 scripts/lib/drm_frame_cost.py --pid "$compositor" --seconds 30 \
-        --state "$out/state-$1.json" --client-log "$out/client-$1.log" --label "$1" \
-        >"$out/scanout-cost-$1.json" 2>"$out/sampler-$1.log"
-    kill "$client" "$compositor"
-    wait
-}
-measure direct 1
-measure composited 0
 ```
 
 Then:
@@ -832,31 +847,55 @@ Then:
    connected to that card.
 2. Log in on a spare VT (Ctrl+Alt+F3) as an ordinary user and go to the
    checkout.
-3. Run this with that card. The monitor shows a plain fullscreen window twice,
-   for about 100 seconds in all. Do not touch the mouse or keyboard meanwhile.
+3. Run this with that card. It asks for your sudo password once, takes about
+   three minutes and shows a plain fullscreen window twice, then a moving
+   pointer twice. Do not touch the mouse or keyboard meanwhile.
 
    ```sh
-   dbus-run-session -- sh measure.sh /dev/dri/card1 "$HOME/scanout-cost"
+   scripts/tuna-drm-cost /dev/dri/card1 "$HOME/drm-cost"
    ```
-4. Attach `scanout-cost-direct.json` and `scanout-cost-composited.json` to
-   #1045, with the GPU's model, the kernel version and the monitor's mode. If
-   one is empty, attach its `sampler-*.log`, `client-*.log` and
-   `compositor-*.log` instead. Read the logs before you post them.
+4. Attach the files of the output directory to #1045: `summary.txt` and the
+   four `*-cost-*.json`. If `summary.txt` has a case with no result, attach
+   that session's `sampler-*.log`, `compositor-*.log` and `client-*.log` too.
+   Read the logs before you post them.
 
-The answer is `gpu.ms_per_client_frame` and `cpu.ms_per_client_frame`, direct
-against composited. Before comparing them, check three things:
+[`scripts/tuna-drm-cost`](../../scripts/tuna-drm-cost) starts four
+compositor sessions at scale 1, each with its own D-Bus session under
+[`tuna-proof-session`](../../scripts/lib/tuna-proof-session). sudo runs only the
+emulated mouse (`scripts/lib/tuna-uinput-pointers.py`), never the compositor. A case
+that fails does not stop the others.
+
+| File | Session | Load |
+| --- | --- | --- |
+| `scanout-cost-direct.json` | `TUNA_HW_CURSOR=1`, `TUNA_DIRECT_SCANOUT=1` | fullscreen client |
+| `scanout-cost-composited.json` | `TUNA_HW_CURSOR=1` | fullscreen client |
+| `cursor-cost-plane.json` | `TUNA_HW_CURSOR=1` | pointer motion |
+| `cursor-cost-composited.json` | neither flag | the same pointer motion |
+
+For direct scanout, compare `gpu.ms_per_client_frame` and
+`cpu.ms_per_client_frame`, direct against composited. For the cursor, compare
+`ms_per_second` and `ms_per_motion_event` of `cpu` and `gpu`, plane against
+composited. `TUNA_HW_CURSOR=1` also moves libinput to its own thread, so the
+cursor comparison includes that change as well as the plane.
+
+Before comparing, check:
 
 - `scanout.mode` in the first file should be `direct`. The client allocates
   LINEAR dumb buffers, which some GPUs refuse to scan out. The file then says
   `composited`, and `scanout.fallback` gives the reason (`Refused`). Post that
   as it is: it is a result, not a failed run.
+- `pointer.mode` should be `plane` in the third file and `composited` in the
+  fourth. A plane the driver refuses reads `composited`, with the reason in
+  `pointer.fallback`. That too is a result.
 - `gpu.status` is `unavailable` if the driver has no `drm-engine-*` time
   counters in `/proc/PID/fdinfo`. That run gives the CPU cost only.
-- `status` is `incomplete` if the readings could not be compared or the frames
-  were partly direct. `gpu.reasons` and `scanout` say why; run it again.
+- `status` is `incomplete` if the GPU readings could not be compared, the
+  frames were partly direct, the pointer's mode changed or motion was lost.
+  `gpu.reasons`, `scanout`, `pointer` and `received_events` say why; run it
+  again.
 
-Both sessions write the state file on every frame, so the CPU figures include
-that cost equally. Compare them with each other, not with other programs.
+Every session writes the state file as it goes, so the CPU figures include
+that cost on both sides. Compare them with each other, not with other programs.
 
 ## Settings writes in proofs
 
@@ -1062,7 +1101,12 @@ package versions, is in its `record` job log and check summary. The dash gate
 (`G-ORCA-SPEECH-CALENDAR`) is compared with it, as are the top bar, search,
 window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 (run 51472733960; the differences are in
-[P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
+[P-A11Y-06](../parity/P-A11Y-06.md)). Run a Command and the lock screen, up to
+typing in the unlock prompt, are compared with run 51635268514. GDM is a stub
+there and no unlock is recorded ([P-A11Y-06](../parity/P-A11Y-06.md) lists the
+limits). The Log Out dialog is compared with run 51836873284, which opened it
+over D-Bus with stub services, so the power-menu row is not compared. The keyring
+prompt is compared with run 51852432160, which typed nothing and did not unlock.
 The recording is a reference and qualifies nothing by itself.
 
 `G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches

@@ -328,6 +328,37 @@ class GtkShellUploadContract(unittest.TestCase):
         self.assertEqual((merged["timeout-minutes"], binaries["timeout-minutes"]), (5, 10))
         self.assertLess(merged["timeout-minutes"] + binaries["timeout-minutes"], self.aggregator["timeout-minutes"])
 
+    def test_a_failed_shard_skips_only_the_media_seal(self):
+        """#2623: the seal rejects a failed shard's assertions, so it must
+        not keep the GTK proofs from running; the job still ends red."""
+        def index(name):
+            found = [i for i, step in enumerate(self.merged_steps) if step.get("name", "").startswith(name)]
+            self.assertEqual(len(found), 1, name)
+            return found[0]
+
+        merge = self.merged_steps[index("Merge the shards' evidence")]
+        self.assertEqual(merge["env"], {"SHARDS": "${{ needs.gtk-shell-shard.result }}"})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            receipt = root / "shards/gtk-shell-shard-1/media-source.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text("{}")
+            stub = 'python3() { echo "ran $1 $2"; }\n'
+            for result in ("success", "failure"):
+                ran = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", stub + merge["run"]],
+                                     cwd=root, env={**os.environ, "SHARDS": result},
+                                     text=True, capture_output=True, timeout=30)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertIn("ran scripts/lib/tuna-proof-shards.py merge", ran.stdout)
+                self.assertEqual("ran scripts/lib/gtk_media_source.py merge" in ran.stdout, result == "success")
+                self.assertEqual("provenance not sealed" in ran.stdout, result != "success")
+        proofs = index("Prove real GTK OSD fade-out")
+        for name in ("Require every gate of a full unsharded run", "Require every gtk-shell shard to have passed"):
+            required = index(name)
+            self.assertGreater(required, proofs)
+            self.assertNotIn("if", self.merged_steps[required])
+            self.assertNotIn("continue-on-error", self.merged_steps[required])
+
     def test_the_parity_ledger_still_reads_the_evidence_upload(self):
         _, evidence = self.upload("gtk-shell", self.merged_steps)
         self.assertEqual(evidence["id"], "gtk_artifact")

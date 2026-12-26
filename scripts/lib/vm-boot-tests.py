@@ -88,7 +88,7 @@ class PublishedAutomaticTimezone(unittest.TestCase):
         code, login, manifest, boots = self.main(receipt, metas, "--published")
         self.assertNotEqual(code, 2)
         self.assertEqual(boots, 1)
-        self.assertEqual((login.kwargs["tuna_greeter"], login.kwargs["session_slice"]), (False, False))
+        self.assertEqual((login.kwargs["tuna_greeter"], login.kwargs["session_slice"]), (None, False))
         self.assertEqual(manifest["acquisition"], "published")
         for gate in ("V-AUTOTZ", "V-NIGHT-LIGHT-GEOCLUE"):
             self.assertIs(manifest["assertions"][gate]["pass"], False)
@@ -251,7 +251,7 @@ class CoreNativeRouting(unittest.TestCase):
                 self.assertNotEqual(stopped.exception.code, 2)
                 boot.assert_called_once()
                 self.assertTrue(boot.call_args.kwargs["display_bus"].startswith("unix:path="))
-                self.assertEqual(login.call_args.kwargs, {"tuna_greeter": not published, "session_slice": not published})
+                self.assertEqual(login.call_args.kwargs, {"tuna_greeter": None if published else True, "session_slice": not published})
                 manifest = json.loads((Path(out) / "manifest.json").read_text())
                 self.assertEqual(manifest["acquisition"], "published" if published else "source-built")
                 assertions = manifest["assertions"]
@@ -511,16 +511,16 @@ class ReportOnlyVerdicts(unittest.TestCase):
         lines = [f"{gate} (report-only): PASS heard" for gate in self.gates]
         self.assertEqual([line for line in out if "(report-only)" in line and not line.startswith("::")], lines)
         self.assertEqual([line for line in out if line.startswith("::")],
-                         ["::notice title=Report-only sound gates::" + "%0A".join(lines)])
+                         ["::notice title=Report-only gates::" + "%0A".join(lines)])
 
     def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
         self.verdicts.update({gate: (True, "heard") for gate in self.gates})
-        self.verdicts["V-SOUND-PROFILE"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        self.verdicts["V-SETTINGS-USERS"] = (False, "50% off\r\n::error::x" + " y" * 2000)
         status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
         self.assertIsNone(status, "a report-only FAIL never fails the lane")
         annotation, = (line for line in out if line.startswith("::"))
-        self.assertTrue(annotation.startswith("::error title=Report-only sound gates::"))
-        self.assertIn("V-SOUND-PROFILE (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertTrue(annotation.startswith("::error title=Report-only gates::"))
+        self.assertIn("V-SETTINGS-USERS (report-only): FAIL 50%25 off ::error::x y", annotation)
         self.assertLess(len(annotation), 4000)
 
     def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
@@ -529,7 +529,7 @@ class ReportOnlyVerdicts(unittest.TestCase):
         self.assertIn("V-PANEL FAIL: blank", err)
         self.assertEqual([line for line in out if not line.startswith("::")],
                          [f"{gate} (report-only): FAIL not reached" for gate in self.gates])
-        self.assertTrue(out[-1].startswith("::error title=Report-only sound gates::"))
+        self.assertTrue(out[-1].startswith("::error title=Report-only gates::"))
 
     def test_verdicts_change_no_status_and_belong_to_the_lifecycle_run_only(self):
         for passed in (True, False):

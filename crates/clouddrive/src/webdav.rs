@@ -12,7 +12,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use percent_encoding::{
@@ -23,7 +23,10 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
-use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use crate::engine::{
+    Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, Recipient, RemoteItem,
+    Revision, SearchHit, Share, ShareDetails, ShareKind, Version,
+};
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
@@ -35,6 +38,8 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// For one whole request or answer body, however steadily it moves. A file that
 /// needs longer cannot be synced.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+/// For both requests of a search or of the recent files: a person is waiting.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest answer to a listing. It is held in memory.
 const MAX_LISTING: u64 = 64 * 1024 * 1024;
 
@@ -45,6 +50,54 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 /// Asks who is signed in (RFC 5397).
 const PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:current-user-principal/></d:prop></d:propfind>"#;
+
+/// Nextcloud's search for files whose name is like all of the patterns.
+/// `scope` and `patterns` are XML text.
+fn search_request(scope: &str, patterns: &[String], limit: usize) -> String {
+    let names: String = patterns
+        .iter()
+        .map(|pattern| {
+            format!("<d:like><d:prop><d:displayname/></d:prop><d:literal>{pattern}</d:literal></d:like>")
+        })
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and>{names}<d:not><d:is-collection/></d:not></d:and></d:where><d:orderby/><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+    )
+}
+
+/// Nextcloud's search for the files that were modified last. `scope` is XML
+/// text.
+fn recent_request(scope: &str, limit: usize) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/><d:getlastmodified/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:not><d:is-collection/></d:not></d:where><d:orderby><d:order><d:prop><d:getlastmodified/></d:prop><d:descending/></d:order></d:orderby><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+    )
+}
+
+/// `text` as XML character data, or `None` if XML cannot hold it.
+fn xml_text(text: &str) -> Option<String> {
+    if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+    {
+        return None;
+    }
+    Some(
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;"),
+    )
+}
+
+/// A `like` pattern for names that contain `text` (RFC 5323, 5.11).
+fn containing(text: &str) -> String {
+    let literal = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{literal}%")
+}
 
 /// All but the characters that never need encoding (RFC 3986, 2.3).
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -82,6 +135,9 @@ impl fmt::Debug for WebDav {
     }
 }
 
+/// The DAV entry point, the user id, and the folders below the user's files.
+type SearchRoot<'a> = (Vec<Vec<u8>>, Vec<u8>, &'a [Vec<u8>]);
+
 /// One `response` of a listing.
 struct Resource {
     /// The components of its path on the server, decoded.
@@ -89,8 +145,8 @@ struct Resource {
     folder: bool,
     etag: Option<String>,
     file_id: Option<String>,
-    /// As the server sent them: only [`WebDav::versions`] needs these, so a bad
-    /// one must not break anything else.
+    /// As the server sent them: a bad one is unknown in a listing and must not
+    /// break anything but [`WebDav::versions`].
     modified: Option<String>,
     size: Option<String>,
     /// The `href` of the user who is signed in, as the server sent it.
@@ -113,20 +169,39 @@ impl Resource {
         unix_time(self.modified.as_deref()?)
     }
 
+    /// In bytes, if a file system can hold a file of this size.
+    fn size(&self) -> Option<u64> {
+        let digits = self.size.as_deref().filter(|size| is_digits(size))?;
+        let size = digits.parse().ok()?;
+        (size <= i64::MAX as u64).then_some(size)
+    }
+
     /// This entry of a versions collection as a version.
     fn version(&self, id: &[u8]) -> Result<Version, EngineError> {
         let id = String::from_utf8(id.to_vec());
-        let size = self.size.as_deref().filter(|size| is_digits(size));
         Ok(Version {
             id: id.map_err(|_| other("the id of a version is not UTF-8"))?,
             modified: self
                 .modified()
                 .ok_or_else(|| other("a version has no valid time"))?,
-            size: size
-                .and_then(|size| size.parse().ok())
+            size: self
+                .size()
                 .ok_or_else(|| other("a version has no valid size"))?,
         })
     }
+}
+
+/// The components of the DAV entry point, and the user's id.
+type DavUser = (Vec<Vec<u8>>, Vec<u8>);
+
+/// What [`WebDav::history`] found about a file.
+struct History {
+    /// The file as it was once the versions were read.
+    file: Resource,
+    /// The collection with the versions.
+    collection: Vec<Vec<u8>>,
+    /// The earlier versions.
+    versions: Vec<Version>,
 }
 
 /// The content of an upload. Keeps the error of a failed read, which `ureq`
@@ -325,6 +400,135 @@ fn resources(body: &str, host: &str) -> Result<Vec<Resource>, EngineError> {
         .collect()
 }
 
+/// A child of an OCS element, which has no namespace.
+fn field<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|node| node.has_tag_name(name))
+}
+
+/// The status code and the `data` of an OCS answer, if it is one.
+fn ocs<'a, 'i>(document: &'a Document<'i>) -> Option<(&'a str, Node<'a, 'i>)> {
+    let root = document.root_element();
+    if !root.has_tag_name("ocs") {
+        return None;
+    }
+    let code = field(field(root, "meta")?, "statuscode")?.text()?;
+    Some((code.trim(), field(root, "data")?))
+}
+
+/// One share of an OCS answer. Its `token`, `url` and `share_with` are not
+/// read: each can give access, or is a secret.
+fn share(element: Node) -> Result<Share, EngineError> {
+    let malformed = || other("the server's list of shares is malformed");
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let number = |name| -> Result<u32, EngineError> {
+        let digits = text(name).map(str::trim).filter(|text| is_digits(text));
+        digits
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(malformed)
+    };
+    if !element.has_tag_name("element") {
+        return Err(malformed());
+    }
+    match text("item_type") {
+        Some("file") => {}
+        // Like the other calls, this one is only about files.
+        Some("folder") => return Err(EngineError::NotFound),
+        _ => return Err(malformed()),
+    }
+    let kind = match number("share_type")? {
+        // 6 is a person on another server.
+        0 | 6 => ShareKind::Person,
+        1 => ShareKind::Group,
+        3 => ShareKind::PublicLink,
+        _ => ShareKind::Other,
+    };
+    // Update, create and delete (the other bits are read and share).
+    let access = match number("permissions")? & (2 | 4 | 8) {
+        0 => Access::View,
+        _ => Access::Edit,
+    };
+    let name = text("share_with_displayname")
+        .filter(|name| !name.is_empty() && kind != ShareKind::PublicLink)
+        .map(str::to_owned);
+    Ok(Share { kind, access, name })
+}
+
+/// As [`share`], with the fields that only `ListShareIds` needs.
+fn listed_share(element: Node) -> Result<ListedShare, EngineError> {
+    let malformed = || other("the server's list of shares is malformed");
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let share = share(element)?;
+    let id = text("id").ok_or_else(malformed)?;
+    let label = text("label").filter(|label| !label.is_empty());
+    let creator = text("displayname_owner").ok_or_else(malformed)?;
+    let created = text("stime")
+        .map(str::trim)
+        .filter(|time| is_digits(time))
+        .and_then(|time| time.parse().ok())
+        .ok_or_else(malformed)?;
+    Ok(ListedShare {
+        id: id.to_owned(),
+        share,
+        label: label.map(str::to_owned),
+        creator: creator.to_owned(),
+        created,
+    })
+}
+
+/// As [`listed_share`], with what decides whether it may be changed. A field
+/// that is missing allows nothing.
+fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let listed = listed_share(element)?;
+    // `listed_share` has checked that it is a number.
+    let share_type = text("share_type").and_then(|text| text.trim().parse().ok());
+    let share_type = share_type.ok_or_else(|| other("a share has no type"))?;
+    let owned = |name| text(name).map(str::to_owned);
+    Ok(ShareDetails {
+        listed,
+        share_type,
+        owner: owned("uid_owner"),
+        file_owner: owned("uid_file_owner"),
+        // A link has the hash of its password there.
+        recipient: owned("share_with").filter(|_| matches!(share_type, 0 | 1)),
+        file: owned("file_source"),
+        // Nextcloud's XML has `1` for true and nothing for false.
+        can_edit: text("can_edit") == Some("1"),
+        can_delete: text("can_delete") == Some("1"),
+    })
+}
+
+/// The people and groups of the `data` of a sharee search, those that match
+/// exactly first. Other kinds are left out.
+fn recipients(data: Node) -> Result<Vec<Recipient>, EngineError> {
+    let malformed = || other("the server's search for recipients is malformed");
+    let exact = field(data, "exact").ok_or_else(malformed)?;
+    let mut found = Vec::new();
+    for (parent, list) in [
+        (exact, "users"),
+        (exact, "groups"),
+        (data, "users"),
+        (data, "groups"),
+    ] {
+        let list = field(parent, list).ok_or_else(malformed)?;
+        for element in list.children().filter(Node::is_element) {
+            let value = field(element, "value").ok_or_else(malformed)?;
+            let text = |node, name| field(node, name).map(|child| child.text().unwrap_or_default());
+            let kind = match text(value, "shareType").ok_or_else(malformed)?.trim() {
+                "0" => ShareKind::Person,
+                "1" => ShareKind::Group,
+                _ => continue,
+            };
+            found.push(Recipient {
+                kind,
+                id: text(value, "shareWith").ok_or_else(malformed)?.to_owned(),
+                name: text(element, "label").ok_or_else(malformed)?.to_owned(),
+            });
+        }
+    }
+    Ok(found)
+}
+
 /// The decoded path of an `href`.
 fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
     raw_href_path(href, host).map(components)
@@ -485,6 +689,18 @@ impl WebDav {
         headers: &[(&str, &str)],
         body: impl AsSendBody,
     ) -> Result<Response<Body>, EngineError> {
+        self.send_until(None, method, address, headers, body)
+    }
+
+    /// Like [`send`](Self::send), but with the answer read by `deadline`.
+    fn send_until(
+        &self,
+        deadline: Option<Instant>,
+        method: &str,
+        address: &str,
+        headers: &[(&str, &str)],
+        body: impl AsSendBody,
+    ) -> Result<Response<Body>, EngineError> {
         let mut request = Request::builder()
             .method(method)
             .uri(address)
@@ -492,7 +708,15 @@ impl WebDav {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let request = request.body(body).map_err(|error| failure(error.into()))?;
+        let mut request = request.body(body).map_err(|error| failure(error.into()))?;
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            request = self
+                .agent
+                .configure_request(request)
+                .timeout_global(Some(left))
+                .build();
+        }
         self.agent.run(request).map_err(failure)
     }
 
@@ -502,7 +726,7 @@ impl WebDav {
         folder: bool,
         depth: &str,
     ) -> Result<Vec<Resource>, EngineError> {
-        self.propfind_at(&self.address(path, folder)?, depth, PROPFIND)
+        self.propfind_at(&self.address(path, folder)?, depth, PROPFIND, None)
     }
 
     /// `address` must be made of the account's own and checked parts, never of
@@ -512,17 +736,28 @@ impl WebDav {
         address: &str,
         depth: &str,
         asked: &str,
+        deadline: Option<Instant>,
     ) -> Result<Vec<Resource>, EngineError> {
         let headers = [
             ("Depth", depth),
             ("Content-Type", "application/xml; charset=utf-8"),
         ];
-        let response = self.send("PROPFIND", address, &headers, asked)?;
+        let response = self.send_until(deadline, "PROPFIND", address, &headers, asked)?;
         match response.status().as_u16() {
             207 => {}
             404 => return Err(EngineError::NotFound),
             _ => return Err(refusal("PROPFIND", &response)),
         }
+        self.listing(response)
+    }
+
+    /// The content of a `207 Multi-Status` answer.
+    fn listing(&self, response: Response<Body>) -> Result<Vec<Resource>, EngineError> {
+        resources(&self.text(response)?, &self.host()?)
+    }
+
+    /// The body of an answer that lists something.
+    fn text(&self, response: Response<Body>) -> Result<String, EngineError> {
         let mut body = Vec::new();
         let mut reader = response.into_body().into_reader().take(MAX_LISTING + 1);
         reader
@@ -531,8 +766,7 @@ impl WebDav {
         if body.len() as u64 > MAX_LISTING {
             return Err(other("the server's listing is too large"));
         }
-        let body = String::from_utf8(body).map_err(|_| other("the listing is not UTF-8"))?;
-        resources(&body, &self.host()?)
+        String::from_utf8(body).map_err(|_| other("the listing is not UTF-8"))
     }
 
     fn host(&self) -> Result<String, EngineError> {
@@ -564,10 +798,10 @@ impl WebDav {
         Ok(item)
     }
 
-    /// The path of the collection with the versions of a file, if this account is
-    /// a user's files on Nextcloud. The user id is in the address, or the server
-    /// tells it. It is not the name used to sign in, which can differ.
-    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+    /// The DAV entry point and the user's id, if this account is a user's
+    /// files on Nextcloud. The user id is in the address, or the server tells
+    /// it. It is not the name used to sign in, which can differ.
+    fn dav_user(&self) -> Result<Option<DavUser>, EngineError> {
         let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
             return Ok(None);
         };
@@ -580,11 +814,20 @@ impl WebDav {
         let user = match below[..] {
             [b"dav", b"files", user, ..] => user.to_vec(),
             // What GNOME Online Accounts gives every Nextcloud account.
-            [b"webdav", ..] => match self.signed_in_user(&path)? {
+            [b"webdav", ..] => match self.signed_in_user(&path, None)? {
                 Some(user) => user,
                 None => return Ok(None),
             },
             _ => return Ok(None),
+        };
+        Ok(Some((path, user)))
+    }
+
+    /// The path of the collection with the versions of a file, if this account is
+    /// a user's files on Nextcloud.
+    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+        let Some((mut path, user)) = self.dav_user()? else {
+            return Ok(None);
         };
         path.extend([b"versions".to_vec(), user, b"versions".to_vec()]);
         path.push(file_id.into());
@@ -593,9 +836,13 @@ impl WebDav {
 
     /// The id of the user on Nextcloud, whose DAV entry point is at `entry`.
     /// `None` if there is nothing at `entry`.
-    fn signed_in_user(&self, entry: &[Vec<u8>]) -> Result<Option<Vec<u8>>, EngineError> {
+    fn signed_in_user(
+        &self,
+        entry: &[Vec<u8>],
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
         let address = format!("{}{}/", self.origin, encode(entry));
-        let found = match self.propfind_at(&address, "0", PROPFIND_PRINCIPAL) {
+        let found = match self.propfind_at(&address, "0", PROPFIND_PRINCIPAL, deadline) {
             Err(EngineError::NotFound) => return Ok(None),
             found => found?,
         };
@@ -615,7 +862,7 @@ impl WebDav {
         let address = format!("{}{}/", self.origin, encode(collection));
         let mut itself = false;
         let mut versions = Vec::new();
-        for resource in self.propfind_at(&address, "1", PROPFIND)? {
+        for resource in self.propfind_at(&address, "1", PROPFIND, None)? {
             match resource.path.strip_prefix(collection) {
                 Some([]) if resource.folder => itself = true,
                 Some([id]) if !resource.folder => versions.push(resource.version(id)?),
@@ -626,6 +873,215 @@ impl WebDav {
             return Err(other("the list of versions does not have its collection"));
         }
         Ok(versions)
+    }
+
+    /// Where Nextcloud searches this collection, if it is a user's files or a
+    /// folder in them.
+    fn search_root(&self, deadline: Instant) -> Result<Option<SearchRoot<'_>>, EngineError> {
+        let Some(at) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        let mut entry = self.collection[..=at].to_vec();
+        entry.push(b"dav".to_vec());
+        let found = match &self.collection[at + 1..] {
+            [dav, files, user, below @ ..] if dav == b"dav" && files == b"files" => {
+                Some((user.clone(), below))
+            }
+            [webdav, below @ ..] if webdav == b"webdav" => self
+                .signed_in_user(&entry, Some(deadline))?
+                .map(|user| (user, below)),
+            _ => None,
+        };
+        Ok(found.map(|(user, below)| (entry, user, below)))
+    }
+
+    /// The files below the collection that Nextcloud finds for a `SEARCH`, with
+    /// their paths relative to it. `request` makes the body for a scope. Empty
+    /// once no longer `wanted`; [`EngineError::Unsupported`] for other servers.
+    fn search_files(
+        &self,
+        deadline: Instant,
+        wanted: &dyn Fn() -> bool,
+        request: impl FnOnce(&str) -> String,
+    ) -> Result<Vec<(String, Resource)>, EngineError> {
+        let Some((mut root, user, below)) = self.search_root(deadline)? else {
+            return Err(EngineError::Unsupported);
+        };
+        let address = format!("{}{}/", self.origin, encode(&root));
+        // A relative scope is a path as it is: Nextcloud does not decode it.
+        let mut scope = String::new();
+        for name in [&b"files"[..], &user]
+            .into_iter()
+            .chain(below.iter().map(Vec::as_slice))
+        {
+            let name = std::str::from_utf8(name).map_err(|_| EngineError::Unsupported)?;
+            scope.push('/');
+            scope.push_str(name);
+        }
+        let scope = xml_text(&scope).ok_or(EngineError::Unsupported)?;
+        // The user id may have been asked for since the last look.
+        if !wanted() {
+            return Ok(Vec::new());
+        }
+        let request = request(&scope);
+        let headers = [("Content-Type", "text/xml; charset=utf-8")];
+        let response = self.send_until(
+            Some(deadline),
+            "SEARCH",
+            &address,
+            &headers,
+            request.as_str(),
+        )?;
+        match response.status().as_u16() {
+            207 => {}
+            404 | 405 | 501 => return Err(EngineError::Unsupported),
+            _ => return Err(refusal("SEARCH", &response)),
+        }
+        // Results are below the user's files, not at the collection's address.
+        root.extend([b"files".to_vec(), user]);
+        root.extend_from_slice(below);
+        let below_root = |resource: Resource| {
+            let names = resource.path.strip_prefix(root.as_slice())?;
+            let names: Vec<&str> = names
+                .iter()
+                .map(|name| std::str::from_utf8(name).ok())
+                .collect::<Option<_>>()?;
+            let unsafe_name = |name: &&str| matches!(*name, "." | "..") || name.contains('/');
+            if resource.folder || names.is_empty() || names.iter().any(unsafe_name) {
+                return None;
+            }
+            Some((names.join("/"), resource))
+        };
+        let resources = self.listing(response)?;
+        Ok(resources.into_iter().filter_map(below_root).collect())
+    }
+
+    /// The earlier versions of a file, or `None` if it has no history.
+    /// Current servers list the current version too, which only its time
+    /// tells apart.
+    fn history(&self, path: &str) -> Result<Option<History>, EngineError> {
+        // Also without a history: the file must exist.
+        let file = self.file(path)?;
+        let Some(id) = file.numeric_file_id() else {
+            return Ok(None);
+        };
+        let Some(collection) = self.versions_collection(id)? else {
+            return Ok(None);
+        };
+        let versions = match self.listed_versions(&collection) {
+            // The server has no versions app, or the file is gone.
+            Err(EngineError::NotFound) => None,
+            versions => Some(versions?),
+        };
+        // If the file changed meanwhile, the version that was current could pass
+        // for an earlier one.
+        let now = self.file(path)?;
+        if (&now.file_id, &now.etag, &now.modified) != (&file.file_id, &file.etag, &file.modified) {
+            return Err(EngineError::RevisionMismatch);
+        }
+        let Some(mut versions) = versions else {
+            return Ok(None);
+        };
+        let current = now
+            .modified()
+            .ok_or_else(|| other("the server gives no valid time for a file"))?;
+        versions.retain(|version| version.modified != current);
+        Ok(Some(History {
+            file: now,
+            collection,
+            versions,
+        }))
+    }
+
+    /// Nextcloud's OCS Share API, asked with one `GET` (ADR 0020). Other
+    /// servers have no sharing. With `reshares`, so that shares which others
+    /// made of the file are listed too.
+    fn share_list<T>(
+        &self,
+        path: &str,
+        parse: fn(Node) -> Result<T, EngineError>,
+    ) -> Result<Option<Vec<T>>, EngineError> {
+        if path.is_empty() {
+            return Err(EngineError::NotFound);
+        }
+        // Refuses a path that leaves the collection.
+        self.address(path, false)?;
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        // The API takes the path below the user's files.
+        let below = match &self.collection[entry + 1..] {
+            [dav, files, _, below @ ..] if dav == b"dav" && files == b"files" => below,
+            [webdav, below @ ..] if webdav == b"webdav" => below,
+            _ => return Ok(None),
+        };
+        let mut file = below.to_vec();
+        file.extend(path.split('/').map(|name| name.as_bytes().to_vec()));
+        let address = format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/shares?path={}&reshares=true",
+            self.origin,
+            encode(&self.collection[..entry]),
+            encode(&file),
+        );
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &address, &headers, ())?;
+        let status = response.status().as_u16();
+        if !matches!(status, 200 | 404) {
+            return Err(refusal("GET", &response));
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        let answer = document.as_ref().and_then(ocs);
+        match (status, answer) {
+            (200, Some(("200", data))) => data
+                .children()
+                .filter(Node::is_element)
+                .map(parse)
+                .collect::<Result<_, _>>()
+                .map(Some),
+            // The API's own answer for a path that does not exist. Without
+            // the app, or without Nextcloud, the address itself is unknown.
+            (404, Some(("404", _))) => Err(EngineError::NotFound),
+            (404, _) => Ok(None),
+            _ => Err(other("the server's list of shares is malformed")),
+        }
+    }
+
+    /// Nextcloud's sharee search, asked with one `GET` for people and groups
+    /// of this server only, and never a global lookup (ADR 0020).
+    fn sharees(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        // The same forms of address as for listing shares.
+        match &self.collection[entry + 1..] {
+            [dav, files, _, ..] if dav == b"dav" && files == b"files" => {}
+            [webdav, ..] if webdav == b"webdav" => {}
+            _ => return Ok(None),
+        }
+        let address = format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/sharees?search={}&itemType=file\
+             &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20",
+            self.origin,
+            encode(&self.collection[..entry]),
+            utf8_percent_encode(query, COMPONENT),
+        );
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &address, &headers, ())?;
+        match response.status().as_u16() {
+            200 => {}
+            // Without the sharing app, or without Nextcloud.
+            404 => return Ok(None),
+            _ => return Err(refusal("GET", &response)),
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        match document.as_ref().and_then(ocs) {
+            Some(("200", data)) => recipients(data).map(Some),
+            _ => Err(other("the server's search for recipients is malformed")),
+        }
     }
 
     /// Creates the folders above `path` that do not exist. Never the collection
@@ -672,7 +1128,16 @@ impl Engine for WebDav {
                 true => ItemKind::Folder,
                 false => ItemKind::File(resource.revision()?),
             };
-            items.push(RemoteItem { name, kind });
+            let (size, modified) = match kind {
+                ItemKind::File(_) => (resource.size(), resource.modified()),
+                _ => (None, None),
+            };
+            items.push(RemoteItem {
+                name,
+                kind,
+                size,
+                modified,
+            });
         }
         match itself {
             Some(true) => Ok(items),
@@ -788,37 +1253,130 @@ impl Engine for WebDav {
         Ok(Some(format!("{}{base}/index.php/f/{id}", self.origin)))
     }
 
-    /// Nextcloud has a DAV collection with the versions of each file. Current
-    /// servers list the current version there too, which only its time tells
-    /// apart (ADR 0020). Other servers have no history.
+    /// Nextcloud has a DAV collection with the versions of each file (ADR
+    /// 0020). Other servers have no history.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
-        // Also without a history: the file must exist.
-        let file = self.file(path)?;
-        let Some(id) = file.numeric_file_id() else {
+        Ok(self.history(path)?.map(|history| history.versions))
+    }
+
+    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        self.share_list(path, share)
+    }
+
+    fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        self.share_list(path, listed_share)
+    }
+
+    fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        self.share_list(path, share_details)
+    }
+
+    fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
+        Ok(self.file(path)?.numeric_file_id().map(str::to_owned))
+    }
+
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
+        let Some((_, user)) = self.dav_user()? else {
             return Ok(None);
         };
-        let Some(collection) = self.versions_collection(id)? else {
+        String::from_utf8(user)
+            .map(Some)
+            .map_err(|_| other("the user id is not UTF-8"))
+    }
+
+    fn find_recipients(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        self.sharees(query)
+    }
+
+    /// Nextcloud restores a version that is moved into `restore/target`. The
+    /// MOVE cannot be conditional on the file, so a change between the check of
+    /// its ETag and the MOVE is not noticed. The server keeps the content it
+    /// replaces as a version (ADR 0020).
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        // It must be one component of an address.
+        if matches!(id, "" | "." | "..") || id.contains('/') {
+            return Err(EngineError::NotFound);
+        }
+        let Some(history) = self.history(path)? else {
             return Ok(None);
         };
-        let versions = match self.listed_versions(&collection) {
-            // The server has no versions app, or the file is gone.
-            Err(EngineError::NotFound) => None,
-            versions => Some(versions?),
-        };
-        // If the file changed meanwhile, the version that was current could pass
-        // for an earlier one.
-        let now = self.file(path)?;
-        if (&now.file_id, &now.etag, &now.modified) != (&file.file_id, &file.etag, &file.modified) {
+        if !history.versions.iter().any(|version| version.id == id) {
+            return Err(EngineError::NotFound);
+        }
+        // Looked up just now.
+        if history.file.revision()? != *expected {
             return Err(EngineError::RevisionMismatch);
         }
-        let Some(mut versions) = versions else {
-            return Ok(None);
+        let mut source = history.collection.clone();
+        source.push(id.into());
+        // From `versions/<file id>` of the user to `restore/target`.
+        let mut target = history.collection;
+        target.truncate(target.len() - 2);
+        target.extend([b"restore".to_vec(), b"target".to_vec()]);
+        let address = |path: &[Vec<u8>]| format!("{}{}", self.origin, encode(path));
+        let destination = address(&target);
+        let headers = [("Destination", destination.as_str())];
+        let response = self.send("MOVE", &address(&source), &headers, ())?;
+        match response.status().as_u16() {
+            201 | 204 => {}
+            // Only the file's own absence means that it is gone.
+            404 => {
+                self.file(path)?;
+                return Err(refusal("MOVE", &response));
+            }
+            _ => return Err(refusal("MOVE", &response)),
+        }
+        // The server ignores a failed rollback and may still answer so.
+        if self.file(path)?.etag == history.file.etag {
+            return Err(other("MOVE: the file did not change"));
+        }
+        Ok(Some(()))
+    }
+
+    /// Nextcloud's WebDAV `SEARCH`. Other servers are not searched.
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        let deadline = Instant::now() + SEARCH_TIMEOUT;
+        let words = query.split_whitespace();
+        let patterns: Option<Vec<String>> = words.map(|word| xml_text(&containing(word))).collect();
+        // No name that can be listed has a character that XML cannot hold, and
+        // without a word every file would match.
+        let Some(patterns) = patterns.filter(|patterns| !patterns.is_empty()) else {
+            return Ok(Vec::new());
         };
-        let current = file
-            .modified()
-            .ok_or_else(|| other("the server gives no valid time for a file"))?;
-        versions.retain(|version| version.modified != current);
-        Ok(Some(versions))
+        let request = |scope: &str| search_request(scope, &patterns, limit);
+        let found = self.search_files(deadline, wanted, request)?;
+        let hit = |(path, _): (String, Resource)| {
+            let name = path.rsplit('/').next()?.to_owned();
+            Some(SearchHit { name, path })
+        };
+        Ok(found.into_iter().filter_map(hit).take(limit).collect())
+    }
+
+    /// Also by Nextcloud's `SEARCH`. A file without a valid time is left out.
+    fn recent(
+        &self,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<RecentFile>, EngineError> {
+        let deadline = Instant::now() + SEARCH_TIMEOUT;
+        let request = |scope: &str| recent_request(scope, limit);
+        let found = self.search_files(deadline, wanted, request)?;
+        let file = |(path, resource): (String, Resource)| {
+            let modified = resource.modified()?;
+            Some(RecentFile { path, modified })
+        };
+        // All of them: the server's order is not relied on.
+        Ok(found.into_iter().filter_map(file).collect())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

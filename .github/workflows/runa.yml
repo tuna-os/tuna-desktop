@@ -29,6 +29,7 @@ on:
       - 'crates/shell-control*/**'
       - 'crates/background/**'
       - '.github/workflows/runa.yml'
+      - 'rust-toolchain.toml'
 
 permissions:
   contents: read
@@ -48,9 +49,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - run: test -x runa/parity || { echo "::error::The tested ref has no runa/parity. Pass the Runa branch as the ref input."; exit 1; }
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -97,7 +96,7 @@ jobs:
         if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
         working-directory: runa
         run: |
-          rustup show active-toolchain || rustup toolchain install
+          rustup show active-toolchain || rustup toolchain install --no-self-update
           ./setup
       - name: Format
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

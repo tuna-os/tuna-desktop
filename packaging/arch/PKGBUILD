@@ -73,7 +73,7 @@ optdepends=(
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
-    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet)'
+    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet) and cloud file actions (Open in Browser, Copy Link, Version History)'
 )
 options=('!lto' '!debug')
 backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
@@ -108,7 +108,8 @@ build() {
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
-        -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts
+        -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
+        -p tuna-assisted
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -119,7 +120,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -145,6 +146,18 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
     install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+    # Attended help pairing (#1825, ADR 0023): D-Bus activated likewise, so
+    # it runs only when a client calls it.
+    install -Dm0755 "$target/tuna-assisted" "$pkgdir/usr/bin/tuna-assisted"
+    install -Dm0644 "$root/share/systemd/user/tuna-assisted.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-assisted.service"
+    install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Assist1.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.tunaos.Assist1.service"
+    # The cloud drive service (#1977, ADR 0020): shipped, but nothing
+    # enables or starts it.
+    install -Dm0755 "$target/tuna-clouddrive" "$pkgdir/usr/bin/tuna-clouddrive"
+    install -Dm0644 "$root/share/systemd/user/tuna-clouddrive.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-clouddrive.service"
     # The Accounts portal for Flatpak apps (#1548), D-Bus activated likewise.
     install -Dm0755 "$target/tuna-portal-accounts" "$pkgdir/usr/bin/tuna-portal-accounts"
     install -Dm0644 "$root/share/systemd/user/tuna-portal-accounts.service" \
@@ -168,6 +181,14 @@ package() {
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+    install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.CloudDrive.desktop"
+    install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.Open.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.CloudDrive.Open.desktop"
+    install -Dm0644 "$root/share/mime/packages/org.tuna.CloudDrive.xml" \
+        "$pkgdir/usr/share/mime/packages/org.tuna.CloudDrive.xml"
+    install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini" \
+        "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
     install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tuna.Extensions.service"
     # Extension ports (docs/extension-ports.md): one binary and manifest
@@ -198,6 +219,11 @@ package() {
     # nautilus-python where it is installed and inert while the extension is off.
     install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
         "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+    # The cloud drive's Files menu (Open in Browser, Copy Link, Version
+    # History; docs/adr/0020-cloud-drive-service.md), inert while the service
+    # is not running.
+    install -Dm0644 "$root/share/nautilus-python/extensions/tuna-clouddrive.py" \
+        "$pkgdir/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
     # Listing pictures the manifests name (docs/extensions.md, "Screenshots").
     install -d "$pkgdir/usr/share/tuna/extensions/screenshots"
     cp -a "$root/share/tuna/extensions/screenshots/." "$pkgdir/usr/share/tuna/extensions/screenshots/"

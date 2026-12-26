@@ -18,6 +18,8 @@
 - proof:G-QS-WWAN-ABSENT
 - proof:G-QS-LOCATION
 - proof:G-QS-LOCATION-ABSENT
+- cargo:a_question_that_cannot_be_shown_is_denied_and_not_saved
+- cargo:a_stale_request_number_is_ignored
 
 **Evidence:**
 
@@ -25,5 +27,22 @@ Printers: the quick-settings Printers tile and menu list the live CUPS queue ove
 with no print server the tile and menu say No Print Service (`crates/shell-gtk/src/printers.rs`, `crates/ipp`, nested proof against a CUPS stub).
 Mobile broadband and location services run against live service shapes in the nested proof: the Mobile Network menu reads modems through NetworkManager `Udi` and ModemManager `Modem3gpp` (operator, signal, APN) and its tile flips `WwanEnabled`;
 the shell's GeoClue2 agent registers, `InUse` drives the panel indicator, and `AuthorizeApp` answers from the permission store under the Settings-owned switch and `max-accuracy-level` ceiling with first-use consent;
-without ModemManager or GeoClue the tile and indicator hide and grants stay gated (`crates/shell-gtk/src/wwan.rs`, `location.rs`).
-Network, Bluetooth, online accounts, sharing, users, region and updates panels on Marlin, printer discovery/add through cups-pk-helper, physical modem proof and GeoClue agent whitelisting/packaging on TunaOS remain unqualified ([#1206](https://github.com/tuna-os/tuna-desktop/issues/1206))
+without ModemManager or GeoClue the tile and indicator hide and grants stay gated (`crates/shell-gtk/src/wwan.rs`, `crates/shell-agents/src/location.rs`; the consent dialog is `crates/shell-gtk/src/location.rs`).
+Network panel on the source-built Marlin image, report-only: `V-SETTINGS-NETWORK` passed in ci run [51614747092](https://github.com/tuna-os/tuna-desktop/actions/runs/51614747092), switching the wired connection from stock Settings with the shell's Wired tile following. A report-only pass does not qualify the panel.
+Users panel on the same image, report-only: `V-SETTINGS-USERS` passed in ci run [51649809034](https://github.com/tuna-os/tuna-desktop/actions/runs/51649809034); a Full Name changed in stock Settings reached AccountsService and the shell's Log Out dialog, and the original name was restored. A report-only pass does not qualify the panel.
+The Network, Bluetooth, online accounts, users, region and updates panels on Marlin and printer discovery/add through cups-pk-helper remain unqualified ([#1206](https://github.com/tuna-os/tuna-desktop/issues/1206)).
+Sharing disposition: GNOME Settings 51.2.1 hides its Sharing panel (file and media sharing) unless the `org.gnome.desktop.file-sharing` schema or the `rygel` program is present.
+On the source-built image the probe of ci run [51614747092](https://github.com/tuna-os/tuna-desktop/actions/runs/51614747092) lists no such schema and no Sharing row, so `gnome-control-center sharing` stayed on the last panel, Online Accounts. There is no panel to qualify on this image, and no other argument reaches it.
+Remote desktop is a page of the System panel (`system remote-desktop`), not recorded or qualified yet.
+Bluetooth, as recorded by the same probe run: Settings shows No Bluetooth Found ("Plug in a dongle to use Bluetooth"). It also exposes an Enable switch, but the VM has no adapter to change. The shell consumes BlueZ (the quick-settings Bluetooth tile and menu, present only with an adapter; `crates/shell-gtk/src/services.rs`, `bt_menu.rs`), so qualifying this panel depends on an adapter and it stays unqualified.
+Online accounts, same run: Settings lists the providers to connect under an "Offline — unable to connect accounts" banner, with no account configured. Adding one is GNOME Online Accounts' own flow and needs a provider account and a connection; the shell has no `org.gnome.OnlineAccounts` client of its own. It is app-owned, and no installed-image change has been exercised.
+Updates, same run: the System panel shows no Software Updates row, and neither PackageKit nor `org.gnome.Software` is owned or activatable, so Settings offers nothing to change on this image. The shell's consumer is the power dialog's offline-update checkbox, which reads `org.gnome.Software` (`crates/shell-gtk/src/power.rs`) and is not exercised here.
+The Formats chooser and the printers panel were recorded in ci run [51728625142](https://github.com/tuna-os/tuna-desktop/actions/runs/51728625142) (leg `marlin-vm-autotz`), and the two gates below are written from those names and from the dumps of the runs cited here. Both are report-only.
+Region, report-only: `V-SETTINGS-REGION` picks Germany (German) in the Formats chooser, asserts `org.gnome.system.locale region`, records locale1, AccountsService and the page, and restores the original. It is app-owned: the page applies the format after the next login and the repo's crates do not read the key, so no live shell reaction is claimed.
+It passed in ci run [51782420732](https://github.com/tuna-os/tuna-desktop/actions/runs/51782420732) and failed in run [51782434998](https://github.com/tuna-os/tuna-desktop/actions/runs/51782434998) on the same commit.
+The failure came before the first click: the first read of Settings' accessibility tree after it started found no unique application root, most likely because Settings was not yet on the accessibility bus (the number of roots was not recorded).
+The gate now retries that read; no run has exercised the retry.
+The image installs `cups` with `cups.socket` enabled. The recorded printers panel showed No Printers, a "Some settings are locked" banner with an Unlock… button, and an Add Printer… button that was not sensitive.
+Printer add, report-only: `V-SETTINGS-PRINTER-ADD` failed in both of those runs. The evidence of run [51782434998](https://github.com/tuna-os/tuna-desktop/actions/runs/51782434998) shows that it unlocked the panel and opened Add Printer, then reported no dialog: the dialog is its own `frame` called Add Printer, not a `dialog` node.
+The gate now gives that dialog the address of a print server on the guest's loopback, adds its one queue through Settings and cups-pk-helper, checks CUPS and the shell's Printers tile, and removes the queue. This has not run on the image, and no pass is claimed.
+The physical modem proof belongs to [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).

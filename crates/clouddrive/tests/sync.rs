@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use support::MockRemote;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
-use tuna_clouddrive::engine::EngineError;
+use tuna_clouddrive::engine::{Access, EngineError, ShareKind};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -884,6 +884,47 @@ fn versions_of_what_is_not_a_file_with_bytes_are_refused() {
 }
 
 #[test]
+fn shares_are_listed_without_a_download_and_a_link_has_no_name() {
+    let f = Fixture::new(&[("a.gdoc", "x")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_shares(
+        "a.gdoc",
+        &[
+            (ShareKind::Person, Access::Edit, Some("Bob")),
+            (ShareKind::PublicLink, Access::View, Some("s3cret")),
+        ],
+    );
+    f.refresh();
+    f.events();
+    let shares = f.drive.shares("a.gdoc").unwrap();
+    let names: Vec<_> = shares.iter().map(|share| share.name.as_deref()).collect();
+    assert_eq!(names, [Some("Bob"), None]);
+    assert!(f.events().is_empty());
+    assert_eq!(f.remote.fetches(), 0);
+}
+
+#[test]
+fn a_share_with_an_unusable_name_is_refused_and_not_repeated() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    let set = |name: &str| {
+        let good = (ShareKind::Person, Access::View, Some("Bob"));
+        let bad = (ShareKind::Group, Access::View, Some(name));
+        f.remote.set_shares("a.txt", &[good, bad]);
+    };
+    set(&"x".repeat(1024));
+    assert_eq!(f.drive.shares("a.txt").unwrap().len(), 2);
+    for bad in [format!("s3cret{}", "x".repeat(1019)), "s3cret\n".to_owned()] {
+        set(&bad);
+        let error = f.drive.shares("a.txt").unwrap_err();
+        assert!(
+            matches!(error, DriveError::Engine(EngineError::Other(_))),
+            "{error:?}"
+        );
+        assert!(!format!("{error} {error:?}").contains("s3cret"));
+    }
+}
+
+#[test]
 fn listing_versions_does_not_wait_for_a_transfer() {
     let f = Fixture::new(&[("a.txt", "one")]);
     f.remote.set_versions("a.txt", &[("v1", 1, 3)]);
@@ -900,11 +941,233 @@ fn listing_versions_does_not_wait_for_a_transfer() {
     assert_eq!(answer.recv().unwrap().unwrap(), ["v1"]);
 }
 
-/// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
-/// temporary file.
+#[test]
+fn listing_shares_does_not_wait_for_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.remote
+        .set_shares("a.txt", &[(ShareKind::Group, Access::View, Some("Staff"))]);
+    let drive = Arc::new(Drive::new(&f.dir.path().join("root"), f.remote.clone()).unwrap());
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.shares("a.txt").map(|shares| shares.len())));
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    assert_eq!(answer.recv().unwrap().unwrap().unwrap(), 1);
+}
+
+/// What a stand-in holds.
+const STAND_IN: &str = "Tuna Cloud Drives: this item opens in a web browser.\n";
+const BESIDE: &str = "a.gdoc.tuna-web";
+
+/// Asserts that `a.gdoc` is web-only and that nothing is on disk for it but its
+/// stand-in, if a listing has made one: not even a temporary file.
 fn assert_only_on_the_web(f: &Fixture) {
     assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert!(
+        f.names().iter().all(|name| name == BESIDE),
+        "{:?}",
+        f.names()
+    );
+}
+
+/// A drive with the web-only item `a.gdoc`, listed once.
+fn web_only() -> Fixture {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_url("a.gdoc", "https://drive.example/a");
+    f.refresh();
+    f
+}
+
+#[test]
+fn a_listing_puts_a_stand_in_beside_a_web_only_item() {
+    let f = Fixture::new(&[("docs/a.gdoc", "bytes")]);
+    f.remote.set_web_only("docs/a.gdoc");
+    f.remote
+        .set_web_url("docs/a.gdoc", "https://drive.example/a");
+    f.refresh();
+    assert_eq!(f.read("docs/a.gdoc.tuna-web"), STAND_IN);
+    assert!(!f.local("docs/a.gdoc").exists());
+    assert_eq!(f.state("docs/a.gdoc.tuna-web"), ItemState::WebOnly);
+    assert_eq!(
+        f.drive.web_url("docs/a.gdoc.tuna-web").unwrap(),
+        "https://drive.example/a"
+    );
+}
+
+#[test]
+fn a_stand_in_is_never_uploaded_and_neither_pinned_nor_freed() {
+    let f = web_only();
+    for _ in 0..2 {
+        f.sync();
+    }
+    assert!(matches!(f.pin(BESIDE), Err(DriveError::WebOnly)));
+    assert!(matches!(f.free(BESIDE), Err(DriveError::WebOnly)));
+    f.sync();
+    assert_eq!(f.remote.paths(), ["a.gdoc"]);
+    assert_eq!(f.remote.fetches(), 0);
+    assert_eq!(f.names(), [BESIDE]);
+    assert_eq!(f.read(BESIDE), STAND_IN);
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+#[test]
+fn a_stand_in_is_not_counted_as_unsynced() {
+    let f = web_only();
+    assert_eq!(f.drive.unsynced_files(), Some(0));
+    // Edited, it is an ordinary file of the user's.
+    fs::write(f.local(BESIDE), "my notes").unwrap();
+    assert_eq!(f.drive.unsynced_files(), Some(1));
+}
+
+#[test]
+fn what_is_already_at_the_name_of_a_stand_in_is_left_alone() {
+    // A local file, which syncs as any other.
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.write(BESIDE, "mine");
+    f.sync();
+    assert_eq!(f.read(BESIDE), "mine");
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "mine");
+
+    // A symlink, which is not followed.
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    let outside = f.dir.path().join("outside");
+    symlink(&outside, f.local(BESIDE)).unwrap();
+    f.sync();
+    assert!(!outside.exists());
+    assert!(f.local(BESIDE).is_symlink());
+
+    // A file or folder of the remote.
+    for theirs in [BESIDE.to_owned(), format!("{BESIDE}/b.txt")] {
+        let f = Fixture::new(&[("a.gdoc", "bytes"), (&theirs, "theirs")]);
+        f.remote.set_web_only("a.gdoc");
+        f.sync();
+        assert!(!f.local(BESIDE).is_file(), "{theirs}");
+        f.pin(&theirs).unwrap();
+        assert_eq!(f.read(&theirs), "theirs");
+    }
+
+    // A name too long for the suffix.
+    let long = "x".repeat(250);
+    let f = Fixture::new(&[(&long, "bytes")]);
+    f.remote.set_web_only(&long);
+    f.sync();
     assert!(f.names().is_empty(), "{:?}", f.names());
+}
+
+#[test]
+fn a_stand_in_gives_way_to_a_remote_file_of_its_name_without_a_conflict() {
+    let f = web_only();
+    f.remote.write(BESIDE, "theirs");
+    f.events();
+    f.sync();
+    assert!(f.names().is_empty(), "{:?}", f.names());
+    assert!(!f
+        .events()
+        .iter()
+        .any(|event| matches!(event, Event::Conflict { .. })));
+    f.pin(BESIDE).unwrap();
+    assert_eq!(f.read(BESIDE), "theirs");
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "theirs");
+}
+
+#[test]
+fn a_stand_in_goes_when_its_item_goes_or_becomes_a_file() {
+    for gone in [true, false] {
+        let f = web_only();
+        if gone {
+            f.remote.remove("a.gdoc");
+        } else {
+            f.remote.write("a.gdoc", "bytes");
+        }
+        f.sync();
+        assert!(f.names().is_empty(), "{gone}: {:?}", f.names());
+        assert!(!f.remote.paths().contains(&BESIDE.to_owned()));
+    }
+}
+
+#[test]
+fn a_folder_made_for_a_stand_in_does_not_block_a_later_remote_file() {
+    for item in ["docs/a.gdoc", "docs/old/a.gdoc"] {
+        let f = Fixture::new(&[(item, "bytes")]);
+        f.remote.set_web_only(item);
+        f.sync();
+        f.remote.remove(item);
+        f.remote.write("docs", "theirs");
+        f.sync();
+        f.pin("docs").unwrap();
+        assert_eq!(f.read("docs"), "theirs", "{item}");
+    }
+}
+
+#[test]
+fn a_folder_of_stand_ins_goes_with_its_remote_folder() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes"), ("keep/b.gdoc", "bytes")]);
+    for item in ["docs/old/a.gdoc", "keep/b.gdoc"] {
+        f.remote.set_web_only(item);
+    }
+    f.sync();
+    f.write("keep/mine.txt", "mine");
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.remove("keep/b.gdoc");
+    f.sync();
+    assert_eq!(f.names(), ["keep"]);
+    assert_eq!(f.read("keep/mine.txt"), "mine");
+}
+
+/// The stand-in may be gone before its folder is: an empty folder where the
+/// remote has a file goes too.
+#[test]
+fn an_empty_folder_in_the_place_of_a_remote_file_is_removed() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes")]);
+    f.remote.set_web_only("docs/old/a.gdoc");
+    f.sync();
+    fs::remove_file(f.local("docs/old/a.gdoc.tuna-web")).unwrap();
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.write("docs", "theirs");
+    f.sync();
+    f.pin("docs").unwrap();
+    assert_eq!(f.read("docs"), "theirs");
+}
+
+#[test]
+fn a_stand_in_stays_while_the_listing_fails() {
+    let f = web_only();
+    f.remote.remove("a.gdoc");
+    f.remote.set_offline(true);
+    assert!(f.drive.sync(&|_| {}).is_err());
+    f.remote.set_offline(false);
+    f.remote.set_failure(Some("broken"));
+    assert!(f.drive.sync(&|_| {}).is_err());
+    assert_eq!(f.names(), [BESIDE]);
+}
+
+#[test]
+fn an_edited_stand_in_is_kept_as_an_ordinary_file() {
+    let f = web_only();
+    f.write(BESIDE, "my notes");
+    f.sync();
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "my notes");
+    f.remote.write("a.gdoc", "bytes");
+    f.sync();
+    assert_eq!(f.read(BESIDE), "my notes");
+    assert_eq!(f.state(BESIDE), ItemState::Synced);
+}
+
+/// Other suffixes and contents are none of ours.
+#[test]
+fn only_the_marker_under_the_suffix_is_a_stand_in() {
+    let f = Fixture::new(&[]);
+    f.write("a.txt", STAND_IN);
+    f.write("b.tuna-web", "not the marker");
+    f.sync();
+    assert_eq!(f.remote.paths(), ["a.txt", "b.tuna-web"]);
 }
 
 #[test]
@@ -1024,7 +1287,7 @@ fn a_local_file_in_the_place_of_a_web_only_item_is_kept() {
                 assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
                 assert!(f.free("a.gdoc").is_err(), "{case}");
                 assert_eq!(f.state("a.gdoc"), ItemState::Error, "{case}");
-                assert_eq!(f.names(), ["a.gdoc"], "{case}");
+                assert_eq!(f.names(), ["a.gdoc", BESIDE], "{case}");
                 assert_eq!(f.read("a.gdoc"), content, "{case}");
                 assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes", "{case}");
             }
@@ -1244,4 +1507,186 @@ fn a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status() {
     assert_eq!(f.status(), (Overall::Error, 0));
     f.sync();
     assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+fn restore(f: &Fixture, path: &str, id: &str) -> Result<(), DriveError> {
+    f.drive.restore_version(path, id, &|event| f.record(event))
+}
+
+/// `a.txt` at "two", with the earlier version `v1` holding "one".
+fn with_an_earlier_version() -> Fixture {
+    let f = Fixture::new(&[("a.txt", "two")]);
+    f.remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    f
+}
+
+#[test]
+fn restoring_a_version_of_a_placeholder_downloads_nothing() {
+    let f = with_an_earlier_version();
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.state("a.txt"), ItemState::OnlineOnly);
+    assert_eq!(f.remote.fetches(), 0);
+    assert!(f.names().is_empty());
+    // The replaced content is an earlier version now.
+    assert_eq!(f.drive.versions("a.txt").unwrap().len(), 2);
+}
+
+#[test]
+fn restoring_a_version_updates_the_local_file_and_keeps_the_pin() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    f.events();
+    // What a person asks for works while paused.
+    f.drive.set_paused(true);
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.names(), ["a.txt"]);
+    assert_eq!(f.state("a.txt"), ItemState::Synced);
+    assert_eq!(
+        f.events(),
+        [
+            changed("a.txt", ItemState::Syncing),
+            changed("a.txt", ItemState::Synced)
+        ]
+    );
+    // Still pinned: a deleted local file comes back.
+    f.drive.set_paused(false);
+    fs::remove_file(f.local("a.txt")).unwrap();
+    f.sync();
+    assert_eq!(f.read("a.txt"), "one");
+}
+
+#[test]
+fn a_restore_over_unsynced_changes_is_refused() {
+    for remote_changed in [false, true] {
+        let f = with_an_earlier_version();
+        f.pin("a.txt").unwrap();
+        if remote_changed {
+            f.remote.write("a.txt", "three");
+        } else {
+            f.write("a.txt", "edited");
+        }
+        let before = (f.read("a.txt"), f.remote.read("a.txt"));
+        assert!(matches!(
+            restore(&f, "a.txt", "v1"),
+            Err(DriveError::Unsynced)
+        ));
+        assert_eq!((f.read("a.txt"), f.remote.read("a.txt")), before);
+    }
+    // A local file that was never synced, where the remote has the name.
+    let f = with_an_earlier_version();
+    f.write("a.txt", "two");
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Unsynced)
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "two");
+}
+
+#[test]
+fn a_restore_of_a_held_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "another account's").unwrap();
+    let remote = MockRemote::with(&[("a.txt", "two")]);
+    remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    let drive = Drive::new(dir.path(), remote.clone()).unwrap();
+    assert!(matches!(
+        drive.restore_version("a.txt", "v1", &|_| {}),
+        Err(DriveError::Held)
+    ));
+    assert_eq!(remote.read("a.txt").unwrap(), "two");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "another account's"
+    );
+}
+
+#[test]
+fn a_restore_that_cannot_be_made_is_told_apart() {
+    let f = Fixture::new(&[("a.txt", "two"), ("docs/b.txt", "b"), ("c.gdoc", "x")]);
+    f.remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    f.remote.set_web_only("c.gdoc");
+    let long = "x".repeat(1025);
+    for id in ["s3cret", "", "s3cret\n", &long] {
+        let error = restore(&f, "a.txt", id).unwrap_err();
+        assert!(matches!(error, DriveError::NotFound), "{id:?}: {error:?}");
+        assert!(!format!("{error} {error:?}").contains("s3cret"));
+    }
+    assert!(matches!(
+        restore(&f, "docs/b.txt", "v1"),
+        Err(DriveError::NoVersions)
+    ));
+    assert!(matches!(
+        restore(&f, "c.gdoc", "v1"),
+        Err(DriveError::WebOnly)
+    ));
+    for path in ["missing", "docs"] {
+        assert!(matches!(restore(&f, path, "v1"), Err(DriveError::NotFound)));
+    }
+    assert!(matches!(
+        restore(&f, "../up", "v1"),
+        Err(DriveError::InvalidPath)
+    ));
+    f.remote.set_offline(true);
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::Offline))
+    ));
+    f.remote.set_offline(false);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "two");
+}
+
+#[test]
+fn a_remote_change_during_a_restore_refuses_it() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_restore(move || remote.write("a.txt", "three"));
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::RevisionMismatch))
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "three");
+    assert_eq!(f.read("a.txt"), "two");
+}
+
+#[test]
+fn a_save_during_a_restore_becomes_a_conflict_copy() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let file = f.local("a.txt");
+    f.remote
+        .during_next_restore(move || fs::write(file, "saved meanwhile").unwrap());
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.read("a (conflicted copy).txt"), "saved meanwhile");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert!(f.events().contains(&Event::Conflict {
+        path: "a.txt".into(),
+        copy: "a (conflicted copy).txt".into()
+    }));
+}
+
+#[test]
+fn a_restore_whose_download_fails_is_fetched_by_a_later_sync() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let remote = f.remote.clone();
+    f.remote.during_next_fetch(move || remote.set_offline(true));
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::Offline))
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.read("a.txt"), "two");
+    assert_eq!(f.names(), ["a.txt"]);
+    assert_eq!(f.state("a.txt"), ItemState::Syncing);
+    f.remote.set_offline(false);
+    f.sync();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.names(), ["a.txt"]);
 }

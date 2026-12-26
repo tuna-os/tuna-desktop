@@ -119,12 +119,19 @@ portal's documented order, where a button without a `target` leaves it out:
 | `app.NAME` | `org.freedesktop.Application.ActivateAction(NAME, [target, text], platform_data)` |
 | Any other | `ActionInvoked(app_id, id, action, [target, platform_data, text], platform_data)`, a broadcast signal |
 
-A sandboxed app that sends through the portal does not get the field with a
-stock backend: xdg-desktop-portal removes `purpose` unless its backend reports
-version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. The
-downstream patch to that backend, which belongs in tuna-os/tunaos-packages, is
-what remains of [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981).
-A direct `org.gtk.Notifications` caller needs no patch.
+A sandboxed app that sends through the portal gets the field only with a
+patched backend: xdg-desktop-portal removes `purpose` unless its backend
+reports version 2 of the Notification interface. The downstream
+xdg-desktop-portal-gnome 51.0 RPM patch is merged in tuna-os/tunaos-packages
+([PR #1518](https://github.com/tuna-os/tunaos-packages/pull/1518), for
+[tunaos-packages#1511](https://github.com/tuna-os/tunaos-packages/issues/1511)).
+With that patched build, on a session whose `XDG_CURRENT_DESKTOP` includes
+`Tuna`, the backend reports version 2, so the portal keeps the purpose. With a
+stock backend, sandboxed apps do not get the field. The patch does not cover
+Arch-based images, including Marlin. No nested proof covers a reply through
+the portal: the Ubuntu proof image uses a stock backend, G-GTK-NOTIFY-PORTAL
+goes through the portal for a plain button only, and G-GTK-NOTIFY-REPLY proves
+a direct `org.gtk.Notifications` call, which needs no patch.
 
 ## Conversations
 

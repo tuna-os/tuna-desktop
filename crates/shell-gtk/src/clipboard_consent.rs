@@ -1,63 +1,39 @@
-//! Consent prompt for `org.tuna.Shell.ClipboardHistory1` (`read-clipboard-history`,
-//! #1651, `docs/design/clipboard-history.md`).
+//! The clipboard history consent dialog for
+//! `org.tuna.Shell.ClipboardHistory1` (`read-clipboard-history`, #1651,
+//! `docs/design/clipboard-history.md`).
 //!
 //! When an unknown app id calls the D-Bus interface, the compositor
 //! replies `NotAllowed` and asks the shell to prompt once:
 //! `"Allow “App” to see and paste your clipboard history?"` with Deny
-//! and Allow (Escape is Deny). The verdict is saved in
-//! `org.tuna.shell.launcher` `clipboard-history-allowed-clients` /
-//! `clipboard-history-denied-clients`, next to the `list-windows` grant
-//! (#1940), and sent back over the control socket. Closing the prompt
-//! otherwise saves nothing. The grant keys live in the launcher schema,
-//! not `org.tuna.shell.clipboard`, so that an agent's settings tools,
-//! which may write the clipboard preferences, can never grant access.
+//! and Allow (Escape is Deny). The stored grants, the verdict and the
+//! pending request are `tuna_shell_agents::clipboard_consent`.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4::gio;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_shell_agents::clipboard_consent::{Choice, ClipboardConsent, Question};
 
-use crate::client_grants::{
-    detail, display_name, read_clients, title, write_verdict, Choice, CLIPBOARD,
-};
+use crate::client_grants::{self, detail, display_name, CLIPBOARD};
 
-/// Sends the user's answer for a request: `Some(allow)`, or `None` when
-/// the prompt was closed unanswered.
-type Answer = Rc<dyn Fn(u64, Option<bool>)>;
-
-#[derive(Debug, Default)]
-struct Pending(Option<(u64, String)>);
-
-impl Pending {
-    fn show(&mut self, id: u64, app_id: String) {
-        self.0 = Some((id, app_id));
-    }
-
-    fn clear(&mut self) {
-        self.0 = None;
-    }
-
-    fn take(&mut self) -> Option<(u64, String)> {
-        self.0.take()
-    }
-}
+pub use tuna_shell_agents::clipboard_consent::settings;
 
 pub struct Consent {
     window: gtk::Window,
     title: gtk::Label,
-    pending: RefCell<Pending>,
-    settings: Option<gio::Settings>,
-    answer: Answer,
+    service: Rc<ClipboardConsent>,
+    /// The request the dialog was last shown for.
+    shown: Cell<u64>,
 }
 
 impl Consent {
     pub fn new(
         app: &gtk::Application,
         settings: Option<gio::Settings>,
-        answer: Answer,
+        answer: Rc<dyn Fn(u64, Option<bool>)>,
     ) -> Rc<Self> {
         let window = gtk::Window::new();
         window.set_application(Some(app));
@@ -104,9 +80,18 @@ impl Consent {
         let ui = Rc::new(Self {
             window,
             title,
-            pending: RefCell::default(),
-            settings,
-            answer,
+            service: ClipboardConsent::new(settings, answer),
+            shown: Cell::new(0),
+        });
+
+        let weak = Rc::downgrade(&ui);
+        ui.service.on_question(move |question| {
+            if let Some(ui) = weak.upgrade() {
+                ui.title
+                    .set_text(&client_grants::title(CLIPBOARD, &question.name));
+                ui.shown.set(question.request);
+                ui.window.present();
+            }
         });
 
         let weak = Rc::downgrade(&ui);
@@ -150,23 +135,16 @@ impl Consent {
 
     /// The grant lists as saved.
     pub fn clients(&self) -> (Vec<String>, Vec<String>) {
-        read_clients(self.settings.as_ref(), CLIPBOARD)
+        self.service.clients()
     }
 
-    /// Run `changed` whenever a grant list changes (a verdict here, or a
-    /// revocation with `gsettings`), so the compositor hears of it at once.
+    /// Run `changed` whenever a grant list changes.
     pub fn watch(&self, changed: impl Fn() + 'static) {
-        if let Some(settings) = &self.settings {
-            settings.connect_changed(None, move |_, key| {
-                if key == CLIPBOARD.allowed || key == CLIPBOARD.denied {
-                    changed();
-                }
-            });
-        }
+        self.service.watch(changed);
     }
 
     pub fn dismiss(&self) {
-        self.pending.borrow_mut().clear();
+        self.service.dismiss();
         self.window.set_visible(false);
     }
 
@@ -176,33 +154,16 @@ impl Consent {
             return;
         };
         let name = display_name(&app_id, &tuna_shell_host::apps::default_app_dirs());
-        self.title.set_text(&title(CLIPBOARD, &name));
-        self.pending.borrow_mut().show(id, app_id);
-        self.window.present();
+        self.service.sync(Some(Question {
+            request: id,
+            app_id,
+            name,
+        }));
     }
 
     fn choose(&self, choice: Choice) {
-        let Some((id, app_id)) = self.pending.borrow_mut().take() else {
-            return;
-        };
-        let verdict = choice.verdict();
-        if let Some(allow) = verdict {
-            write_verdict(self.settings.as_ref(), CLIPBOARD, &app_id, allow);
+        if self.service.answer(self.shown.get(), choice) {
+            self.window.set_visible(false);
         }
-        (self.answer)(id, verdict);
-        self.window.set_visible(false);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pending_answers_once() {
-        let mut pending = Pending::default();
-        pending.show(7, "org.tunaos.compass".into());
-        assert_eq!(pending.take(), Some((7, "org.tunaos.compass".into())));
-        assert_eq!(pending.take(), None);
     }
 }

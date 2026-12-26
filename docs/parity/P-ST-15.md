@@ -93,7 +93,7 @@
 
 `crates/shell-gtk/src/wellbeing.rs` models `GetEstimatedTimes("login-session")` and `EstimatedTimesChanged` as a pure state machine;
 the GTK wellbeing runtime consumes its events, posting a 60 s warning and a reached notice separate from the wellbeing ones (P-ST-02).
-Reaching the limit also locks the screen once, through the compositor's `Lock` command. `disable-lock-screen` denies that command, but is the user's own key to set, so the compositor also locks by itself when it hears that the limit is reached (`runa/parent`).
+Reaching the limit also locks the screen once, through the compositor's `Lock` command. `disable-lock-screen` denies that command, but is the user's own key to set, so the compositor also locks by itself when it hears that the limit is reached (`G-WELLBEING-PARENTAL`, `runa/parent`).
 While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
 the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
 A restarted shell sends nothing until AccountsService or timerd has answered.
@@ -114,7 +114,7 @@ Its timerd stub asks polkit nothing: the approval dialog itself is proven by `G-
 `crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse, at the limit, both a conversation PAM accepted and logind's `Unlock`, and unlock after the release;
 without the limit the same `Lock` and `Unlock` signals lock and unlock it.
 That logind is a stub on a private bus, which a nested compositor follows only when a proof asks for it (`TUNA_PROOF_LOGIND_SESSION`), not a real one.
-The polkit agent (`crates/shell-gtk/src/polkit.rs`) follows the lock: while the session is locked, only `org.freedesktop.Malcontent.SessionLimits.Extend`, the parent's approval, is asked for, in a modal dialog inside the lock window, and only once the limit is reached: before that the lock screen has a password entry, whose keys the dialog would take;
+The polkit agent (`crates/shell-agents/src/polkit.rs`, its dialog in `crates/shell-gtk/src/polkit.rs`) follows the lock: while the session is locked, only `org.freedesktop.Malcontent.SessionLimits.Extend`, the parent's approval, is asked for, in a modal dialog inside the lock window, and only once the limit is reached: before that the lock screen has a password entry, whose keys the dialog would take;
 answering it unlocks nothing, and every other request waits unanswered for the unlock.
 `G-POLKIT-LOCKED` drives the waiting in the nested session with a stand-in helper.
 The on-screen keyboard still types only into the unlock prompt, so that dialog needs a hardware keyboard.

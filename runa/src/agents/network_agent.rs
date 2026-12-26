@@ -6,7 +6,9 @@
 //! external-UI prompts, and stores agent-owned secrets through libsecret.
 //! [`crate::network_dialog`] draws the dialog.
 
-use crate::network_secrets::{self, Field, Secret};
+use tuna_shell_agents::Secret;
+
+use crate::network_secrets::{self, Field};
 use crate::words::{fill, tr, trs};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

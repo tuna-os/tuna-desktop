@@ -789,12 +789,18 @@ class PublicOrcaNavigation(unittest.TestCase):
         module = self.focus_module()
         tree = ast.parse(Path(module.__file__).read_text())
         observe = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "observe")
-        guard = next(n for n in observe.body if isinstance(n, ast.If)
-                     and isinstance(n.test, ast.Subscript) and isinstance(n.test.slice, ast.Constant)
-                     and n.test.slice.value == "locked")
-        scope = {"json": json, "state": SimpleNamespace(read_text=lambda: '{"locked": true}')}
-        with self.assertRaisesRegex(RuntimeError, "never queried"):
-            exec(compile(ast.Module(body=[guard], type_ignores=[]), module.__file__, "exec"), scope)
+        guard = next(n for n in observe.body if isinstance(n, ast.If) and "'locked'" in ast.unparse(n.test))
+        for locked, unlock_prompt, admitted in ((False, False, True), (True, False, False),
+                                                (True, True, True), (False, True, False)):
+            scope = {"json": json, "unlock_prompt": unlock_prompt,
+                     "state": SimpleNamespace(read_text=lambda: json.dumps({"locked": locked}))}
+            code = compile(ast.Module(body=[guard], type_ignores=[]), module.__file__, "exec")
+            with self.subTest(locked=locked, unlock_prompt=unlock_prompt):
+                if admitted:
+                    exec(code, scope)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "never queried"):
+                        exec(code, scope)
         guard_index = observe.body.index(guard)
         first_tree = next(i for i,n in enumerate(observe.body) if isinstance(n, ast.Assign)
                           and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)
@@ -903,12 +909,14 @@ class PublicOrcaNavigation(unittest.TestCase):
         countdown = "The system will restart automatically in 60 seconds"
         app = Node("app", "application", "private application name", [
             banner, Node("countdown", "label", countdown),
+            *([Node("password", "password text", "Password")] if mode == "unlock-prompt" else []),
             Node("restart", "button", "Restart…"), Node("search", "entry", "Search")])
         scope = {**vars(module), "nodes": [], "pending": [(app, 0, False)], "visited": 0,
                  "notification_frames": [], "notification_closes": [], "search_entries": [],
                  "target": {"showing": 0, "focused": 0, "present": 0}, "focused_roles": [],
                  "controlled": False, "end_session": mode == "end-session", "logout_name": None,
                  "notification": mode == "notification-banner", "fixture_control": False, "deadline": 8,
+                 "unlock_prompt": mode == "unlock-prompt",
                  "time": SimpleNamespace(monotonic=lambda: 0), "unlocked": lambda: None,
                  "accessibility_query": lambda method, *args: method(*args),
                  "Atspi": SimpleNamespace(
@@ -950,6 +958,155 @@ class PublicOrcaNavigation(unittest.TestCase):
         self.assertNotIn("private", json.dumps(scope["notification_closes"]))
         # Injected-tree policy coverage only, not native AT-SPI or VM qualification.
 
+    def test_unlock_prompt_traversal_names_only_the_password_entry(self):
+        scope, calls, _ = self.focus_mode_tree("unlock-prompt")
+        self.assertEqual(scope["nodes"], [{"label": "Password", "role": "password text",
+                                           "focused": True, "active": False}])
+        self.assertEqual(calls, [("password", "name")], "nothing else on the lock screen is named")
+
+    def test_password_typing_speech_counts_bullets_and_keeps_no_text(self):
+        entries = [{"kind": "speech", "text": "\u25cf"}, {"kind": "interrupt"},
+                   {"kind": "speech", "text": "\u25cf\u25cf private trailing"},
+                   {"kind": "speech", "text": "\u25cf"}]
+        self.assertEqual(lane.password_typing_speech(entries, "tuna"),
+                         {"bullet_characters": 4, "plaintext_spoken": False})
+        with self.assertRaises(RuntimeError):
+            lane.password_typing_speech(["private malformed payload"], "tuna")
+
+    def test_password_typing_speech_rejects_the_password_and_each_typed_character(self):
+        for text in ("tuna", "Tuna", "user tuna entry", "t", "U", " n ", "a."):
+            with self.subTest(text=text):
+                actual = lane.password_typing_speech([{"kind": "speech", "text": text}], "tuna")
+                self.assertEqual(actual, {"bullet_characters": 0, "plaintext_spoken": True})
+        self.assertTrue(lane.password_typing_speech([{"kind": "key", "text": "t"}], "tuna")["plaintext_spoken"])
+        self.assertFalse(lane.password_typing_speech([{"kind": "speech", "text": "password text"}],
+                                                     "tuna")["plaintext_spoken"])
+
+    def test_typing_capture_records_derived_values_without_audio_or_presenter_text(self):
+        tree = ast.parse(Path(lane.__file__).read_text())
+        capture = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "public_capture")
+        start, end, before, after = OrcaPublicWindow().receipts()
+        triggers = iter([before, after])
+        pcm = base64.b64encode(b"\x00\x10" * 192000).decode()
+        def run(action, *arguments):
+            if action == "orca-speech-start":
+                return {**start, "orca": "reader"}
+            if action == "orca-speech-end":
+                return {**end, "orca": "reader", "pcm": pcm,
+                        "speech": [{"kind": "speech", "text": "private leaked words"}]}
+            return {**next(triggers), "selection": {"orca": "reader"}}
+        with tempfile.TemporaryDirectory() as out:
+            scope = {"agent": SimpleNamespace(run=run), "os": os, "json": json, "evidence": out,
+                     "time": SimpleNamespace(sleep=lambda seconds: None), "same_reader": lambda actual: True,
+                     "public_speech_tokens": lane.public_speech_tokens,
+                     "require_public_speech_window": lane.require_public_speech_window}
+            exec(compile(ast.Module(body=[capture], type_ignores=[]), "actual-public-capture", "exec"), scope)
+            derived = scope["public_capture"]("orca-unlock-typing", None, lambda: None,
+                                              derive=lambda entries: {"entries": len(entries)})
+            self.assertEqual(derived, {"entries": 1})
+            self.assertEqual(os.listdir(out), ["orca-unlock-typing.json"], "typing audio is never kept")
+            text = Path(out, "orca-unlock-typing.json").read_text()
+            self.assertNotIn("private leaked", text)
+            self.assertEqual(json.loads(text)["derived"], {"entries": 1})
+
+    def unlock_gate(self, bullets=4, plaintext=False, unlocks=True):
+        tree = ast.parse(Path(lane.__file__).read_text())
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "prove_unlock_speech")
+        events, state = [], {"locked": False, "frames": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("meta_l", "l"):
+                state["locked"] = True
+        def type_text(text):
+            events.append(("type", text))
+        def run(action):
+            if action == "orca-read":
+                state["frames"] += 1
+                return {"frames": state["frames"]}
+            return {"state": {"locked": state["locked"]}}
+        def await_state(predicate, timeout=None):
+            if events[-1] == ("ret",) and unlocks:
+                state["locked"] = False
+            if not predicate({"state": {"locked": state["locked"]}}):
+                raise RuntimeError("state deadline")
+        def public_capture(label, expected, action, *also, derive=None):
+            events.append((label, expected, *also))
+            action()
+            events.append("captured")
+            if derive:
+                return {"bullet_characters": bullets, "plaintext_spoken": plaintext}
+        def pam_unlock():
+            events.append("cleanup-unlock")
+            state["locked"] = False
+        scope = {"agent": SimpleNamespace(run=run), "qmp": SimpleNamespace(keys=keys, type_text=type_text),
+                 "time": SimpleNamespace(sleep=lambda seconds: None), "await_state": await_state,
+                 "await_keyboard": lambda stage, predicate: run("orca-read"), "public_capture": public_capture,
+                 "public_focus": lambda label, locked: events.append(("focus", label, locked)),
+                 "pam_unlock": pam_unlock, "running_session": lambda: "session", "same_reader": lambda actual: True,
+                 "password_typing_speech": lane.password_typing_speech,
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        exec(compile(ast.Module(body=[gate], type_ignores=[]), "actual-unlock-gate", "exec"), scope)
+        return events, state, scope["prove_unlock_speech"]
+
+    def test_unlock_gate_raises_the_prompt_types_by_key_and_unlocks(self):
+        events, state, execute = self.unlock_gate()
+        execute()
+        self.assertEqual(events, [
+            # The lock window speaks its title when it takes focus, so the
+            # capture is already running when Super+L is pressed.
+            ("orca-unlock-prompt", "password", "lock screen"), ("meta_l", "l"), ("ret",),
+            ("focus", "Password", True), "captured",
+            ("orca-unlock-typing", None), ("type", "t"), ("type", "u"), ("type", "n"), ("type", "a"), "captured",
+            ("ret",), "restore", ("V-ORCA-SHELL-UNLOCK", True)])
+        self.assertFalse(state["locked"])
+
+    def test_unlock_gate_failure_never_leaves_the_session_locked(self):
+        for arguments, message in (({"bullets": 3}, "bullet"), ({"plaintext": True}, "plaintext"),
+                                   ({"unlocks": False}, "state deadline")):
+            events, state, execute = self.unlock_gate(**arguments)
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertEqual(events[-2:], [("esc",), "cleanup-unlock"])
+                self.assertFalse(state["locked"])
+                self.assertNotIn(("V-ORCA-SHELL-UNLOCK", True), events)
+
+    def test_public_speech_tokens_keep_only_the_fixed_lock_screen_title(self):
+        entries = [{"kind": "speech", "text": "Lock Screen frame"},
+                   {"kind": "speech", "text": "private lock text"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["lock screen"])
+        self.assertEqual(lane.public_speech_tokens([{"kind": "speech", "text": "Lock Screensaver"},
+                                                    {"kind": "speech", "text": "password text"}]), ["password"])
+
+    def test_unlock_prompt_capture_requires_the_lock_screen_title(self):
+        tree = ast.parse(Path(lane.__file__).read_text())
+        capture = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "public_capture")
+        for spoken, passes in ((["Lock Screen frame", "Password password text"], True),
+                               (["Password password text"], False)):
+            start, end, before, after = OrcaPublicWindow().receipts()
+            triggers = iter([before, after])
+            pcm = base64.b64encode(b"\x00\x10" * 192000).decode()
+            def run(action, *arguments):
+                if action == "orca-speech-start":
+                    return {**start, "orca": "reader"}
+                if action == "orca-speech-end":
+                    return {**end, "orca": "reader", "pcm": pcm,
+                            "speech": [{"kind": "speech", "text": text} for text in spoken]}
+                return {**next(triggers), "selection": {"orca": "reader"}}
+            with self.subTest(spoken=spoken), tempfile.TemporaryDirectory() as out:
+                scope = {"agent": SimpleNamespace(run=run), "os": os, "json": json, "evidence": out,
+                         "time": SimpleNamespace(sleep=lambda seconds: None), "same_reader": lambda actual: True,
+                         "public_speech_tokens": lane.public_speech_tokens,
+                         "require_public_speech_window": lane.require_public_speech_window}
+                exec(compile(ast.Module(body=[capture], type_ignores=[]), "actual-public-capture", "exec"), scope)
+                call = lambda: scope["public_capture"]("orca-unlock-prompt", "password", lambda: None, "lock screen")
+                if passes:
+                    call()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "presenter label"):
+                        call()
+
     def test_public_speech_tokens_never_retain_arbitrary_presenter_text(self):
         entries = [{"kind": "speech", "text": "Search entry private trailing text"},
                    {"kind": "speech", "text": "Take Screenshot button"},
@@ -958,6 +1115,412 @@ class PublicOrcaNavigation(unittest.TestCase):
         self.assertEqual(lane.public_speech_tokens([{ "kind": "speech", "text": "private filename"}]), [])
         with self.assertRaises(RuntimeError):
             lane.public_speech_tokens(["private malformed payload"])
+
+    def test_public_speech_tokens_keep_only_the_fixed_notification_summary(self):
+        entries = [{"kind": "speech", "text": "Notification, Tuna VM, Tuna Orca Notify, private body"},
+                   {"kind": "speech", "text": "private notification"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["tuna orca notify"])
+
+    def notification_actions(self, locked, directory):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name in ("orca_notify", "orca_notify_close")]
+        calls = []
+        def call(*args, user=False):
+            calls.append((args, user))
+            return "u 7" if "Notify" in args else ""
+        scope = {"call": call, "inventory": lambda: {"state": {"locked": locked}},
+                 "ORCA_NOTIFICATION": Path(directory) / "notification"}
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), str(file), "exec"), scope)
+        return scope, calls
+
+    def test_notification_fixture_is_the_real_notify_call_and_is_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scope, calls = self.notification_actions(False, directory)
+            self.assertEqual(scope["orca_notify"](), {"notification_id": 7})
+            args, user = calls[0]
+            self.assertTrue(user)
+            self.assertEqual(args[:6], ("busctl", "--user", "call", "org.freedesktop.Notifications",
+                                        "/org/freedesktop/Notifications", "org.freedesktop.Notifications"))
+            self.assertEqual(args[6], "Notify")
+            self.assertIn("Tuna Orca Notify", args)
+            self.assertEqual(scope["orca_notify_close"](), {"closed_id": 7})
+            self.assertEqual(calls[1][0][6:], ("CloseNotification", "u", "7"))
+            self.assertEqual(scope["orca_notify_close"](), {"closed_id": None})
+            self.assertEqual(len(calls), 2)
+
+    def test_notification_fixture_refuses_a_locked_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scope, calls = self.notification_actions(True, directory)
+            with self.assertRaisesRegex(RuntimeError, "unlocked"):
+                scope["orca_notify"]()
+            self.assertEqual(calls, [])
+
+    def test_notification_gate_captures_arrival_and_focus_then_always_closes(self):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and "orca-notify-close" in ast.unparse(n.finalbody[0]))
+        for fail in (False, True):
+            events = []
+            def public_capture(label, expected, action):
+                events.append((label, expected))
+                action()
+                if fail:
+                    raise RuntimeError("no speech")
+            scope = {"public_capture": public_capture,
+                     "agent": SimpleNamespace(run=lambda action: events.append(action)),
+                     "qmp": SimpleNamespace(keys=lambda *chord: events.append(chord))}
+            code = compile(ast.Module(body=[gate], type_ignores=[]), str(file), "exec")
+            if fail:
+                with self.assertRaisesRegex(RuntimeError, "no speech"):
+                    exec(code, scope)
+                self.assertEqual(events[-1], "orca-notify-close")
+            else:
+                exec(code, scope)
+                self.assertEqual(events, [
+                    ("orca-notification-arrival", "tuna orca notify"), "orca-notify",
+                    ("orca-notification-focus", "tuna orca notify"), ("meta_l", "n"),
+                    "orca-notify-close"])
+
+    def test_public_speech_tokens_keep_only_the_fixed_run_dialog_title(self):
+        entries = [{"kind": "speech", "text": "Run a Command text. private-command"},
+                   {"kind": "speech", "text": "run a commander"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["run a command"])
+
+    def test_public_speech_tokens_keep_only_the_fixed_logout_dialog_words(self):
+        entries = [{"kind": "speech", "text": "Log Out Private Name"},
+                   {"kind": "speech", "text": "Cancel button"},
+                   {"kind": "speech", "text": "You will be logged out; cancelled"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["cancel", "log out"])
+        self.assertEqual(lane.public_speech_tokens(entries[2:]), [])
+
+    def test_focus_receipt_names_the_logout_dialog_buttons_by_fixed_labels(self):
+        module = self.focus_module()
+        for label in ("Cancel", "Log Out"):
+            self.assertEqual(module.public_node(label, "push button", True, True, False),
+                             {"label": label, "role": "push button", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Log Out Private Name", "push button", True, True, False))
+
+    def test_public_speech_tokens_keep_only_the_fixed_keyring_prompt_words(self):
+        entries = [{"kind": "speech", "text": "Unlock Private Keyring Password password text."},
+                   {"kind": "speech", "text": "Cancel button"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["cancel", "password"])
+
+    def test_focus_receipt_names_the_keyring_password_entry(self):
+        module = self.focus_module()
+        self.assertEqual(module.public_node("Password", "password text", True, True, False),
+                         {"label": "Password", "role": "password text", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Private Password", "password text", True, True, False))
+        self.assertIsNone(module.public_node("Cancel", "password text", True, True, False))
+
+    def keyring_gate(self, fault=None):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("public_focus", "running_session", "keyring_guest", "keyring_locked", "open_keyring_prompt",
+                 "focus_keyring_cancel", "close_keyring_prompt", "restore_login_keyring")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try)
+                      and any(ast.unparse(s).startswith("keyring_session = ") for s in n.body))
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("keyring_session = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-KEYRING'"))
+        events, clock = [], iter(range(1000))
+        state = {"locked": False, "screen": False, "focus": None, "completed": None, "inventories": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("tab",) and state["focus"]:
+                state["focus"] = "Cancel"
+            elif chord == ("esc",) and state["focus"] and fault != "stuck":
+                state["focus"] = None
+                if fault != "never-dismissed":
+                    state["completed"] = {"dismissed": True}
+                if fault == "cancel-unlocks":
+                    state["locked"] = False
+            elif chord == ("meta_l", "l"):
+                state["screen"] = True
+        def run(action, *arguments):
+            if action.startswith("keyring-"):
+                events.append(action)
+            if action == "inventory":
+                state["inventories"] += 1
+                ticks = 2 if fault == "restarted" and state["inventories"] > 1 else 1
+                return {"state": {"locked": state["screen"]}, "session": {"Id": "3"}, "processes": [
+                    {"executable": "tuna-shell-gtk", "pid": 9, "start_ticks": ticks}]}
+            if action == "orca-read":
+                return "reader"
+            if action == "keyring-state":
+                return {"locked": state["locked"], "prompt": state["focus"] is not None}
+            if action == "keyring-lock":
+                state["locked"] = True
+                return {"locked": ["login"], "prompt": False}
+            if action == "keyring-prompt-request":
+                if fault == "request-fails":
+                    return {"fixture_error": "no unit"}
+                state["focus"] = "Password"
+                return {"requested": True}
+            if action == "keyring-prompt-result":
+                return {"completed": state["completed"]}
+            if action == "keyring-prompt-close":
+                state["focus"] = None
+                return {"running": False}
+            if action == "keyring-unlock-fixture":
+                state["locked"] = False
+                return {}
+            controls = [] if state["focus"] is None else [
+                {"label": label, "role": role, "focused": label == state["focus"]}
+                for label, role in (("Password", "password text"), ("Cancel", "push button"))]
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        def public_capture(label, expected, action, *also):
+            events.append((label, expected, *also))
+            action()
+            if label == fault:
+                raise RuntimeError("no speech")
+        def pam_unlock():
+            events.append("pam")
+            state["screen"] = False
+            if fault != "pam-leaves-locked":
+                state["locked"] = False
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=keys), "pam_unlock": pam_unlock,
+                 "await_state": lambda predicate, timeout=15: None, "shell_control": lane.shell_control,
+                 "await_keyboard": lambda stage, predicate: events.append(stage),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, state, lambda: exec(code, scope)
+
+    def test_keyring_gate_reads_cancels_and_restores_the_login_keyring(self):
+        events, state, execute = self.keyring_gate()
+        execute()
+        order = [event for event in events if event not in ("keyring-state", "keyring-prompt-result")]
+        self.assertEqual(order, [
+            "keyring-lock", ("orca-keyring-prompt", "password"), "keyring-prompt-request",
+            ("orca-keyring-cancel", "cancel"), ("tab",), ("esc",), "keyring-prompt-close",
+            ("meta_l", "l"), "pam", "keyring-restored", "restore", ("V-ORCA-SHELL-KEYRING", True)])
+        self.assertFalse(state["locked"])
+
+    def test_keyring_gate_closes_the_prompt_and_restores_after_any_failure(self):
+        for fault, message in (("request-fails", "no unit"), ("orca-keyring-prompt", "no speech"),
+                               ("orca-keyring-cancel", "no speech"), ("stuck", "did not close"),
+                               ("cancel-unlocks", "unlocked"), ("restarted", "disturbed"),
+                               ("never-dismissed", "not told")):
+            events, state, execute = self.keyring_gate(fault)
+            with self.subTest(fault=fault):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertNotIn(("V-ORCA-SHELL-KEYRING", True), events)
+                self.assertIn("keyring-prompt-close", events)
+                self.assertIn(("esc",), events)
+                self.assertFalse(state["locked"])
+
+    def test_keyring_gate_fails_when_the_lock_screen_leaves_the_keyring_locked(self):
+        events, state, execute = self.keyring_gate("pam-leaves-locked")
+        with self.assertRaisesRegex(RuntimeError, "did not unlock"):
+            execute()
+        self.assertIn("keyring-unlock-fixture", events)
+        self.assertNotIn(("V-ORCA-SHELL-KEYRING", True), events)
+
+    def test_keyring_prompt_actions_request_without_blocking_and_clean_up(self):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        names = ("keyring_prompt_request", "keyring_prompt_result", "keyring_prompt_close")
+        helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        calls, keyring = [], {"locked": True, "prompt": False}
+        with tempfile.TemporaryDirectory() as folder:
+            result = Path(folder, "result.json")
+            scope = {"json": json, "sys": sys, "keyring_state": lambda: keyring,
+                     "call": lambda *args, **how: calls.append((args, how)) or "",
+                     "KEYRING_PROMPT_RESULT": result, "KEYRING_PROMPT_UNIT": "prompt.service",
+                     "KEYRING_PROMPT_CLIENT": "client"}
+            exec(compile(ast.Module(body=helpers, type_ignores=[]), str(file), "exec"), scope)
+            result.write_text("stale")
+            self.assertEqual(scope["keyring_prompt_request"](), {"requested": True})
+            self.assertFalse(result.exists())
+            self.assertEqual(calls[-1][0][:4], ("systemd-run", "--user", "--collect", "--unit=prompt.service"))
+            self.assertEqual(calls[-1][1], {"user": True})
+            self.assertEqual(scope["keyring_prompt_result"](), {"completed": None})
+            result.write_text('{"dismissed": true}')
+            self.assertEqual(scope["keyring_prompt_result"](), {"completed": {"dismissed": True}})
+            self.assertEqual(scope["keyring_prompt_close"](), {"running": False})
+            self.assertEqual(calls[-1][0], ("systemctl", "--user", "stop", "prompt.service"))
+            self.assertFalse(result.exists())
+            keyring["locked"] = False
+            with self.assertRaisesRegex(RuntimeError, "locked"):
+                scope["keyring_prompt_request"]()
+
+    def test_end_session_layer_action_reports_only_that_layer(self):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "end_session_layer")
+        for layers, showing in ((["tuna-panel"], False), (["tuna-panel", "tuna-shell-end-session"], True),
+                                ([], False), (None, None)):
+            state = {} if layers is None else {"layers": [{"namespace": name} for name in layers]}
+            scope = {"json": json, "STATE": SimpleNamespace(read_text=lambda: json.dumps(state))}
+            exec(compile(ast.Module(body=[helper], type_ignores=[]), str(file), "exec"), scope)
+            if showing is None:
+                with self.assertRaises(KeyError):
+                    scope["end_session_layer"]()
+            else:
+                self.assertEqual(scope["end_session_layer"](), {"showing": showing})
+
+    def logout_gate(self, speech_fails=None, stuck=False, restarted=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("public_focus", "running_session", "open_logout_dialog", "focus_logout_confirm",
+                 "close_logout_dialog")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "close_logout_dialog()")
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("logout_session = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-LOGOUT'"))
+        events, clock, shown = [], iter(range(1000)), {"focus": None, "inventories": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("ret",):
+                shown["focus"] = "Cancel"
+            elif chord == ("tab",):
+                shown["focus"] = "Log Out"
+            elif chord == ("esc",) and not stuck:
+                shown["focus"] = None
+        def run(action, *arguments):
+            if action == "inventory":
+                shown["inventories"] += 1
+                ticks = 2 if restarted and shown["inventories"] > 1 else 1
+                return {"session": {"Id": "3"}, "processes": [
+                    {"executable": "tuna-shell-gtk", "pid": 9, "start_ticks": ticks}]}
+            if action == "end-session-layer":
+                return {"showing": shown["focus"] is not None}
+            if action == "orca-read":
+                return "reader"
+            controls = [] if shown["focus"] is None else [
+                {"label": label, "role": "push button", "focused": label == shown["focus"]}
+                for label in ("Cancel", "Log Out")]
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        def public_capture(label, expected, action, *also):
+            events.append((label, expected, *also))
+            action()
+            if label == speech_fails:
+                raise RuntimeError("no speech")
+        def open_row(qmp, agent, row, press=True):
+            events.append(("row", row, press))
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=keys), "open_power_menu_row": open_row,
+                 "shell_control": lane.shell_control, "END_SESSION_CASES": lane.END_SESSION_CASES,
+                 "time": SimpleNamespace(monotonic=lambda: next(clock),
+                                         sleep=lambda seconds: events.append(("sleep", seconds))),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    def test_logout_gate_settles_the_row_then_opens_reads_and_cancels(self):
+        events, execute = self.logout_gate()
+        execute()
+        self.assertEqual(events, [
+            ("row", "Log Out…", False), ("sleep", 2),
+            ("orca-logout-dialog", "log out", "cancel"), ("ret",),
+            ("orca-logout-confirm", "log out"), ("tab",), ("esc",),
+            "restore", ("V-ORCA-SHELL-LOGOUT", True)])
+
+    def test_logout_gate_escapes_after_either_failed_capture_without_confirming(self):
+        for capture in ("orca-logout-dialog", "orca-logout-confirm"):
+            events, execute = self.logout_gate(speech_fails=capture)
+            with self.subTest(capture=capture):
+                with self.assertRaisesRegex(RuntimeError, "no speech"):
+                    execute()
+                self.assertEqual(events[-1], ("esc",))
+                self.assertEqual(events.count(("ret",)), 1)
+
+    def test_logout_gate_fails_when_the_dialog_stays_or_the_shell_restarts(self):
+        for arguments, message in (({"stuck": True}, "did not close"), ({"restarted": True}, "disturbed")):
+            events, execute = self.logout_gate(**arguments)
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertNotIn(("V-ORCA-SHELL-LOGOUT", True), events)
+
+    def test_power_menu_row_can_be_focused_without_pressing_it(self):
+        for press, expected in ((False, [("meta_l", "s"), ("ret",)]),
+                                (True, [("meta_l", "s"), ("ret",), ("ret",)])):
+            keys = []
+            controls = [{"label": label, "role": "push button", "focused": True}
+                        for label in ("Power Off Menu", *lane.END_SESSION_ROWS)]
+            agent = SimpleNamespace(run=lambda action: {"public_controls": controls})
+            lane.open_power_menu_row(SimpleNamespace(keys=lambda *chord: keys.append(chord)),
+                                     agent, "Log Out…", press=press)
+            self.assertEqual(keys, expected)
+
+    def test_focus_receipt_names_the_run_dialog_entry_by_its_fixed_title(self):
+        module = self.focus_module()
+        self.assertEqual(module.public_node("Run a Command", "text", True, True, False),
+                         {"label": "Run a Command", "role": "text", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Run a Command private", "text", True, True, False))
+
+    def run_dialog_gate(self, receipts, speech_fails=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                   and n.name in ("public_focus", "open_run_dialog", "close_run_dialog")]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "close_run_dialog()")
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        first = parent.body.index(gate)
+        events, clock = [], iter(range(1000))
+        def public_capture(label, expected, action):
+            events.append((label, expected))
+            action()
+            if speech_fails:
+                raise RuntimeError("no speech")
+        def run(action, *arguments):
+            controls = next(receipts)
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=lambda *chord: events.append(chord),
+                                        type_text=lambda text: self.fail("the dialog takes no command")),
+                 "time": SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[first:first + 3], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    ENTRY = {"label": "Run a Command", "role": "text", "focused": True}
+
+    def test_run_dialog_gate_opens_by_key_and_closes_before_restoring_input(self):
+        events, execute = self.run_dialog_gate(iter([[], [self.ENTRY], [self.ENTRY], []]))
+        execute()
+        self.assertEqual(events, [("orca-run-dialog", "run a command"), ("alt", "f2"), ("esc",),
+                                  "restore", ("V-ORCA-SHELL-DIALOG", True)])
+
+    def test_run_dialog_gate_escapes_after_a_failed_capture(self):
+        events, execute = self.run_dialog_gate(iter([[self.ENTRY], []]), speech_fails=True)
+        with self.assertRaisesRegex(RuntimeError, "no speech"):
+            execute()
+        self.assertEqual(events[-1], ("esc",))
+
+    def test_run_dialog_gate_fails_when_escape_leaves_the_dialog_open(self):
+        events, execute = self.run_dialog_gate(iter([[self.ENTRY]] * 100))
+        with self.assertRaisesRegex(RuntimeError, "did not close"):
+            execute()
+        self.assertNotIn(("V-ORCA-SHELL-DIALOG", True), events)
 
     def test_public_capture_rejects_triggers_outside_original_pcm_window(self):
         start, end, before, after = OrcaPublicWindow().receipts()

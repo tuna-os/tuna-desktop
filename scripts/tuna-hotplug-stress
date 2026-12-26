@@ -45,6 +45,15 @@ back. After every step it gates on the compositor state
              Session.Closed and the portal session's Closed arrive, the
              PipeWire node goes, nothing renders B again, and a new cast
              of A streams (meta-stream-monitor.c on_monitors_changed)
+  H-SCROLL-ORIGIN  in scroll mode, with B primary to the right of A, the
+             strip starts on B (ADR 0019 slice 1)
+  H-SCROLL-CLIP  in scroll mode, with B beside the primary A, a click on B
+             where a column of A overflows does not focus that column
+             (ADR 0019 slice 2)
+  H-SCROLL-OUTPUTS  in scroll mode each client's column is in its own
+             output's strip; with workspaces-only-on-primary on, a workspace
+             switch leaves the secondary's alone; off, it is in the
+             primary's once that output is unplugged (ADR 0019 slice 3)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -70,8 +79,12 @@ import subprocess
 import sys
 import time
 
+# A software-rendered DRM session draws no animations unless forced (#1542).
+os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+from drm_hw_cursor import cursor_plane_lines  # noqa: E402
 from tuna_process_metrics import largest_rises, metrics, save_smaps, tree_rollup  # noqa: E402
 from tuna_tablet_cycle import check_cycle, landing  # noqa: E402
 
@@ -103,6 +116,17 @@ SYSTEM_BUS_CONF = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
   </policy>
 </busconfig>
 """
+
+
+def session_keyfile():
+    """The session's settings before the shell starts. A keyfile without the
+    welcome key is a first login, and GNOME's welcome dialog is modal: it
+    holds the Super key H-INPUT presses (#2922). Workspaces only on the
+    primary is set, not left to mutter's schema, whose default is false
+    outside GNOME: H-SCROLL-ORIGIN and H-SCROLL-CLIP read one strip."""
+    return (f"[{STYLUS_PATH.strip('/')}]\nsecondary-button-action='switch-monitor'\n"
+            "[org/gnome/shell]\nwelcome-dialog-last-shown-version='99999'\n"
+            "[org/gnome/mutter]\nworkspaces-only-on-primary=true\n")
 
 
 def client_worker(name):
@@ -205,9 +229,11 @@ def sudo_sh(script):
 
 class Vkms:
     """The configfs vkms instance: PIPES planes, CRTCs, encoders and
-    connectors, connector 0 connected."""
+    connectors, connector 0 connected. With `cursor_planes`, each pipe has
+    a cursor plane too."""
 
-    def __init__(self):
+    def __init__(self, cursor_planes=False):
+        self.cursor_planes = cursor_planes
         self.path = CONFIGFS / INSTANCE
         self.card = None
         self.names = []
@@ -227,6 +253,8 @@ class Vkms:
                 f'ln -s "$C/encoders/encoder{i}" "$C/connectors/connector{i}/possible_encoders"',
                 f'echo {1 if i == 0 else 2} > "$C/connectors/connector{i}/status"',
             ]
+            if self.cursor_planes:
+                lines += cursor_plane_lines(i)
         lines.append('echo 1 > "$C/enabled"')
         sudo_sh("\n".join(lines))
         deadline = time.monotonic() + 10
@@ -294,10 +322,16 @@ def run(args):
     schemas = out / "schemas"
     schemas.mkdir()
     shutil.copy(ROOT / "tests/settings/gnome51-peripherals-tablet.gschema.xml", schemas)
+    # The session reads org.gnome.mutter workspaces-only-on-primary, which
+    # H-SCROLL-OUTPUTS also sets. Where no mutter schema is installed: GNOME
+    # 51's, as tuna-drm-dual does.
+    if subprocess.run(["gsettings", "range", "org.gnome.mutter", "workspaces-only-on-primary"],
+                      capture_output=True).returncode != 0:
+        shutil.copy(ROOT / "tests/settings/gnome51-mutter.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
     keyfile = config / "glib-2.0/settings/keyfile"
     keyfile.parent.mkdir(parents=True)
-    keyfile.write_text(f"[{STYLUS_PATH.strip('/')}]\nsecondary-button-action='switch-monitor'\n")
+    keyfile.write_text(session_keyfile())
     state_path = out / "state.json"
     shell_bin = ROOT / "target/debug/tuna-shell-gtk"
     heaptrack, heaptrack_env, names = None, {}, {}
@@ -344,6 +378,16 @@ def run(args):
             return json.loads(state_path.read_text())
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
+
+    def seen():
+        """What a scroll-mode failure needs to be diagnosed from the log."""
+        snapshot = state()
+        windows = {w["id"]: (w.get("app_id"), w.get("layout"), w["rect"])
+                   for w in snapshot.get("windows", [])}
+        rects = {o["name"]: o["rect"] for o in snapshot.get("outputs", [])}
+        return (f"outputs {rects}; windows {windows}; multitasking {snapshot.get('multitasking')}; "
+                f"session_mode {snapshot.get('session_mode')}; focused {snapshot.get('focused')}; "
+                f"pointer {snapshot.get('pointer_position')}; strips {snapshot.get('strips')}")
 
     def alive():
         if compositor is not None and compositor.poll() is not None:
@@ -858,6 +902,205 @@ def run(args):
                     f"Session.Closed, portal Closed at {portal_at - unplugged:.2f}s, node gone, 0 phantom renders; "
                     f"new cast of {A} (node {node_a}) streamed 3 buffers")
 
+        def scroll_origin():
+            """H-SCROLL-ORIGIN: in scroll mode the strip is on the primary
+            where the primary is, here B to the right of A (ADR 0019 slice
+            1). All three connected, so the windows are back on their own
+            outputs before and after; A alone again at the end."""
+            plug(1, {0, 1}, f"scroll origin: plug {B}")
+            plug(2, {0, 1, 2}, f"scroll origin: plug {C}")
+            wa, wb = max_scale(A)[1], max_scale(B)[1]
+            row = [(B, wa, 1.0), (C, wa + wb, 1.0)]
+            apply([(A, 0, 1.0, False)] + [(n, x, scale, n == B) for n, x, scale in row])
+            check(f"scroll origin: {B} primary right of {A}", [A, B, C],
+                  (f"{B} primary at x={wa}",
+                   lambda: outputs().get(B, {}).get("primary") is True and outputs()[B]["rect"][0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def first_column():
+                """(strip output, the first column's x in the strip, B's rectangle)."""
+                snapshot = state()
+                rects = {w["id"]: w["rect"] for w in snapshot.get("windows", [])}
+                for strip in snapshot.get("strips", []):
+                    if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]:
+                        x = rects[strip["columns"][0][0]][0] + round(strip["offset"])
+                        return strip["output"], x, outputs()[B]["rect"]
+                return None
+
+            def on_b():
+                found = first_column()
+                # A gap inside B's left edge, once the view offset is undone.
+                return found and found[0] == B and 0 <= found[1] - found[2][0] < 64 and found
+
+            send(toggle)
+            try:
+                wait_for("H-SCROLL-ORIGIN: scroll mode", lambda: state().get("session_mode") == "scroll")
+                try:
+                    _, x, rect = wait_for(f"H-SCROLL-ORIGIN: the strip starts on {B}", on_b)
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; strip and {B}: {first_column()}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-ORIGIN: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            apply([(A, 0, 1.0, True)] + [(n, x_, scale, False) for n, x_, scale in row])
+            check(f"scroll origin: {A} primary again", [A, B, C])
+            plug(2, {0, 1}, f"scroll origin: unplug {C}")
+            plug(1, {0}, f"scroll origin: unplug {B}")
+            return f"with {B} primary at x={rect[0]}, right of {A}, the strip's first column started at x={x}"
+
+        def scroll_clip():
+            """H-SCROLL-CLIP: a strip column scrolled past the primary's edge
+            takes no click on the output beside it (ADR 0019 slice 2). A and
+            B connected, A primary; A alone again at the end."""
+            # Scroll mode goes on with A alone, so every column is A's and
+            # stays so when B arrives: enough to overflow it.
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            send(toggle)
+            wait_for("H-SCROLL-CLIP: scroll mode", lambda: state().get("session_mode") == "scroll")
+            vkms.plug(1, True)
+            counts["hotplugs"] += 1
+            wait_for(f"H-SCROLL-CLIP: {B} plugged", lambda: sorted(outputs()) == sorted([A, B]))
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            wait_for(f"H-SCROLL-CLIP: {B} at x={wa}",
+                     lambda: outputs().get(B, {}).get("rect", [None])[0] == wa)
+
+            def overflowing():
+                """(id, a point on B inside it) of a column there, once the
+                first column has the focus."""
+                snapshot = state()
+                first = next((strip["columns"][0] for strip in snapshot.get("strips", [])
+                              if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]), [])
+                if snapshot.get("focused") not in first:
+                    return None
+                ours = [i for strip in snapshot.get("strips", []) if strip["output"] == A
+                        for column in strip["columns"] for i in column]
+                bx, by, bw, bh = outputs()[B]["rect"]
+                for w in snapshot.get("windows", []):
+                    x, y, width, height = w["rect"]
+                    left, right = max(x, bx), min(x + width, bx + bw)
+                    top, bottom = max(y, by), min(y + height, by + bh)
+                    if (w["layout"] == "Strip" and w["id"] in ours and w["id"] not in first
+                            and right - left > 40 and bottom - top > 40):
+                        return w["id"], ((left + right) // 2, (top + bottom) // 2)
+                return None
+
+            try:
+                try:
+                    # The view at the first column, so that the last overflows.
+                    send("chord KEY_LEFTMETA KEY_HOME")
+                    column, (px, py) = wait_for(f"H-SCROLL-CLIP: a column of {A} reaching onto {B}", overflowing)
+
+                    def on_point():
+                        pos = state().get("pointer_position")
+                        if not pos:
+                            return False
+                        dx, dy = px - pos[0], py - pos[1]
+                        if abs(dx) < 10 and abs(dy) < 10:
+                            return True
+                        send(f"move {max(-60, min(60, int(dx / 3)))} {max(-60, min(60, int(dy / 3)))}")
+                        return False
+                    wait_for(f"H-SCROLL-CLIP: the pointer over the column on {B}", on_point, 30)
+                    send("press")
+                    send("release")
+                    time.sleep(1)
+                    after = state().get("focused")
+                    if after == column:
+                        raise RuntimeError(f"a click on {B} at {px},{py} focused column {column}")
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-CLIP: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            plug(1, {0}, f"scroll clip: unplug {B}")
+            return f"a click on {B} at {px},{py}, over column {column} of {A}, left focus on {after}"
+
+        def scroll_outputs():
+            """H-SCROLL-OUTPUTS: every output has its own strip, on every
+            workspace for a secondary with workspaces-only-on-primary on, and
+            an unplugged one's columns join the primary's (ADR 0019 slice 3).
+            A primary; A alone before and after."""
+            label = "scroll outputs"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B],
+                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            setting = ["org.gnome.mutter", "workspaces-only-on-primary"]
+
+            def settled(what, predicate):
+                """wait_for, the state at the failure kept: the cleanup changes it."""
+                try:
+                    return wait_for(f"H-SCROLL-OUTPUTS: {what}", predicate)
+                except RuntimeError as error:
+                    message = f"{error}; {seen()}"
+                    print(message, flush=True)
+                    raise RuntimeError(message) from None
+
+            def only_on_primary(value):
+                subprocess.run(["gsettings", "set", *setting, value], env=env, check=True)
+                settled(f"workspaces-only-on-primary {value}",
+                        lambda: state().get("multitasking", {}).get("workspaces_only_on_primary") is (value == "true"))
+
+            def columns_on(expected):
+                """{client: strip output}, once it is `expected`."""
+                found = {name: strip["output"]
+                         for strip in state().get("strips", [])
+                         for column in strip["columns"]
+                         for name in clients
+                         if (window(name) or {}).get("id") in column}
+                return found == expected and found
+
+            def wait_columns(expected):
+                return settled(f"columns on {expected}", lambda: columns_on(expected))
+
+            before = subprocess.check_output(["gsettings", "get", *setting], env=env, text=True).strip()
+            expected = {name: home if home in (A, B) else A for name, (home, _) in clients.items()}
+
+            def secondary_stays():
+                """With the setting on, a workspace switch leaves B's column."""
+                only_on_primary("true")
+                send(toggle)
+                try:
+                    settled("scroll mode", lambda: state().get("session_mode") == "scroll")
+                    wait_columns(expected)
+                    # Column windows on B, once their places are settled.
+                    time.sleep(1)
+                    rect, home = window("B")["rect"], state()["active_workspace"]
+                    send("chord KEY_LEFTMETA KEY_PAGEDOWN")
+                    settled("the next workspace", lambda: state().get("active_workspace") != home)
+                    time.sleep(1)
+                    if not columns_on(expected) or window("B")["rect"] != rect:
+                        raise RuntimeError(f"H-SCROLL-OUTPUTS: the switch moved {B}'s column; {seen()}")
+                    send("chord KEY_LEFTMETA KEY_PAGEUP")
+                    settled("the first workspace", lambda: state().get("active_workspace") == home)
+                finally:
+                    send(toggle)
+                    settled("scroll mode off", lambda: state().get("session_mode") == "gnome")
+
+            try:
+                secondary_stays()
+                only_on_primary("false")
+                send(toggle)
+                try:
+                    settled("scroll mode", lambda: state().get("session_mode") == "scroll")
+                    own = wait_columns({name: home if home in outputs() else A
+                                        for name, (home, _) in clients.items()})
+                    # In scroll mode a column may be scrolled out of sight, so
+                    # the storm's per-step checks wait until it is off again.
+                    vkms.plug(1, False)
+                    counts["hotplugs"] += 1
+                    settled(f"{B} unplugged", lambda: sorted(outputs()) == [A])
+                    wait_columns({name: A for name in clients})
+                finally:
+                    send(toggle)
+                    settled("scroll mode off", lambda: state().get("session_mode") == "gnome")
+            finally:
+                only_on_primary(before)
+            check(f"{label}: unplug {B}", [A])
+            return f"with the setting on {B}'s column stayed through a switch; columns were on {own}, and all on {A} with {B} unplugged"
+
         def start_tablet():
             """The emulated tablet, its pen resting on it with its settings read."""
             nonlocal tablet
@@ -992,6 +1235,18 @@ def run(args):
             assertions["H-LOCK-HOTPLUG"] = [True, lock_hotplug()]
         except RuntimeError as error:
             assertions["H-LOCK-HOTPLUG"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-ORIGIN"] = [True, scroll_origin()]
+        except RuntimeError as error:
+            assertions["H-SCROLL-ORIGIN"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-CLIP"] = [True, scroll_clip()]
+        except RuntimeError as error:
+            assertions["H-SCROLL-CLIP"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-OUTPUTS"] = [True, scroll_outputs()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-OUTPUTS"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug
@@ -1153,6 +1408,10 @@ def run(args):
         }, indent=2))
     if not assertions or not all(value[0] for value in assertions.values()):
         failures = [f"{name}: {value[1]}" for name, value in assertions.items() if not value[0]]
+        # Each failing H-* as a GitHub annotation, readable without the log.
+        for failure in failures:
+            print("::error::" + failure.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"),
+                  flush=True)
         detail = "; ".join(failures) if failures else "no assertions were recorded"
         raise SystemExit(f"tuna-hotplug-stress: hotplug gate failed: {detail}; evidence: "
                          f"{out / 'assertions.txt'}, {out / 'report.json'}, {out / 'compositor.log'}")

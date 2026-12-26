@@ -107,7 +107,7 @@ impl Extras {
         let drives = Rc::new(RefCell::new(Service::default()));
         let cloud = CloudState::new(own, {
             let (changed, drives) = (changed.clone(), drives.clone());
-            move |service, _| {
+            move |service: &Service, _: bool| {
                 if drives.replace(service.clone()) != *service {
                     changed();
                 }

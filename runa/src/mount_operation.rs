@@ -13,10 +13,10 @@ use crate::mount_rules::{
     self as rules, BAD_PIM, DISMISSED, OnPassword, PasswordResponse, RETRY, choice_buttons,
     parse_pim, password_labels, question_labels,
 };
-use crate::network_secrets::Secret;
 use crate::prompts::{Board, MountAnswer};
 use crate::session::{Needs, Prompt, PromptField};
 use crate::words::{fill, tr};
+use tuna_shell_agents::Secret;
 
 /// Where the dialogs are shown.
 pub type Host = Rc<Board>;

@@ -78,6 +78,11 @@ pub struct OverviewWindow {
     pub workspace: u32,
     /// Its desktop geometry (global logical space).
     pub geometry: Rectangle<i32, Logical>,
+    /// Where its monitor's content starts in `geometry`'s space, beyond the
+    /// layout's `output`: the primary's position for a scroll-mode strip
+    /// window and its dialogs, else zero. Workspace miniatures measure
+    /// from here; the [`transition`] does not.
+    pub origin: Point<i32, Logical>,
     /// Where the desktop draws it: `geometry`, or its slot in Mosaic's
     /// stash. Only the open and close [`transition`] starts from here.
     pub drawn: Rectangle<i32, Logical>,
@@ -88,12 +93,23 @@ pub struct OverviewWindow {
     pub depth: usize,
 }
 
+impl OverviewWindow {
+    /// `geometry` as a workspace miniature places it.
+    fn in_miniature(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.geometry.loc - self.origin, self.geometry.size)
+    }
+}
+
 /// A workspace drawn as a card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkspaceCard {
     /// Workspace id (for GNOME's trailing empty workspace, one past the
     /// last; switching to it creates it).
     pub workspace: u32,
+    /// The workspace's [`WorkspaceKeys`](crate::layout_events::WorkspaceKeys)
+    /// key, on the thumbnails the strip is followed by; `None` if not
+    /// looked up.
+    pub key: Option<u64>,
     /// Where the card sits on the output.
     pub rect: Rectangle<i32, Logical>,
     /// Whether this is the active (center) card.
@@ -104,6 +120,17 @@ pub struct WorkspaceCard {
     /// resize `rect`; the drawn wallpaper card is rendered once at this
     /// size and scaled, rather than re-rendered for every frame's size.
     pub settled: Size<i32, Logical>,
+    /// A thumbnail on its way out: still drawn, but its number may be
+    /// another workspace's by now.
+    pub leaving: bool,
+}
+
+impl WorkspaceCard {
+    /// Whether a click, a drop or a drag can act on this thumbnail: not
+    /// one that is leaving, nor one that cannot be seen.
+    pub(crate) fn targetable(&self) -> bool {
+        !self.leaving && self.alpha > 0.0
+    }
 }
 
 /// One window preview: where to draw the window's surface and at what
@@ -133,6 +160,98 @@ pub struct Preview {
     pub clip: Option<Rectangle<i32, Logical>>,
 }
 
+/// GNOME's `.workspace-background` corner radius and `box-shadow`
+/// (`_window-picker.scss:56-61`), in logical pixels.
+const CARD_RADIUS: f64 = 30.0;
+/// The shadow's corners are square although the card's are 30 px: St blurs
+/// a rounded silhouette and nine-slices it stretched past that corner
+/// (`st-theme-node-drawing.c`), and a square shape matches GNOME 51.2's
+/// pixels (docs/parity/P-AN-07.md).
+const CARD_SHADOW_CORNER: f64 = 0.0;
+const CARD_SHADOW_Y: f64 = 4.0;
+const CARD_SHADOW_BLUR: f64 = 16.0;
+const CARD_SHADOW_SPREAD: f64 = 4.0;
+const CARD_SHADOW_ALPHA: f64 = 0.2;
+
+/// What decides how a scene's workspace cards are rounded and shadowed.
+/// The default is the settled window picker.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CardLook {
+    /// How far toward the desktop the overview is drawn: `1 - progress`.
+    pub closed: f64,
+    /// How far from the window picker toward the app grid.
+    pub grid: f64,
+}
+
+/// How one frame draws a workspace card, in output pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardStyle {
+    /// The clip radius of the card's picture.
+    pub radius: f64,
+    /// Output pixels to a logical pixel of the shadow and its corners.
+    pub factor: f64,
+    /// The corner radius of the shadow's shape.
+    pub corner_radius: f64,
+    pub shadow_y: f64,
+    pub shadow_blur: f64,
+    pub shadow_spread: f64,
+    pub shadow_alpha: f64,
+}
+
+/// GNOME 51's `rounded_clip_radius` at `look`, in the logical pixels of
+/// the work area's picture: `lerp(0, 30, state)` (`workspace.js`
+/// `_updateBorderRadius`), where the state runs 0 to 1 as the overview
+/// opens and back to 0, as `(1 - p)^2`, on the way `p` to the app grid
+/// (`workspacesView.js` `_updateWorkspacesState`).
+pub fn clip_radius(look: CardLook) -> f64 {
+    let picker = 1.0 - look.grid.clamp(0.0, 1.0);
+    CARD_RADIUS * (1.0 - look.closed.clamp(0.0, 1.0)) * picker * picker
+}
+
+/// GNOME 51's card at `look` on an output of `scale`, `span` work area
+/// widths wide. Mutter clips the picture before it is scaled into the
+/// card (`meta-background-content.c`), so the drawn radius is
+/// [`clip_radius`] times `span`. The shadow and its corners never scale
+/// with the card, in the app grid either (measured from GNOME 51.2's
+/// frames).
+pub fn card_style(look: CardLook, span: f64, scale: f64) -> CardStyle {
+    CardStyle {
+        radius: clip_radius(look) * scale * span,
+        factor: scale,
+        corner_radius: CARD_SHADOW_CORNER * scale,
+        shadow_y: CARD_SHADOW_Y * scale,
+        shadow_blur: CARD_SHADOW_BLUR * scale,
+        shadow_spread: CARD_SHADOW_SPREAD * scale,
+        shadow_alpha: CARD_SHADOW_ALPHA,
+    }
+}
+
+/// The shadow of the cards on an output of `scale`, reaching under the
+/// curve of a card at its roundest.
+pub fn card_shadow_template(scale: f64) -> tuna_wallpaper::ShadowSlices {
+    let style = card_style(CardLook::default(), 1.0, scale);
+    tuna_wallpaper::card_shadow(
+        (CARD_RADIUS * scale) as f32,
+        tuna_wallpaper::Shadow {
+            corner: style.corner_radius as f32,
+            dy: style.shadow_y as f32,
+            blur: style.shadow_blur as f32,
+            spread: style.shadow_spread as f32,
+            alpha: style.shadow_alpha as f32,
+        },
+    )
+}
+
+impl OverviewLayout {
+    /// How `card`, one of this scene's, is drawn at `scale`.
+    pub fn card_style(&self, card: &WorkspaceCard, scale: f64) -> CardStyle {
+        let span = self.area.map_or(1.0, |(_, work)| {
+            f64::from(card.rect.size.w) / f64::from(work.size.w)
+        });
+        card_style(self.look, span, scale)
+    }
+}
+
 /// The whole overview scene for one output.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverviewLayout {
@@ -148,8 +267,15 @@ pub struct OverviewLayout {
     /// The new-workspace drop slot, visible only during a window drag.
     pub placeholder: Option<(u32, Rectangle<i32, Logical>)>,
     pub allow_workspace_insertion: bool,
+    /// How the cards are rounded and shadowed.
+    pub look: CardLook,
     /// The way `cards` and `thumbnails` run.
     pub axis: WorkspaceAxis,
+    /// The width of the output the thumbnails strip is centered on.
+    pub output_width: i32,
+    /// The output and its work area, for the shapes GNOME derives from
+    /// them (see [`shape_app_grid`]).
+    pub area: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
 }
 
 /// GNOME shows the thumbnails strip once dynamic workspaces number more
@@ -186,8 +312,9 @@ fn thumbnail_size_for(w: i32, work_h: i32) -> (i32, i32) {
     )
 }
 
-/// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side.
-pub const HOVER_GROWTH: i32 = 5;
+/// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side of the
+/// preview's longer side.
+pub const HOVER_GROWTH: i32 = tuna_shell_control::PREVIEW_HOVER_GROWTH;
 
 /// The topmost active preview under `pointer`: the one GNOME grows.
 pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Option<u64> {
@@ -219,7 +346,7 @@ pub fn hovered_holding(
 }
 
 /// Where the shell draws the close button of preview `id` once it is
-/// hovered (grown by [`HOVER_GROWTH`]): the published preview's
+/// hovered (grown as [`grow_preview`] does): the published preview's
 /// [`tuna_shell_control::PreviewInfo::close_button`].
 pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32, Logical>> {
     let p = layout
@@ -227,19 +354,20 @@ pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32
         .iter()
         .rev()
         .find(|p| p.active && p.id == id)?;
+    let (gx, gy) = tuna_shell_control::preview_hover_growth(p.rect.size.w, p.rect.size.h, 1.0);
     let grown = tuna_shell_control::PreviewInfo {
         window: id,
-        x: p.rect.loc.x - HOVER_GROWTH,
-        y: p.rect.loc.y - HOVER_GROWTH,
-        width: p.rect.size.w + 2 * HOVER_GROWTH,
-        height: p.rect.size.h + 2 * HOVER_GROWTH,
+        x: p.rect.loc.x - gx,
+        y: p.rect.loc.y - gy,
+        width: p.rect.size.w + 2 * gx,
+        height: p.rect.size.h + 2 * gy,
     };
     let (x, y, w, h) = grown.close_button();
     Some(Rectangle::new((x, y).into(), (w, h).into()))
 }
 
-/// Grow the topmost active preview under `pointer` by
-/// [`HOVER_GROWTH`] a side, as GNOME does, and remember it as hovered.
+/// Grow the topmost active preview under `pointer`, as GNOME does
+/// ([`grow_preview`]), and remember it as hovered.
 pub fn grow_hovered(layout: &mut OverviewLayout, pointer: Point<f64, Logical>) {
     grow_hovered_holding(layout, pointer, None);
 }
@@ -258,10 +386,10 @@ pub fn grow_hovered_holding(
     layout.hovered = Some(id);
 }
 
-/// Grow window `id`'s active preview by `amount` (0..1) of
-/// [`HOVER_GROWTH`] a side: GNOME's hover scale part-way through its
-/// 200 ms tween. The surface scale follows continuously; the rect
-/// snaps to whole logical pixels.
+/// Grow window `id`'s active preview by `amount` (0..1) of its hover:
+/// GNOME's scale, by which the longer side gains [`HOVER_GROWTH`] a side,
+/// part-way through its 200 ms tween. The surface scale follows
+/// continuously; the rect snaps to whole logical pixels.
 pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
     let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
@@ -275,17 +403,16 @@ pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
     else {
         return;
     };
-    let growth = f64::from(HOVER_GROWTH) * amount;
-    let w = f64::from(p.rect.size.w.max(1));
-    p.scale *= (w + 2.0 * growth) / w;
-    let g = growth.round() as i32;
+    let longer = f64::from(p.rect.size.w.max(p.rect.size.h).max(1));
+    let k = (longer + 2.0 * f64::from(HOVER_GROWTH) * amount) / longer;
+    p.scale *= k;
+    let (gx, gy) = tuna_shell_control::preview_hover_growth(p.rect.size.w, p.rect.size.h, amount);
     p.rect = Rectangle::new(
-        (p.rect.loc.x - g, p.rect.loc.y - g).into(),
-        (p.rect.size.w + 2 * g, p.rect.size.h + 2 * g).into(),
+        (p.rect.loc.x - gx, p.rect.loc.y - gy).into(),
+        (p.rect.size.w + 2 * gx, p.rect.size.h + 2 * gy).into(),
     );
     // The drawn window scales about its centre (`window_container`'s
     // pivot), keeping its aspect.
-    let k = (w + 2.0 * growth) / w;
     let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
     p.exact = Rectangle::new(
         (
@@ -334,12 +461,13 @@ pub fn drag_preview_shrinking(
         return;
     };
     let mut p = layout.previews.remove(index);
-    let (w, h) = (f64::from(p.rect.size.w), f64::from(p.rect.size.h));
+    // From the unrounded rectangle, as GNOME fits and grabs the actor.
+    let (w, h) = (p.exact.size.w, p.exact.size.h);
     let fit = (WINDOW_DND_SIZE / w.max(h).max(1.0)).min(1.0);
     let k = 1.0 + (fit - 1.0) * shrink.clamp(0.0, 1.0);
     let (fx, fy) = (
-        (start.x - f64::from(p.rect.loc.x)) / w.max(1.0),
-        (start.y - f64::from(p.rect.loc.y)) / h.max(1.0),
+        (start.x - p.exact.loc.x) / w.max(1.0),
+        (start.y - p.exact.loc.y) / h.max(1.0),
     );
     let (nw, nh) = ((w * k).round(), (h * k).round());
     p.rect = Rectangle::new(
@@ -350,7 +478,7 @@ pub fn drag_preview_shrinking(
             .into(),
         (nw as i32, nh as i32).into(),
     );
-    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    let (ew, eh) = (w * k, h * k);
     p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
@@ -371,8 +499,15 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     let start = |rect: Rectangle<i32, Logical>| split(rect.loc.x.into(), rect.loc.y.into());
     let size = |rect: Rectangle<i32, Logical>| split(rect.size.w.into(), rect.size.h.into());
     let end = |rect| start(rect).0 + size(rect).0;
-    let first = layout.thumbnails.first()?;
-    let last = layout.thumbnails.last()?;
+    let shown: Vec<_> = layout
+        .thumbnails
+        .iter()
+        .filter(|t| t.targetable())
+        .collect();
+    let first = shown.first()?;
+    let last = shown.last()?;
+    // The trailing workspace, also while its thumbnail is still arriving.
+    let trailing = layout.thumbnails.iter().rfind(|t| !t.leaving)?.workspace;
     let (along, across) = split(pos.x, pos.y);
     let (first_start, side) = start(first.rect);
     if across < side || across >= side + size(first.rect).1 {
@@ -383,7 +518,7 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     if along >= first_start - pad && along < first_start + CUT {
         return Some(first.workspace);
     }
-    for pair in layout.thumbnails.windows(2) {
+    for pair in shown.windows(2) {
         if along >= end(pair[0].rect) && along < start(pair[1].rect).0 {
             return Some(pair[1].workspace);
         }
@@ -391,7 +526,7 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     // The last shown thumbnail is GNOME's trailing empty workspace;
     // use its slot for an end drop rather than leaving an extra empty gap.
     let past = end(last.rect);
-    (along >= past && along <= past + pad + size(last.rect).0).then_some(last.workspace)
+    (along >= past && along <= past + pad + size(last.rect).0).then_some(trailing)
 }
 
 /// Spread the thumbnails around a new-workspace slot, keeping their
@@ -412,7 +547,7 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
     let loc = layout
         .thumbnails
         .iter()
-        .find(|t| t.workspace >= at)
+        .find(|t| !t.leaving && t.workspace >= at)
         .map(|t| t.rect.loc)
         .unwrap_or_else(|| {
             let t = layout.thumbnails.last().unwrap().rect;
@@ -423,15 +558,14 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
         });
     // Match each miniature against the original strip once. Moving it
     // first can otherwise place it inside the next thumbnail's old bounds.
+    let mut after = false;
     let original_thumbnails: Vec<_> = layout
         .thumbnails
         .iter()
         .map(|thumb| {
-            let offset = if thumb.workspace >= at {
-                step
-            } else {
-                Point::default()
-            };
+            // A leaving one moves with its neighbours, whatever its number.
+            after |= !thumb.leaving && thumb.workspace >= at;
+            let offset = if after { step } else { Point::default() };
             (thumb.rect, offset)
         })
         .collect();
@@ -468,7 +602,7 @@ pub fn drop_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Option<
     layout
         .thumbnails
         .iter()
-        .find(|t| t.rect.to_f64().contains(pos))
+        .find(|t| t.targetable() && t.rect.to_f64().contains(pos))
         .or_else(|| {
             layout
                 .cards
@@ -504,6 +638,7 @@ pub enum Curve {
     EaseOutQuad,
     EaseOutSine,
     EaseOutCubic,
+    Linear,
 }
 
 impl Curve {
@@ -513,6 +648,7 @@ impl Curve {
             Curve::EaseOutQuad => ease_out_quad(t),
             Curve::EaseOutSine => ease_out_sine(t),
             Curve::EaseOutCubic => ease_out_cubic(t),
+            Curve::Linear => t.clamp(0.0, 1.0),
         }
     }
 
@@ -522,6 +658,7 @@ impl Curve {
             Curve::EaseOutQuad => "ease-out-quad",
             Curve::EaseOutSine => "ease-out-sine",
             Curve::EaseOutCubic => "ease-out-cubic",
+            Curve::Linear => "linear",
         }
     }
 }
@@ -539,9 +676,19 @@ pub const APP_GRID_FADE_DELAY_MS: f64 = 100.0;
 /// Hover grow and overlay fade (`WINDOW_SCALE_TIME`,
 /// `WINDOW_OVERLAY_FADE_TIME`).
 pub const HOVER_MS: f64 = 200.0;
+/// A preview stays hovered this long after the pointer leaves it
+/// (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, windowPreview.js). A timeout, not
+/// an animation: no motion policy or slow-down factor changes it.
+pub const HOVER_LEAVE_DELAY_MS: f64 = 750.0;
 /// Thumbnails slide in and collapse (`SLIDE_ANIMATION_TIME`,
 /// `RESCALE_ANIMATION_TIME`).
 pub const THUMBNAIL_MS: f64 = 200.0;
+/// The share of the output's width GNOME's strip allots each thumbnail,
+/// wider than the thumbnail itself; it places the strip while one is
+/// added or removed (capture run 51787792910).
+const THUMBNAIL_ALLOTMENT: f64 = 0.05;
+/// A collapsed `slide-position` shrinks a thumbnail by this much.
+const THUMBNAIL_SLIDE_SHRINK: f64 = 0.25;
 /// A new window's preview scales in (workspace.js `_doAddWindow`).
 pub const NEW_PREVIEW_MS: f64 = 250.0;
 /// Drag shrink (`SCALE_ANIMATION_TIME`).
@@ -687,6 +834,427 @@ fn collapse(
     )
 }
 
+/// A thumbnail while the strip changes: GNOME's `slide-position` (1: faded
+/// out, three quarters its size) and `collapse-fraction` (1: takes no
+/// room), where they started, and whether it is leaving.
+#[derive(Debug, Clone)]
+struct StripSlot {
+    /// A leaving one as it was last drawn. One that stays is drawn from
+    /// the scene as it now is, found by this card's number.
+    card: WorkspaceCard,
+    /// A leaving one's miniature windows, placed on `card.rect`.
+    windows: Vec<Preview>,
+    slide: f64,
+    collapse: f64,
+    leaving: bool,
+}
+
+impl StripSlot {
+    /// `slide-position` and `collapse-fraction` `ms` into the change. One
+    /// that stays takes its room, then slides in; one that leaves slides
+    /// out, then gives its room up (`_updateStates`).
+    fn at(&self, ms: f64) -> (f64, f64) {
+        let first = ease_out_quad(ms / THUMBNAIL_MS);
+        let second = ease_out_quad((ms - THUMBNAIL_MS) / THUMBNAIL_MS);
+        if self.leaving {
+            (
+                self.slide + (1.0 - self.slide) * first,
+                self.collapse + (1.0 - self.collapse) * second,
+            )
+        } else {
+            (self.slide * (1.0 - second), self.collapse * (1.0 - first))
+        }
+    }
+
+    /// Whether a leaving thumbnail has given all its room up `ms` in.
+    fn gone(&self, ms: f64) -> bool {
+        self.leaving && self.at(ms).1 >= 1.0
+    }
+}
+
+/// Whether `preview` is a window on one of `layout`'s thumbnails.
+fn on_strip(layout: &OverviewLayout, preview: &Preview) -> bool {
+    !preview.active
+        && preview
+            .clip
+            .is_some_and(|clip| layout.thumbnails.iter().any(|t| t.rect == clip))
+}
+
+/// The miniature windows on `card`.
+fn windows_on(layout: &OverviewLayout, card: &WorkspaceCard) -> Vec<Preview> {
+    layout
+        .previews
+        .iter()
+        .filter(|p| !p.active && p.clip == Some(card.rect))
+        .copied()
+        .collect()
+}
+
+/// The slots that take the drawn strip `from` to `to`'s, in strip order.
+/// `running` is each of `from`'s thumbnails' slot when a change was still
+/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces
+/// are renumbered as they empty, so a thumbnail is followed by its
+/// workspace's key; without keys, by the windows on it, then by its number.
+/// Two empty ones can also pair: the trailing one may get a new key.
+fn strip_slots(
+    from: &OverviewLayout,
+    to: &OverviewLayout,
+    running: &[StripSlot],
+) -> Vec<StripSlot> {
+    let state = |i: usize| {
+        running
+            .get(i)
+            .map_or((0.0, 0.0, false), |s| (s.slide, s.collapse, s.leaving))
+    };
+    let held: Vec<Vec<u64>> = from
+        .thumbnails
+        .iter()
+        .map(|c| windows_on(from, c).iter().map(|p| p.id).collect())
+        .collect();
+    let wanted: Vec<Vec<u64>> = to
+        .thumbnails
+        .iter()
+        .map(|c| windows_on(to, c).iter().map(|p| p.id).collect())
+        .collect();
+    // (same key, shared windows, same number, to, from), best pairs first.
+    let mut pairs = Vec::new();
+    for (t, card) in to.thumbnails.iter().enumerate() {
+        for (f, old) in from.thumbnails.iter().enumerate() {
+            let keys = card.key.zip(old.key);
+            let keyed = keys.is_some_and(|(new, old)| new == old);
+            // Keys that differ are two workspaces, whatever moved between.
+            let shared = match keys {
+                None => wanted[t].iter().filter(|id| held[f].contains(id)).count(),
+                Some(_) => 0,
+            };
+            let same = keys.is_none() && card.workspace == old.workspace;
+            // A leaving thumbnail is gone: it is not revived.
+            let empty = wanted[t].is_empty() && held[f].is_empty();
+            if !state(f).2 && (keyed || shared > 0 || same || empty) {
+                pairs.push((keyed, shared, same, t, f));
+            }
+        }
+    }
+    pairs.sort_by_key(|&pair| std::cmp::Reverse(pair));
+    let mut source = vec![None; to.thumbnails.len()];
+    let mut taken = vec![false; from.thumbnails.len()];
+    for (.., t, f) in pairs {
+        if source[t].is_none() && !taken[f] {
+            source[t] = Some(f);
+            taken[f] = true;
+        }
+    }
+    let mut slots: Vec<(Option<usize>, StripSlot)> = to
+        .thumbnails
+        .iter()
+        .zip(&source)
+        .map(|(card, source)| {
+            // A new one starts slid out and collapsed (`addThumbnails`).
+            let (slide, collapse) = source.map_or((1.0, 1.0), |f| (state(f).0, state(f).1));
+            let slot = StripSlot {
+                card: *card,
+                windows: Vec::new(),
+                slide,
+                collapse,
+                leaving: false,
+            };
+            (*source, slot)
+        })
+        .collect();
+    for (f, old) in from.thumbnails.iter().enumerate() {
+        if taken[f] {
+            continue;
+        }
+        // After the last thumbnail that was before it.
+        let at = slots
+            .iter()
+            .rposition(|(source, _)| source.is_some_and(|s| s < f))
+            .map_or(0, |i| i + 1);
+        let (slide, collapse, _) = state(f);
+        let slot = StripSlot {
+            card: WorkspaceCard {
+                active: false,
+                alpha: 1.0,
+                leaving: true,
+                ..*old
+            },
+            // Drawn already faded: the slot's `slide` fades them again.
+            windows: windows_on(from, old)
+                .into_iter()
+                .map(|p| Preview { alpha: 1.0, ..p })
+                .collect(),
+            slide,
+            collapse,
+            leaving: true,
+        };
+        slots.insert(at, (Some(f), slot));
+    }
+    slots.into_iter().map(|(_, slot)| slot).collect()
+}
+
+/// Where each of `collapse`'s thumbnails starts along a row on an output
+/// `output` wide, as GNOME's `ThumbnailsBox` allocates them, from the
+/// output's left edge: the box gives each thumbnail [`THUMBNAIL_ALLOTMENT`]
+/// and half the spacing to each neighbour, less its collapsed share, and
+/// pads the row inside it for every thumbnail, collapsed or not.
+fn gnome_strip_starts(output: i32, width: i32, collapse: &[f64]) -> Vec<i32> {
+    let allot = (f64::from(output) * THUMBNAIL_ALLOTMENT).floor();
+    let (pad, half) = (f64::from(THUMBNAILS_PAD), f64::from(THUMBNAILS_PAD) / 2.0);
+    let count = collapse.len();
+    let natural: f64 = collapse
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let neighbours = u8::from(i > 0) + u8::from(i + 1 < count);
+            (allot + f64::from(neighbours) * half) * (1.0 - f)
+        })
+        .sum::<f64>()
+        + 2.0 * pad;
+    let inset = (pad + count as f64 * (allot - f64::from(width)) / 2.0).round();
+    let first = ((f64::from(output) - natural) / 2.0).floor() + inset;
+    strip_offsets(width, collapse)
+        .into_iter()
+        .map(|offset| first as i32 + offset)
+        .collect()
+}
+
+/// Each thumbnail's distance from the first one's start, `size` along the
+/// strip: a collapsed one gives up its size and the spacing before it.
+fn strip_offsets(size: i32, collapse: &[f64]) -> Vec<i32> {
+    let kept = |of: i32, f: f64| of - (f * f64::from(of)).round() as i32;
+    let mut at = 0;
+    collapse
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            if i > 0 {
+                at += kept(THUMBNAILS_PAD, f);
+            }
+            let start = at;
+            at += kept(size, f);
+            start
+        })
+        .collect()
+}
+
+/// Draw `slots`, `ms` into the change to `to`'s strip, onto `scene`. A row
+/// follows GNOME's allocation, mirrored under right-to-left text; a column
+/// (Tuna Desktop's own) stays centered on the room its thumbnails take.
+/// Both end exactly on `to`.
+fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlot], ms: f64) {
+    let slots: Vec<&StripSlot> = slots.iter().filter(|s| !s.gone(ms)).collect();
+    let states: Vec<(f64, f64)> = slots.iter().map(|s| s.at(ms)).collect();
+    let collapse: Vec<f64> = states.iter().map(|s| s.1).collect();
+    let resting = vec![0.0; to.thumbnails.len()];
+    let size = to.thumbnails[0].rect.size;
+    let column = to.axis == WorkspaceAxis::Column;
+    let start = to
+        .thumbnails
+        .iter()
+        .map(|t| if column { t.rect.loc.y } else { t.rect.loc.x })
+        .min()
+        .unwrap_or(0);
+    let rtl = !column
+        && to.thumbnails.len() > 1
+        && to.thumbnails[0].rect.loc.x > to.thumbnails[1].rect.loc.x;
+    let places: Vec<i32> = if column {
+        let extent = |f: &[f64]| {
+            strip_offsets(size.h, f).last().map_or(0, |at| *at) + size.h
+                - (f.last().copied().unwrap_or(0.0) * f64::from(size.h)).round() as i32
+        };
+        let first = start + (extent(&resting) - extent(&collapse)) / 2;
+        strip_offsets(size.h, &collapse)
+            .into_iter()
+            .map(|at| first + at)
+            .collect()
+    } else {
+        let rest = gnome_strip_starts(to.output_width, size.w, &resting);
+        let total = strip_offsets(size.w, &resting).last().map_or(0, |at| *at) + size.w;
+        gnome_strip_starts(to.output_width, size.w, &collapse)
+            .into_iter()
+            .map(|x| {
+                let x = start + x - rest[0];
+                if rtl {
+                    2 * start + total - x - size.w
+                } else {
+                    x
+                }
+            })
+            .collect()
+    };
+    // A leaving thumbnail draws no window that one of `to`'s shows: it
+    // moved there, or came back since.
+    let shown: Vec<u64> = to
+        .thumbnails
+        .iter()
+        .flat_map(|t| windows_on(to, t))
+        .map(|p| p.id)
+        .collect();
+    let mut previews = Vec::new();
+    for ((slot, (slide, _)), at) in slots.iter().zip(states).zip(places) {
+        // A leaving card's own place may be a scaled one: only the strip's
+        // line is taken from `to`.
+        let mut full = Rectangle::new(to.thumbnails[0].rect.loc, size);
+        if column {
+            full.loc.y = at;
+        } else {
+            full.loc.x = at;
+        }
+        let rect = scale_about_center(full, 1.0 - THUMBNAIL_SLIDE_SHRINK * slide);
+        let live = to
+            .thumbnails
+            .iter()
+            .find(|t| !slot.leaving && t.workspace == slot.card.workspace);
+        let card = live.copied().unwrap_or(slot.card);
+        let alpha = card.alpha * (1.0 - slide) as f32;
+        scene.thumbnails.push(WorkspaceCard {
+            rect,
+            alpha,
+            ..card
+        });
+        if alpha <= 0.0 {
+            continue;
+        }
+        let windows = live.map_or_else(
+            || {
+                let kept = slot.windows.iter().filter(|p| !shown.contains(&p.id));
+                kept.copied().collect()
+            },
+            |t| windows_on(to, t),
+        );
+        let old = card.rect.to_f64();
+        let (kx, ky) = (
+            f64::from(rect.size.w) / old.size.w.max(1.0),
+            f64::from(rect.size.h) / old.size.h.max(1.0),
+        );
+        let place = |r: Rectangle<f64, Logical>| {
+            Rectangle::new(
+                (
+                    f64::from(rect.loc.x) + (r.loc.x - old.loc.x) * kx,
+                    f64::from(rect.loc.y) + (r.loc.y - old.loc.y) * ky,
+                )
+                    .into(),
+                (r.size.w * kx, r.size.h * ky).into(),
+            )
+        };
+        previews.extend(windows.iter().map(|p| Preview {
+            rect: place(p.rect.to_f64()).to_i32_round(),
+            exact: place(p.exact),
+            scale: p.scale * kx,
+            alpha: p.alpha * (1.0 - slide) as f32,
+            clip: Some(rect),
+            ..*p
+        }));
+    }
+    // `to`'s slot moves with the thumbnails: it is spread again here.
+    scene.placeholder = None;
+    previews.append(&mut scene.previews);
+    scene.previews = previews;
+}
+
+/// [`blend`] with the thumbnails and their miniatures left out, for
+/// [`draw_strip`] to add.
+fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
+    let without = |layout: &OverviewLayout| {
+        let mut rest = layout.clone();
+        rest.previews.retain(|p| !on_strip(layout, p));
+        rest.thumbnails.clear();
+        rest
+    };
+    let mut scene = blend(&without(from), &without(to), p);
+    scene.output_width = to.output_width;
+    scene
+}
+
+/// GNOME's `BACKGROUND_MARGIN` (shell-workspace-background.c): what the
+/// window picker's card leaves free above and below in its workspace box.
+const BACKGROUND_MARGIN: f64 = 12.0;
+
+/// Shape the cards of a `scene` [`blend`]ed `p` of the way from `from` to
+/// `to`, the window picker and the app grid in either order, as GNOME 51
+/// draws them.
+///
+/// GNOME blends the workspace boxes, not the cards
+/// (workspacesView.js `vfunc_allocate`). Each workspace is allocated in
+/// its blended box at whole pixels, the origin floored and the size
+/// rounded up (Clutter `allocate_align_fill`), and its card is that less
+/// a margin of [`BACKGROUND_MARGIN`] times `(1 - fit mode) * picker mode`
+/// (`shell-workspace-background.c`, `_updateWorkspacesState`), `(1 - q)^2`
+/// for `q` of the way to the grid. The card is rounded once, its top down:
+/// GNOME's own floor of a box at rest in its parent lands there or a pixel
+/// above, by float noise.
+///
+/// Cards that are not in both rests, and blends that do not start from
+/// both (a reversed morph, the scroll-mode column), keep the straight
+/// blend with the margin added back about its center.
+fn shape_app_grid(scene: &mut OverviewLayout, from: &OverviewLayout, to: &OverviewLayout, p: f64) {
+    if p <= 0.0 || p >= 1.0 {
+        return;
+    }
+    let (picker, grid, q) = if from.look.grid <= 0.0 {
+        (from, to, p)
+    } else {
+        (to, from, 1.0 - p)
+    };
+    let rests = picker
+        .area
+        .filter(|_| grid.look.grid >= 1.0)
+        .and_then(|(output, work_area)| {
+            let row = CardRow::new(picker, 1.0, output, work_area)?;
+            let active = grid.cards.iter().find(|c| c.active)?.rect.to_f64();
+            Some((row, active))
+        });
+    for i in 0..scene.cards.len() {
+        let old = scene.cards[i].rect;
+        if old.size.h <= 0 {
+            continue;
+        }
+        let workspace = scene.cards[i].workspace;
+        let k = if scene.cards[i].active {
+            1.0
+        } else {
+            INACTIVE_SCALE
+        };
+        let ends = rests.as_ref().and_then(|(row, active)| {
+            let find = |l: &OverviewLayout| {
+                let card = l.cards.iter().find(|c| c.workspace == workspace)?;
+                Some(card.rect)
+            };
+            Some((row, active, find(picker)?, find(grid)?))
+        });
+        let rect = match ends {
+            Some((row, active, at_picker, at_grid)) => row
+                .toward_grid(at_picker, at_grid.to_f64(), *active, q, k)
+                .to_i32_round(),
+            None => {
+                let grow = 2.0 * BACKGROUND_MARGIN * p * (1.0 - p);
+                let old = old.to_f64();
+                let (dw, dh) = (grow * k * old.size.w / old.size.h, grow * k);
+                Rectangle::<f64, Logical>::new(
+                    (old.loc.x - dw / 2.0, old.loc.y - dh / 2.0).into(),
+                    (old.size.w + dw, old.size.h + dh).into(),
+                )
+                .to_i32_round()
+            }
+        };
+        scene.cards[i].rect = rect;
+        // What the card clips stays in place on it.
+        let k = f64::from(rect.size.w) / f64::from(old.size.w.max(1));
+        let carry = |r: Rectangle<f64, Logical>| {
+            Rectangle::new(
+                rect.loc.to_f64() + (r.loc - old.loc.to_f64()).upscale(k),
+                r.size.upscale(k),
+            )
+        };
+        for preview in scene.previews.iter_mut().filter(|v| v.clip == Some(old)) {
+            preview.rect = carry(preview.rect.to_f64()).to_i32_round();
+            preview.exact = carry(preview.exact);
+            preview.scale *= k;
+            preview.clip = Some(rect);
+        }
+    }
+}
+
 /// The scene `p` of the way from `from` to `to` (both settled overview
 /// scenes): cards and thumbnails matched by workspace, previews by
 /// window and by whether they sit in the strip. What only `to` has
@@ -701,10 +1269,16 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
     let a = p as f32;
     let mix = |x: f32, y: f32| x + (y - x) * a;
     let mut out = OverviewLayout {
+        output_width: to.output_width,
+        area: to.area,
         hovered: to.hovered,
         placeholder: to.placeholder,
         allow_workspace_insertion: to.allow_workspace_insertion,
         axis: to.axis,
+        look: CardLook {
+            closed: from.look.closed + (to.look.closed - from.look.closed) * p,
+            grid: from.look.grid + (to.look.grid - from.look.grid) * p,
+        },
         ..Default::default()
     };
     for c in &to.cards {
@@ -753,6 +1327,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                 rect: collapse(o.rect, p, from.axis),
                 active: false,
                 alpha: o.alpha * (1.0 - a),
+                leaving: true,
                 ..*o
             });
         }
@@ -814,8 +1389,11 @@ pub enum MorphCause {
     AppGrid,
     /// The active workspace changed (250 ms `EASE_OUT_CUBIC`).
     Workspace,
-    /// Thumbnails were added or removed (200 ms).
+    /// The thumbnails strip appeared or went (200 ms).
     Thumbnails,
+    /// Thumbnails were added to or removed from the strip: two chained
+    /// 200 ms eases, timed by [`StripSlot::at`].
+    ThumbnailChange,
     /// Previews came or went, a new window's scaling in (250 ms).
     Windows,
     /// A drag dropped on nothing glides home (250 ms).
@@ -828,6 +1406,8 @@ impl MorphCause {
             MorphCause::AppGrid => (SIDE_CONTROLS_MS, Curve::EaseOutSine),
             MorphCause::Workspace => (WORKSPACE_SCROLL_MS, Curve::EaseOutCubic),
             MorphCause::Thumbnails => (THUMBNAIL_MS, Curve::EaseOutQuad),
+            // Time itself: each of its two steps eases on its own.
+            MorphCause::ThumbnailChange => (2.0 * THUMBNAIL_MS, Curve::Linear),
             MorphCause::Windows => (NEW_PREVIEW_MS, Curve::EaseOutQuad),
             MorphCause::SnapBack => (SNAP_BACK_MS, Curve::EaseOutQuad),
         }
@@ -837,7 +1417,7 @@ impl MorphCause {
         match self {
             MorphCause::AppGrid => "app-grid",
             MorphCause::Workspace => "workspace",
-            MorphCause::Thumbnails => "thumbnails",
+            MorphCause::Thumbnails | MorphCause::ThumbnailChange => "thumbnails",
             MorphCause::Windows => "windows",
             MorphCause::SnapBack => "snap-back",
         }
@@ -905,7 +1485,13 @@ impl SceneShape {
         } else if self.active != next.active {
             Some(MorphCause::Workspace)
         } else if self.thumbnails != next.thumbnails {
-            Some(MorphCause::Thumbnails)
+            Some(
+                if self.thumbnails.is_empty() || next.thumbnails.is_empty() {
+                    MorphCause::Thumbnails
+                } else {
+                    MorphCause::ThumbnailChange
+                },
+            )
         } else if self.previews != next.previews {
             Some(MorphCause::Windows)
         } else {
@@ -986,11 +1572,19 @@ pub struct OverviewMotion {
     shape: Option<SceneShape>,
     morph: Option<(OverviewLayout, Tween, MorphCause)>,
     last_morph: Option<MorphCause>,
+    /// A running thumbnail add or removal: its slots and its time, 0 to 1
+    /// over [`MorphCause::ThumbnailChange`]'s. It runs beside `morph`, so
+    /// that another change of the scene does not cut it short.
+    strip: Option<(Vec<StripSlot>, Tween)>,
     pending: Option<MorphCause>,
     last_scene: Option<OverviewLayout>,
     search: Tween,
     hovered: Option<u64>,
     hover: Vec<(u64, Tween)>,
+    /// How long the pointer has been off the still hovered preview.
+    hover_leave: Option<f64>,
+    /// The last step ran the delay out; one more frame tells the shell.
+    hover_left: bool,
     drag_shrink: Tween,
     dragging: bool,
     revert: Option<(u64, Tween)>,
@@ -1010,11 +1604,14 @@ impl Default for OverviewMotion {
             shape: None,
             morph: None,
             last_morph: None,
+            strip: None,
             pending: None,
             last_scene: None,
             search: Tween::settled(0.0),
             hovered: None,
             hover: Vec::new(),
+            hover_leave: None,
+            hover_left: false,
             drag_shrink: Tween::settled(0.0),
             dragging: false,
             revert: None,
@@ -1026,6 +1623,20 @@ impl OverviewMotion {
     /// The preview hovered as of the last [`OverviewMotion::step_scene`].
     pub fn hovered(&self) -> Option<u64> {
         self.hovered
+    }
+
+    /// Hover `scene`'s preview for the shell's chrome, fully grown: the
+    /// one under `pointer`, else the one still hovered while its leave
+    /// delay runs.
+    pub fn grow_published(&self, scene: &mut OverviewLayout, pointer: Point<f64, Logical>) {
+        let id = hovered_holding(scene, pointer, self.hovered).or_else(|| {
+            self.hovered
+                .filter(|id| scene.previews.iter().any(|p| p.active && p.id == *id))
+        });
+        if let Some(id) = id {
+            grow_preview(scene, id, 1.0);
+            scene.hovered = Some(id);
+        }
     }
 
     /// Whether any of the overview's tweens still moves (or a motion is
@@ -1040,11 +1651,14 @@ impl OverviewMotion {
             || !self.search.done()
             || !self.drag_shrink.done()
             || self.hover.iter().any(|(_, tween)| !tween.done())
+            || self.hover_leave.is_some()
+            || self.hover_left
             || self
                 .morph
                 .as_ref()
                 .is_some_and(|(_, tween, _)| !tween.done())
             || self.revert.as_ref().is_some_and(|(_, tween)| !tween.done())
+            || self.strip.as_ref().is_some_and(|(_, tween)| !tween.done())
             || self.pending.is_some()
     }
 
@@ -1103,7 +1717,16 @@ impl OverviewMotion {
             None => layout(workspace, app_grid),
             Some(p) if p <= 0.0 => layout(workspace, false),
             Some(p) if p >= 1.0 => layout(workspace, true),
-            Some(p) => blend(&layout(workspace, false), &layout(workspace, true), p),
+            Some(p) => {
+                let mut scene = blend(&layout(workspace, false), &layout(workspace, true), p);
+                shape_app_grid(
+                    &mut scene,
+                    &layout(workspace, false),
+                    &layout(workspace, true),
+                    p,
+                );
+                scene
+            }
         };
         let Some((strip, at)) = self
             .workspace_scroll()
@@ -1457,7 +2080,48 @@ impl OverviewMotion {
                 .filter(|_| !swiped)
                 .and_then(|old| old.cause(&shape))
         });
-        if let (Some(cause), Some(from), true) = (cause, self.last_scene.take(), animate) {
+        // Whether the thumbnails changed, and if so whether the strip stays.
+        let strip_change = self
+            .shape
+            .as_ref()
+            .filter(|old| old.thumbnails != shape.thumbnails)
+            .map(|old| !old.thumbnails.is_empty() && !shape.thumbnails.is_empty());
+        let from = self.last_scene.take();
+        if let Some(stays) = strip_change {
+            // Whatever else changed with them. A change under way carries
+            // on from where it is drawn.
+            let old = self.strip.take();
+            let was_changing = old.is_some();
+            let running: Vec<StripSlot> = old.map_or_else(Vec::new, |(slots, t)| {
+                let ms = t.value() * 2.0 * THUMBNAIL_MS;
+                slots
+                    .into_iter()
+                    .filter(|slot| !slot.gone(ms))
+                    .map(|slot| {
+                        let (slide, collapse) = slot.at(ms);
+                        StripSlot {
+                            slide,
+                            collapse,
+                            ..slot
+                        }
+                    })
+                    .collect()
+            });
+            // The strip appearing or going is the whole scene's morph.
+            match &from {
+                Some(from) if animate && !swiped && stays => {
+                    let duration = motion.adjust_ms(MorphCause::ThumbnailChange.timing().0);
+                    self.strip = Some((
+                        strip_slots(from, base, &running),
+                        Tween::new(0.0, 1.0, duration, Curve::Linear),
+                    ));
+                }
+                // A morph begun beside a change holds its frames' strip.
+                _ if was_changing => self.morph = None,
+                _ => {}
+            }
+        }
+        if let (Some(cause), Some(from), true) = (cause, from, animate) {
             let (duration, curve) = cause.timing();
             let duration = motion.adjust_ms(duration);
             self.morph = Some((from, Tween::new(0.0, 1.0, duration, curve), cause));
@@ -1474,10 +2138,25 @@ impl OverviewMotion {
             Curve::EaseOutQuad,
             motion.allows_fades(),
         );
-        // GNOME grows the preview under the pointer once settled.
-        self.hovered = (self.progress.value() >= 1.0 && drag.is_none())
+        // GNOME grows the preview under the pointer once settled, and
+        // waits out an idle timeout before it lets the last one go.
+        let settled = self.progress.value() >= 1.0 && drag.is_none();
+        let under = settled
             .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
+        let left = self.hovered.filter(|id| {
+            under.is_none()
+                && settled
+                && cues.open
+                && base.previews.iter().any(|p| p.active && p.id == *id)
+        });
+        // The frame that first sees the pointer gone counts none of the
+        // time before it.
+        let waited = left.map(|_| self.hover_leave.map_or(0.0, |t| t + dt_ms));
+        let expired = left.filter(|_| waited.is_some_and(|t| t >= HOVER_LEAVE_DELAY_MS));
+        self.hover_left = expired.is_some();
+        self.hover_leave = waited.filter(|_| expired.is_none());
+        self.hovered = under.or(left.filter(|_| expired.is_none()));
         if let Some(id) = self.hovered {
             if !self.hover.iter().any(|(h, _)| *h == id) {
                 self.hover.push((id, Tween::settled(0.0)));
@@ -1491,7 +2170,8 @@ impl OverviewMotion {
                 Curve::EaseOutQuad,
                 animate,
             );
-            tween.step(dt_ms);
+            // A delayed leave starts on this frame, from full size.
+            tween.step(if expired == Some(*id) { 0.0 } else { dt_ms });
         }
         self.hover
             .retain(|(id, t)| Some(*id) == self.hovered || t.value() > 0.0);
@@ -1509,8 +2189,15 @@ impl OverviewMotion {
         if let Some((_, tween, _)) = self.morph.as_mut() {
             tween.step(dt_ms);
         }
+        if let Some((_, tween)) = self.strip.as_mut() {
+            tween.step(dt_ms);
+        }
         if self.morph.as_ref().is_some_and(|(_, t, _)| t.done()) {
             self.morph = None;
+        }
+        // Kept while a morph begun beside it still blends from its frames.
+        if self.morph.is_none() && self.strip.as_ref().is_some_and(|(_, t)| t.done()) {
+            self.strip = None;
         }
         self.last_scene = Some(self.settled_scene(base, drag, pointer));
     }
@@ -1519,11 +2206,14 @@ impl OverviewMotion {
     pub fn reset_scene(&mut self) {
         self.shape = None;
         self.morph = None;
+        self.strip = None;
         self.pending = None;
         self.last_scene = None;
         self.search = Tween::settled(0.0);
         self.hovered = None;
         self.hover.clear();
+        self.hover_leave = None;
+        self.hover_left = false;
         self.revert = None;
         self.scroll = None;
         self.settle_swipes();
@@ -1554,10 +2244,17 @@ impl OverviewMotion {
         pointer: Point<f64, Logical>,
     ) -> OverviewLayout {
         let mut scene = base.clone();
+        let strip = self.strip.as_ref().filter(|_| !base.thumbnails.is_empty());
+        let spread = |scene: &mut OverviewLayout| {
+            if let Some(at) = insertion_target(scene, pointer) {
+                show_placeholder(scene, at);
+            }
+        };
         match drag {
             Some((id, start)) => {
-                if let Some(at) = insertion_target(&scene, pointer) {
-                    show_placeholder(&mut scene, at);
+                // A changing strip is spread where it is drawn, below.
+                if strip.is_none() {
+                    spread(&mut scene);
                 }
                 drag_preview_shrinking(&mut scene, id, start, pointer, self.drag_shrink.value());
             }
@@ -1573,8 +2270,39 @@ impl OverviewMotion {
                 p.alpha *= tween.value() as f32;
             }
         }
-        if let Some((from, tween, _)) = &self.morph {
-            scene = blend(from, &scene, tween.value());
+        // Where the changing strip is drawn from, and how far into it.
+        let strip = strip.map(|(slots, t)| (scene.clone(), slots, t.value() * 2.0 * THUMBNAIL_MS));
+        if let Some((from, tween, cause)) = &self.morph {
+            // Beside a changing strip the rest takes a 200 ms ease.
+            let p = match cause {
+                MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
+                _ => tween.value(),
+            };
+            let mut drawn = if strip.is_some() {
+                blend_beside_strip(from, &scene, p)
+            } else {
+                blend(from, &scene, p)
+            };
+            if *cause == MorphCause::AppGrid {
+                shape_app_grid(&mut drawn, from, &scene, p);
+            }
+            scene = drawn;
+        } else if strip.is_some() {
+            // At 1, `blend` returns its target: only the strip is taken out.
+            scene = blend_beside_strip(&scene, &scene, 1.0);
+        }
+        if let Some((to, slots, ms)) = strip {
+            draw_strip(&mut scene, &to, slots, ms);
+            if let Some((id, _)) = drag {
+                // The dragged preview rides the pointer: not spread.
+                let held = scene
+                    .previews
+                    .iter()
+                    .rposition(|p| p.id == id && !p.active && p.clip.is_none())
+                    .map(|i| scene.previews.remove(i));
+                spread(&mut scene);
+                scene.previews.extend(held);
+            }
         }
         scene
     }
@@ -1591,14 +2319,24 @@ impl OverviewMotion {
         windows: &[OverviewWindow],
     ) -> OverviewLayout {
         let mut scene = self.settled_scene(base, drag, pointer);
-        // Search fades the workspaces out (`_onSearchChanged`).
+        // Search fades the workspaces out (`_onSearchChanged`). GNOME 51
+        // paints them with that fade twice over (the capture's
+        // `paint_opacity`); the thumbnails strip fades once.
         let shown = 1.0 - self.search.value() as f32;
         if shown < 1.0 {
-            for c in scene.cards.iter_mut().chain(scene.thumbnails.iter_mut()) {
-                c.alpha *= shown;
+            let strip: Vec<bool> = scene
+                .previews
+                .iter()
+                .map(|p| in_thumbnail(&scene, p))
+                .collect();
+            for (p, strip) in scene.previews.iter_mut().zip(strip) {
+                p.alpha *= if strip { shown } else { shown * shown };
             }
-            for p in &mut scene.previews {
-                p.alpha *= shown;
+            for c in &mut scene.cards {
+                c.alpha *= shown * shown;
+            }
+            for c in &mut scene.thumbnails {
+                c.alpha *= shown;
             }
         }
         let progress = self.progress.value();
@@ -1709,6 +2447,141 @@ fn lerp_exact(
     )
 }
 
+/// GNOME 51's row of workspace cards part-way open. It interpolates the
+/// workspace box (the card and its [`PICKER_PAD_Y`] margins) from the
+/// work area to its rest, at a whole pixel height
+/// (`overviewControls.js` `vfunc_allocate`).
+struct CardRow {
+    output: Rectangle<i32, Logical>,
+    /// The resting active card's centre.
+    centre: f64,
+    /// From one resting card's centre to the next's.
+    pitch: f64,
+    top: f64,
+    height: f64,
+    /// The margin above and below the card.
+    margin: f64,
+    /// The work area's width over its height.
+    aspect: (f64, f64),
+}
+
+impl CardRow {
+    /// `None` unless `layout` is a window picker row at rest on a
+    /// workspace: a workspace scroll blends the cards between their two
+    /// rests instead.
+    fn new(
+        layout: &OverviewLayout,
+        p: f64,
+        output: Rectangle<i32, Logical>,
+        work_area: Rectangle<i32, Logical>,
+    ) -> Option<Self> {
+        if layout.axis != WorkspaceAxis::Row || layout.look.grid > 0.0 {
+            return None;
+        }
+        let active = layout.cards.iter().find(|c| c.active)?.rect;
+        let centre = f64::from(active.loc.x) + f64::from(active.size.w) / 2.0;
+        let rest_h = active.size.h + 2 * PICKER_PAD_Y;
+        let aspect = (f64::from(work_area.size.w), f64::from(work_area.size.h));
+        let pitch =
+            (f64::from(rest_h) * aspect.0 / aspect.1).floor() + f64::from(WORKSPACE_SPACING);
+        // Whole pixels: within 2 px of a slot is on it.
+        let at_rest = (centre - f64::from(output.loc.x) - f64::from(output.size.w) / 2.0).abs()
+            <= 1.0
+            && layout.cards.iter().all(|c| {
+                let dx = f64::from(c.rect.loc.x) + f64::from(c.rect.size.w) / 2.0 - centre;
+                (dx - (dx / pitch).round() * pitch).abs() <= 2.0
+            });
+        if !at_rest {
+            return None;
+        }
+        let lerp = |a: i32, b: i32| f64::from(a) + f64::from(b - a) * p;
+        Some(Self {
+            output,
+            centre,
+            pitch,
+            top: lerp(work_area.loc.y, active.loc.y - PICKER_PAD_Y),
+            height: lerp(work_area.size.h, rest_h).round(),
+            margin: f64::from(PICKER_PAD_Y) * p,
+            aspect,
+        })
+    }
+
+    /// The card resting at `rest` in the window picker and at `grid` in
+    /// the app grid, `q` of the way to the grid ([`shape_app_grid`]), at
+    /// workspace scale `k`, unrounded but for the top. `self` is the
+    /// picker's row (`p` 1); `active` is the grid's active card.
+    fn toward_grid(
+        &self,
+        rest: Rectangle<i32, Logical>,
+        grid: Rectangle<f64, Logical>,
+        active: Rectangle<f64, Logical>,
+        q: f64,
+        k: f64,
+    ) -> Rectangle<f64, Logical> {
+        let lerp = |a: f64, b: f64| a + (b - a) * q;
+        let aspect = self.aspect.0 / self.aspect.1;
+        let origin = f64::from(self.output.loc.x);
+        let picker_x = (f64::from(self.output.size.w) - self.height * aspect) / 2.0
+            + self.slot(rest) * (self.height * aspect + f64::from(WORKSPACE_SPACING));
+        // GNOME centres the grid's row on the output with unrounded
+        // widths (`_getFirstFitAllWorkspaceBox`); slots lie half pitches
+        // apart from its middle.
+        let middle = f64::from(self.output.size.w) / 2.0;
+        let pitch = active.size.w + f64::from(WORKSPACE_SPACING);
+        let slot = (2.0 * (grid.loc.x + grid.size.w / 2.0 - origin - middle) / pitch).round() / 2.0;
+        let grid_w = active.size.h * aspect;
+        let grid_x = middle - grid_w / 2.0 + slot * (grid_w + f64::from(WORKSPACE_SPACING));
+        let box_h = lerp(self.height, active.size.h);
+        let height = box_h.ceil();
+        let width = (box_h * aspect).ceil();
+        let margin = BACKGROUND_MARGIN * (1.0 - q) * (1.0 - q);
+        let card_h = height - 2.0 * margin;
+        let card_w = width * card_h / height;
+        let x = lerp(picker_x, grid_x).floor() + origin;
+        let card = Rectangle::new(
+            (
+                x + (width - card_w) / 2.0,
+                lerp(self.top, active.loc.y) + margin,
+            )
+                .into(),
+            (card_w, card_h).into(),
+        );
+        let mut card = scale_exact_about_center(card, k);
+        card.loc.y = card.loc.y.floor();
+        card
+    }
+
+    /// How many workspace pitches the card resting at `rest` is from the
+    /// active one.
+    fn slot(&self, rest: Rectangle<i32, Logical>) -> f64 {
+        let dx = f64::from(rest.loc.x) + f64::from(rest.size.w) / 2.0 - self.centre;
+        (dx / self.pitch).round()
+    }
+
+    /// The card resting at `rest`, as drawn now.
+    fn card(&self, rest: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let slot = self.slot(rest);
+        // The workspace's preferred width is rounded up, but the row is
+        // placed with the unrounded one (workspacesView.js
+        // `_getFirstFitSingleWorkspaceBox`), then floored.
+        let unrounded = self.height * self.aspect.0 / self.aspect.1;
+        let width = unrounded.ceil();
+        let x = ((f64::from(self.output.size.w) - unrounded) / 2.0
+            + slot * (unrounded + f64::from(WORKSPACE_SPACING)))
+        .floor()
+            + f64::from(self.output.loc.x);
+        // shell-workspace-background.c: the margin keeps the aspect.
+        let height = self.height - 2.0 * self.margin;
+        let card_width = width * height / self.height;
+        let card = Rectangle::new(
+            (x + (width - card_width) / 2.0, self.top + self.margin).into(),
+            (card_width, height).into(),
+        );
+        let k = if slot == 0.0 { 1.0 } else { INACTIVE_SCALE };
+        scale_exact_about_center(card, k).to_i32_round()
+    }
+}
+
 /// The overview part-way open (GNOME's transition): at drawn progress
 /// `p` (0 the desktop, 1 the overview) the active workspace card grows
 /// out of the work area (`output` below `work_top`) and each window on
@@ -1769,7 +2642,11 @@ pub fn transition(
             .find(|c| c.active)
             .map_or(work_area, |c| c.rect),
     );
+    let row = CardRow::new(layout, p, output, work_area);
     let neighbor = |card: &WorkspaceCard| {
+        if let Some(row) = &row {
+            return row.card(card.rect);
+        }
         let at = along(card.rect);
         let between = layout
             .cards
@@ -1788,15 +2665,22 @@ pub fn transition(
         lerp_exact(start, card.rect.to_f64(), p).to_i32_round()
     };
     let mut out = OverviewLayout {
+        output_width: layout.output_width,
+        area: layout.area,
         allow_workspace_insertion: layout.allow_workspace_insertion,
         axis: layout.axis,
+        look: CardLook {
+            closed: 1.0 - (1.0 - layout.look.closed) * p,
+            ..layout.look
+        },
         cards: layout
             .cards
             .iter()
             .filter(|c| c.active || p > 0.0)
             .map(|c| WorkspaceCard {
                 rect: if c.active {
-                    lerp_rect(work_area, c.rect, p)
+                    row.as_ref()
+                        .map_or_else(|| lerp_rect(work_area, c.rect, p), |r| r.card(c.rect))
                 } else {
                     neighbor(c)
                 },
@@ -1977,7 +2861,15 @@ fn card_rect(
         return Rectangle::new((x, y).into(), (w, h).into());
     }
     let (dx, dy) = match axis {
-        WorkspaceAxis::Row => (offset * (w + 2 * PICKER_PAD_X + WORKSPACE_SPACING), 0),
+        // GNOME's pitch is the workspace plus its spacing, and the
+        // workspace's width is the work area's aspect of its height (the
+        // card and its margin), floored: 961 at 1280x800, not the card
+        // plus 40.
+        WorkspaceAxis::Row => {
+            let aspect = f64::from(output.size.w) / f64::from(work_h);
+            let workspace = (f64::from(h + 2 * PICKER_PAD_Y) * aspect).floor() as i32;
+            (offset * (workspace + WORKSPACE_SPACING), 0)
+        }
         WorkspaceAxis::Column => (0, offset * (h + 2 * PICKER_PAD_Y + WORKSPACE_SPACING)),
     };
     let (cx, cy) = (
@@ -2333,6 +3225,7 @@ pub fn layout_directed(
     let Some(workarea) = work_area(output, work_top) else {
         return out;
     };
+    out.area = Some((output, workarea));
     let work_h = workarea.size.h;
     let strip = workspaces.len() >= THUMBNAILS_MIN_WORKSPACES;
     // A row of thumbnails takes its height off the card; a column stands
@@ -2360,25 +3253,27 @@ pub fn layout_directed(
         let rect = card_rect(output, work_top, offset, shift, axis);
         let scale = f64::from(rect.size.w) / f64::from(output.size.w.max(1));
         out.cards.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: false,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         });
         for w in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(w.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = w.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(w.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             let size = (
-                (f64::from(w.geometry.size.w) * scale).round() as i32,
-                (f64::from(w.geometry.size.h) * scale).round() as i32,
+                (f64::from(geometry.size.w) * scale).round() as i32,
+                (f64::from(geometry.size.h) * scale).round() as i32,
             );
             out.previews.push(Preview {
                 id: w.id,
                 rect: Rectangle::new((x, y).into(), size.into()),
-                exact: in_card(rect, w.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2389,11 +3284,13 @@ pub fn layout_directed(
     out.cards.insert(
         0,
         WorkspaceCard {
+            key: None,
             workspace: active,
             rect: active_card,
             active: true,
             alpha: 1.0,
             settled: active_card.size,
+            leaving: false,
         },
     );
     // GNOME lays the windows out in the window picker: the card plus
@@ -2497,6 +3394,7 @@ fn thumbnails(
             ((x, y).into(), (0, h + THUMBNAILS_PAD).into())
         }
     };
+    out.output_width = output.size.w;
     let scale = f64::from(w) / f64::from(output.size.w.max(1));
     // Each thumbnail scales its work area by its own size on each axis
     // (ThumbnailsBox `roundedHScale`, `roundedVScale`).
@@ -2513,28 +3411,30 @@ fn thumbnails(
             (w, h).into(),
         );
         out.thumbnails.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: workspace == active,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         });
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        ((f64::from(win.geometry.size.w) * scale).round() as i32).max(1),
-                        ((f64::from(win.geometry.size.h) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.w) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.h) * scale).round() as i32).max(1),
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, scale_xy),
+                exact: in_card(rect, geometry, output, work_top, scale_xy),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2651,16 +3551,22 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
     // from the backdrop already there.
     let mut edges = std::collections::BTreeMap::new();
     let mut fills = Vec::new();
-    for t in &layout.thumbnails {
+    for t in layout.thumbnails.iter().filter(|t| t.alpha > 0.0) {
         // `border: 1px solid transparent` draws in the background colour.
         let (spans, corners) = st_box(t.rect, THUMBNAIL_RADIUS, 1, false);
-        fills.extend(spans);
+        fills.push((t.alpha, spans));
         for (at, coverage) in corners {
-            edges.insert(at, (over(BACKDROP, FILL, coverage), coverage > 0.0));
+            edges.insert(
+                at,
+                (over(BACKDROP, FILL, coverage), coverage > 0.0, t.alpha),
+            );
         }
     }
     let mut ring = Vec::new();
-    if let Some(t) = layout.thumbnails.iter().find(|t| t.active) {
+    let mut ring_alpha = 1.0;
+    let ringed = layout.thumbnails.iter().find(|t| t.active && t.alpha > 0.0);
+    if let Some(t) = ringed {
+        ring_alpha = t.alpha;
         let b = THUMBNAIL_INDICATOR_BORDER;
         let outer = Rectangle::new(
             (t.rect.loc.x - b, t.rect.loc.y - b).into(),
@@ -2673,17 +3579,16 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
                 continue;
             }
             let under = match edges.get(&(x, y)) {
-                Some(&(color, _)) => color,
+                Some(&(color, _, _)) => color,
                 None if t.rect.contains((x, y)) => [FILL[0], FILL[1], FILL[2]],
                 None => BACKDROP,
             };
-            edges.insert((x, y), (over(under, accent, coverage), true));
+            edges.insert((x, y), (over(under, accent, coverage), true, t.alpha));
         }
     }
     // Decor is painted with GLES clear, so blend into the overview backdrop
     // explicitly (clear does not alpha-blend like surface render elements).
-    let alpha = layout.thumbnails[0].alpha;
-    let fade = |color: [f32; 4]| {
+    let fade = |color: [f32; 4], alpha: f32| {
         [
             BACKDROP[0] + (color[0] - BACKDROP[0]) * alpha,
             BACKDROP[1] + (color[1] - BACKDROP[1]) * alpha,
@@ -2691,15 +3596,24 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
             1.0,
         ]
     };
-    let mut decor = vec![(fade(FILL), fills), (fade(accent), ring)];
+    // One fill per distinct opacity: one, but while thumbnails come and go.
+    let mut decor: Vec<DecorFill> = Vec::new();
+    for (alpha, spans) in fills {
+        let color = fade(FILL, alpha);
+        match decor.iter_mut().find(|(c, _)| *c == color) {
+            Some((_, rects)) => rects.extend(spans),
+            None => decor.push((color, spans)),
+        }
+    }
+    decor.push((fade(accent, ring_alpha), ring));
     // One fill per distinct edge colour, at the 8-bit level it lands on:
     // corners repeat the same few.
     let mut by_color: Vec<DecorFill> = Vec::new();
-    for ((x, y), ([r, g, b], drawn)) in edges {
+    for ((x, y), ([r, g, b], drawn, alpha)) in edges {
         if !drawn {
             continue;
         }
-        let color = fade([r, g, b, 1.0]).map(|c| (c * 255.0).round() / 255.0);
+        let color = fade([r, g, b, 1.0], alpha).map(|c| (c * 255.0).round() / 255.0);
         let pixel = Rectangle::new((x, y).into(), (1, 1).into());
         match by_color.iter_mut().find(|(c, _)| *c == color) {
             Some((_, rects)) => rects.push(pixel),
@@ -2730,12 +3644,20 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
                 let alpha = 1.0 - (1.0 - line) * (1.0 - glow) * (1.0 - dot);
                 if alpha > 0.0 {
                     decor.push((
-                        fade([
-                            34.0 / 255.0 + (1.0 - 34.0 / 255.0) * alpha as f32,
-                            34.0 / 255.0 + (1.0 - 34.0 / 255.0) * alpha as f32,
-                            38.0 / 255.0 + (1.0 - 38.0 / 255.0) * alpha as f32,
-                            1.0,
-                        ]),
+                        fade(
+                            [
+                                34.0 / 255.0 + (1.0 - 34.0 / 255.0) * alpha as f32,
+                                34.0 / 255.0 + (1.0 - 34.0 / 255.0) * alpha as f32,
+                                38.0 / 255.0 + (1.0 - 38.0 / 255.0) * alpha as f32,
+                                1.0,
+                            ],
+                            // The strip's own fade, not one thumbnail's.
+                            layout
+                                .thumbnails
+                                .iter()
+                                .map(|t| t.alpha)
+                                .fold(0.0, f32::max),
+                        ),
                         vec![Rectangle::new((x, y).into(), (1, 1).into())],
                     ));
                 }
@@ -2798,8 +3720,13 @@ pub fn app_grid_layout_directed(
     let Some(workarea) = work_area(output, work_top) else {
         return out;
     };
+    out.area = Some((output, workarea));
     let work_h = workarea.size.h;
     let w = (f64::from(output.size.w) * THUMBNAIL_SCALE).round();
+    out.look = CardLook {
+        closed: 0.0,
+        grid: 1.0,
+    };
     // The strip sits a fixed band below the work area's top, as GNOME's
     // workspaces box does; the shell places the icon grid below it with
     // the same numbers (`tuna_shell_control::app_grid`).
@@ -2825,11 +3752,13 @@ pub fn app_grid_layout_directed(
             (sw as i32, sh as i32).into(),
         );
         let card = WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: is_active,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         };
         if is_active {
             out.cards.insert(0, card);
@@ -2838,21 +3767,21 @@ pub fn app_grid_layout_directed(
         }
         let scale = sw / f64::from(output.size.w.max(1));
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        (f64::from(win.geometry.size.w) * scale).round() as i32,
-                        (f64::from(win.geometry.size.h) * scale).round() as i32,
+                        (f64::from(geometry.size.w) * scale).round() as i32,
+                        (f64::from(geometry.size.h) * scale).round() as i32,
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2877,7 +3806,7 @@ pub fn hit(layout: &OverviewLayout, pos: Point<f64, Logical>) -> OverviewHit {
     if let Some(t) = layout
         .thumbnails
         .iter()
-        .find(|t| t.rect.to_f64().contains(pos))
+        .find(|t| t.targetable() && t.rect.to_f64().contains(pos))
     {
         return OverviewHit::Workspace(t.workspace);
     }
@@ -2940,6 +3869,7 @@ mod tests {
             id,
             workspace: ws,
             geometry,
+            origin: (0, 0).into(),
             drawn: geometry,
             shown: true,
             depth: 0,
@@ -3016,13 +3946,10 @@ mod tests {
         assert_eq!(l.cards.len(), 2);
         let next = l.cards.iter().find(|c| !c.active).unwrap();
         assert_eq!(next.workspace, 1);
-        // Within a pixel: GNOME rounds through scaled actor transforms.
-        let r = next.rect;
-        assert!(
-            (r.loc.x - 1192).abs() <= 1 && (r.loc.y - 125).abs() <= 1,
-            "{r:?}"
+        assert_eq!(
+            next.rect,
+            Rectangle::new((1192, 125).into(), (867, 520).into())
         );
-        assert_eq!((r.size.w, r.size.h), (867, 520));
         assert_eq!(
             shown_workspaces(&[0, 1], &[win(1, 0, 0, 0, 1, 1)]),
             vec![0, 1]
@@ -3128,7 +4055,7 @@ mod tests {
         let card = l.cards[0].rect;
         assert_eq!((card.loc.y, card.size.w, card.size.h), (152, 849, 509));
         let right = l.cards.iter().find(|c| c.workspace == 1).unwrap().rect;
-        assert!((1152..=1154).contains(&right.loc.x), "{right:?}");
+        assert_eq!(right.loc.x, 1153, "{right:?}");
         // A press on a thumbnail switches to its workspace.
         assert_eq!(hit(&l, (690.0, 110.0).into()), OverviewHit::Workspace(2));
     }
@@ -3277,6 +4204,32 @@ mod tests {
             for sample in samples {
                 let t = number(&sample["t_ms"]);
                 motion.step_progress(t - at, opening, FULL);
+                // The corner and shadow the frame is drawn with.
+                let progress = motion.progress().max(1e-9);
+                let look = transition(&open, progress, output(), 32, &[]).look;
+                let style = card_style(look, 1.0, 1.0);
+                assert!(
+                    (clip_radius(look) - number(&sample["clip_radius"])).abs() <= 0.05,
+                    "{name} {t} ms: radius {}, GNOME {}",
+                    clip_radius(look),
+                    sample["clip_radius"]
+                );
+                // The card's border radius. St's shadow corners are not
+                // drawn with it (see `card_style`).
+                for corner in sample["corner_radius"].as_array().unwrap() {
+                    assert_eq!(CARD_RADIUS, number(corner), "{name} {t} ms");
+                }
+                assert_eq!(style.corner_radius, 0.0, "{name} {t} ms");
+                let shadow = &sample["box_shadow"];
+                assert_eq!(number(&shadow["x"]), 0.0);
+                assert_eq!(shadow["inset"], false);
+                assert_eq!(style.shadow_y, number(&shadow["y"]));
+                assert_eq!(style.shadow_blur, number(&shadow["blur"]));
+                assert_eq!(style.shadow_spread, number(&shadow["spread"]));
+                assert_eq!(
+                    (style.shadow_alpha * 255.0).round(),
+                    number(&shadow["color"][3])
+                );
                 at = t;
                 // Closed, the card is off the output and not drawn.
                 let progress = motion.progress().max(1e-9);
@@ -3290,14 +4243,397 @@ mod tests {
                     card.rect.size.h,
                 ];
                 for (ours, gnome) in drawn.into_iter().zip(sample["rect"].as_array().unwrap()) {
-                    // Whole pixels here, scaled actor transforms in GNOME; the
-                    // settled card is already up to 1.4 px from GNOME's.
+                    // Whole-pixel rounding only, at rest and between the
+                    // ends: 0.5 px at worst (docs/parity/P-AN-07.md).
                     assert!(
-                        (f64::from(ours) - number(gnome)).abs() <= 2.25,
+                        (f64::from(ours) - number(gnome)).abs() <= 0.5,
                         "{name} {t} ms: {drawn:?}, GNOME {}",
                         sample["rect"]
                     );
                 }
+            }
+        }
+    }
+
+    /// The shadow and corners follow the output's scale and never the
+    /// card's size, which the transition changes.
+    #[test]
+    fn card_shadows_do_not_scale_with_the_card() {
+        let open = layout(output(), 32, &[0], 0, &[]);
+        for scale in [1.0, 1.25, 2.0] {
+            let settled = card_style(open.look, 1.0, scale);
+            assert_eq!(settled.radius, 30.0 * scale);
+            for p in [0.0, 0.25, 0.5, 1.0] {
+                let frame = transition(&open, p, output(), 32, &[]);
+                for card in &frame.cards {
+                    let style = frame.card_style(card, scale);
+                    assert_eq!(
+                        CardStyle {
+                            radius: settled.radius,
+                            ..style
+                        },
+                        settled
+                    );
+                    let span = f64::from(card.rect.size.w) / 1280.0;
+                    assert!((style.radius - 30.0 * scale * p * span).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    /// GNOME's app grid cards are square, under the picker's shadow at
+    /// its full size. Measured from the pixels of GNOME 51.2's
+    /// `overview-app-grid-show-settled.png` and `-0000.png` (run
+    /// 51590356307, 1280x800, scale 1): the blue channel outward from the
+    /// 192 px wide grid card and the 922 px wide picker card, over a
+    /// background of 38. The two agree within one level, and the grid's
+    /// neighbouring card within one of those; the left and right corners
+    /// of each are equal. The tolerance is two levels: one of 8-bit
+    /// rounding and one between St's blur and Tuna's. A card-scaled shadow
+    /// is gone 4 px from the grid card, and one with 30 px corners is
+    /// three levels light below the card's corners.
+    #[test]
+    fn app_grid_cards_are_square_over_the_gnome_51_shadow() {
+        let picker = layout(output(), 32, &[0], 0, &[]);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size as i32, template.margin as i32);
+        let middle = margin + template.inner as i32;
+        // Distances in pixels past an edge, or past both edges of a corner.
+        let edges = [0, 4, 8, 12, 16, 20, 24];
+        let corners = [0, 2, 4, 8, 12];
+        // Below, left, above, above left and right, below left and right.
+        let grid_measured: [&[i32]; 5] = [
+            &[31, 32, 33, 34, 35, 36, 37],
+            &[32, 33, 34, 35, 36, 37, 38],
+            &[33, 34, 35, 36, 37, 38],
+            &[36, 37, 37, 38, 38],
+            &[34, 35, 36, 37, 38],
+        ];
+        let picker_measured: [&[i32]; 5] = [
+            &[31, 32, 32, 34, 35, 36, 37],
+            &[32, 32, 34, 35, 36, 37, 38],
+            &[32, 34, 35, 36, 37, 38],
+            &[36, 36, 37, 38, 38],
+            &[34, 35, 36, 37, 38],
+        ];
+        for (name, layout, measured) in [
+            ("grid", &grid, grid_measured),
+            ("picker", &picker, picker_measured),
+        ] {
+            for card in &layout.cards {
+                let factor = layout.card_style(card, 1.0).factor;
+                // The template's pixel `d` output pixels before or after
+                // the card, as drawn `factor` times its size.
+                let step = |d: i32| ((f64::from(d) + 0.5) / factor) as i32;
+                let before = |d: i32| margin - 1 - step(d);
+                let after = |d: i32| size - margin + step(d);
+                let level = |x: i32, y: i32| {
+                    let alpha = if (0..size).contains(&x) && (0..size).contains(&y) {
+                        template.pixels[((y * size + x) * 4 + 3) as usize]
+                    } else {
+                        0
+                    };
+                    (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
+                };
+                let edge = [
+                    edges.map(|d| level(middle, after(d))).to_vec(),
+                    edges.map(|d| level(before(d), middle)).to_vec(),
+                    edges[..6]
+                        .iter()
+                        .map(|&d| level(middle, before(d)))
+                        .collect(),
+                ];
+                let corner = [
+                    (corners.map(|d| level(before(d), before(d))), measured[3]),
+                    (corners.map(|d| level(after(d), before(d))), measured[3]),
+                    (corners.map(|d| level(before(d), after(d))), measured[4]),
+                    (corners.map(|d| level(after(d), after(d))), measured[4]),
+                ];
+                let drawn = edge
+                    .into_iter()
+                    .zip(measured)
+                    .chain(corner.map(|(drawn, measured)| (drawn.to_vec(), measured)));
+                for (drawn, measured) in drawn {
+                    assert_eq!(drawn.len(), measured.len());
+                    assert!(
+                        drawn.iter().zip(measured).all(|(a, b)| (a - b).abs() <= 2),
+                        "{name}: drawn {drawn:?}, GNOME {measured:?}"
+                    );
+                }
+            }
+        }
+        let rest = grid.card_style(&grid.cards[0], 2.0);
+        assert_eq!((rest.radius, rest.corner_radius), (0.0, 0.0));
+        // Closing from the grid stays square.
+        let half = transition(&grid, 0.5, output(), 32, &[]);
+        assert_eq!(half.card_style(&half.cards[0], 1.0).radius, 0.0);
+    }
+
+    /// The picker's card is rounded (21.6 px drawn) over the shadow's
+    /// square corner, so the shadow has to reach under the card's curve:
+    /// no gap and no fringe. Measured on the diagonal from each corner
+    /// pixel of the card inward in GNOME 51.2's
+    /// `overview-app-grid-show-0000.png`, the pixels its curve leaves.
+    #[test]
+    fn the_shadow_fills_the_picker_cards_rounded_corners_as_gnome_51() {
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size, template.margin);
+        let above = [35, 35, 34, 34, 33, 33];
+        let below = [33, 33, 33, 32, 32, 32];
+        for (k, (above, below)) in (0..).zip(above.into_iter().zip(below)) {
+            let (near, far) = (margin + k, size - margin - 1 - k);
+            for (x, y, gnome) in [
+                (near, near, above),
+                (far, near, above),
+                (near, far, below),
+                (far, far, below),
+            ] {
+                let alpha = template.pixels[((y * size + x) * 4 + 3) as usize];
+                let level = (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32;
+                assert!(
+                    (level - gnome).abs() <= 2,
+                    "{k} px in at {x},{y}: drawn {level}, GNOME {gnome}"
+                );
+            }
+        }
+    }
+
+    /// The corner radius measured from the pixels of GNOME 51.2's
+    /// `overview-app-grid-{show,hide}-*.png` frames (run 51590356307,
+    /// 1280x800, scale 1): a circle fitted to the card's top corners at
+    /// `tests/gnome-reference/overview-transitions-reference.json`'s card
+    /// rectangle. The two corners agree within 0.5 px; with one rounded
+    /// card edge the measurement is good to 0.75 px.
+    #[test]
+    fn the_app_grid_card_radius_matches_the_gnome_51_capture() {
+        // At 0, 50, 100, 150, 200, 250, 300, 400 and 500 ms.
+        let show = [21.75, 7.6, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let hide = [0.0, 0.5, 5.0, 12.0, 18.75, 21.75, 21.75, 21.75, 21.75];
+        let picker = layout(output(), 32, &[0], 0, &[]);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
+        for (name, showing, measured) in [
+            ("app-grid-show", true, show),
+            ("app-grid-hide", false, hide),
+        ] {
+            let gnome = transitions_capture(name);
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &picker, cues(false, false), None, AWAY);
+            let (to, swap) = if showing {
+                (&grid, cues(true, false))
+            } else {
+                motion.step_scene(0.0, &grid, cues(true, false), None, AWAY);
+                motion.step_scene(250.0, &grid, cues(true, false), None, AWAY);
+                (&picker, cues(false, false))
+            };
+            motion.step_scene(0.0, to, swap, None, AWAY);
+            let times = gnome["t_ms"].as_array().unwrap();
+            assert_eq!(times.len(), measured.len());
+            let mut at = 0.0;
+            for (t, measured) in times.iter().zip(measured) {
+                let t = t.as_f64().unwrap();
+                motion.step_scene(t - at, to, swap, None, AWAY);
+                at = t;
+                let scene = motion.scene(to, None, AWAY, output(), 32, &[]);
+                let card = scene.cards.iter().find(|c| c.active).unwrap();
+                let radius = scene.card_style(card, 1.0).radius;
+                assert!(
+                    (radius - measured).abs() <= 0.75,
+                    "{name} {t} ms: radius {radius}, GNOME {measured}"
+                );
+            }
+        }
+    }
+
+    /// GNOME 51's `direction` of
+    /// `tests/gnome-reference/overview-transitions.js`.
+    fn transitions_capture(direction: &str) -> serde_json::Value {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-transitions-reference.json"
+        ))
+        .unwrap();
+        assert_eq!(reference["gnome"]["monitor"], "1280x800");
+        reference["directions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == direction)
+            .unwrap()
+            .clone()
+    }
+
+    /// The window picker and app grid swap, both ways. Compared at every
+    /// sampled time: the duration, delay, easing, controls state and the
+    /// active workspace card. Not compared, as the compositor does not
+    /// draw it: the app display's slide from the output's bottom edge,
+    /// which is the GTK shell's (docs/parity/P-AN-07.md records it open).
+    /// GNOME's thumbnails box fades while invisible, so nothing is drawn.
+    #[test]
+    fn the_app_grid_swap_matches_the_gnome_51_capture() {
+        let picker = layout(output(), 32, &[0], 0, &[]);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
+        for (name, showing) in [("app-grid-show", true), ("app-grid-hide", false)] {
+            let gnome = transitions_capture(name);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &picker, cues(false, false), None, AWAY);
+            let (to, swap) = if showing {
+                (&grid, cues(true, false))
+            } else {
+                motion.step_scene(0.0, &grid, cues(true, false), None, AWAY);
+                motion.step_scene(250.0, &grid, cues(true, false), None, AWAY);
+                (&picker, cues(false, false))
+            };
+            motion.step_scene(0.0, to, swap, None, AWAY);
+            let ours = motion.diagnostics()["morph"].clone();
+            let transition = &gnome["transitions"][0];
+            assert_eq!(number(&transition["delay_ms"]), 0.0);
+            assert_eq!(ours["duration_ms"], number(&transition["duration_ms"]));
+            assert_eq!(
+                ours["curve"].as_str().unwrap(),
+                transition["mode"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .replace('_', "-")
+            );
+            let mut at = 0.0;
+            for (i, t) in gnome["t_ms"].as_array().unwrap().iter().enumerate() {
+                let t = number(t);
+                motion.step_scene(t - at, to, swap, None, AWAY);
+                at = t;
+                let eased = ease_out_sine(t / SIDE_CONTROLS_MS);
+                let state = if showing { 1.0 + eased } else { 2.0 - eased };
+                // GNOME's samples are rounded to 4 decimals.
+                assert!((state - number(&gnome["state"][i])).abs() <= 1e-3);
+                let scene = motion.scene(to, None, AWAY, output(), 32, &[]);
+                let card = scene.cards.iter().find(|c| c.active).unwrap();
+                assert_eq!(f64::from(card.alpha) * 255.0, 255.0);
+                assert!(scene.thumbnails.is_empty());
+                assert_eq!(gnome["thumbnails"]["visible"][i], false);
+                let drawn = [
+                    card.rect.loc.x,
+                    card.rect.loc.y,
+                    card.rect.size.w,
+                    card.rect.size.h,
+                ];
+                let rect = gnome["card"]["rect"][i].as_array().unwrap();
+                for (ours, gnome) in drawn.into_iter().zip(rect) {
+                    // One rounding here: 0.86 px at worst, where
+                    // GNOME's float noise floors the card's top a pixel
+                    // apart between frames (docs/parity/P-AN-07.md).
+                    assert!(
+                        (f64::from(ours) - number(gnome)).abs() <= 0.9,
+                        "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Part way between the picker and the grid, a neighbouring card's
+    /// window keeps its place on the card, either direction, right to left
+    /// too.
+    #[test]
+    fn app_grid_swap_keeps_clipped_windows_in_place_on_their_cards() {
+        let windows = [win(1, 1, 320, 182, 640, 420)];
+        for rtl in [false, true] {
+            let arrangement = Arrangement {
+                rtl,
+                ..Default::default()
+            };
+            let picker = layout_directed(output(), 32, &[0, 1], 0, &windows, true, arrangement);
+            let grid = app_grid_layout_directed(output(), 32, &[0, 1], 0, &windows, true, rtl);
+            // Where the window sits on its card, in the card's widths.
+            let placed = |scene: &OverviewLayout| {
+                let card = scene.cards.iter().find(|c| c.workspace == 1).unwrap().rect;
+                let preview = scene
+                    .previews
+                    .iter()
+                    .find(|p| p.id == 1 && !in_thumbnail(scene, p))
+                    .unwrap();
+                assert_eq!(preview.clip, Some(card), "rtl {rtl}");
+                let at = preview.exact.loc - card.loc.to_f64();
+                (
+                    at.x / f64::from(card.size.w),
+                    at.y / f64::from(card.size.w),
+                    preview.exact.size.w / f64::from(card.size.w),
+                )
+            };
+            let rest = placed(&picker);
+            for (from, to) in [(&picker, &grid), (&grid, &picker)] {
+                for p in [0.25, 0.5, 0.75] {
+                    let mut scene = blend(from, to, p);
+                    shape_app_grid(&mut scene, from, to, p);
+                    let got = placed(&scene);
+                    for (got, rest) in [(got.0, rest.0), (got.1, rest.1), (got.2, rest.2)] {
+                        assert!((got - rest).abs() <= 0.01, "rtl {rtl} {p}: {got} {rest}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Search fading the workspaces out and back. Compared at every
+    /// sampled time: the duration, delay, easing, the card's rectangle and
+    /// its paint opacity (the workspaces fade under two fading parents).
+    /// Not compared, as the GTK shell draws them: the search results' and
+    /// app grid's own fades (`crates/shell-gtk/src/search_fade.rs`).
+    #[test]
+    fn search_fades_match_the_gnome_51_capture() {
+        let base = layout(output(), 32, &[0], 0, &[]);
+        for (name, searching) in [("search-show", true), ("search-clear", false)] {
+            let gnome = transitions_capture(name);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
+            for transition in gnome["transitions"].as_array().unwrap() {
+                assert_eq!(number(&transition["duration_ms"]), SIDE_CONTROLS_MS);
+                assert_eq!(number(&transition["delay_ms"]), 0.0);
+                assert_eq!(transition["mode"], "EASE_OUT_QUAD");
+            }
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, !searching), None, AWAY);
+            motion.step_scene(250.0, &base, cues(false, !searching), None, AWAY);
+            motion.step_scene(0.0, &base, cues(false, searching), None, AWAY);
+            let mut at = 0.0;
+            for (i, t) in gnome["t_ms"].as_array().unwrap().iter().enumerate() {
+                let t = number(t);
+                motion.step_scene(t - at, &base, cues(false, searching), None, AWAY);
+                at = t;
+                let scene = motion.scene(&base, None, AWAY, output(), 32, &[]);
+                let card = scene.cards.iter().find(|c| c.active).unwrap();
+                // GNOME truncates each of the two parents' opacity, and
+                // their product, to a byte.
+                let parent = (f64::from(card.alpha).sqrt() * 255.0).floor();
+                let painted = (parent * parent / 255.0).floor();
+                assert!(
+                    (painted - number(&gnome["card"]["paint_opacity"][i])).abs() <= 1.0,
+                    "{name} {t} ms: {painted}, GNOME {}",
+                    gnome["card"]["paint_opacity"]
+                );
+                let drawn = [
+                    card.rect.loc.x,
+                    card.rect.loc.y,
+                    card.rect.size.w,
+                    card.rect.size.h,
+                ];
+                let rect = gnome["card"]["rect"][i].as_array().unwrap();
+                for (ours, gnome) in drawn.into_iter().zip(rect) {
+                    // The settled picker card, in whole pixels.
+                    assert!(
+                        (f64::from(ours) - number(gnome)).abs() <= 1.0,
+                        "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+                // The radius does not change as the card fades: a circle
+                // fitted to the top corners of GNOME's frames is 21.75 px
+                // wherever the card still stands 27 levels off the
+                // background (to 100 ms of the fade out, from 50 ms of
+                // the fade in), good to 0.75 px. Fainter frames do not
+                // tell.
+                assert!((scene.card_style(card, 1.0).radius - 21.75).abs() <= 0.75);
             }
         }
     }
@@ -3807,21 +5143,71 @@ mod tests {
     }
 
     #[test]
-    fn hovered_preview_grows_five_pixels_a_side() {
+    fn hovered_preview_grows_its_longer_side_five_pixels() {
         let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
         let before = l.previews[0].rect;
         let inside = Point::from((f64::from(before.loc.x + 10), f64::from(before.loc.y + 10)));
         grow_hovered(&mut l, inside);
         assert_eq!(l.hovered, Some(1));
         let after = l.previews[0].rect;
+        // A 640x420 window: 5 px across, its share (3) up and down.
         assert_eq!(
             (after.loc.x, after.loc.y),
-            (before.loc.x - 5, before.loc.y - 5)
+            (before.loc.x - 5, before.loc.y - 3)
         );
         assert_eq!(
             (after.size.w, after.size.h),
-            (before.size.w + 10, before.size.h + 10)
+            (before.size.w + 10, before.size.h + 6)
         );
+    }
+
+    /// windowPreview.js scales the hovered window so its longer side
+    /// gains 5 px a side; the other side grows in proportion. The capture
+    /// only sampled a landscape preview, so portrait and square rest on
+    /// that formula.
+    #[test]
+    fn hover_grows_the_longer_side_by_five_pixels() {
+        for (w, h) in [(456, 608), (500, 500), (608, 456)] {
+            let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, w, h)]);
+            l.previews[0].rect = Rectangle::new((300, 100).into(), (w, h).into());
+            l.previews[0].exact =
+                Rectangle::new((300.0, 100.0).into(), (w.into(), h.into()).into());
+            let rest = l.previews[0];
+            // The close button settles on the resting top-right corner,
+            // moved by the chrome's travel, where the shell draws it.
+            let (dw, dh) = tuna_shell_control::preview_hover_travel(w, h, 1.0);
+            assert_eq!(
+                close_button_of(&l, 1),
+                Some(Rectangle::new(
+                    (300 + w + dw - 16, 100 - dh - 16).into(),
+                    (32, 32).into()
+                )),
+                "{w}x{h}"
+            );
+            grow_preview(&mut l, 1, 1.0);
+            let p = l.previews[0];
+            let longer = f64::from(w.max(h));
+            let k = (longer + 10.0) / longer;
+            assert!((p.scale / rest.scale - k).abs() < 1e-9, "{w}x{h}");
+            assert!((p.exact.size.w - f64::from(w) * k).abs() < 1e-9, "{w}x{h}");
+            assert!((p.exact.size.h - f64::from(h) * k).abs() < 1e-9, "{w}x{h}");
+            let (gx, gy) = (
+                rest.rect.loc.x - p.rect.loc.x,
+                rest.rect.loc.y - p.rect.loc.y,
+            );
+            assert_eq!((p.rect.size.w, p.rect.size.h), (w + 2 * gx, h + 2 * gy));
+            assert_eq!(if w >= h { gx } else { gy }, 5, "{w}x{h}");
+            // The shell recovers the resting size from the published one.
+            assert_eq!(
+                tuna_shell_control::preview_hover_growth_of_grown(p.rect.size.w, p.rect.size.h),
+                (gx, gy),
+                "{w}x{h}"
+            );
+            // Within a pixel of the chrome's travel, which floors.
+            let (dw, dh) = tuna_shell_control::preview_hover_travel(w, h, 1.0);
+            assert!((0..=1).contains(&(gx - dw)), "{w}x{h}: {gx} {dw}");
+            assert!((0..=1).contains(&(gy - dh)), "{w}x{h}: {gy} {dh}");
+        }
     }
 
     /// #1530: the close button sits on the grown preview's top-right
@@ -4298,7 +5684,9 @@ mod tests {
         motion.swipe_begin(0, false);
         motion.swipe_update(10, 75.0, 300.0);
         let held = resting(&motion, false);
-        assert_eq!(held, blend(&picker, &grid, 0.25));
+        let mut expect = blend(&picker, &grid, 0.25);
+        shape_app_grid(&mut expect, &picker, &grid, 0.25);
+        assert_eq!(held, expect);
         motion.step_scene(16.0, &held, cues(false, false), None, AWAY);
         // The release sets the app grid at once; the swipe draws the way
         // there, so no 250 ms picker/grid morph runs on top.
@@ -4495,8 +5883,9 @@ mod tests {
         motion.step_scene(125.0, &grid, cues(true, false), None, AWAY);
         let mid = motion.scene(&grid, None, AWAY, output(), 32, &windows);
         let p = ease_out_sine(0.5);
-        let expect = lerp_rect(picker.cards[0].rect, grid.cards[0].rect, p);
-        assert_eq!(mid.cards[0].rect, expect);
+        let mut expect = blend(&picker, &grid, p);
+        shape_app_grid(&mut expect, &picker, &grid, p);
+        assert_eq!(mid.cards[0].rect, expect.cards[0].rect);
         let from = picker.previews.iter().find(|p| p.active).unwrap();
         let to = grid.previews.iter().find(|p| p.id == 1).unwrap();
         let shown = mid.previews.iter().find(|p| p.id == 1).unwrap();
@@ -4572,6 +5961,706 @@ mod tests {
         assert!((shown.alpha - 0.75).abs() < 1e-6);
     }
 
+    /// A thumbnail as GNOME 51.2 drew it: the actor's left edge and opacity
+    /// (0 to 255). Its top and size follow from the edge's fraction: 43x26
+    /// at y 102, or `slide-position` 1, three quarters of that about the
+    /// same center.
+    type Sampled = (f64, f64, f64, f64, f64);
+
+    const fn at_rest(x: f64) -> Option<Sampled> {
+        Some((x, 102.0, 43.0, 26.0, 255.0))
+    }
+
+    const fn slid_out(x: f64, opacity: f64) -> Option<Sampled> {
+        Some((x, 105.25, 32.25, 19.5, opacity))
+    }
+
+    /// GNOME 51.2's thumbnails at 0, 50, ... 450 ms (capture run
+    /// 51787792910, 1280x800, image `068dd500ee19`,
+    /// `overview-thumbnails.js`). Adding: `collapse-fraction` 1 to 0 over
+    /// 200 ms, then `slide-position` 1 to 0 over 200 ms. Removing:
+    /// `slide-position` 0 to 1, then `collapse-fraction` 0 to 1. All
+    /// `EASE_OUT_QUAD`, the second starting as the first ends.
+    fn gnome_thumbnail_add() -> [Vec<Option<Sampled>>; 10] {
+        let others = |x: f64| [at_rest(x), at_rest(x + 49.0), at_rest(x + 98.0)];
+        let row = |x: f64, new: Option<Sampled>| {
+            let mut row = others(x).to_vec();
+            row.push(new);
+            row
+        };
+        [
+            row(578.0, slid_out(724.375, 0.0)),
+            row(563.0, slid_out(712.375, 0.0)),
+            row(553.0, slid_out(703.375, 0.0)),
+            row(547.0, slid_out(699.375, 0.0)),
+            row(545.0, slid_out(697.375, 0.0)),
+            row(545.0, Some((695.0234, 103.8281, 36.9531, 22.3438, 111.0))),
+            row(545.0, Some((693.3438, 102.8125, 40.3125, 24.375, 191.0))),
+            row(545.0, Some((692.3359, 102.2031, 42.3281, 25.5938, 239.0))),
+            row(545.0, at_rest(692.0)),
+            row(545.0, at_rest(692.0)),
+        ]
+    }
+
+    fn gnome_thumbnail_collapse() -> [Vec<Option<Sampled>>; 10] {
+        let row = |a: f64, gone: Option<Sampled>, c: f64, d: f64| {
+            let mut row = vec![at_rest(a)];
+            row.extend(gone.map(Some));
+            row.extend([at_rest(c), at_rest(d)]);
+            row
+        };
+        let leaving = |x, y, w, h, opacity| -> Option<Sampled> { Some((x, y, w, h, opacity)) };
+        [
+            row(545.0, at_rest(594.0), 643.0, 692.0),
+            row(
+                545.0,
+                leaving(596.3516, 103.4219, 38.2969, 23.1562, 143.0),
+                643.0,
+                692.0,
+            ),
+            row(
+                545.0,
+                leaving(598.0312, 104.4375, 34.9375, 21.125, 63.0),
+                643.0,
+                692.0,
+            ),
+            row(
+                545.0,
+                leaving(599.0391, 105.0469, 32.9219, 19.9062, 15.0),
+                643.0,
+                692.0,
+            ),
+            row(545.0, slid_out(599.375, 0.0), 643.0, 692.0),
+            row(560.0, slid_out(611.375, 0.0), 636.0, 685.0),
+            row(571.0, slid_out(620.375, 0.0), 632.0, 681.0),
+            row(577.0, slid_out(625.375, 0.0), 629.0, 678.0),
+            row(570.0, None, 619.0, 668.0),
+            row(570.0, None, 619.0, 668.0),
+        ]
+    }
+
+    /// Three thumbnails, then four (a window moved to the empty workspace),
+    /// then three again (the second workspace emptied, later ones
+    /// renumbered), as the capture's fixture.
+    fn thumbnail_fixture() -> [(Vec<u32>, [OverviewWindow; 3]); 3] {
+        let w = |id, ws| win(id, ws, 320, 182, 640, 420);
+        [
+            (vec![0, 1], [w(1, 0), w(2, 0), w(3, 1)]),
+            (vec![0, 1, 2], [w(1, 2), w(2, 0), w(3, 1)]),
+            (vec![0, 1], [w(1, 1), w(2, 0), w(3, 0)]),
+        ]
+    }
+
+    fn thumbnail_scene(at: usize, arrangement: Arrangement) -> OverviewLayout {
+        let (workspaces, windows) = &thumbnail_fixture()[at];
+        layout_directed(output(), 32, workspaces, 0, windows, true, arrangement)
+    }
+
+    fn drawn(motion: &OverviewMotion, base: &OverviewLayout) -> OverviewLayout {
+        motion.scene(base, None, AWAY, output(), 32, &[])
+    }
+
+    #[test]
+    fn thumbnail_add_and_collapse_match_the_gnome_51_capture() {
+        let row = Arrangement::default();
+        let scenes = [0, 1, 2].map(|i| thumbnail_scene(i, row));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        for (name, to, gnome) in [
+            ("thumbnail-add", &scenes[1], gnome_thumbnail_add()),
+            ("thumbnail-collapse", &scenes[2], gnome_thumbnail_collapse()),
+        ] {
+            motion.step_scene(0.0, to, cues(false, false), None, AWAY);
+            let d = motion.diagnostics();
+            assert_eq!(d["morph"]["cause"], "thumbnails");
+            assert_eq!(d["morph"]["duration_ms"], 2.0 * THUMBNAIL_MS);
+            for (i, sampled) in gnome.into_iter().enumerate() {
+                if i > 0 {
+                    motion.step_scene(50.0, to, cues(false, false), None, AWAY);
+                }
+                let scene = drawn(&motion, to);
+                let ms = 50 * i;
+                assert_eq!(scene.thumbnails.len(), sampled.len(), "{name} {ms}");
+                for (card, theirs) in scene.thumbnails.iter().zip(sampled) {
+                    let (x, y, w, h, opacity) = theirs.unwrap();
+                    let r = card.rect.to_f64();
+                    for (ours, theirs) in [(r.loc.x, x), (r.loc.y, y), (r.size.w, w), (r.size.h, h)]
+                    {
+                        assert!((ours - theirs).abs() <= 1.0, "{name} {ms}: {card:?}");
+                    }
+                    assert!(
+                        (f64::from(card.alpha) * 255.0 - opacity).abs() <= 1.0,
+                        "{name} {ms}: {card:?}"
+                    );
+                }
+                // The miniature windows go with their thumbnails.
+                let on: Vec<_> = scene
+                    .previews
+                    .iter()
+                    .filter(|p| on_strip(&scene, p))
+                    .collect();
+                assert!(on.len() >= 2, "{name} {ms}: {on:?}");
+                for p in on {
+                    assert!(p.clip.unwrap().contains(p.rect.loc), "{name} {ms}: {p:?}");
+                }
+            }
+            assert_eq!(drawn(&motion, to), *to, "{name} settled");
+        }
+    }
+
+    /// The strip's change when the windows of `before` end up as `after`,
+    /// keyed as the window manager keys them across the renumbering
+    /// `remap`.
+    fn renumbering(
+        before: &[(u64, u32)],
+        after: &[(u64, u32)],
+        remap: &[(u32, u32)],
+    ) -> (OverviewLayout, OverviewLayout, Vec<StripSlot>) {
+        let mut keys = crate::layout_events::WorkspaceKeys::default();
+        let mut scene = |windows: &[(u64, u32)]| {
+            let workspaces: Vec<u32> = (0..=windows.iter().map(|w| w.1).max().unwrap()).collect();
+            let windows: Vec<_> = windows
+                .iter()
+                .map(|&(id, ws)| win(id, ws, 320, 182, 640, 420))
+                .collect();
+            let row = Arrangement::default();
+            let active = *workspaces.last().unwrap();
+            let mut layout =
+                layout_directed(output(), 32, &workspaces, active, &windows, true, row);
+            for card in &mut layout.thumbnails {
+                card.key = Some(keys.key(card.workspace));
+            }
+            keys.remap(remap);
+            layout
+        };
+        let (from, to) = (scene(before), scene(after));
+        let slots = strip_slots(&from, &to, &[]);
+        (from, to, slots)
+    }
+
+    #[test]
+    fn a_window_moved_off_a_removed_workspace_is_drawn_once() {
+        let (_, to, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(1, 0), (2, 1)],
+        );
+        assert_eq!(slots.iter().filter(|s| s.leaving).count(), 1);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &to, &slots, 0.0);
+        let mut drawn: Vec<_> = miniatures(&scene).iter().map(|m| m.0).collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_emptied_workspaces_thumbnail_leaves_on_a_shared_window_tie() {
+        // Window 1 moves to the second workspace and the first goes, or
+        // window 2 moves to the first and the second goes: the same
+        // windows end up on the same number either way.
+        for (remap, emptied) in [([(1, 0), (2, 1)], 0), ([(0, 0), (2, 1)], 1)] {
+            let (from, _, slots) =
+                renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (2, 0), (3, 1)], &remap);
+            let leaving: Vec<_> = slots
+                .iter()
+                .filter(|s| s.leaving)
+                .map(|s| s.card.key)
+                .collect();
+            assert_eq!(leaving, [from.thumbnails[emptied].key], "{remap:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_match_outranks_more_shared_windows() {
+        // Windows 2 and 3 join window 1 and their workspace goes: more of
+        // them than were there before.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(0, 0), (2, 1)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+    }
+
+    #[test]
+    fn an_inserted_workspaces_thumbnail_grows_in() {
+        // The active workspace's only window is dropped on the placeholder
+        // before the third workspace; the emptied one stays.
+        let (_, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 1), (1, 2), (3, 3)],
+            &[(0, 0), (1, 1), (2, 3)],
+        );
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [2]);
+        assert!(slots.iter().all(|s| !s.leaving));
+    }
+
+    #[test]
+    fn a_thumbnail_does_not_follow_its_window_to_another_workspace() {
+        // The second workspace's only window is dropped on the placeholder
+        // before the first: that workspace goes and a new one comes.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 0), (1, 1), (3, 2)],
+            &[(0, 1), (2, 2)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| !s.leaving && s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [0]);
+    }
+
+    #[test]
+    fn a_window_back_during_a_removal_is_drawn_once() {
+        // Window 2 goes (minimized) with its workspace, then is back on the
+        // first one while that thumbnail is still leaving.
+        let remap = [(0, 0), (2, 1)];
+        let (_, _, slots) = renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (3, 1)], &remap);
+        let (back, ..) = renumbering(&[(1, 0), (2, 0), (3, 1)], &[(1, 0)], &[]);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &back, &slots, 0.0);
+        let copies = miniatures(&scene).iter().filter(|m| m.0 == 2).count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_faded_out_thumbnail_takes_no_drop() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        let at = scene.thumbnails[1].rect.loc.to_f64() + Point::from((1.0, 1.0));
+        assert_eq!(drop_target(&scene, at), Some(1));
+        scene.thumbnails[1].alpha = 0.0;
+        assert_eq!(drop_target(&scene, at), None);
+    }
+
+    #[test]
+    fn a_reversed_thumbnail_add_starts_from_the_drawn_strip() {
+        let row = Arrangement::default();
+        let scenes = [0, 1].map(|i| thumbnail_scene(i, row));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &scenes[1], cues(false, false), None, AWAY);
+        for ms in [100.0, 200.0] {
+            motion.step_scene(ms, &scenes[1], cues(false, false), None, AWAY);
+            let before = drawn(&motion, &scenes[1]).thumbnails;
+            let mut back = motion.clone();
+            back.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+            let after = drawn(&back, &scenes[0]).thumbnails;
+            assert_eq!(after.len(), before.len());
+            for (a, b) in after.iter().zip(&before) {
+                assert_eq!((a.rect, a.alpha), (b.rect, b.alpha));
+            }
+            back.step_scene(400.0, &scenes[0], cues(false, false), None, AWAY);
+            assert_eq!(drawn(&back, &scenes[0]), scenes[0]);
+        }
+    }
+
+    /// Card geometry and opacity, ignoring which one is active.
+    fn places(layout: &OverviewLayout) -> Vec<(Rectangle<i32, Logical>, f32)> {
+        layout
+            .thumbnails
+            .iter()
+            .map(|t| (t.rect, t.alpha))
+            .collect()
+    }
+
+    /// The strip's miniatures: window, place and opacity.
+    fn miniatures(layout: &OverviewLayout) -> Vec<(u64, Rectangle<i32, Logical>, f32)> {
+        layout
+            .previews
+            .iter()
+            .filter(|p| on_strip(layout, p))
+            .map(|p| (p.id, p.rect, p.alpha))
+            .collect()
+    }
+
+    /// The fixture's thumbnail removal, `ms` in.
+    fn removing(ms: f64) -> (OverviewMotion, OverviewLayout) {
+        let scenes = [1, 2].map(|i| thumbnail_scene(i, Arrangement::default()));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &scenes[1], cues(false, false), None, AWAY);
+        motion.step_scene(ms, &scenes[1], cues(false, false), None, AWAY);
+        let [_, to] = scenes;
+        (motion, to)
+    }
+
+    #[test]
+    fn another_morph_leaves_the_thumbnail_change_running() {
+        let (workspaces, windows) = thumbnail_fixture()[2].clone();
+        let mut opened_window = windows.to_vec();
+        opened_window.push(win(4, 0, 100, 100, 400, 300));
+        let row = Arrangement::default();
+        let scene = |active, windows: &[_]| {
+            layout_directed(output(), 32, &workspaces, active, windows, true, row)
+        };
+        for (cause, next) in [
+            ("windows", scene(0, &opened_window)),
+            ("workspace", scene(1, &windows)),
+        ] {
+            let (mut plain, to) = removing(50.0);
+            let mut other = plain.clone();
+            // The interrupting morph outlasts the strip's 400 ms.
+            for (i, dt) in [0.0, 50.0, 100.0, 100.0, 50.0, 100.0]
+                .into_iter()
+                .enumerate()
+            {
+                if i == 4 {
+                    // Late enough that it is still running at the end.
+                    other.pending = Some(MorphCause::Windows);
+                }
+                plain.step_scene(dt, &to, cues(false, false), None, AWAY);
+                other.step_scene(dt, &next, cues(false, false), None, AWAY);
+                if i == 0 {
+                    assert_eq!(other.diagnostics()["morph"]["cause"], cause);
+                }
+                let (a, b) = (drawn(&plain, &to), drawn(&other, &next));
+                assert_eq!(places(&a), places(&b), "{cause} step {i}");
+            }
+            other.step_scene(1000.0, &next, cues(false, false), None, AWAY);
+            assert_eq!(drawn(&other, &next), next, "{cause}");
+        }
+    }
+
+    #[test]
+    fn only_a_strip_that_stays_gets_the_thumbnail_change() {
+        let full = thumbnail_scene(0, Arrangement::default());
+        let mut bare = full.clone();
+        bare.thumbnails.clear();
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        // Back while still going: it widens in again, as a strip.
+        motion.step_scene(0.0, &bare, cues(false, false), None, AWAY);
+        motion.step_scene(50.0, &bare, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        assert!(motion.strip.is_none());
+        // A swipe taking the strip away leaves another morph running.
+        motion.step_scene(400.0, &full, cues(false, false), None, AWAY);
+        motion.pending = Some(MorphCause::Windows);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        motion.drive = Some(Tween::new(1.0, 2.0, 250.0, Curve::EaseOutCubic));
+        motion.step_scene(50.0, &bare, cues(false, false), None, AWAY);
+        assert_eq!(motion.diagnostics()["morph"]["cause"], "windows");
+    }
+
+    #[test]
+    fn a_second_strip_change_keeps_the_leaving_windows_opacity() {
+        // The second workspace goes with its window closed: one that moved
+        // is drawn on its new thumbnail only.
+        let row = Arrangement::default();
+        let from = thumbnail_scene(1, row);
+        let windows = thumbnail_fixture()[2].1;
+        let to = layout_directed(output(), 32, &[0, 1], 0, &windows[..2], true, row);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &from, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &to, cues(false, false), None, AWAY);
+        motion.step_scene(50.0, &to, cues(false, false), None, AWAY);
+        let before = miniatures(&drawn(&motion, &to));
+        assert!(before.iter().any(|m| m.2 < 1.0), "{before:?}");
+        let new = win(4, 2, 320, 182, 640, 420);
+        let windows = [windows[0], windows[1], new];
+        let next = layout_directed(output(), 32, &[0, 1, 2], 0, &windows, true, row);
+        motion.step_scene(0.0, &next, cues(false, false), None, AWAY);
+        let after = miniatures(&drawn(&motion, &next));
+        // The row itself moves, as GNOME's does when its count changes.
+        for (id, rect, alpha) in before.iter().filter(|m| m.2 < 1.0) {
+            assert!(
+                after
+                    .iter()
+                    .any(|m| m.0 == *id && m.1.size == rect.size && (m.2 - alpha).abs() < 1e-6),
+                "{before:?} {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_and_faded_thumbnails_are_no_targets() {
+        // Leaving and still visible, then faded out.
+        for ms in [50.0, 250.0] {
+            let (motion, to) = removing(ms);
+            let scene = drawn(&motion, &to);
+            let gone = scene.thumbnails[1];
+            assert_eq!(gone.alpha > 0.0, ms < 200.0, "{gone:?}");
+            // A point on it alone.
+            let at = Point::<f64, Logical>::from((
+                f64::from(gone.rect.loc.x + gone.rect.size.w / 2),
+                f64::from(gone.rect.loc.y + gone.rect.size.h / 2),
+            ));
+            let mut without = scene.clone();
+            without.thumbnails.remove(1);
+            assert!(!without
+                .thumbnails
+                .iter()
+                .any(|t| t.rect.to_f64().contains(at)));
+            assert_eq!(hit(&scene, at), OverviewHit::Dismiss, "{ms}");
+            assert_eq!(drop_target(&scene, at), None, "{ms}");
+            assert_eq!(
+                crate::dnd_overview::Hover::in_overview(&scene, at, false).thumbnail,
+                None,
+                "{ms}"
+            );
+            for x in 500..800 {
+                let at = (f64::from(x), 115.0).into();
+                assert_eq!(
+                    insertion_target(&scene, at),
+                    insertion_target(&without, at),
+                    "{ms} at {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_arriving_trailing_thumbnail_keeps_the_end_drop_at_its_number() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        scene.thumbnails[3].alpha = 0.0;
+        let arriving = scene.thumbnails[3].rect;
+        let on_it = (f64::from(arriving.loc.x + arriving.size.w / 2), 115.0).into();
+        assert_eq!(insertion_target(&scene, on_it), Some(3));
+    }
+
+    #[test]
+    fn a_drag_spreads_thumbnails_that_are_changing() {
+        let scenes = [0, 1].map(|i| thumbnail_scene(i, Arrangement::default()));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &scenes[1], cues(false, false), None, AWAY);
+        motion.step_scene(350.0, &scenes[1], cues(false, false), None, AWAY);
+        let still = drawn(&motion, &scenes[1]);
+        let third = still.thumbnails[2].rect;
+        let pointer = Point::from((f64::from(third.loc.x - 3), 115.0));
+        let id = scenes[1].previews.iter().find(|p| p.active).unwrap().id;
+        let grabbed = scenes[1].previews.iter().find(|p| p.id == id && p.active);
+        let start = grabbed.unwrap().rect.loc.to_f64() + Point::from((5.0, 5.0));
+        let drag = Some((id, start));
+        motion.step_scene(0.0, &scenes[1], cues(false, false), drag, pointer);
+        let scene = motion.scene(&scenes[1], drag, pointer, output(), 32, &[]);
+        let moved = pointer - start;
+        let dragged = scene.previews.iter().rfind(|p| p.id == id && !p.active);
+        let (at, rest) = (dragged.unwrap().rect.loc, grabbed.unwrap().rect.loc);
+        assert_eq!(at, (rest.to_f64() + moved).to_i32_round::<i32>());
+        let (_, slot) = scene.placeholder.expect("a placeholder");
+        assert!(
+            scene.thumbnails.iter().all(|t| !t.rect.overlaps(slot)),
+            "{slot:?} {:?}",
+            scene.thumbnails
+        );
+        assert!(scene.thumbnails[2].rect.loc.x > third.loc.x);
+        let dragged = scene.previews.iter().rfind(|p| p.id == id && !p.active);
+        assert!(
+            dragged.unwrap().rect.to_f64().contains(pointer),
+            "{dragged:?}"
+        );
+    }
+
+    #[test]
+    fn an_invisible_active_thumbnail_has_no_ring_and_the_placeholder_stays() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        show_placeholder(&mut scene, 1);
+        scene.thumbnails[0].alpha = 0.0;
+        let decor = thumbnail_decor(&scene, BLUE);
+        let slot = scene.placeholder.unwrap().1;
+        let center = (slot.loc.x + slot.size.w / 2, slot.loc.y + slot.size.h / 2);
+        let color = decor
+            .iter()
+            .rfind(|(_, rects)| rects.iter().any(|r| r.contains(center)))
+            .expect("a placeholder")
+            .0;
+        assert!(color[0] > 0.9, "{color:?}");
+        let ring = scene.thumbnails[0].rect;
+        let beside = (ring.loc.x - 1, ring.loc.y + ring.size.h / 2);
+        assert!(!decor
+            .iter()
+            .any(|(_, rects)| rects.iter().any(|r| r.contains(beside))));
+    }
+
+    #[test]
+    fn thumbnail_changes_keep_rtl_columns_and_the_motion_policy() {
+        let rtl = Arrangement {
+            rtl: true,
+            ..Arrangement::default()
+        };
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        for arrangement in [rtl, column] {
+            let scenes = [0, 1, 2].map(|i| thumbnail_scene(i, arrangement));
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+            for to in [&scenes[1], &scenes[2]] {
+                motion.step_scene(0.0, to, cues(false, false), None, AWAY);
+                motion.step_scene(100.0, to, cues(false, false), None, AWAY);
+                let mid = drawn(&motion, to).thumbnails;
+                // Neighbours never overlap while the room opens or closes.
+                for pair in mid.windows(2).filter(|p| p.iter().all(|t| t.alpha == 1.0)) {
+                    assert!(!pair[0].rect.overlaps(pair[1].rect), "{mid:?}");
+                }
+                if arrangement.rtl {
+                    assert!(mid[0].rect.loc.x > mid[1].rect.loc.x, "{mid:?}");
+                } else {
+                    assert!(mid[0].rect.loc.y < mid[1].rect.loc.y, "{mid:?}");
+                    assert!(mid.iter().all(|t| t.rect.size.h <= 26));
+                }
+                motion.step_scene(300.0, to, cues(false, false), None, AWAY);
+                assert_eq!(drawn(&motion, to), *to);
+            }
+        }
+        let scenes = [0, 1].map(|i| thumbnail_scene(i, Arrangement::default()));
+        for (motion_policy, duration) in [
+            (OFF, None),
+            (FADE_ONLY, None),
+            (
+                MotionPolicy {
+                    slowdown_milli: 2000,
+                    ..FULL
+                },
+                Some(800.0),
+            ),
+        ] {
+            let cues = OverviewCues {
+                motion: motion_policy,
+                ..cues(false, false)
+            };
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &scenes[0], cues, None, AWAY);
+            motion.step_scene(0.0, &scenes[1], cues, None, AWAY);
+            assert_eq!(
+                motion.diagnostics()["morph"]["duration_ms"].as_f64(),
+                duration
+            );
+            if duration.is_none() {
+                assert_eq!(drawn(&motion, &scenes[1]), scenes[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn each_thumbnail_is_painted_at_its_own_opacity() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        scene.thumbnails[3].alpha = 0.5;
+        let decor = thumbnail_decor(&scene, BLUE);
+        let color_at = |t: &WorkspaceCard| {
+            let at = (t.rect.loc.x + t.rect.size.w / 2, t.rect.loc.y + 2);
+            decor
+                .iter()
+                .rfind(|(_, rects)| rects.iter().any(|r| r.contains(at)))
+                .unwrap()
+                .0
+        };
+        assert_eq!(color_at(&scene.thumbnails[1])[0], 70.0 / 255.0);
+        assert!((color_at(&scene.thumbnails[3])[0] - 52.0 / 255.0).abs() < 1e-6);
+    }
+
+    /// GNOME 51.2's preview growth, pointer onto a preview and off it:
+    /// the window actor's rectangle and scale at 0, 50, 100, 150, 200 and
+    /// 250 ms (capture run 51723243515, `overview-hover-panel.js`; every
+    /// transition 200 ms `EASE_OUT_QUAD`, no delay). The preview under test
+    /// takes GNOME's resting rectangle, so only the growth is compared. The
+    /// overlay's fade is the GTK shell's (`preview_chrome.rs`).
+    #[test]
+    fn hover_matches_the_gnome_51_capture() {
+        const REST: [f64; 4] = [336.0, 156.0, 608.0, 456.0];
+        const ENTER: [([f64; 4], f64); 6] = [
+            (REST, 1.0),
+            ([333.8125, 154.3594, 612.375, 459.2812], 1.0072),
+            ([332.25, 153.1875, 615.5, 461.625], 1.0123),
+            ([331.3125, 152.4844, 617.375, 463.0312], 1.0154),
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+        ];
+        const LEAVE: [([f64; 4], f64); 6] = [
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+            ([333.1875, 153.8906, 613.625, 460.2188], 1.0093),
+            ([334.75, 155.0625, 610.5, 457.875], 1.0041),
+            ([335.6875, 155.7656, 608.625, 456.4688], 1.001),
+            (REST, 1.0),
+            (REST, 1.0),
+        ];
+        assert_eq!(HOVER_MS, 200.0);
+        let windows = [win(1, 0, 320, 182, 640, 480)];
+        let mut base = layout(output(), 32, &[0], 0, &windows);
+        let [x, y, w, h] = REST;
+        base.previews[0].rect =
+            Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
+        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+        let rest_scale = base.previews[0].scale;
+        let center = Point::from((x + w / 2.0, y + h / 2.0));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
+        for (name, pointer, gnome) in [("enter", center, ENTER), ("leave", AWAY, LEAVE)] {
+            motion.step_scene(0.0, &base, cues(false, false), None, pointer);
+            if name == "leave" {
+                // GNOME's samples start after the idle timeout.
+                motion.step_scene(
+                    HOVER_LEAVE_DELAY_MS,
+                    &base,
+                    cues(false, false),
+                    None,
+                    pointer,
+                );
+            }
+            for (i, (rect, scale)) in gnome.into_iter().enumerate() {
+                let dt = if i == 0 { 0.0 } else { 50.0 };
+                motion.step_scene(dt, &base, cues(false, false), None, pointer);
+                let scene = motion.scene(&base, None, pointer, output(), 32, &windows);
+                let p = scene.previews[0];
+                let drawn = [p.exact.loc.x, p.exact.loc.y, p.exact.size.w, p.exact.size.h];
+                for (ours, theirs) in drawn.into_iter().zip(rect) {
+                    // GNOME's samples are rounded to 4 decimals.
+                    assert!(
+                        (ours - theirs).abs() <= 1e-3,
+                        "{name} {i}: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+                assert!((p.scale / rest_scale - scale).abs() <= 1e-4, "{name} {i}");
+                // The published rectangle is in whole pixels.
+                assert!(
+                    (f64::from(p.rect.size.w) - rect[2]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.loc.x) - rect[0]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.size.h) - rect[3]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.loc.y) - rect[1]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn hover_grows_over_200_ms_out_quad() {
         let windows = [win(1, 0, 320, 182, 640, 420)];
@@ -4596,7 +6685,9 @@ mod tests {
             motion.scene(&base, None, center, output(), 32, &windows),
             full
         );
-        // Leaving shrinks it back over the same time.
+        // Leaving shrinks it back over the same time, after the delay.
+        motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
+        motion.step_scene(HOVER_LEAVE_DELAY_MS, &base, cues(false, false), None, AWAY);
         motion.step_scene(100.0, &base, cues(false, false), None, AWAY);
         let leaving = motion.scene(&base, None, AWAY, output(), 32, &windows);
         assert_eq!(leaving.hovered, None);
@@ -4606,6 +6697,256 @@ mod tests {
             motion.scene(&base, None, AWAY, output(), 32, &windows),
             base
         );
+    }
+
+    /// Two previews, the first one hovered and fully grown.
+    fn hovering() -> (OverviewMotion, OverviewLayout, Point<f64, Logical>) {
+        let windows = [win(1, 0, 40, 100, 560, 420), win(2, 0, 660, 100, 560, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let center = center_of(&base, 1);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, center);
+        motion.step_scene(HOVER_MS, &base, cues(false, false), None, center);
+        assert_eq!(motion.hovered(), Some(1));
+        (motion, base, center)
+    }
+
+    fn center_of(layout: &OverviewLayout, id: u64) -> Point<f64, Logical> {
+        let r = layout.previews.iter().find(|p| p.id == id).unwrap().rect;
+        Point::from((
+            f64::from(r.loc.x + r.size.w / 2),
+            f64::from(r.loc.y + r.size.h / 2),
+        ))
+    }
+
+    fn growth_of(motion: &OverviewMotion, id: u64) -> f64 {
+        motion
+            .hover
+            .iter()
+            .find(|(h, _)| *h == id)
+            .map_or(0.0, |(_, t)| t.value())
+    }
+
+    /// Step with the pointer away from every preview.
+    fn away(motion: &mut OverviewMotion, base: &OverviewLayout, dt: f64) {
+        motion.step_scene(dt, base, cues(false, false), None, AWAY);
+    }
+
+    #[test]
+    fn leaving_a_preview_keeps_it_hovered_for_750_ms() {
+        let (mut motion, base, _) = hovering();
+        // The frame that sees the pointer leave counts none of the time
+        // before it.
+        away(&mut motion, &base, 5000.0);
+        away(&mut motion, &base, 749.0);
+        assert_eq!(motion.hovered(), Some(1));
+        assert_eq!(growth_of(&motion, 1), 1.0);
+        assert!(motion.animating(), "frames keep coming for the timeout");
+        let mut published = base.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published.hovered, Some(1));
+        // Then the 200 ms shrink starts from full size.
+        away(&mut motion, &base, 1.0);
+        assert_eq!(motion.hovered(), None);
+        assert_eq!(growth_of(&motion, 1), 1.0);
+        let mut published = base.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published, base);
+        away(&mut motion, &base, 100.0);
+        assert!((growth_of(&motion, 1) - (1.0 - ease_out_quad(0.5))).abs() < 1e-9);
+        away(&mut motion, &base, 100.0);
+        assert_eq!(growth_of(&motion, 1), 0.0);
+        away(&mut motion, &base, 16.0);
+        assert!(!motion.animating());
+    }
+
+    #[test]
+    fn entering_another_preview_ends_the_hover_leave_delay_at_once() {
+        let (mut motion, base, _) = hovering();
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 100.0);
+        let other = center_of(&base, 2);
+        motion.step_scene(0.0, &base, cues(false, false), None, other);
+        assert_eq!(motion.hovered(), Some(2));
+        motion.step_scene(100.0, &base, cues(false, false), None, other);
+        assert!(growth_of(&motion, 1) < 1.0);
+    }
+
+    #[test]
+    fn returning_to_a_preview_cancels_the_hover_leave_delay() {
+        let (mut motion, base, center) = hovering();
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 700.0);
+        motion.step_scene(16.0, &base, cues(false, false), None, center);
+        assert_eq!((motion.hovered(), growth_of(&motion, 1)), (Some(1), 1.0));
+        // Leaving again waits the whole delay again.
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 700.0);
+        assert_eq!(motion.hovered(), Some(1));
+    }
+
+    #[test]
+    fn a_drag_closing_or_a_lost_window_cancels_the_hover_leave_delay() {
+        let delayed = || {
+            let (mut motion, base, center) = hovering();
+            away(&mut motion, &base, 0.0);
+            assert_eq!(motion.hovered(), Some(1));
+            (motion, base, center)
+        };
+        let (mut motion, base, center) = delayed();
+        motion.step_scene(16.0, &base, cues(false, false), Some((2, center)), AWAY);
+        assert_eq!(motion.hovered(), None);
+
+        // Closing: the first frame still draws the overview settled.
+        let (mut motion, base, _) = delayed();
+        let closing = OverviewCues {
+            open: false,
+            ..cues(false, false)
+        };
+        motion.step_scene(16.0, &base, closing, None, AWAY);
+        assert_eq!(motion.hovered(), None);
+
+        let (mut motion, base, _) = delayed();
+        motion.step_progress(0.0, false, FULL);
+        motion.step_progress(16.0, false, FULL);
+        away(&mut motion, &base, 16.0);
+        assert_eq!(motion.hovered(), None);
+
+        // The window goes, or the layout no longer holds its preview.
+        let (mut motion, base, _) = delayed();
+        let mut gone = base.clone();
+        gone.previews.retain(|p| p.id != 1);
+        let mut published = gone.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published.hovered, None);
+        away(&mut motion, &gone, 16.0);
+        assert_eq!(motion.hovered(), None);
+    }
+
+    /// The delay is GNOME's idle timeout, not an animation.
+    #[test]
+    fn the_hover_leave_delay_ignores_the_motion_policy() {
+        let slow = MotionPolicy {
+            slowdown_milli: 4000,
+            ..FULL
+        };
+        for motion_policy in [FADE_ONLY, OFF, slow] {
+            let (mut motion, base, _) = hovering();
+            let cues = OverviewCues {
+                motion: motion_policy,
+                ..cues(false, false)
+            };
+            motion.step_scene(0.0, &base, cues, None, AWAY);
+            motion.step_scene(749.0, &base, cues, None, AWAY);
+            assert_eq!(motion.hovered(), Some(1), "{motion_policy:?}");
+            assert!(motion.animating());
+            motion.step_scene(1.0, &base, cues, None, AWAY);
+            assert_eq!(motion.hovered(), None, "{motion_policy:?}");
+            // One more frame tells the shell, even with the shrink snapped.
+            assert!(motion.animating(), "{motion_policy:?}");
+        }
+    }
+
+    /// GNOME 51.2's window drag (run 51813661867, artifact
+    /// gnome51-overview-drag, `scripts/tuna-gnome-reference
+    /// --overview-drag`): the dragged preview's rectangle and opacity at
+    /// 0, 50, 100, 125, 150, 200, 250 and 300 ms, shrinking as the drag
+    /// begins and gliding home when dropped on nothing. Its transitions
+    /// are 250 ms `EASE_OUT_QUAD` with no delay. The preview under test
+    /// takes GNOME's resting rectangle, grabbed at its center, and
+    /// GNOME's pointer.
+    ///
+    /// As the drag begins GNOME places the preview from its scale's
+    /// `new-frame` handler, so in the capture its position trails its
+    /// size by one sample; Tuna places both together. Each GNOME position
+    /// is therefore held to where Tuna drew the sample before.
+    #[test]
+    fn the_window_drag_matches_the_gnome_51_capture() {
+        const TIMES: [f64; 8] = [0.0, 50.0, 100.0, 125.0, 150.0, 200.0, 250.0, 300.0];
+        const REST: [f64; 4] = [195.0, 256.3984, 428.5, 299.9531];
+        const BEGIN: [[f64; 4]; 8] = [
+            [255.0, 316.3984, 428.5, 299.9531],
+            [255.0, 316.3984, 366.3984, 256.4805],
+            [286.0859, 338.1367, 318.1016, 222.6719],
+            [310.2656, 355.043, 299.125, 209.3906],
+            [319.7617, 361.6875, 283.6016, 198.5195],
+            [327.5352, 367.1211, 262.8984, 184.0312],
+            [337.8984, 374.3672, 256.0, 179.1992],
+            [341.3516, 376.7852, 256.0, 179.1992],
+        ];
+        const CANCEL: [[f64; 4]; 8] = [
+            [-108.1484, 610.3867, 256.0, 179.1992],
+            [0.9844, 482.9492, 318.1016, 222.6719],
+            [85.8672, 383.832, 366.3984, 256.4805],
+            [119.2109, 344.8945, 385.375, 269.7617],
+            [146.4961, 313.0352, 400.8984, 280.6328],
+            [182.875, 270.5586, 421.5977, 295.1211],
+            [195.0, 256.3984, 428.5, 299.9492],
+            [195.0, 256.3984, 428.5, 299.9492],
+        ];
+        const CANCEL_OPACITY: [f64; 8] = [100.0, 155.0, 199.0, 216.0, 230.0, 248.0, 255.0, 255.0];
+        assert_eq!((DRAG_SCALE_MS, SNAP_BACK_MS), (250.0, 250.0));
+        let windows = [win(1, 0, 320, 182, 640, 448)];
+        let mut base = layout(output(), 32, &[0], 0, &windows);
+        let [x, y, w, h] = REST;
+        base.previews[0].rect = Rectangle::new((195, 256).into(), (429, 300).into());
+        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+        let start = Point::from((x + w / 2.0, y + h / 2.0));
+        let held = Point::from((start.x + 60.0, start.y + 60.0));
+        let away = Point::from((20.0, 700.0));
+        let drag = Some((1, start));
+        // The capture rounds to 4 decimals, and Clutter computes in floats.
+        let near = |ours: f64, gnome: f64, what: &str| {
+            assert!(
+                (ours - gnome).abs() <= 0.15,
+                "{what}: {ours}, GNOME {gnome}"
+            );
+        };
+        let drawn = |scene: &OverviewLayout| {
+            let p = *scene.previews.iter().find(|p| p.id == 1).unwrap();
+            let r = p.exact;
+            (
+                [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                (f64::from(p.alpha) * 255.0).floor(),
+            )
+        };
+
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        let (mut at, mut before) = (0.0, None);
+        for (t, gnome) in TIMES.into_iter().zip(BEGIN) {
+            motion.step_scene(t - at, &base, cues(false, false), drag, held);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, drag, held, output(), 32, &windows));
+            let placed: [f64; 4] = before.unwrap_or(rect);
+            let what = format!("drag-begin {t} ms {rect:?}");
+            near(placed[0], gnome[0], &what);
+            near(placed[1], gnome[1], &what);
+            near(rect[2], gnome[2], &what);
+            near(rect[3], gnome[3], &what);
+            assert_eq!(opacity, 100.0, "{what}");
+            before = Some(rect);
+        }
+
+        motion.step_scene(0.0, &base, cues(false, false), drag, away);
+        motion.drag_snap_back(FULL);
+        let mut at = 0.0;
+        for ((t, gnome), alpha) in TIMES.into_iter().zip(CANCEL).zip(CANCEL_OPACITY) {
+            motion.step_scene(t - at, &base, cues(false, false), None, away);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, None, away, output(), 32, &windows));
+            let what = format!("drag-cancel {t} ms {rect:?}");
+            for (ours, gnome) in rect.into_iter().zip(gnome) {
+                near(ours, gnome, &what);
+            }
+            assert!(
+                (opacity - alpha).abs() <= 1.0,
+                "{what}: opacity {opacity}, GNOME {alpha}"
+            );
+        }
     }
 
     #[test]
@@ -4672,8 +7013,8 @@ mod tests {
         motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
         motion.step_scene(125.0, &base, cues(false, true), None, AWAY);
         let mid = motion.scene(&base, None, AWAY, output(), 32, &windows);
-        assert!((mid.cards[0].alpha - 0.25).abs() < 1e-6);
-        assert!((mid.previews[0].alpha - 0.25).abs() < 1e-6);
+        assert!((mid.cards[0].alpha - 0.0625).abs() < 1e-6);
+        assert!((mid.previews[0].alpha - 0.0625).abs() < 1e-6);
         assert!(!motion.search_covers());
         motion.step_scene(125.0, &base, cues(false, true), None, AWAY);
         assert!(motion.search_covers());

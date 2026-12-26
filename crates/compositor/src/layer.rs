@@ -24,6 +24,7 @@
 
 use smithay::{
     delegate_layer_shell,
+    desktop::PopupManager,
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{Logical, Rectangle, Size},
@@ -236,7 +237,13 @@ pub enum BoxPointerLayer {
     /// The GTK shell's top bar: its grabbed popups are menus, the others
     /// tooltips.
     Panel,
-    /// The login screen, in greeter mode: grabbed popups, as on the bar.
+    /// The login screen, in greeter mode: grabbed popups, as on the bar,
+    /// and its on-screen keyboard's, which take no grab and share the
+    /// layer with tooltips. GTK positions the keyboard's popovers above
+    /// their key and every tooltip below what it describes, so an
+    /// ungrabbed popup asked for above is the keyboard's. GTK's own
+    /// ungrabbed popovers above a text entry (touch's selection bubble
+    /// and magnifier) are asked for the same way and close so too.
     LoginScreen,
     /// The shell's on-screen keyboard: every popup directly on it is one.
     /// They are GNOME's `NoGrabPopup` and take no grab, so the text field
@@ -255,9 +262,17 @@ impl BoxPointerLayer {
         }
     }
 
-    /// Whether a popup directly on this layer is a BoxPointer menu.
-    pub fn is_menu(self, grabbed: bool) -> bool {
-        grabbed || self == Self::Keyboard
+    /// The kind of BoxPointer menu a popup directly on this layer is, or
+    /// `None` for a tooltip. `positioned_above` is whether its client's
+    /// positioner asked for it above its anchor
+    /// ([`crate::popup::positioned_above`]).
+    pub fn menu_kind(self, grabbed: bool, positioned_above: bool) -> Option<MenuKind> {
+        match self {
+            Self::Keyboard => Some(MenuKind::NoGrab),
+            _ if grabbed => Some(MenuKind::Grabbed),
+            Self::LoginScreen if positioned_above => Some(MenuKind::NoGrab),
+            Self::Panel | Self::LoginScreen => None,
+        }
     }
 
     /// Whether `CloseMenuUnanimated`, a hidden panel button's request, can
@@ -265,12 +280,24 @@ impl BoxPointerLayer {
     pub fn closes_unanimated(self) -> bool {
         self == Self::Panel
     }
+}
 
+/// How a BoxPointer menu is shown, which decides how its close behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// A menu holding a grab (`PopupMenu`).
+    Grabbed,
+    /// An on-screen keyboard's popup, the shell's or the login screen's
+    /// (`keyboard.js` `NoGrabPopup`).
+    NoGrab,
+}
+
+impl MenuKind {
     /// Whether a popup opening where another one closes is that menu
-    /// opening again. The keyboard makes a new popup each time, so only
-    /// the key it stands on tells; elsewhere a menu keeps its surface.
+    /// opening again. A keyboard makes a new popup each time, so only
+    /// the key it stands on tells; a grabbed menu keeps its surface.
     pub fn reopens_by_anchor(self) -> bool {
-        self == Self::Keyboard
+        self == Self::NoGrab
     }
 }
 
@@ -483,7 +510,12 @@ fn layer_order(layer: Layer) -> u8 {
 }
 
 /// Where a layer surface of `namespace` on `layer` stacks, lowest
-/// first: by layer, and within its layer the top bar above the rest.
+/// first: by layer, and within its layer the dash above the rest and the
+/// top bar above that. GNOME adds its app display to the overview's
+/// controls before the dash (overviewControls.js), so the app grid slides
+/// up from below the monitor behind the dash. Menus draw with their
+/// surface (the grid's, or a search result's), so while a surface
+/// `has_menu` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -491,15 +523,21 @@ fn layer_order(layer: Layer) -> u8 {
 /// not the date menu or quick settings hanging off the bar, were drawn
 /// on top. Popups draw with their parent ([`layer_layout`]'s callers),
 /// so raising the bar raises its menus too.
-fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
-    (layer_order(layer), is_top_bar_namespace(namespace))
+fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
+    let within = match namespace {
+        _ if is_top_bar_namespace(namespace) => 3,
+        _ if has_menu => 2,
+        tuna_shell_control::DASH_NAMESPACE => 1,
+        _ => 0,
+    };
+    (layer_order(layer), within)
 }
 
 /// Render placement for mapped layer surfaces: position from the
 /// client anchor, size from the last configured server state.
 /// Surfaces with no configured size yet are skipped. Sorted
-/// background-to-overlay, the top bar last in its layer
-/// ([`stack_rank`]), otherwise in creation order; callers draw windows
+/// background-to-overlay, the dash and then the top bar last in their
+/// layer ([`stack_rank`]), otherwise in creation order; callers draw windows
 /// first, then these, each with its popups. A top bar on an output a
 /// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]),
 /// as is every top bar while hidden ([`State::set_top_bar_hidden`]).
@@ -516,12 +554,41 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             .iter()
             .find(|record| &record.surface == surface)
             .map_or("", |record| record.namespace.as_str());
-        stack_rank(*layer, namespace)
+        stack_rank(*layer, namespace, has_menu(state, surface))
     });
     placed
         .into_iter()
         .map(|(surface, origin, layer, _)| (surface, origin, layer))
         .collect()
+}
+
+/// The namespace of the layer surface the pointer is on, itself or one of
+/// its popups or subsurfaces. None while it is on nothing or on a window.
+pub fn pointer_focus_namespace(state: &State) -> Option<String> {
+    let mut surface = state.seat.get_pointer()?.current_focus()?;
+    while let Some(parent) = smithay::wayland::compositor::get_parent(&surface) {
+        surface = parent;
+    }
+    if let Some(popup) = state.popups.find_popup(&surface) {
+        surface = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+    }
+    state
+        .panel_surfaces
+        .iter()
+        .find(|record| record.surface == surface)
+        .map(|record| record.namespace.clone())
+}
+
+/// Whether a menu is open on `surface`: a popup holding the grab. An
+/// input method's candidate popup stays tracked on a surface while it
+/// shows nothing, and neither it nor a tooltip takes a grab (#3073).
+fn has_menu(state: &State, surface: &WlSurface) -> bool {
+    PopupManager::popups_for_surface(surface).any(|(popup, _)| {
+        state
+            .popup_grab
+            .iter()
+            .any(|grabbed| grabbed.wl_surface() == popup.wl_surface())
+    })
 }
 
 /// Where a mapped layer surface sits, in view or not: a top bar
@@ -1084,8 +1151,8 @@ impl State {
 mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
-        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
-        OVERVIEW_KEYNAV_NAMESPACES,
+        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, MenuKind,
+        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
 
     #[test]
@@ -1104,16 +1171,18 @@ mod tests {
             (Layer::Top, tuna_shell_control::DOCK_NAMESPACE),
         ];
         let mut stack = mapped.to_vec();
-        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace));
+        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace, false));
         let stack: Vec<&str> = stack.iter().map(|(_, namespace)| *namespace).collect();
         assert_eq!(
             stack,
             [
                 "a-desktop-widget",
                 tuna_shell_control::OVERVIEW_NAMESPACE,
-                tuna_shell_control::DASH_NAMESPACE,
                 tuna_shell_control::APP_GRID_NAMESPACE,
                 tuna_shell_control::DOCK_NAMESPACE,
+                // The app grid slides up from below the monitor behind
+                // the dash, as GNOME adds its app display under the dash.
+                tuna_shell_control::DASH_NAMESPACE,
                 tuna_shell_control::GTK_PANEL_NAMESPACE,
                 // The Overlay layer still covers the bar (the folder
                 // dialog, banners, OSDs, modal dialogs).
@@ -1125,8 +1194,28 @@ mod tests {
             tuna_shell_control::PANEL_NAMESPACE,
             tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
         ] {
-            assert!(stack_rank(Layer::Top, bar) > stack_rank(Layer::Top, "other"));
-            assert!(stack_rank(Layer::Top, bar) < stack_rank(Layer::Overlay, "other"));
+            assert!(stack_rank(Layer::Top, bar, false) > stack_rank(Layer::Top, "other", false));
+            assert!(
+                stack_rank(Layer::Top, bar, false) < stack_rank(Layer::Overlay, "other", false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_surface_with_an_open_menu_stacks_above_the_dash() {
+        // The menu draws with its surface and may reach the dash (or the
+        // dock): an app's in the grid or on a search result, say.
+        let rank = |namespace, popup| stack_rank(Layer::Top, namespace, popup);
+        let dash = tuna_shell_control::DASH_NAMESPACE;
+        let bar = tuna_shell_control::GTK_PANEL_NAMESPACE;
+        for surface in [
+            tuna_shell_control::APP_GRID_NAMESPACE,
+            tuna_shell_control::OVERVIEW_NAMESPACE,
+            tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+        ] {
+            assert!(rank(surface, false) < rank(dash, false), "{surface}");
+            assert!(rank(surface, true) > rank(dash, false), "{surface}");
+            assert!(rank(surface, true) < rank(bar, false), "{surface}");
         }
     }
 
@@ -1151,15 +1240,31 @@ mod tests {
     }
 
     #[test]
-    fn only_the_keyboards_popups_are_menus_without_a_grab() {
-        use BoxPointerLayer::{Keyboard, LoginScreen, Panel};
-        // keyboard.js NoGrabPopup: no grab, and no tooltips beside them.
-        assert!(Keyboard.is_menu(false));
-        // An ungrabbed popup of the bar or the login screen is a tooltip
-        // (or, at the login screen, its keyboard's popup).
-        for layer in [Panel, LoginScreen] {
-            assert!(!layer.is_menu(false), "{layer:?}");
-            assert!(layer.is_menu(true), "{layer:?}");
+    fn a_grabbed_popup_is_a_menu_and_the_bars_others_are_tooltips() {
+        use BoxPointerLayer::{LoginScreen, Panel};
+        for above in [false, true] {
+            for layer in [Panel, LoginScreen] {
+                // The login screen's bottom menus stand above their buttons.
+                assert_eq!(
+                    layer.menu_kind(true, above),
+                    Some(MenuKind::Grabbed),
+                    "{layer:?}"
+                );
+            }
+            assert_eq!(Panel.menu_kind(false, above), None);
+        }
+    }
+
+    #[test]
+    fn the_login_keyboards_popups_are_menus_and_its_tooltips_are_not() {
+        use BoxPointerLayer::{Keyboard, LoginScreen};
+        // keyboard.js NoGrabPopup: no grab. GTK positions a popover of a
+        // key above it and every tooltip below what it describes.
+        assert_eq!(LoginScreen.menu_kind(false, true), Some(MenuKind::NoGrab));
+        assert_eq!(LoginScreen.menu_kind(false, false), None);
+        // The shell's keyboard layer has no tooltips to tell apart.
+        for above in [false, true] {
+            assert_eq!(Keyboard.menu_kind(false, above), Some(MenuKind::NoGrab));
         }
     }
 

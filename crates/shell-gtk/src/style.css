@@ -172,9 +172,10 @@ popover.tuna-qs > contents {
   padding: 18px;
   border-radius: 36px;
   /* GNOME dims and undims the panel under a toggle menu over 400 ms
-     (quickSettings.js _setDimmed, ease-out-quad). */
-  transition: background-color 400ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
-    border-color 400ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+     (quickSettings.js _setDimmed, ease-out-quad, which this bezier is
+     exactly). */
+  transition: background-color 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1),
+    border-color 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1);
 }
 
 /* Not `.dimmed`: libadwaita (1.7+) styles that class `opacity: 0.55`,
@@ -186,7 +187,7 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 .tuna-qs .qs-dimmable {
-  transition: filter 400ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  transition: filter 400ms cubic-bezier(0.333333, 0.666667, 0.666667, 1);
 }
 
 .tuna-qs.qs-dimmed .qs-dimmable {
@@ -994,8 +995,7 @@ window.tuna-banners {
   font-size: 0.818em;
 }
 
-/* The header's round buttons: expand (banners) and close. Expanded, the
-   expand arrow turns over (messageList.js rotates it 180 degrees). */
+/* The header's round buttons: expand (banners) and close. */
 .message-expand-button,
 .message-close-button {
   min-width: 28px;
@@ -1010,10 +1010,6 @@ window.tuna-banners {
 .message-expand-button:hover,
 .message-close-button:hover {
   background-color: rgba(255, 255, 255, 0.25);
-}
-
-.message.expanded .message-expand-button image {
-  -gtk-icon-transform: rotate(180deg);
 }
 
 .message-content {
@@ -1289,9 +1285,9 @@ window.tuna-switcher {
 window.tuna-end-session,
 window.tuna-audio-device-selection {
   /* Measured off GNOME: brightness 0.5 at the center falling linearly
-     to about 0.15 in the corners (lightbox.js vignette). */
+     to 0.15 in the corners (lightbox.js vignette). */
   background-color: transparent;
-  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.854) 100%);
+  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.85) 100%);
 }
 
 .tuna-end-session .modal-dialog,
@@ -1304,6 +1300,17 @@ window.tuna-audio-device-selection {
   box-shadow: 0 12px 8px 12px rgba(0, 0, 0, 0.03);
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
+}
+
+/* The welcome dialog set aside: an ordinary window, so the card fills it. */
+window.tuna-end-session.tuna-welcome-aside {
+  background-color: #36363a;
+  background-image: none;
+}
+
+.tuna-welcome-aside .modal-dialog {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .tuna-end-session .modal-dialog-content-box,
@@ -1349,6 +1356,29 @@ window.tuna-audio-device-selection {
   outline: none;
   box-shadow: inset 0 0 0 2px rgb(121, 160, 208);
   background-color: rgba(121, 160, 208, 0.12);
+}
+
+/* The label over each value of a share confirmation (ADR 0020). */
+.tuna-share-prompt .share-prompt-field {
+  font-size: 0.818em;
+  opacity: 0.7;
+}
+
+/* The mount dialogs keep the card's spacing in margins: GTK's AT-SPI
+   extents leave out every ancestor's padding, which put the buttons of
+   V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER, and of a screen reader, about
+   40px above where they are drawn (#361). */
+.tuna-mount-operation .modal-dialog {
+  padding: 0;
+}
+
+.tuna-mount-operation .modal-dialog-content-box {
+  margin: 24px 24px 0;
+}
+
+.tuna-mount-operation .modal-dialog-button-box {
+  padding-top: 0;
+  margin: 6px 24px 24px;
 }
 
 /* gnome-shell 51's close dialog (closeDialog.js) over a window that
@@ -1555,7 +1585,12 @@ window.tuna-lock .unlock-power-card {
   background-color: rgba(30, 30, 30, 0.95);
   color: #fafafb;
   border-radius: 18px;
-  padding: 24px;
+}
+/* A margin, not padding on the card: GTK leaves padding out of AT-SPI
+   extents, so Cancel was announced 24px up and left of where it is drawn
+   and a click at its reported centre missed it (V-LOCK-POWER-MENU). */
+window.tuna-lock .unlock-power-content {
+  margin: 24px;
   min-width: 24em;
 }
 window.tuna-lock .unlock-power-card .message-dialog-title {
@@ -1964,6 +1999,11 @@ window.tuna-pad-osd {
   background: none;
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
+}
+/* The panel menus' shadow, not the theme's: high-contrast.css keeps a
+   clear one of the same extent. */
+window.tuna-pad-osd popover > contents {
+  box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
 }
 window.tuna-pad-osd .pad-osd-window {
   padding: 32px;
@@ -2837,16 +2877,19 @@ window.tuna-dock-edge > box {
   color: rgba(255, 255, 255, 0.55);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action {
+.tuna-app-remove .modal-dialog-button.destructive-action,
+.tuna-mount-operation .modal-dialog-button.destructive-action {
   color: #ff938c;
   background-color: rgba(255, 147, 139, 0.15);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action:hover {
+.tuna-app-remove .modal-dialog-button.destructive-action:hover,
+.tuna-mount-operation .modal-dialog-button.destructive-action:hover {
   background-color: rgba(255, 147, 139, 0.25);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action:focus {
+.tuna-app-remove .modal-dialog-button.destructive-action:focus,
+.tuna-mount-operation .modal-dialog-button.destructive-action:focus {
   box-shadow: inset 0 0 0 2px #ff938c;
   background-color: rgba(255, 147, 139, 0.2);
 }

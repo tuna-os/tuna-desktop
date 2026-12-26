@@ -9,6 +9,8 @@
 //! failure — missing file, unparsable URI, undecodable image,
 //! oversized output — degrades to the solid clear, never an error.
 
+use crate::overview::CardStyle;
+use crate::overview_card::{BackdropElement, Clip, ShadowBuffer};
 use crate::slideshow::{Sample, Timeline, MAX_XML_BYTES};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -17,6 +19,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use tuna_background::{BackgroundMetadata, PictureSettings};
+use tuna_shell_control::features::lock_effects::LockEffects;
 use tuna_wallpaper::background::Geometry;
 
 use smithay::backend::allocator::Fourcc;
@@ -120,6 +123,8 @@ struct CardCache {
     key: CardKey,
     buffer: MemoryRenderBuffer,
     margin: i32,
+    /// The picture alone, for a frame that rounds and shadows it.
+    content: MemoryRenderBuffer,
 }
 
 impl CardCache {
@@ -144,12 +149,46 @@ impl CardCache {
                 Some(opaque),
             ),
             margin: card.margin as i32,
+            content: MemoryRenderBuffer::from_slice(
+                &card.content,
+                Fourcc::Argb8888,
+                (
+                    (card.width - 2 * card.margin) as i32,
+                    (card.height - 2 * card.margin) as i32,
+                ),
+                1,
+                Transform::Normal,
+                None,
+            ),
         }
     }
 
     /// The size of the content this card was rendered with.
     fn rendered(&self) -> Size<i32, Physical> {
         (self.key.2, self.key.3).into()
+    }
+
+    /// The picture alone over `card`, clipped by `clip`.
+    fn picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        card: Rectangle<i32, Physical>,
+        clip: Clip,
+    ) -> Option<BackdropElement> {
+        let rendered = self.rendered();
+        // The whole picture, scaled into the card (#1106).
+        let whole = Rectangle::from_size((f64::from(rendered.w), f64::from(rendered.h)).into());
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            card.loc.to_f64(),
+            &self.content,
+            Some(clip.alpha),
+            Some(whole),
+            Some((card.size.w, card.size.h).into()),
+            Kind::Unspecified,
+        )
+        .ok()?;
+        Some(BackdropElement::clipped(element, clip))
     }
 
     /// The card drawn with its content over `card`.
@@ -269,12 +308,19 @@ pub struct Wallpaper {
     accent: Option<[f32; 3]>,
     /// Overview cards.
     cards: Vec<CardCache>,
+    /// The cards' shadow templates, one per output scale.
+    card_shadows: Vec<ShadowBuffer>,
+    /// Whether the last card was drawn with a live clip and shadow.
+    card_clipped: bool,
     /// Keep unfinished jobs counted across wallpaper/layout changes.
     card_pending: Vec<PendingCard>,
     /// The lock screen's blurred, dimmed copy, by URI and output size.
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
     /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
     lock_blurs: LockBlurs,
+    /// Blur my Shell's lockscreen effects (the `lock_effects` feature),
+    /// drawn only with its lock blur.
+    lock_effects: LockEffects,
     /// The copies Blur my Shell's static blur draws.
     stills: Stills,
     /// What each output size last showed, with the picture it is fading
@@ -297,23 +343,76 @@ pub struct Wallpaper {
 struct Blur {
     sigma: f32,
     brightness: f32,
+    /// The lockscreen pipeline's other effects; neutral elsewhere.
+    effects: LockEffects,
     key: Option<String>,
 }
 
 /// The lock background's look: `blur`'s sigma (physical pixels) and
-/// brightness under a cache key of its own, or GNOME's under the bare URI.
-fn lock_look(blur: Option<(f32, f32)>) -> Blur {
+/// brightness, with `effects`, under a cache key of its own, or GNOME's (no
+/// effects) under the bare URI.
+fn lock_look(blur: Option<(f32, f32)>, effects: LockEffects) -> Blur {
     match blur {
-        Some((sigma, brightness)) => Blur {
-            sigma,
-            brightness,
-            key: Some(format!("lock:{}:{}", sigma.to_bits(), brightness.to_bits())),
-        },
+        Some((sigma, brightness)) => {
+            let mut key = format!("lock:{}:{}", sigma.to_bits(), brightness.to_bits());
+            if !effects.is_neutral() {
+                key.push_str(&format!(
+                    ":{:?}:{}:{}:{}",
+                    effects.color_rgba_milli,
+                    effects.blend_mode,
+                    effects.noise_milli,
+                    effects.saturation_milli
+                ));
+            }
+            Blur {
+                sigma,
+                brightness,
+                effects,
+                key: Some(key),
+            }
+        }
         None => Blur {
             sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
             brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
+            effects: LockEffects::NEUTRAL,
             key: None,
         },
+    }
+}
+
+/// Blur my Shell's lockscreen effects on the blurred copy (`w` pixels
+/// wide, B, G, R, A bytes), in the live composite shader's order:
+/// saturation, grain, then the colour. Without Mutter's saturation and
+/// grain. No channel is left brighter than GNOME's lock screen can be, so
+/// a light colour cannot wash out the clock or the prompt.
+fn draw_lock_effects(pixels: &mut [u8], w: usize, effects: LockEffects) {
+    if effects.is_neutral() || w == 0 {
+        return;
+    }
+    let unit = |milli: u32| milli as f32 / 1000.0;
+    let saturation = unit(effects.saturation_milli);
+    let noise = unit(effects.noise_milli);
+    let tint = effects.color_rgba_milli.map(unit);
+    let mode = crate::background_blur::resolve_blend_mode(effects.blend_mode);
+    let cap = (tuna_wallpaper::LOCK_BRIGHTNESS * 255.0).round();
+    for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut color = [2, 1, 0].map(|c| f32::from(pixel[c]) / 255.0);
+        let luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+        color = color.map(|c| luma + (c - luma) * saturation);
+        if noise > 0.0 {
+            // The shader's `random_noise`, by the pixel: the same every time.
+            let dot = (i % w) as f32 * 0.067_110_56 + (i / w) as f32 * 0.005_837_15;
+            let random = (52.982_918 * dot.fract()).fract();
+            let grain = crate::background_blur::grain(random) * noise;
+            color = color.map(|c| c + grain);
+        }
+        if tint[3] > 0.0 {
+            let base = color.map(|c| c.clamp(0.0, 1.0));
+            color = crate::background_blur::apply_color(mode, base, tint);
+        }
+        for (channel, value) in [2, 1, 0].into_iter().zip(color) {
+            pixel[channel] = (value * 255.0).round().clamp(0.0, cap) as u8;
+        }
     }
 }
 
@@ -1045,6 +1144,13 @@ struct Paint {
 }
 
 impl Wallpaper {
+    /// Blur my Shell's lockscreen effects; whether they changed.
+    pub(crate) fn set_lock_effects(&mut self, effects: LockEffects) -> bool {
+        std::mem::replace(&mut self.lock_effects, effects) != effects
+    }
+    pub(crate) fn lock_effects(&self) -> LockEffects {
+        self.lock_effects
+    }
     pub(crate) fn set_wake(&self, wake: &crate::wake::Wake) {
         self.wake.connect(wake);
     }
@@ -1453,6 +1559,7 @@ impl Wallpaper {
         w: i32,
         h: i32,
         geometry: Geometry,
+        at: &[(f64, f64)],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let output = Size::<i32, Logical>::from((w, h));
         self.paint_state = None;
@@ -1460,7 +1567,7 @@ impl Wallpaper {
             if self.refresh_stage == Some("source-identity-pending") {
                 // A new source is still being looked at: keep showing the
                 // old picture, which the new one will fade in over.
-                return self.hold(renderer, output);
+                return self.hold(renderer, output, at);
             }
             // No picture to show at all: nothing to fade from later.
             self.shown.retain(|shown| shown.size != output);
@@ -1520,17 +1627,34 @@ impl Wallpaper {
         let fading = fading_at(shown, now, self.policy.slowdown());
         let buffer = shown.buffer.clone();
         self.fades.active = self.shown.iter().any(|s| s.fading.is_some());
-        let at = Point::<f64, Physical>::from((0.0, 0.0));
-        let mut elements = Vec::with_capacity(2);
+        let mut elements = Vec::with_capacity(2 * at.len());
         self.fades.value = fading.as_ref().map(|(_, alpha)| *alpha);
-        if let Some((old, alpha)) = fading {
+        if fading.is_some() {
             self.fades.animated_frames += 1;
+        }
+        // One copy per workspace in view (`workspace_slide`).
+        for &at in at {
+            let at = Point::<f64, Physical>::from(at);
+            if let Some((old, alpha)) = &fading {
+                elements.extend(
+                    MemoryRenderBufferRenderElement::from_buffer(
+                        renderer,
+                        at,
+                        old,
+                        Some(*alpha),
+                        None,
+                        Some(output),
+                        Kind::Unspecified,
+                    )
+                    .ok(),
+                );
+            }
             elements.extend(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
                     at,
-                    &old,
-                    Some(alpha),
+                    &buffer,
+                    None,
                     None,
                     Some(output),
                     Kind::Unspecified,
@@ -1538,34 +1662,24 @@ impl Wallpaper {
                 .ok(),
             );
         }
-        elements.extend(
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                at,
-                &buffer,
-                None,
-                None,
-                Some(output),
-                Kind::Unspecified,
-            )
-            .ok(),
-        );
         elements
     }
 
-    /// The picture `output` already shows, unchanged.
+    /// The picture `output` already shows, unchanged, at each of `at`.
     fn hold(
         &mut self,
         renderer: &mut GlesRenderer,
         output: Size<i32, Logical>,
+        at: &[(f64, f64)],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
-        self.shown
-            .iter()
-            .find(|s| s.size == output)
-            .and_then(|shown| {
+        let Some(shown) = self.shown.iter().find(|s| s.size == output) else {
+            return Vec::new();
+        };
+        at.iter()
+            .filter_map(|&at| {
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    Point::<f64, Physical>::from((0.0, 0.0)),
+                    Point::<f64, Physical>::from(at),
                     &shown.buffer,
                     None,
                     None,
@@ -1574,7 +1688,6 @@ impl Wallpaper {
                 )
                 .ok()
             })
-            .into_iter()
             .collect()
     }
 
@@ -1606,6 +1719,7 @@ impl Wallpaper {
             uri,
             lock_look(
                 blur.map(|(sigma, brightness)| (sigma * geometry.scale() as f32, brightness)),
+                self.lock_effects,
             ),
             lift,
             alpha,
@@ -1641,6 +1755,7 @@ impl Wallpaper {
             Blur {
                 sigma,
                 brightness: brightness.clamp(0.0, 1.0),
+                effects: LockEffects::NEUTRAL,
                 key: Some(key),
             },
             0,
@@ -1745,18 +1860,23 @@ impl Wallpaper {
                 .find(|l| l.uri == uri && l.size == Some(output))
                 .and_then(|l| l.pixels.clone());
             let Blur {
-                sigma, brightness, ..
+                sigma,
+                brightness,
+                effects,
+                ..
             } = blur;
             let pixels =
                 self.lock_blurs
                     .poll(&cached, output, full, &self.wake, move |full, size| {
-                        tuna_wallpaper::blur_dim_argb(
+                        let mut pixels = tuna_wallpaper::blur_dim_argb(
                             &full,
                             size.w as u32,
                             size.h as u32,
                             sigma,
                             brightness,
-                        )
+                        )?;
+                        draw_lock_effects(&mut pixels, size.w as usize, effects);
+                        Some(pixels)
                     })?;
             if self.locked.len() >= MAX_CARDS {
                 self.locked.remove(0);
@@ -2027,10 +2147,11 @@ impl Wallpaper {
         card: Rectangle<i32, Physical>,
         settled: Size<i32, Physical>,
         alpha: f32,
+        style: CardStyle,
         geometry: Geometry,
-    ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+    ) -> Vec<BackdropElement> {
         if card.size.w <= 0 || card.size.h <= 0 {
-            return None;
+            return Vec::new();
         }
         let rendered = if settled.w > 0 && settled.h > 0 {
             settled
@@ -2038,14 +2159,47 @@ impl Wallpaper {
             card.size
         };
         let uri = self.refresh(output, geometry).unwrap_or_default();
-        let key = self.request_card(&uri, output, work_top, rendered)?;
+        let Some(key) = self.request_card(&uri, output, work_top, rendered) else {
+            return Vec::new();
+        };
         let index = if card.size == rendered {
-            self.cards.iter().position(|c| c.key == key)?
+            self.cards.iter().position(|c| c.key == key)
         } else {
-            largest_render(&self.cards, &key)?
+            largest_render(&self.cards, &key)
+        };
+        let Some(index) = index else {
+            return Vec::new();
         };
         let index = touch(&mut self.cards, index);
-        self.cards[index].element(renderer, card, alpha)
+        let program = crate::overview_card::program(renderer);
+        self.card_clipped = program.is_some();
+        let Some(program) = program else {
+            // No shader: the baked card, its corner and shadow scaled
+            // with it.
+            return self.cards[index]
+                .element(renderer, card, alpha)
+                .map(BackdropElement::from)
+                .into_iter()
+                .collect();
+        };
+        let clip = Clip {
+            program,
+            radius: style.radius as f32,
+            alpha,
+        };
+        let Some(picture) = self.cards[index].picture(renderer, card, clip) else {
+            return Vec::new();
+        };
+        let scale = f64::from_bits(geometry.scale_bits);
+        let shadow = ShadowBuffer::at(&mut self.card_shadows, scale);
+        std::iter::once(picture)
+            .chain(shadow.elements(renderer, card, style.factor, alpha))
+            .collect()
+    }
+
+    /// Whether cards are drawn with a live clip radius and shadow.
+    pub(crate) fn clips_cards(&self) -> bool {
+        self.card_clipped
     }
 
     /// Prepare the common two-workspace picker during desktop painting, before
@@ -2058,6 +2212,8 @@ impl Wallpaper {
             return;
         }
         let top = (f64::from(crate::windows::WORK_AREA_TOP) * scale).round() as i32;
+        // Blurred here, once a scale, not on the first overview frame.
+        ShadowBuffer::at(&mut self.card_shadows, scale);
         for rendered in picker_card_sizes(output, scale) {
             self.request_card(uri, output, top, rendered);
         }
@@ -2150,6 +2306,7 @@ impl Wallpaper {
                     rendered.h as u32,
                     30.0 * scale,
                     tuna_wallpaper::Shadow {
+                        corner: 0.0,
                         dy: 4.0 * scale,
                         blur: 16.0 * scale,
                         spread: 4.0 * scale,
@@ -3361,7 +3518,7 @@ mod tests {
     #[test]
     fn the_locks_configured_blur_has_a_cache_key_of_its_own() {
         // GNOME's look: the constants, under the bare URI.
-        let gnome = lock_look(None);
+        let gnome = lock_look(None, LockEffects::NEUTRAL);
         assert_eq!(
             (gnome.sigma, gnome.brightness, gnome.key),
             (
@@ -3370,12 +3527,115 @@ mod tests {
                 None
             )
         );
-        let dim = lock_look(Some((15.0, 0.3)));
+        let dim = lock_look(Some((15.0, 0.3)), LockEffects::NEUTRAL);
         assert_eq!((dim.sigma, dim.brightness), (15.0, 0.3));
         let key = dim.key.unwrap();
         assert!(key.starts_with("lock:"), "{key}");
-        assert_ne!(Some(&key), lock_look(Some((30.0, 0.3))).key.as_ref());
-        assert_ne!(Some(&key), lock_look(Some((15.0, 0.4))).key.as_ref());
+        assert_ne!(
+            Some(&key),
+            lock_look(Some((30.0, 0.3)), LockEffects::NEUTRAL)
+                .key
+                .as_ref()
+        );
+        assert_ne!(
+            Some(&key),
+            lock_look(Some((15.0, 0.4)), LockEffects::NEUTRAL)
+                .key
+                .as_ref()
+        );
+    }
+
+    #[test]
+    fn lock_effects_tint_within_gnomes_brightness() {
+        // B, G, R, A: a dark grey, and GNOME's white at 0.65.
+        let source = [40, 40, 40, 255, 166, 166, 166, 255];
+        let drawn = |effects| {
+            let mut pixels = source;
+            draw_lock_effects(&mut pixels, 2, effects);
+            pixels
+        };
+        assert_eq!(drawn(LockEffects::NEUTRAL), source);
+        // A mode alone, or a clear colour, changes nothing either.
+        let clear = LockEffects {
+            color_rgba_milli: [1000, 1000, 1000, 0],
+            blend_mode: 2,
+            ..LockEffects::NEUTRAL
+        };
+        assert_eq!(drawn(clear), source);
+        let red = LockEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            ..LockEffects::NEUTRAL
+        };
+        assert_eq!(drawn(red), [20, 20, 148, 255, 83, 83, 166, 255]);
+        // White, Normal or Screen, never passes the cap.
+        for blend_mode in [0, 2] {
+            let white = LockEffects {
+                color_rgba_milli: [1000; 4],
+                blend_mode,
+                ..LockEffects::NEUTRAL
+            };
+            assert_eq!(drawn(white), [166, 166, 166, 255, 166, 166, 166, 255]);
+        }
+    }
+
+    #[test]
+    fn lock_effects_saturate_and_grain_the_same_way_every_time() {
+        let grey = LockEffects {
+            saturation_milli: 0,
+            ..LockEffects::NEUTRAL
+        };
+        let mut pixels = [0, 0, 100, 255];
+        draw_lock_effects(&mut pixels, 1, grey);
+        assert_eq!(pixels, [30, 30, 30, 255], "BT.601 luma of red");
+        let noisy = LockEffects {
+            noise_milli: 500,
+            ..LockEffects::NEUTRAL
+        };
+        let draw = || {
+            let mut pixels = [100u8; 16 * 4];
+            draw_lock_effects(&mut pixels, 4, noisy);
+            pixels
+        };
+        let first = draw();
+        assert_eq!(first, draw());
+        assert!(first.chunks(4).any(|p| p[0] != 100), "{first:?}");
+        assert!(first
+            .chunks(4)
+            .all(|p| p[0] <= 166 && p[0] == p[2] && p[3] == 100));
+    }
+
+    #[test]
+    fn the_locks_effects_have_a_cache_key_of_their_own() {
+        let tint = LockEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            ..LockEffects::NEUTRAL
+        };
+        let key = |effects| lock_look(Some((15.0, 0.3)), effects).key.unwrap();
+        let plain = key(LockEffects::NEUTRAL);
+        assert_eq!(
+            plain,
+            format!("lock:{}:{}", 15f32.to_bits(), 0.3f32.to_bits())
+        );
+        for other in [
+            tint,
+            LockEffects {
+                blend_mode: 2,
+                ..tint
+            },
+            LockEffects {
+                noise_milli: 1,
+                ..tint
+            },
+            LockEffects {
+                saturation_milli: 999,
+                ..tint
+            },
+        ] {
+            assert_ne!(key(other), plain);
+            assert_eq!(key(other) == key(tint), other == tint);
+        }
+        // GNOME's own look takes none.
+        assert_eq!(lock_look(None, tint).key, None);
     }
 
     #[test]
@@ -3536,6 +3796,7 @@ mod tests {
             28,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -3565,6 +3826,7 @@ mod tests {
             553,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -3695,6 +3957,7 @@ mod tests {
             rendered.h as u32,
             30.0 * scale,
             tuna_wallpaper::Shadow {
+                corner: 0.0,
                 dy: 4.0 * scale,
                 blur: 16.0 * scale,
                 spread: 4.0 * scale,
@@ -3720,10 +3983,10 @@ mod tests {
     /// painted everywhere and every card blended over it. The target
     /// starts green, as a last frame nothing may show through.
     #[cfg(feature = "drm")]
-    fn paint(
+    fn paint<E: smithay::backend::renderer::element::RenderElement<GlesRenderer>>(
         renderer: &mut GlesRenderer,
         size: Size<i32, Physical>,
-        cards: &[MemoryRenderBufferRenderElement<GlesRenderer>],
+        cards: &[E],
         culled: bool,
     ) -> Vec<u8> {
         use crate::occlusion::{draw_planned, Occlusion};
@@ -3769,6 +4032,7 @@ mod tests {
     /// 1280x800 output.
     fn flat_card(uri: &str, w: i32, h: i32, top: i32) -> CardCache {
         let shadow = tuna_wallpaper::Shadow {
+            corner: 0.0,
             dy: 1.0,
             blur: 2.0,
             spread: 1.0,
@@ -3932,6 +4196,102 @@ mod tests {
             }
             assert_eq!(cards[0].src(), whole, "{card:?} samples the whole buffer");
         }
+    }
+
+    /// #1111: the card's corner is clipped to the frame's radius, in
+    /// output pixels whatever size the card is drawn, over a shadow of
+    /// its own size, and what it names opaque hides only what it covers.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn cards_clip_to_the_frames_radius_over_an_unscaled_shadow() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("card GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let program = crate::overview_card::program(&mut renderer).expect("clip shader compiles");
+        let gains = crate::night_light::ColorGains {
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+        };
+        let tint = crate::wellbeing_effects::FrameColor::night_light(&mut renderer, Some(gains))
+            .expect("tint");
+        assert!(tint.clip_program.is_some(), "tinted clip shader compiles");
+        let frame = Size::<i32, Physical>::from((400, 300));
+        let cache = quartered_card((400, 240), (240, 144).into());
+        let mut shadow = Vec::new();
+        for (w, h) in [(240, 144), (320, 192)] {
+            let card = Rectangle::new((40, 50).into(), (w, h).into());
+            for radius in [0.0, 30.0] {
+                let clip = Clip {
+                    program: program.clone(),
+                    radius,
+                    alpha: 1.0,
+                };
+                let mut elements = vec![cache.picture(&mut renderer, card, clip).unwrap()];
+                let template = ShadowBuffer::at(&mut shadow, 1.0);
+                elements.extend(template.elements(&mut renderer, card, 1.0, 1.0));
+                let culled = paint(&mut renderer, frame, &elements, true);
+                let blended = paint(&mut renderer, frame, &elements, false);
+                assert!(
+                    culled == blended,
+                    "{card:?} radius {radius}: opaque regions"
+                );
+                let at = |x: i32, y: i32| {
+                    let i = ((y * frame.w + x) * 4) as usize;
+                    [culled[i], culled[i + 1], culled[i + 2]]
+                };
+                // 5 px in from the corner: the picture square, the
+                // shadowed backdrop rounded by 30.
+                let corner = at(45, 55);
+                if radius == 0.0 {
+                    assert_eq!(corner, QUARTERS[0], "{card:?}");
+                } else {
+                    assert!(corner[0] < BACKDROP[0], "{card:?}: {corner:?}");
+                }
+                // 9 px in from the corner along the diagonal is inside
+                // a 30 px arc.
+                assert_eq!(at(40 + 10, 50 + 10), QUARTERS[0], "{card:?}");
+                // The shadow darkens 10 px below the card and is gone
+                // past its 25 px margin, at either size.
+                assert!(at(40 + w / 2, 50 + h + 10)[0] < BACKDROP[0], "{card:?}");
+                assert_eq!(at(40 + w / 2, 50 + h + 26), BACKDROP, "{card:?}");
+                assert_eq!(at(40 - 27, 50 + h / 2), BACKDROP, "{card:?}");
+            }
+        }
+    }
+
+    /// Outputs at different scales take turns on the one cache: each
+    /// keeps its template, so its shadow elements keep their identity
+    /// and a settled overview stays undamaged.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn each_output_scale_keeps_its_shadow_template() {
+        use smithay::backend::renderer::element::Element as _;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("card GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let card = Rectangle::new((40, 50).into(), (240, 144).into());
+        let mut shadows = Vec::new();
+        let mut ids = |scale: f64| {
+            ShadowBuffer::at(&mut shadows, scale)
+                .elements(&mut renderer, card, scale, 1.0)
+                .iter()
+                .map(|element| element.id().clone())
+                .collect::<Vec<_>>()
+        };
+        let one = ids(1.0);
+        let two = ids(2.0);
+        assert_eq!(one.len(), 8);
+        assert_ne!(one, two);
+        assert_eq!(ids(1.0), one, "scale 1 was rebuilt");
+        assert_eq!(ids(2.0), two, "scale 2 was rebuilt");
+        // Scales that come and go do not pile up.
+        for step in 0..40 {
+            ShadowBuffer::at(&mut shadows, 1.0 + f64::from(step) * 0.05);
+        }
+        assert!(shadows.len() <= 8, "{} templates", shadows.len());
     }
 
     /// #503's opaque rectangles hold for a scaled card: a frame painted

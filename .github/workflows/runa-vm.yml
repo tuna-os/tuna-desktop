@@ -13,6 +13,7 @@ on:
       - 'runa/src/prompt*.rs'
       - 'runa/src/agents/**'
       - 'runa/Cargo.toml'
+      - 'rust-toolchain.toml'
       - '.github/workflows/runa-vm.yml'
 
 permissions:
@@ -50,9 +51,9 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder "$GITHUB_WORKSPACE"
-          su builder -c "set -e; rustup toolchain install stable --profile minimal
-            cd '$GITHUB_WORKSPACE/packaging/arch' && RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --nocheck
-            cd '$GITHUB_WORKSPACE/runa' && ./setup && cargo build --locked --release"
+          su builder -c "set -e; cd '$GITHUB_WORKSPACE' && rustup toolchain install --no-self-update
+            cd '$GITHUB_WORKSPACE/packaging/arch' && TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --nocheck
+            cd '$GITHUB_WORKSPACE/runa' && rustup toolchain install --no-self-update && ./setup && cargo build --locked --release"
           mkdir -p built/runa-bin
           cp packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst built/tuna.pkg.tar.zst
           cp runa/target/release/{runa-tuna,tuna-settings} built/runa-bin/

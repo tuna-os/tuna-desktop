@@ -31,6 +31,28 @@ pub enum ItemKind {
 pub struct RemoteItem {
     pub name: String,
     pub kind: ItemKind,
+    /// A file's size in bytes, `None` if the service does not tell.
+    pub size: Option<u64>,
+    /// When a file was last modified, in seconds since the Unix epoch, `None`
+    /// if the service does not tell.
+    pub modified: Option<i64>,
+}
+
+/// A file that a search found. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    pub name: String,
+}
+
+/// A file among those changed last. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    /// When it was last modified, in seconds since the Unix epoch.
+    pub modified: i64,
 }
 
 /// An earlier version of a file.
@@ -44,6 +66,82 @@ pub struct Version {
     pub size: u64,
 }
 
+/// Who a share is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareKind {
+    Person,
+    Group,
+    /// Anybody who has its link.
+    PublicLink,
+    /// Any other, such as a chat room or a link sent by mail.
+    Other,
+}
+
+/// What a share lets its recipient do with the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    View,
+    Edit,
+}
+
+/// One share of a file. It has no link or token: those give access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub kind: ShareKind,
+    pub access: Access,
+    /// The recipient's name for people to read. Private and untrusted: the
+    /// drive checks it.
+    pub name: Option<String>,
+}
+
+/// A person or group of the server that a file could be shared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// [`ShareKind::Person`] or [`ShareKind::Group`].
+    pub kind: ShareKind,
+    /// The server's id for it. Private and untrusted, as is the name: the
+    /// drive checks both.
+    pub id: String,
+    /// Its name for people to read.
+    pub name: String,
+}
+
+/// A share with what tells it apart from others, for changing or removing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedShare {
+    /// The share's id, which is not a link token. Untrusted: the drive checks
+    /// it, as it does the three texts.
+    pub id: String,
+    pub share: Share,
+    /// What its creator called it, mostly for a public link.
+    pub label: Option<String>,
+    /// The display name of the person who made it.
+    pub creator: String,
+    /// In seconds since the Unix epoch.
+    pub created: i64,
+}
+
+/// What decides whether a share may be changed or removed. All of it is
+/// untrusted, and `None` where the server does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareDetails {
+    pub listed: ListedShare,
+    /// The share type of Nextcloud: `listed.share.kind` does not tell all
+    /// apart.
+    pub share_type: u32,
+    /// The user id of who made the share.
+    pub owner: Option<String>,
+    /// The user id of who owns the file.
+    pub file_owner: Option<String>,
+    /// The id of the person or group it is with. `None` for a link, where the
+    /// server has a secret there.
+    pub recipient: Option<String>,
+    /// The id of the file it is of.
+    pub file: Option<String>,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -54,6 +152,8 @@ pub enum EngineError {
     RevisionMismatch,
     /// The item has no bytes ([`ItemKind::WebOnly`]).
     WebOnly,
+    /// This storage service cannot do what was asked.
+    Unsupported,
     /// Reading or writing the local content the drive passed in failed.
     Local(io::Error),
     /// Anything else. The text may hold request details, so it never leaves
@@ -68,6 +168,7 @@ impl fmt::Display for EngineError {
             Self::NotFound => f.write_str("the storage service has no such file"),
             Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
             Self::WebOnly => f.write_str("the file can only be opened in the browser"),
+            Self::Unsupported => f.write_str("the storage service cannot do this"),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Other(_) => f.write_str("the storage service reported an error"),
         }
@@ -84,8 +185,8 @@ impl std::error::Error for EngineError {}
 /// [`EngineError::NotFound`].
 ///
 /// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
-/// [`fetch`](Self::fetch), [`upload`](Self::upload) and
-/// [`versions`](Self::versions) return [`EngineError::WebOnly`], and
+/// [`fetch`](Self::fetch), [`upload`](Self::upload),
+/// [`versions`](Self::versions) and [`restore`](Self::restore) return [`EngineError::WebOnly`], and
 /// [`web_url`](Self::web_url) works as for a file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
@@ -122,6 +223,78 @@ pub trait Engine: Send + Sync {
     /// means that it has a history but no earlier version. Read-only: asking
     /// must never create, restore or delete a version.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
+
+    /// The shares of a file, or `None` if the service offers no sharing for
+    /// it. Read-only: asking must never create, change or remove a share.
+    /// Works for a web-only item too.
+    fn shares(&self, _path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        Ok(None)
+    }
+
+    /// As [`shares`](Self::shares), with each share's id.
+    fn listed_shares(&self, _path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        Ok(None)
+    }
+
+    /// People and groups of the server that match `query`, those that match
+    /// exactly first, or `None` if the service offers no sharing. Read-only.
+    fn find_recipients(&self, _query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        Ok(None)
+    }
+
+    /// As [`listed_shares`](Self::listed_shares), with what decides whether
+    /// each may be changed. Read-only.
+    fn share_details(&self, _path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        Ok(None)
+    }
+
+    /// The service's own id of a file, or `None` if it has none.
+    fn file_id(&self, _path: &str) -> Result<Option<String>, EngineError> {
+        Ok(None)
+    }
+
+    /// The service's id of the signed-in user, which can differ from the name
+    /// used to sign in, or `None` if it has none.
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
+        Ok(None)
+    }
+
+    /// Files whose name contains every word of `query`, in any order, at most
+    /// `limit` of them, without regard to case if the service ignores it. Every
+    /// character of a word is literal. Read-only. Should give up after a few
+    /// seconds: a person is waiting, and later searches may wait for this one.
+    ///
+    /// `wanted` turns false when the drive is removed. An engine that sends
+    /// more than one request asks before each further one, and then returns no
+    /// hits instead.
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// The files that were modified last, the newest first, at most `limit` of
+    /// them. Read-only, and as for [`search`](Self::search) it should give up
+    /// after a few seconds and heed `wanted`.
+    fn recent(
+        &self,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<RecentFile>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// Makes the content of an earlier version, named by its id, that of a
+    /// file still at `expected`; otherwise nothing changes and the result is
+    /// [`EngineError::RevisionMismatch`]. The replaced content is kept as an
+    /// earlier version. `None` if the service offers no version history for
+    /// the file, and [`EngineError::NotFound`] for an id that
+    /// [`versions`](Self::versions) does not list.
+    fn restore(&self, path: &str, id: &str, expected: &Revision)
+        -> Result<Option<()>, EngineError>;
 
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).

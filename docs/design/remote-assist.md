@@ -1,9 +1,12 @@
 # Remote assistance over p2panda
 
-Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only the
-invitation and pairing handshake library exists (`crates/assist`, slice 1a and
-step 1 of slice 1b): no transport, service, app, consent dialog or media, and
-nothing is installed. The decisions are in
+Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
+the invitation and pairing handshake (`crates/assist`), and its LAN transport,
+mDNS discovery and both sides of the `tuna-assisted` service
+(`crates/assisted`, steps 3a and 3b of slice 1b). The packages install that
+service (step 3c-ii), for LAN use only: no app, consent dialog or media. Since step 2 of
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) the service also holds the session
+a pairing leads to, with no capture. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -106,8 +109,8 @@ three things that RDP-over-a-port does not give:
 ### One new process: `tuna-assisted`
 
 `tuna-assisted` is a session service, like `tuna-identityd`:
-no Wayland, GTK, compositor or workspace crate, no capture authority of
-its own. It owns the QUIC endpoint, the invitations, and the helper
+no Wayland, GTK or compositor, no workspace crate but `tuna-assist` (the
+handshake), and no capture authority of its own. It owns the QUIC endpoint, the invitations, and the helper
 session state. The screen and input stay where the security model puts
 them: the portal backend, the compositor and grd.
 
@@ -115,10 +118,10 @@ It is not part of `tuna-identityd`. That process holds the person's
 keys. The assist service holds a session capability instead, so a
 compromise of a helper's session does not reach the key store. It will ask
 the identity service for a signature through a narrow D-Bus method
-rather than reading the key. That method does not exist yet:
-`org.tunaos.Identity1` signs nothing for a caller today.
-[ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)
-specifies one that signs only a pairing transcript.
+rather than reading the key. `org.tunaos.Identity1.SignAssistPairing` is that
+method: it signs only a pairing transcript, only for the installed
+`tuna-assisted`, which the packages install
+([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)).
 
 ```text
 helper's Tuna Desktop                        helped person's Tuna Desktop
@@ -197,6 +200,10 @@ separate decision with its own document. It would evaluate PipeWire
 frames encoded with VA-API and sent over an iroh stream, against the
 latency and quality that RDP already gives. We do not start here.
 
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (accepted) is that separate
+decision. It would replace Phase A: a ScreenCast portal stream encoded by `tuna-assisted`, not
+grd's RDP tunnelled over the connection, with a helper prompt before the portal's own.
+
 ### What the helper runs
 
 The helper side should be small and portable: the same `tuna-assisted`
@@ -212,7 +219,8 @@ crate lands in this workspace by default, and a split needs its own ADR
 with a named external consumer.
 
 There is a real extraction seam, and the design preserves it from the
-start: `tuna-assisted` does not import a workspace crate. The likely
+start: the only workspace crate `tuna-assisted` imports is `tuna-assist`, which
+would move with it. The likely
 external consumers are a GNOME app and a headless helper on other
 desktops. When one of them exists, or when the helper needs releases on
 its own cadence, the split is a file move, and it gets its own ADR at
@@ -235,18 +243,50 @@ requires.
      is one pull request with its own tests and gate, and the code of steps 2
      and 3 each needs a security review before it merges:
      1. The handshake as a transport-free state machine in `crates/assist`
-        (built), not installed.
-     2. The narrow signing method in `tuna-identityd`.
-     3. The `tuna-assisted` service with LAN discovery. It reports the
-        helper's verified Matrix ID when one exists. The gate is two instances
-        that pair, a wrong code that does not, and proof that no relay is
-        contacted, plus a fake `org.tunaos.Identity1` for the verified identity
-        path.
+        (built).
+     2. The narrow signing method in `tuna-identityd` (built).
+     3. The `tuna-assisted` service with LAN discovery, in four parts, each
+        with its own security review:
+        - **3a** (built): the transport, a library in `crates/assisted`. Its
+          gate is `G-ASSIST-LAN-*`, over loopback.
+        - **3b-i** (built): mDNS discovery, library code in `crates/assisted`.
+          Its gate is `G-ASSIST-LAN-ANNOUNCE` and `G-ASSIST-LAN-DISCOVERY`,
+          with no multicast, so it does not show what reaches a network.
+        - **3b-ii**: the service, with `org.tunaos.Assist1` and
+          signing through `tuna-identityd`, in two pull requests:
+          - **3b-ii-a** (built): the host side. It reports the helper's
+            verified Matrix ID when one exists, tested with a fake
+            `org.tunaos.Identity1`. Its gate is `G-ASSIST-SERVICE`.
+          - **3b-ii-b** (built): the helper side: browse, choose and pair. Its
+            gate is `G-ASSIST-SERVICE-HELPER`.
+        - **3c-i** (built): the capture proof on an isolated network, with
+          nothing installed: two instances pair, a wrong code does not, and no
+          relay is contacted. Its gate is `G-ASSIST-NET-*`.
+        - **3c-ii** (built): installation, checked by `G-ASSIST-INSTALL`. The
+          check it required first, NAT traversal against a malicious peer, is
+          in the proof above (`G-ASSIST-NET-HOSTILE-*`): over IPv4, neither
+          built side probes off its subnet, and both probe addresses on it
+          that the peer names. That behaviour, and replies not held to the
+          subnet, are accepted for LAN use only. This is an agent's ruling on
+          the maintainer's behalf on #1825, not an independent audit by a
+          person. IPv6 is not proved, and internet use needs a new decision
+          ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
+          `G-ASSIST-INSTALLED-SIGN` tests the built `tuna-identityd` signing
+          for the built `tuna-assisted`, both installed in `/usr/bin`, with the
+          shipped caller policy and stand-in accounts, keyring and homeserver.
+          It installs no package and uses no systemd unit.
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the
    portal-security lane: a refused grant produces no frames, and Stop
    withdraws the PipeWire node within the existing two-second bound.
+   [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) details this slice and
+   splits it into delivery steps. It is accepted by an agent's ruling on the maintainer's behalf,
+   not an independent audit by a person. Its step 1, the session channel as a library in
+   `crates/assisted`, is built (`G-ASSIST-SESSION`). So is its step 2: `org.tunaos.Assist1` holds
+   the session, takes the host's `Allow`, `Refuse` or `End`, and ends it off the local subnets
+   (`G-ASSIST-SERVICE-SESSION`, `G-ASSIST-NET-SESSION`). The path check does not see a migrated
+   path. This slice is partial: nothing is visible to a user and nothing is shared.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

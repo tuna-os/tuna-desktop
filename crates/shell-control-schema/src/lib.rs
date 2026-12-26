@@ -55,9 +55,9 @@ pub use layer_namespaces::{
     KEYRING_PROMPT_NAMESPACE, LAYOUT_TOUR_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
     NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
     PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
-    RESIZE_POPUP_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
-    STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
+    RESIZE_POPUP_NAMESPACE, SCREENSHOT_NAMESPACE, SHARE_PROMPT_NAMESPACE,
+    SHORTCUT_CONSENT_NAMESPACE, STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE,
+    SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
     WORKSPACE_POPUP_NAMESPACE,
 };
 
@@ -67,6 +67,15 @@ pub use layer_namespaces::{
 /// the work area and position the Activities trigger strip. Must stay in sync
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
+
+/// `-arrow-rise` of the on-screen keyboard's extended-key popup: GNOME
+/// 51.2 moved it 10 px, not a panel menu's 6
+/// (`tests/gnome-reference/message-motion-reference.json`).
+pub const SUBKEYS_RISE: f64 = 10.0;
+/// The offset the keyboard gives that popup's xdg positioner. Neither it nor
+/// the language popup takes a grab, so this is how the compositor, which
+/// draws their close, tells them apart.
+pub const SUBKEYS_OFFSET: (i32, i32) = (0, -1);
 
 /// The shell's exit status asking the compositor to start it again at
 /// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
@@ -1747,12 +1756,16 @@ impl Secret {
     pub fn into_text(mut self) -> String {
         std::mem::take(&mut self.0)
     }
+
+    fn wipe(&mut self) {
+        // The same allocation, which is given back once it is wiped.
+        wipe_auth_bytes(&mut std::mem::take(&mut self.0).into_bytes());
+    }
 }
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-        unsafe { wipe_auth_bytes(self.0.as_mut_vec()) }
+        self.wipe();
     }
 }
 
@@ -2446,19 +2459,67 @@ pub struct PreviewInfo {
     pub height: i32,
 }
 
-/// The hovered preview's close button (windowPreview.js `.window-close`,
-/// 32px), centred on the preview's top-right corner.
+/// The close button (windowPreview.js `.window-close`, 32px), centred on
+/// the resting preview's top-right corner.
 pub const PREVIEW_CLOSE_SIZE: i32 = 32;
 
+/// How far the longer side of a hovered preview grows on each side
+/// (windowPreview.js `WINDOW_ACTIVE_SIZE_INC`); see
+/// [`preview_hover_growth`].
+pub const PREVIEW_HOVER_GROWTH: i32 = 5;
+
+/// How many whole pixels each side of a preview resting at `width`x`height`
+/// grows `amount` (0..1) into its hover, `(sideways, vertically)`:
+/// windowPreview.js scales the window so its longer side gains
+/// [`PREVIEW_HOVER_GROWTH`] a side. Rounded to the nearest pixel.
+pub fn preview_hover_growth(width: i32, height: i32, amount: f64) -> (i32, i32) {
+    let longer = f64::from(width.max(height).max(1));
+    let growth = |side: i32| {
+        (f64::from(side) * (f64::from(PREVIEW_HOVER_GROWTH) * amount) / longer).round() as i32
+    };
+    (growth(width), growth(height))
+}
+
+/// The inverse of [`preview_hover_growth`] at full hover: how far each side
+/// of a preview published hovered at `width`x`height` has grown. The longer
+/// side gained all of [`PREVIEW_HOVER_GROWTH`]; the grown size increases
+/// strictly with the resting size, so at most one growth fits each side.
+pub fn preview_hover_growth_of_grown(width: i32, height: i32) -> (i32, i32) {
+    let longer = width.max(height) - 2 * PREVIEW_HOVER_GROWTH;
+    let growth = |side: i32| {
+        (0..=PREVIEW_HOVER_GROWTH)
+            .find(|g| preview_hover_growth(side - 2 * g, longer, 1.0).0 == *g)
+            .unwrap_or(PREVIEW_HOVER_GROWTH)
+    };
+    (growth(width), growth(height))
+}
+
+/// How far a preview's chrome has moved `amount` (0..1) into its window's
+/// hover, `(sideways, vertically)`, for a preview resting at
+/// `width`x`height`: windowPreview.js `_adjustOverlayOffsets`. The window
+/// scales so its longer side gains [`PREVIEW_HOVER_GROWTH`] a side, and
+/// the chrome takes the whole pixels of each side's growth.
+pub fn preview_hover_travel(width: i32, height: i32, amount: f64) -> (i32, i32) {
+    let longer = f64::from(width.max(height).max(1));
+    let travel = |side: i32| {
+        (f64::from(side) * (f64::from(PREVIEW_HOVER_GROWTH) * amount) / longer).floor() as i32
+    };
+    (travel(width), travel(height))
+}
+
 impl PreviewInfo {
-    /// Where the shell's preview chrome puts this preview's close button,
-    /// `(x, y, width, height)`. The compositor keeps the preview hovered
+    /// Where the shell's preview chrome settles the close button of this
+    /// preview, published hovered (grown by [`preview_hover_growth`]):
+    /// `(x, y, width, height)`, on the resting top-right corner moved by
+    /// [`preview_hover_travel`]. The compositor keeps the preview hovered
     /// while the pointer is on it, as GNOME's close button is a child of
     /// the preview it closes.
     pub fn close_button(&self) -> (i32, i32, i32, i32) {
+        let (gx, gy) = preview_hover_growth_of_grown(self.width, self.height);
+        let (dw, dh) = preview_hover_travel(self.width - 2 * gx, self.height - 2 * gy, 1.0);
         (
-            self.x + self.width - PREVIEW_CLOSE_SIZE / 2,
-            self.y - PREVIEW_CLOSE_SIZE / 2,
+            self.x + self.width - gx + dw - PREVIEW_CLOSE_SIZE / 2,
+            self.y + gy - dh - PREVIEW_CLOSE_SIZE / 2,
             PREVIEW_CLOSE_SIZE,
             PREVIEW_CLOSE_SIZE,
         )
@@ -3391,10 +3452,7 @@ impl OwnedUnlock {
             ..
         } = &mut self.0
         {
-            // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-            unsafe {
-                wipe_auth_bytes(password.0.as_mut_vec());
-            }
+            password.wipe();
         }
     }
     /// One wiped buffer sized from the secret: no growth scratch or copy.
@@ -4006,6 +4064,21 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hover_growth_is_recovered_from_the_grown_size() {
+        for width in 20..=700 {
+            for height in (20..=700).step_by(7) {
+                let (gx, gy) = super::preview_hover_growth(width, height, 1.0);
+                assert_eq!(if width >= height { gx } else { gy }, 5);
+                assert_eq!(
+                    super::preview_hover_growth_of_grown(width + 2 * gx, height + 2 * gy),
+                    (gx, gy),
+                    "{width}x{height}"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     fn sample_window(id: WindowId) -> WindowInfo {

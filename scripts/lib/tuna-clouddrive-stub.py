@@ -7,8 +7,13 @@ Usage: tuna-clouddrive-stub.py LOG
 Owns org.tuna.CloudDrive on the session bus and serves, from
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md), the members
 the shell uses: ListFolders, GetStatus, GetPauseReason, SetPaused,
-PauseReasonChanged, StatusChanged and ConflictCreated. It starts up to
-date and without a folder. SetPaused changes the state and the reason:
+PauseReasonChanged, StatusChanged, ConflictCreated, ListHeld,
+AcceptLocalFiles, HeldFilesChanged, UnsyncedCounted, ListUnsynced and
+RemoveFolder. It starts up to date, without a folder and with nothing held.
+AcceptLocalFiles releases the held files if the paths are those listed, and
+fails with HeldChanged if not. RemoveFolder, which removes nothing, succeeds
+if the paths are those ListUnsynced gives, and fails with UnsyncedChanged if
+not. SetPaused changes the state and the reason:
 "user" for true, none for false. As the real service does,
 PauseReasonChanged and StatusChanged are sent only for a change, in that
 order. Also owns org.freedesktop.FileManager1, whose ShowItems
@@ -19,7 +24,12 @@ comm=COMM" (the caller's process, from the bus).
 org.tuna.Proof.Fixture.Set(STATE, FILES, FOLDERS) sets all of it the way
 the service would on its own, but not the pause reason, which
 SetPauseReason(REASON) sets alone. Conflict(FILE, COPY) sends
-ConflictCreated. All are logged as "fixture".
+ConflictCreated, Hold(ROOT, PATHS) sets the held files of a folder,
+Unsynced(ROOT, FILES) sends UnsyncedCounted, and SetUnsynced(ROOT, PATHS)
+sets what ListUnsynced gives. CallPrompter(MEMBER) calls that member of the
+shell's share prompter from this connection, the owner of org.tuna.CloudDrive,
+and returns the D-Bus error name, or "" for a reply. All are logged as
+"fixture".
 """
 import sys
 import time
@@ -43,6 +53,20 @@ XML = """
     </method>
     <method name="GetPauseReason"><arg type="s" direction="out"/></method>
     <method name="SetPaused"><arg type="b" direction="in"/></method>
+    <method name="ListHeld">
+      <arg type="s" direction="in"/><arg type="as" direction="out"/>
+    </method>
+    <method name="AcceptLocalFiles">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <method name="ListUnsynced">
+      <arg type="s" direction="in"/><arg type="as" direction="out"/>
+    </method>
+    <method name="RemoveFolder">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <signal name="HeldFilesChanged"><arg type="s"/></signal>
+    <signal name="UnsyncedCounted"><arg type="s"/><arg type="x"/></signal>
     <signal name="PauseReasonChanged"><arg type="s"/></signal>
     <signal name="StatusChanged"><arg type="s"/><arg type="u"/></signal>
     <signal name="ConflictCreated"><arg type="s"/><arg type="s"/></signal>
@@ -53,6 +77,18 @@ XML = """
       <arg type="a(ss)" direction="in"/>
     </method>
     <method name="SetPauseReason"><arg type="s" direction="in"/></method>
+    <method name="Hold">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <method name="Unsynced">
+      <arg type="s" direction="in"/><arg type="x" direction="in"/>
+    </method>
+    <method name="SetUnsynced">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <method name="CallPrompter">
+      <arg type="s" direction="in"/><arg type="s" direction="out"/>
+    </method>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
     </method>
@@ -66,7 +102,8 @@ XML = """
 """
 NODE = Gio.DBusNodeInfo.new_for_xml(XML)
 
-service = {"status": ("up-to-date", 0), "reason": "", "folders": []}
+service = {"status": ("up-to-date", 0), "reason": "", "folders": [], "held": {},
+           "unsynced": {}}
 session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
 
@@ -104,6 +141,14 @@ def set_reason(reason):
                         GLib.Variant("(s)", (reason,)))
 
 
+def set_held(root, paths):
+    if service["held"].get(root, []) == paths:
+        return
+    service["held"][root] = paths
+    session.emit_signal(None, PATH, CLOUD, "HeldFilesChanged",
+                        GLib.Variant("(s)", (root,)))
+
+
 def cloud_call(c, sender, path, iface, method, params, invocation):
     log(f"call {method} {params.print_(False)} {caller(sender)}")
     if method == "ListFolders":
@@ -112,6 +157,28 @@ def cloud_call(c, sender, path, iface, method, params, invocation):
         invocation.return_value(GLib.Variant("(su)", service["status"]))
     elif method == "GetPauseReason":
         invocation.return_value(GLib.Variant("(s)", (service["reason"],)))
+    elif method == "ListHeld":
+        held = service["held"].get(params.unpack()[0], [])
+        invocation.return_value(GLib.Variant("(as)", (held,)))
+    elif method == "AcceptLocalFiles":
+        root, paths = params.unpack()
+        if sorted(paths) != sorted(service["held"].get(root, [])):
+            invocation.return_dbus_error(
+                "org.tuna.CloudDrive.Error.HeldChanged", "these are not the held files")
+            return
+        set_held(root, [])
+        invocation.return_value(None)
+    elif method == "ListUnsynced":
+        unsynced = service["unsynced"].get(params.unpack()[0], [])
+        invocation.return_value(GLib.Variant("(as)", (unsynced,)))
+    elif method == "RemoveFolder":
+        root, paths = params.unpack()
+        if sorted(paths) != sorted(service["unsynced"].get(root, [])):
+            invocation.return_dbus_error(
+                "org.tuna.CloudDrive.Error.UnsyncedChanged",
+                "these are not the files that are not synced")
+            return
+        invocation.return_value(None)
     else:
         paused = params.unpack()[0]
         files = service["status"][1]
@@ -120,10 +187,43 @@ def cloud_call(c, sender, path, iface, method, params, invocation):
         invocation.return_value(None)
 
 
+def call_prompter(member, invocation):
+    values = {key: GLib.Variant("s", value) for key, value in (
+        ("operation", "share"), ("recipient-kind", "public-link"),
+        ("file-name", "plan.odt"), ("path", "plan.odt"), ("drive", "Proof Drive"),
+        ("host", "cloud.example"), ("new-access", "view"))}
+    args = {"Confirm": GLib.Variant("(a{sv})", (values,)),
+            "Cancel": None,
+            "ShowLink": GLib.Variant("(s)", ("https://cloud.example/s/proof",)),
+            "Warn": GLib.Variant("(a{sv})", ({"file-name": values["file-name"]},))}[member]
+
+    def done(bus, result):
+        try:
+            bus.call_finish(result)
+            error = ""
+        except GLib.Error as e:
+            error = Gio.DBusError.get_remote_error(e) or e.message
+        invocation.return_value(GLib.Variant("(s)", (error,)))
+
+    session.call("org.tuna.Shell.SharePrompter", "/org/tuna/Shell/SharePrompter",
+                 "org.tuna.Shell.SharePrompter1", member, args, None,
+                 Gio.DBusCallFlags.NONE, 10000, None, done)
+
+
 def fixture_call(c, sender, path, iface, method, params, invocation):
     log(f"fixture {params.print_(False)}")
-    if method == "Conflict":
+    if method == "CallPrompter":
+        call_prompter(params.unpack()[0], invocation)
+        return
+    if method == "Hold":
+        set_held(*params.unpack())
+    elif method == "SetUnsynced":
+        root, paths = params.unpack()
+        service["unsynced"][root] = paths
+    elif method == "Conflict":
         session.emit_signal(None, PATH, CLOUD, "ConflictCreated", params)
+    elif method == "Unsynced":
+        session.emit_signal(None, PATH, CLOUD, "UnsyncedCounted", params)
     elif method == "SetPauseReason":
         set_reason(params.unpack()[0])
     else:

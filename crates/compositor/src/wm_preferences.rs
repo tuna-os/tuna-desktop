@@ -24,6 +24,7 @@ use crate::windows::LayoutMode;
 use gio::{glib, prelude::*};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,7 @@ const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
 const WAYLAND_SCHEMA: &str = "org.gnome.mutter.wayland";
 const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
+const KEY_XWAYLAND_ALLOW_GRABS: &str = "xwayland-allow-grabs";
 /// Tuna Desktop's window layout (`share/glib-2.0/schemas`, #2039).
 pub(crate) const LAYOUT_SCHEMA: &str = "org.tuna.shell.wm";
 const KEY_LAYOUT_MODE: &str = "layout-mode";
@@ -150,6 +152,8 @@ pub(crate) struct RawWmPreferences {
     /// `xwayland-grab-access-rules`; `None` when `org.gnome.mutter.wayland`
     /// is not installed (Mutter's built-in rules alone then apply).
     pub(crate) xwayland_grab_access_rules: Option<Vec<String>>,
+    /// `xwayland-allow-grabs`; `None` when the schema lacks it.
+    pub(crate) xwayland_allow_grabs: Option<bool>,
     /// `org.tuna.shell.strip`; `None` when the schema is not installed.
     pub(crate) strip: Option<RawStripSettings>,
     /// `org.tuna.shell.strip.keybindings`: the accelerators of each key the
@@ -203,6 +207,18 @@ pub(crate) struct RawLayout {
     pub(crate) mode: LayoutMode,
     /// `previous-layout-mode`.
     pub(crate) previous: LayoutMode,
+    /// The last [`Reader::write_layout_mode`] that had run when this was
+    /// read; the worker does both, in order.
+    pub(crate) writes_seen: u64,
+}
+
+impl RawLayout {
+    /// Whether this was read before `write` ran, so the keys it shows must
+    /// not undo that write. A later read is news whatever it shows, also the
+    /// value the write replaced.
+    pub(crate) fn predates(&self, write: u64) -> bool {
+        self.writes_seen < write
+    }
 }
 
 /// `org.tuna.shell.strip focus-ring-*` as read, or the `border-*` keys of
@@ -348,6 +364,9 @@ struct Shared {
     context: glib::MainContext,
     wake: Wake,
     operation_limit: Duration,
+    /// The layout writes asked for, and the last one that ran.
+    layout_writes_asked: AtomicU64,
+    layout_writes_run: AtomicU64,
 }
 trait NativeReader {
     fn read(&mut self) -> Result<RawWmPreferences, ReadError>;
@@ -416,6 +435,8 @@ impl Reader {
             context: glib::MainContext::new(),
             wake: wake.clone(),
             operation_limit,
+            layout_writes_asked: AtomicU64::new(0),
+            layout_writes_run: AtomicU64::new(0),
         });
         let worker = shared.clone();
         let owner = std::thread::Builder::new()
@@ -495,9 +516,20 @@ impl Reader {
         }
     }
     /// Persist a keyboard layout switch on the owned worker; the frame
-    /// consumer never calls GIO itself.
-    pub(crate) fn write_layout_mode(&self, mode: LayoutMode) {
-        self.write(move |native| native.write_layout_mode(mode));
+    /// consumer never calls GIO itself. Returns the write's number, for
+    /// [`RawLayout::predates`].
+    pub(crate) fn write_layout_mode(&self, mode: LayoutMode) -> u64 {
+        let write = self
+            .shared
+            .layout_writes_asked
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        let shared = self.shared.clone();
+        self.write(move |native| {
+            native.write_layout_mode(mode);
+            shared.layout_writes_run.store(write, Ordering::Relaxed);
+        });
+        write
     }
     /// Persist the layout scroll mode goes back to.
     pub(crate) fn write_previous_layout_mode(&self, mode: LayoutMode) {
@@ -624,10 +656,13 @@ impl Shared {
                 local.native.as_mut().unwrap().read()
             })
         }));
-        let Ok(result) = result else {
+        let Ok(mut result) = result else {
             self.quarantine();
             return;
         };
+        if let Some(layout) = result.as_mut().ok().and_then(|raw| raw.layout.as_mut()) {
+            layout.writes_seen = self.layout_writes_run.load(Ordering::Relaxed);
+        }
         let again = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -773,6 +808,7 @@ struct GioReader {
     pointer_rest: bool,
     /// Whether `mutter` has `check-alive-timeout` (a `u`).
     check_alive: bool,
+    allow_grabs: bool,
     /// `org.gnome.mutter.wayland`, when installed with the grab rules key.
     wayland: Option<gio::Settings>,
     /// `org.tuna.shell.wm`, when installed with both layout keys.
@@ -1168,6 +1204,8 @@ impl GioReader {
         let mutter = mutter
             .filter(|_| pointer_rest || check_alive)
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        let allow_grabs = wayland
+            .is_some_and(|schema| schema_matches(schema, &[(KEY_XWAYLAND_ALLOW_GRABS, "b")]));
         let wayland = wayland
             .filter(|schema| schema_matches(schema, &[(KEY_XWAYLAND_GRAB_ACCESS_RULES, "as")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -1182,6 +1220,7 @@ impl GioReader {
             mutter,
             pointer_rest,
             check_alive,
+            allow_grabs,
             wayland,
             layout: None,
             strip: None,
@@ -1297,6 +1336,9 @@ impl NativeReader for GioReader {
                 wayland
                     .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
                     .expect("set the Xwayland grab rules fixture");
+                wayland
+                    .set_boolean(KEY_XWAYLAND_ALLOW_GRABS, true)
+                    .expect("set the xwayland-allow-grabs fixture");
             }
             if let Some(launcher) = &self.launcher {
                 launcher
@@ -1371,6 +1413,15 @@ impl NativeReader for GioReader {
                     .ok_or_else(error)?,
             ),
             None => None,
+        };
+        let xwayland_allow_grabs = match &self.wayland {
+            Some(wayland) if self.allow_grabs => Some(
+                wayland
+                    .value(KEY_XWAYLAND_ALLOW_GRABS)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            _ => None,
         };
         let strip = match &self.strip {
             Some(strip) => Some(RawStripSettings {
@@ -1674,6 +1725,8 @@ impl NativeReader for GioReader {
         let layout = self.layout.as_ref().map(|settings| RawLayout {
             mode: LayoutMode::from_nick(&settings.string(KEY_LAYOUT_MODE)),
             previous: LayoutMode::from_nick(&settings.string(KEY_PREVIOUS_LAYOUT_MODE)),
+            // Stamped by `Shared::run`.
+            writes_seen: 0,
         });
         let mosaic_overflow = match &self.mosaic {
             Some(mosaic) => Some(
@@ -1714,6 +1767,7 @@ impl NativeReader for GioReader {
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
+            xwayland_allow_grabs,
             strip,
             strip_keybindings,
             high_contrast,
@@ -1843,6 +1897,7 @@ mod tests {
     const WAYLAND_XML: &str =
         "<schema id='org.gnome.mutter.wayland' path='/tuna/mutter-wayland-proof/'>\
         <key name='xwayland-grab-access-rules' type='as'><default>[]</default></key>\
+        <key name='xwayland-allow-grabs' type='b'><default>false</default></key>\
         </schema>";
     const LAUNCHER_XML: &str = "<schema id='org.tuna.shell.launcher' path='/tuna/launcher-proof/'>\
         <key name='app-ids' type='as'><default>[]</default></key>\
@@ -1957,6 +2012,7 @@ mod tests {
         assert_eq!(first.focus.focus_change_on_pointer_rest, Some(false));
         assert_eq!(first.focus.check_alive_timeout_ms, None);
         assert_eq!(first.xwayland_grab_access_rules, Some(Vec::new()));
+        assert_eq!(first.xwayland_allow_grabs, Some(false), "Mutter's default");
         assert_eq!(reader.status(), CacheStatus::Fresh);
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-watch-proof"),
@@ -1982,6 +2038,7 @@ mod tests {
             changed.xwayland_grab_access_rules,
             Some(vec!["!remote-viewer".to_owned(), "spicy".to_owned()])
         );
+        assert_eq!(changed.xwayland_allow_grabs, Some(true));
         let mut policy = FocusPolicy::default();
         policy.apply(&changed.focus);
         assert_eq!(policy.mode, FocusMode::Sloppy);
@@ -2953,6 +3010,7 @@ mod tests {
             Some(RawLayout {
                 mode: LayoutMode::Windowed,
                 previous: LayoutMode::Windowed,
+                writes_seen: 0,
             })
         );
         reader.write_previous_layout_mode(LayoutMode::Mosaic);
@@ -2961,6 +3019,7 @@ mod tests {
         let halfway = Some(RawLayout {
             mode: LayoutMode::Windowed,
             previous: LayoutMode::Mosaic,
+            writes_seen: 0,
         });
         let mut changed = completed(&reader, &mut loop_, poll_at);
         while changed.layout == halfway {
@@ -2971,8 +3030,34 @@ mod tests {
             Some(RawLayout {
                 mode: LayoutMode::Scrolling,
                 previous: LayoutMode::Mosaic,
+                writes_seen: 1,
             })
         );
+        retire(&reader);
+    }
+
+    #[test]
+    fn a_layout_read_is_stale_only_when_taken_before_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let tuna = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        std::fs::write(dir.path().join("tuna.gschema.xml"), tuna).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let before = completed(&reader, &mut loop_, poll_at).layout.unwrap();
+        let write = reader.write_layout_mode(LayoutMode::Scrolling);
+        assert!(before.predates(write));
+        let mut after = completed(&reader, &mut loop_, poll_at).layout.unwrap();
+        assert_eq!(after.mode, LayoutMode::Scrolling);
+        assert!(!after.predates(write));
+        // Whatever it then reads was set after the write, also the value
+        // the write replaced: it applies.
+        after.mode = LayoutMode::Windowed;
+        assert!(!after.predates(write));
         retire(&reader);
     }
 

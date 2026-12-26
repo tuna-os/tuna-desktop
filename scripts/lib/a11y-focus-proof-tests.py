@@ -47,7 +47,7 @@ tuna_gsettings_reset() { :; }
 sleep() { :; }
 cstate() { :; }
 a11y_focus_timeline() { :; }
-a11y_focus_dump() { :; }
+a11y_focus_dump() { echo "dump $1"; }
 a11y_focus_rect() { echo 0,0,100,28; }
 focused() {
     case "$1:$2" in *-two.json:Activities) return 1 ;; esac
@@ -178,6 +178,19 @@ class HighContrastFrames(unittest.TestCase):
         self.assertIn("outlined with high contrast off", self.control(off=self.button(55, 72, 145)))
         self.assertIn("no button", self.control(off=self.button(55, 55)))
 
+    def test_a_button_that_high_contrast_moves_is_read_where_it_went(self):
+        def button(menu, fill, top, outline=None):
+            def pixel(x, y):
+                if not (20 <= x < 58 and top <= y < top + 38):
+                    return grey(menu)
+                return grey(outline if outline is not None and y == top else fill)
+            return pixel
+        # The wider high-contrast menu puts Lock Screen 4 rows higher (#2980).
+        off, on = button(55, 72, 20), button(26, 72, 16, 145)
+        moved = [20, 16, 38, 38]
+        self.assertIsNone(CHECK.control_problem(off, on, off, self.RECT, moved))
+        self.assertIn("did not darken", CHECK.control_problem(off, on, off, self.RECT))
+
     def text(self, on, again=None):
         def label(card, ink):
             return lambda x, y: grey(ink if 30 <= x < 34 else card)
@@ -189,6 +202,32 @@ class HighContrastFrames(unittest.TestCase):
         self.assertIn("did not darken", self.text((55, 255)))
         self.assertIn("did not gain", self.text((26, 180)))
         self.assertIn("did not return", self.text((26, 255), (26, 255)))
+
+    def dash(self, fill, edge=None):
+        """A dash whose top edge is at y=20 on a #222226 backdrop."""
+        def pixel(x, y):
+            if y < 20:
+                return grey(35)
+            return grey(edge if edge is not None and y < 22 else fill)
+        return pixel
+
+    def test_the_dash_must_gain_an_edge_and_lose_it_again(self):
+        def check(off=None, on=None, again=None):
+            off = off or self.dash(56)
+            return CHECK.dash_problem(off, on or self.dash(37, 124), again or off, [10, 20, 60, 90])
+
+        self.assertIsNone(check())
+        self.assertIn("no outline", check(on=self.dash(37)))
+        self.assertIn("outlined with high contrast off", check(off=self.dash(56, 124)))
+        self.assertIn("did not return", check(again=self.dash(37, 124)))
+
+    def test_the_dash_is_placed_by_its_layer(self):
+        dash = {"namespace": "tuna-shell-dash", "rect": [400, 700, 480, 90]}
+        panel = {"namespace": "tuna-shell-panel", "rect": [0, 0, 1280, 32]}
+        self.assertEqual(CHECK.dash_rect({"layers": [panel, dash]}), [400, 700, 480, 90])
+        for layers in ([panel], [dash, dash]):
+            with self.assertRaisesRegex(ValueError, "dash layers"):
+                CHECK.dash_rect({"layers": layers})
 
     def test_popover_bounds_are_placed_by_the_compositors_popup(self):
         pane = {"role": "scroll pane", "showing": True, "bounds": [24, 24, 364, 400]}
@@ -210,7 +249,7 @@ class HighContrastGate(unittest.TestCase):
 set -eu
 . "$1"
 ARTIFACTS="$2" ROOT=/r PY=check CSTATE=/dev/null WIDTH=1280 HEIGHT=800 WID=1 FAILING="$3"
-check() { echo "check $2"; [ "$2" != "$FAILING" ]; }
+check() { echo "check $2"; mode=$2; shift 2; for path; do echo "arg ${path##*/}"; done; [ "$mode" != "$FAILING" ]; }
 xdotool() { echo "xdotool $*"; }
 scrot() { echo "scrot ${2##*/}" >&3; }
 tuna_gsettings_set() { echo "set $2 $3"; }
@@ -218,7 +257,7 @@ tuna_gsettings_reset() { echo "reset $2"; }
 sleep() { :; }
 cstate() { :; }
 a11y_layer() { :; }
-a11y_focus_dump() { :; }
+a11y_focus_dump() { echo "dump $1"; }
 a11y_shell_pid() { echo 7; }
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; exit 1; }
@@ -229,17 +268,31 @@ a11y_high_contrast_proof 3>&1 2>&1
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
-        for surface in ("qs", "dialog"):
-            start = lines.index(f"scrot high-contrast-{surface}-off.png")
-            self.assertEqual(lines[start:start + 5], [
+        for surface in ("qs", "dialog", "overview"):
+            steps = [line for line in lines if not line.startswith("dump ")]
+            start = steps.index(f"scrot high-contrast-{surface}-off.png")
+            self.assertEqual(steps[start:start + 5], [
                 f"scrot high-contrast-{surface}-off.png", "set high-contrast true",
                 f"scrot high-contrast-{surface}-on.png", "reset high-contrast",
                 f"scrot high-contrast-{surface}-again.png"])
+        # The open menu is dumped again while the key is on, and both dumps
+        # and states reach the check.
+        on = lines.index("set high-contrast true")
+        self.assertLess(on, lines.index("dump high-contrast-qs-on"))
+        self.assertLess(lines.index("dump high-contrast-qs-on"), lines.index("reset high-contrast", on))
+        start = lines.index("check controls")
+        self.assertEqual(lines[start + 1:start + 5], [
+            "arg a11y-focus-high-contrast-qs.json", "arg high-contrast-qs-state.json",
+            "arg a11y-focus-high-contrast-qs-on.json", "arg high-contrast-qs-on-state.json"])
         self.assertEqual(lines.count("xdotool key Escape"), 2)
+        # A real key opens the overview, and closes it after its frames.
+        self.assertEqual(lines.count("xdotool key Super_L"), 2)
+        opened = lines.index("xdotool key Super_L")
+        self.assertLess(opened, lines.index("scrot high-contrast-overview-off.png"))
         self.assertEqual(lines[-1], "PASS G-A11Y-HIGH-CONTRAST")
 
     def test_either_frame_check_fails_the_gate(self):
-        for mode in ("controls", "text"):
+        for mode in ("controls", "text", "dash"):
             with self.subTest(mode=mode):
                 result = self.run_gate(mode)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -252,6 +305,45 @@ a11y_high_contrast_proof 3>&1 2>&1
                 text = (ROOT / script).read_text()
                 gate = text.index('if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi')
                 self.assertLess(gate, text.index("then a11y_menu_restart_proof; fi"))
+
+
+class TextSizeGate(unittest.TestCase):
+    def run_gate(self, large):
+        """The gate around a dump tool that, like the real one, prints its
+        node count on stdout; the hint is `large` high at text 1.5."""
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(["/bin/sh", "-c", '''
+set -eu
+. "$1"
+ARTIFACTS="$2" ROOT=/r PY=dump LARGE="$3" RUN_DIALOG_LAYER=x
+dump() {
+    height=15 nodes=32
+    case "$3" in *-large.json) height="$LARGE" nodes=37 ;; esac
+    echo "[{\\"name\\":\\"Press ESC to close\\",\\"showing\\":true,\\"bounds\\":[0,0,352,$height]}]" >"$3"
+    echo "tuna-a11y-dump: $nodes nodes from $2"
+}
+xdotool() { :; }
+scrot() { :; }
+tuna_gsettings_set() { :; }
+tuna_gsettings_reset() { :; }
+sleep() { :; }
+cstate() { :; }
+a11y_layer() { :; }
+a11y_shell_pid() { echo 7; }
+pass() { echo "PASS $1 $2"; }
+fail() { echo "FAIL $1 $2"; exit 1; }
+a11y_text_size_proof
+''', "sh", str(LIBRARY), directory, str(large)], text=True, capture_output=True, timeout=10)
+
+    def test_text_that_grows_passes(self):
+        result = self.run_gate(22)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("(352 15 to 352 22)", result.stdout)
+
+    def test_text_that_stays_fails(self):
+        result = self.run_gate(15)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not grow at 1.5 (352 15 then 352 15)", result.stdout)
 
 
 if __name__ == "__main__":

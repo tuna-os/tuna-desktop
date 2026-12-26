@@ -32,6 +32,7 @@ tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
 tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-ipp = { path = "../crates/ipp" }
+tuna-shell-agents = { path = "../crates/shell-agents" }
 tuna-shell-host = { path = "../crates/shell-host" }
 tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
 aes = "0.9"
@@ -45,7 +46,7 @@ hkdf = "0.13"
 jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
-num-bigint = "0.4"
+num-bigint = "0.5"
 # As in the GTK shell: what the microphone and camera switches of Settings do.
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 # The pictures of drawing tablets, as the GTK shell draws them.

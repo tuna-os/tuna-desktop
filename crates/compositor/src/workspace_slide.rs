@@ -25,6 +25,8 @@
 //! Scroll mode can time the key switch differently
 //! ([`WorkspaceSlide::set_switch_animation`], #2025): another easing,
 //! niri's spring or none. A swipe's release keeps GNOME's timing.
+//! Scroll mode also stacks workspaces vertically, as niri does (ADR 0016):
+//! each motion runs on the [`Axis`] it started on until it settles.
 //! Times are animation-clock time ([`crate::animation_clock`]).
 
 use std::collections::VecDeque;
@@ -37,8 +39,15 @@ use tuna_shell_control::MotionPolicy;
 pub const SWITCH_MS: f64 = 250.0;
 /// `WORKSPACE_SPACING`: the gap between neighbouring workspaces.
 pub const WORKSPACE_SPACING: i32 = 100;
-/// `TOUCHPAD_BASE_WIDTH`: finger travel that moves one whole workspace.
+/// The gap between workspaces stacked vertically, as a share of the
+/// output's height (niri's `workspace_gap`).
+const VERTICAL_GAP: f64 = 0.1;
+/// `TOUCHPAD_BASE_WIDTH`: finger travel that moves one whole workspace
+/// sideways.
 pub const TOUCHPAD_BASE_WIDTH: f64 = 400.0;
+/// niri's `WORKSPACE_GESTURE_MOVEMENT`: finger travel that moves one whole
+/// workspace in scroll mode's vertical stack (ADR 0016).
+pub const WORKSPACE_GESTURE_MOVEMENT: f64 = 300.0;
 /// `EVENT_HISTORY_THRESHOLD_MS`: the window the release velocity is
 /// measured over.
 const HISTORY_MS: u32 = 150;
@@ -97,6 +106,52 @@ pub fn edge_stretch(excess: f64) -> f64 {
 pub fn ease_out_cubic(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0) - 1.0;
     t * t * t + 1.0
+}
+
+/// The way the workspaces are laid out for one motion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Axis {
+    /// GNOME's row, mirrored under a right-to-left text direction.
+    #[default]
+    Horizontal,
+    /// niri's stack, the next workspace below (ADR 0016).
+    Vertical,
+}
+
+impl Axis {
+    /// Logical pixels from one workspace to the next on an output of
+    /// `(width, height)`.
+    pub fn distance(self, (width, height): (i32, i32)) -> i32 {
+        match self {
+            Axis::Horizontal => width + WORKSPACE_SPACING,
+            Axis::Vertical => height + (f64::from(height) * VERTICAL_GAP).round() as i32,
+        }
+    }
+
+    /// Touchpad units of finger travel from one workspace to the next.
+    fn swipe_distance(self) -> f64 {
+        match self {
+            Axis::Horizontal => TOUCHPAD_BASE_WIDTH,
+            Axis::Vertical => WORKSPACE_GESTURE_MOVEMENT,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Axis::Horizontal => "horizontal",
+            Axis::Vertical => "vertical",
+        }
+    }
+}
+
+/// What a motion that is about to start runs along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlidePath {
+    /// The primary output's logical `(width, height)`.
+    pub output: (i32, i32),
+    /// The axis of a motion that starts now; one already running keeps
+    /// its own.
+    pub axis: Axis,
 }
 
 /// How the switch is shown under a motion policy.
@@ -378,11 +433,14 @@ enum Phase {
 /// The workspace strip's drawn position and its motion.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSlide {
-    /// Workspace ids in order while a motion runs: drawn left to right,
-    /// or right to left under `right_to_left`.
+    /// Workspace ids in order while a motion runs: drawn top to bottom on
+    /// the vertical axis, else left to right, or right to left under
+    /// `right_to_left`.
     strip: Vec<u32>,
-    /// Pixels from one workspace to the next.
-    distance: f64,
+    /// The primary output's logical size.
+    output: (i32, i32),
+    /// The running motion's axis, fixed from its start until it settles.
+    axis: Axis,
     policy: MotionPolicy,
     phase: Phase,
     /// The active workspace when last observed.
@@ -412,7 +470,8 @@ impl Default for WorkspaceSlide {
     fn default() -> Self {
         Self {
             strip: Vec::new(),
-            distance: 0.0,
+            output: (0, 0),
+            axis: Axis::default(),
             policy: MotionPolicy::default(),
             phase: Phase::Idle,
             seen: None,
@@ -439,6 +498,7 @@ impl Default for WorkspaceSlide {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     pub dx: i32,
+    pub dy: i32,
     pub alpha: f32,
 }
 
@@ -513,10 +573,28 @@ impl WorkspaceSlide {
         self.right_to_left = right_to_left;
     }
 
-    /// `slots` along the strip in drawn pixels, rightwards positive.
-    fn drawn_dx(&self, slots: f64, distance: f64) -> f64 {
-        let side = if self.right_to_left { -1.0 } else { 1.0 };
-        side * slots * distance
+    /// `slots` along the strip in drawn pixels on an `output` of that
+    /// size: rightwards and downwards positive.
+    fn drawn_offset(&self, slots: f64, output: (i32, i32)) -> (f64, f64) {
+        let along = slots * f64::from(self.axis.distance(output));
+        match self.axis {
+            Axis::Horizontal if self.right_to_left => (-along, 0.0),
+            Axis::Horizontal => (along, 0.0),
+            Axis::Vertical => (0.0, along),
+        }
+    }
+
+    /// The axis of the running motion, or of the last one.
+    pub fn axis(&self) -> Axis {
+        self.axis
+    }
+
+    /// Take `axis` for a motion about to start; one already running keeps
+    /// its own until it settles.
+    fn start_on(&mut self, axis: Axis) {
+        if matches!(self.phase, Phase::Idle) {
+            self.axis = axis;
+        }
     }
 
     /// Whether the edge bump and stretch apply: the key is on and the
@@ -604,30 +682,22 @@ impl WorkspaceSlide {
     /// Where `workspace`'s windows draw this frame, or `None` when they
     /// are out of view. Only meaningful while [`running`](Self::running).
     pub fn placement(&self, workspace: u32, now: Duration) -> Option<Placement> {
-        self.placement_over(workspace, self.distance, now)
+        self.placement_on(workspace, self.output, now)
     }
 
-    /// [`placement`](Self::placement) on an output `output_width` wide:
+    /// [`placement`](Self::placement) on an output of that size:
     /// GNOME 51 gives each monitor its own `MonitorGroup`
     /// (`workspaceAnimation.js:410-423`), sliding by `monitor.width +
     /// WORKSPACE_SPACING * scale_factor` (`:275-300`) and clipping to its
     /// allocation (`:17-24,201-212`). Tuna keeps `WORKSPACE_SPACING` (100,
     /// `:15`) in logical pixels and keeps swipe distance on the primary.
+    /// A vertical motion slides each output by its own height and a tenth.
     pub fn placement_on(
         &self,
         workspace: u32,
-        output_width: i32,
+        output: (i32, i32),
         now: Duration,
     ) -> Option<Placement> {
-        self.placement_over(workspace, f64::from(output_width + WORKSPACE_SPACING), now)
-    }
-
-    /// [`placement_on`](Self::placement_on) at the last stepped frame.
-    pub fn frame_placement_on(&self, workspace: u32, output_width: i32) -> Option<Placement> {
-        self.placement_on(workspace, output_width, self.frame?)
-    }
-
-    fn placement_over(&self, workspace: u32, distance: f64, now: Duration) -> Option<Placement> {
         let d = self.slot(workspace)? - self.value(now)?;
         if d.abs() >= 1.0 {
             return None;
@@ -635,13 +705,49 @@ impl WorkspaceSlide {
         Some(match self.drawn() {
             Motion::Fade => Placement {
                 dx: 0,
+                dy: 0,
                 alpha: (1.0 - d.abs()) as f32,
             },
-            _ => Placement {
-                dx: self.drawn_dx(d, distance).round() as i32,
-                alpha: 1.0,
-            },
+            _ => {
+                let (dx, dy) = self.drawn_offset(d, output);
+                Placement {
+                    dx: dx.round() as i32,
+                    dy: dy.round() as i32,
+                    alpha: 1.0,
+                }
+            }
         })
+    }
+
+    /// [`placement_on`](Self::placement_on) at the last stepped frame.
+    pub fn frame_placement_on(&self, workspace: u32, output: (i32, i32)) -> Option<Placement> {
+        self.placement_on(workspace, output, self.frame?)
+    }
+
+    /// Where each workspace's wallpaper starts along the motion's
+    /// [`axis`](Self::axis) on an output of that size while the strip
+    /// slides: each workspace carries its own, as in GNOME 51
+    /// (`workspaceAnimation.js` `WorkspaceBackground`). `None` at rest and
+    /// in a crossfade, where the one wallpaper stays put.
+    pub fn pages_on(&self, output: (i32, i32), now: Duration) -> Option<Vec<i32>> {
+        if !self.running() || self.drawn() != Motion::Slide {
+            return None;
+        }
+        Some(
+            self.strip
+                .iter()
+                .filter_map(|w| self.placement_on(*w, output, now))
+                .map(|p| match self.axis {
+                    Axis::Horizontal => p.dx,
+                    Axis::Vertical => p.dy,
+                })
+                .collect(),
+        )
+    }
+
+    /// [`pages_on`](Self::pages_on) at the last stepped frame.
+    pub fn frame_pages_on(&self, output: (i32, i32)) -> Option<Vec<i32>> {
+        self.pages_on(output, self.frame?)
     }
 
     /// [`placement`](Self::placement) at the last stepped frame.
@@ -726,19 +832,19 @@ impl WorkspaceSlide {
 
     /// Track the active workspace once a frame: a change starts the
     /// switch animation or retargets one already running from where it
-    /// is drawn. `suspended` (the overview is up) settles at once.
-    #[allow(clippy::too_many_arguments)]
+    /// is drawn. `suspended` (the overview is up) settles at once. A switch
+    /// that starts a motion runs on `path.axis`.
     pub fn observe(
         &mut self,
         active: u32,
         workspaces: &[u32],
-        output_width: i32,
+        path: SlidePath,
         policy: MotionPolicy,
         suspended: bool,
         now: Duration,
     ) {
         self.policy = policy;
-        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        self.output = path.output;
         let previous = self.seen.replace(active);
         if suspended {
             if !matches!(self.phase, Phase::Idle) {
@@ -770,6 +876,7 @@ impl WorkspaceSlide {
             self.archive(now);
             return;
         }
+        self.start_on(path.axis);
         // Retarget from where the strip is drawn now, never from where
         // the last motion began.
         self.last_value = self.value(now);
@@ -829,13 +936,13 @@ impl WorkspaceSlide {
         &mut self,
         active: u32,
         workspaces: &[u32],
-        output_width: i32,
+        path: SlidePath,
         policy: MotionPolicy,
         direction: i32,
         now: Duration,
     ) -> bool {
         self.policy = policy;
-        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        self.output = path.output;
         let duration = scaled(policy, BUMP_MS);
         if direction == 0
             || !self.edge_feedback_active()
@@ -844,6 +951,7 @@ impl WorkspaceSlide {
         {
             return false;
         }
+        self.start_on(path.axis);
         self.merge_strip(workspaces, &[active]);
         let Some(base) = self.slot(active) else {
             self.strip.clear();
@@ -924,20 +1032,25 @@ impl WorkspaceSlide {
     /// points are the workspaces there are, GNOME's trailing empty one
     /// included: nothing past the last one exists to drag onto
     /// (workspaceAnimation.js:524-549 `_switchWorkspaceBegin`).
+    /// A slide running on the other axis settles first, and the swipe
+    /// starts from the active workspace on its own `path.axis`.
     /// `time` is the gesture's begin event time: GNOME seeds the velocity
     /// history with a zero sample then (swipeTracker.js:509-513).
-    #[allow(clippy::too_many_arguments)]
     pub fn begin_swipe(
         &mut self,
         active: u32,
         workspaces: &[u32],
-        output_width: i32,
+        path: SlidePath,
         policy: MotionPolicy,
         time: u32,
         now: Duration,
     ) {
         self.policy = policy;
-        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        self.output = path.output;
+        if self.axis != path.axis && !matches!(self.phase, Phase::Idle) {
+            self.archive(now);
+        }
+        self.start_on(path.axis);
         self.last_value = self.value(now);
         self.merge_strip(workspaces, &[active]);
         let progress = match self.last_value {
@@ -982,9 +1095,11 @@ impl WorkspaceSlide {
         self.publish(progress, 0.0);
     }
 
-    /// Fingers moved `dx` px (left is towards the next workspace).
+    /// Fingers moved `dx` touchpad units along the motion's axis (left, or
+    /// up, is towards the next workspace).
     pub fn update_swipe(&mut self, dx: f64, time: u32) {
         let edge = self.edge_feedback_active();
+        let distance = self.axis.swipe_distance();
         let last = self.strip.len().saturating_sub(1) as f64;
         if let Phase::Following {
             progress,
@@ -996,7 +1111,7 @@ impl WorkspaceSlide {
         {
             let delta = -dx;
             history.append(time, delta);
-            let moved = *raw + delta / TOUCHPAD_BASE_WIDTH;
+            let moved = *raw + delta / distance;
             if edge {
                 // Only the strip's own ends give: a bound short of them
                 // (one workspace from where the swipe began) stays hard.
@@ -1046,7 +1161,7 @@ impl WorkspaceSlide {
             self.strip.len(),
             velocity,
             cancelled,
-            TOUCHPAD_BASE_WIDTH,
+            self.axis.swipe_distance(),
         );
         let target = self.strip.get(end as usize).copied();
         let duration = scaled(self.policy, ms);
@@ -1082,10 +1197,13 @@ impl WorkspaceSlide {
                 Phase::Bump { base, .. } => (*base, *base),
                 Phase::Idle => (position, position),
             };
+            let (target_dx, target_dy) = self.drawn_offset(to - position, self.output);
             serde_json::json!({
+                "axis": self.axis.name(),
                 "position": position,
                 // How far the destination still is from the screen.
-                "target_dx": self.drawn_dx(to - position, self.distance).round(),
+                "target_dx": target_dx.round(),
+                "target_dy": target_dy.round(),
                 "from_slot": from,
                 "to_slot": to,
                 "strip": self.strip,
@@ -1102,10 +1220,43 @@ impl WorkspaceSlide {
     }
 }
 
+/// The `(start, length)` stretches of an output that no workspace covers,
+/// along the slide's axis: `length` is the output's extent on it and
+/// `pages` come from [`WorkspaceSlide::pages_on`].
+pub fn gaps(length: i32, pages: &[i32]) -> Vec<(i32, i32)> {
+    let mut pages = pages.to_vec();
+    pages.sort_unstable();
+    let mut covered = 0;
+    let mut gaps = Vec::new();
+    // A last page just off the output closes the strip's far end.
+    for page in pages.into_iter().chain([length]) {
+        let end = page.min(length);
+        if end > covered {
+            gaps.push((covered, end - covered));
+        }
+        covered = covered.max(page + length);
+    }
+    gaps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tuna_shell_control::MotionLevel;
+
+    const OUTPUT: (i32, i32) = (1000, 800);
+    const ROW: SlidePath = SlidePath {
+        output: OUTPUT,
+        axis: Axis::Horizontal,
+    };
+    const STACK: SlidePath = SlidePath {
+        output: OUTPUT,
+        axis: Axis::Vertical,
+    };
+    const WIDE_ROW: SlidePath = SlidePath {
+        output: (1280, 800),
+        axis: Axis::Horizontal,
+    };
 
     fn policy(level: MotionLevel, slowdown: f64) -> MotionPolicy {
         MotionPolicy::new(level, slowdown)
@@ -1125,8 +1276,8 @@ mod tests {
         let full = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
         slide.set_switch_animation(spring, 0.3);
-        slide.observe(0, &[0, 1, 2], 1280, full, false, ms(0));
-        slide.observe(1, &[0, 1, 2], 1280, full, false, ms(0));
+        slide.observe(0, &[0, 1, 2], WIDE_ROW, full, false, ms(0));
+        slide.observe(1, &[0, 1, 2], WIDE_ROW, full, false, ms(0));
         slide.step(ms(60));
         let speed = |slide: &WorkspaceSlide, at: u64| {
             let near = |n: u64| slide.value(ms(n)).unwrap();
@@ -1137,7 +1288,7 @@ mod tests {
             shown > 0.0 && shown < 1.0 && before > 1.0,
             "{shown} {before}"
         );
-        slide.observe(2, &[0, 1, 2], 1280, full, false, ms(60));
+        slide.observe(2, &[0, 1, 2], WIDE_ROW, full, false, ms(60));
         assert!((slide.value(ms(60)).unwrap() - shown).abs() < 1e-9);
         let after = speed(&slide, 60);
         // The farther target pulls harder, but the speed does not restart
@@ -1148,9 +1299,57 @@ mod tests {
 
         // Reduced Motion crossfades for the fade time, not the spring's.
         let reduced = policy(MotionLevel::FadeOnly, 2.0);
-        slide.observe(1, &[0, 1, 2], 1280, reduced, false, ms(2000));
+        slide.observe(1, &[0, 1, 2], WIDE_ROW, reduced, false, ms(2000));
         assert_eq!(slide.record.as_ref().unwrap().duration_ms, 600.0);
         assert_eq!(slide.placement(1, ms(2100)).unwrap().dx, 0);
+    }
+
+    #[test]
+    fn the_gap_between_workspaces_follows_the_strip() {
+        let t0 = Duration::from_secs(10);
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], WIDE_ROW, full, false, t0);
+        assert_eq!(slide.pages_on((1280, 800), t0), None, "at rest");
+        slide.observe(1, &[0, 1], WIDE_ROW, full, false, t0);
+        // At the start one wallpaper fills the output.
+        let pages = slide.pages_on((1280, 800), t0).unwrap();
+        assert_eq!(pages, [0]);
+        assert_eq!(gaps(1280, &pages), []);
+        // (100 ms: no half pixel for the two offsets to round apart.)
+        let pages = slide.pages_on((1280, 800), t0 + ms(100)).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(gaps(1280, &pages), [(1280 + pages[0], 100)]);
+        // Past either end of the strip the background shows, as in GNOME.
+        assert_eq!(gaps(1280, &[40]), [(0, 40)]);
+        assert_eq!(gaps(1280, &[-40]), [(1240, 40)]);
+        // Right to left the strip is mirrored, so is the gap.
+        assert_eq!(gaps(1280, &[276, -1104]), [(176, 100)]);
+        // A crossfade moves nothing.
+        let fade = policy(MotionLevel::FadeOnly, 1.0);
+        slide.observe(0, &[0, 1], WIDE_ROW, fade, false, ms(20_000));
+        assert!(slide.running());
+        assert_eq!(slide.pages_on((1280, 800), ms(20_100)), None);
+    }
+
+    #[test]
+    fn a_vertical_slide_stacks_the_wallpapers_with_a_band_between() {
+        let t0 = Duration::from_secs(10);
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], STACK, full, false, t0);
+        slide.observe(1, &[0, 1], STACK, full, false, t0);
+        assert_eq!(slide.pages_on(OUTPUT, t0).unwrap(), [0]);
+        let now = t0 + ms(100);
+        let pages = slide.pages_on(OUTPUT, now).unwrap();
+        // Each page is where that workspace's windows are drawn.
+        let dy = |w| slide.placement(w, now).unwrap().dy;
+        assert_eq!(pages, [dy(0), dy(1)]);
+        // A tenth of the 800 high output shows between them.
+        assert_eq!(gaps(OUTPUT.1, &pages), [(pages[0] + 800, 80)]);
+        // A smaller output slides by its own height and a tenth.
+        let small = slide.pages_on((500, 400), now).unwrap();
+        assert_eq!(gaps(400, &small), [(small[0] + 400, 40)]);
     }
 
     #[test]
@@ -1166,9 +1365,9 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0], 1000, on, false, t0);
+        slide.observe(0, &[0], ROW, on, false, t0);
         assert!(!slide.running());
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         assert!(slide.running());
         // At the start the old workspace fills the screen, the new one
         // waits just off it, one output plus 100px to the right.
@@ -1210,8 +1409,8 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0, 1], width, on, false, t0);
-        slide.observe(1, &[0, 1], width, on, false, t0);
+        slide.observe(0, &[0, 1], WIDE_ROW, on, false, t0);
+        slide.observe(1, &[0, 1], WIDE_ROW, on, false, t0);
         let samples = gnome["samples"].as_array().unwrap();
         let times: Vec<_> = samples
             .iter()
@@ -1251,13 +1450,13 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0], 1000, on, false, t0);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(0, &[0], ROW, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         let mid = t0 + ms(60);
         slide.step(mid);
         let shown = slide.value(mid).unwrap();
         assert!(shown > 0.0 && shown < 1.0);
-        slide.observe(2, &[0, 1, 2], 1000, on, false, mid);
+        slide.observe(2, &[0, 1, 2], ROW, on, false, mid);
         assert!((slide.value(mid).unwrap() - shown).abs() < 1e-9);
         let mut last = shown;
         for step in 1..=25 {
@@ -1279,12 +1478,12 @@ mod tests {
     fn motion_off_switches_instantly_and_fade_crossfades_in_place() {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
-        slide.observe(0, &[0], 1000, policy(MotionLevel::Off, 1.0), false, t0);
-        slide.observe(1, &[0, 1], 1000, policy(MotionLevel::Off, 1.0), false, t0);
+        slide.observe(0, &[0], ROW, policy(MotionLevel::Off, 1.0), false, t0);
+        slide.observe(1, &[0, 1], ROW, policy(MotionLevel::Off, 1.0), false, t0);
         assert!(!slide.running());
         assert_eq!(slide.snapshot(t0)["history"][0]["motion"], "off");
         let fade = policy(MotionLevel::FadeOnly, 1.0);
-        slide.observe(2, &[0, 1, 2], 1000, fade, false, t0);
+        slide.observe(2, &[0, 1, 2], ROW, fade, false, t0);
         let mid = t0 + ms(125);
         let out = slide.placement(1, mid).unwrap();
         let incoming = slide.placement(2, mid).unwrap();
@@ -1298,20 +1497,20 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0], 1000, on, false, t0);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(0, &[0], ROW, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         let half = t0 + ms(125);
-        let primary = slide.placement_on(0, 1000, half).unwrap().dx;
-        let narrow = slide.placement_on(0, 600, half).unwrap().dx;
+        let primary = slide.placement_on(0, (1000, 800), half).unwrap().dx;
+        let narrow = slide.placement_on(0, (600, 800), half).unwrap().dx;
         assert_eq!(primary, slide.placement(0, half).unwrap().dx);
         assert_eq!(primary, -(0.875f64 * 1100.0).round() as i32);
         assert_eq!(narrow, -(0.875f64 * 700.0).round() as i32);
         assert_ne!(primary, narrow);
         // The incoming workspace waits one output plus spacing away.
-        let at_start = slide.placement_on(1, 600, t0 + ms(1));
+        let at_start = slide.placement_on(1, (600, 800), t0 + ms(1));
         assert!(at_start.is_none() || at_start.unwrap().dx > 650);
         slide.step(half);
-        assert_eq!(slide.frame_placement_on(0, 600).unwrap().dx, narrow);
+        assert_eq!(slide.frame_placement_on(0, (600, 800)).unwrap().dx, narrow);
         assert_eq!(slide.frame_placement(0).unwrap().dx, primary);
     }
 
@@ -1320,11 +1519,14 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let fade = policy(MotionLevel::FadeOnly, 1.0);
-        slide.observe(0, &[0], 1000, fade, false, t0);
-        slide.observe(1, &[0, 1], 1000, fade, false, t0);
+        slide.observe(0, &[0], ROW, fade, false, t0);
+        slide.observe(1, &[0, 1], ROW, fade, false, t0);
         let mid = t0 + ms(125);
-        assert_eq!(slide.placement_on(0, 600, mid), slide.placement(0, mid));
-        assert_eq!(slide.placement_on(0, 600, mid).unwrap().dx, 0);
+        assert_eq!(
+            slide.placement_on(0, (600, 800), mid),
+            slide.placement(0, mid)
+        );
+        assert_eq!(slide.placement_on(0, (600, 800), mid).unwrap().dx, 0);
     }
 
     #[test]
@@ -1332,8 +1534,8 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let slow = policy(MotionLevel::Full, 2.0);
-        slide.observe(0, &[0], 1000, slow, false, t0);
-        slide.observe(1, &[0, 1], 1000, slow, false, t0);
+        slide.observe(0, &[0], ROW, slow, false, t0);
+        slide.observe(1, &[0, 1], ROW, slow, false, t0);
         assert!(slide.step(t0 + ms(300)));
         assert!(!slide.step(t0 + ms(500)));
     }
@@ -1343,9 +1545,9 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0], 1000, on, false, t0);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
-        slide.observe(1, &[0, 1], 1000, on, true, t0 + ms(10));
+        slide.observe(0, &[0], ROW, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, true, t0 + ms(10));
         assert!(!slide.running());
     }
 
@@ -1399,8 +1601,8 @@ mod tests {
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
         // Dynamic workspaces: the occupied one and GNOME's trailing empty one.
-        slide.observe(0, &[0, 1], 1000, on, false, t0);
-        slide.begin_swipe(0, &[0, 1], 1000, on, 990, t0);
+        slide.observe(0, &[0, 1], ROW, on, false, t0);
+        slide.begin_swipe(0, &[0, 1], ROW, on, 990, t0);
         slide.update_swipe(-100.0, 1000);
         assert_eq!(slide.value(t0), Some(0.25));
         assert_eq!(slide.placement(1, t0).unwrap().dx, 825);
@@ -1409,7 +1611,7 @@ mod tests {
         let target = slide.end_swipe(false, 1020, t0);
         assert_eq!(target, Some(1));
         // The model follows; the observed switch keeps the swipe's timing.
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         let record = slide.snapshot(t0)["in_flight"]["record"].clone();
         assert_eq!(record["gesture"], true);
         // 180px over 30 ms from the begin sample: 6 px/ms.
@@ -1423,9 +1625,9 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
-        slide.observe(0, &[0, 1], 1000, on, false, t0);
+        slide.observe(0, &[0, 1], ROW, on, false, t0);
         // swipeTracker.js:509-513: (begin, 0), then 40px 8 ms later.
-        slide.begin_swipe(0, &[0, 1], 1000, on, 1000, t0);
+        slide.begin_swipe(0, &[0, 1], ROW, on, 1000, t0);
         slide.update_swipe(-40.0, 1008);
         assert_eq!(slide.end_swipe(false, 1008, t0), Some(1));
         assert_eq!(slide.snapshot(t0)["in_flight"]["record"]["velocity"], 5.0);
@@ -1440,8 +1642,8 @@ mod tests {
         for workspaces in [&[0, 1][..], &[0, 1, 2][..]] {
             let last = *workspaces.last().unwrap();
             let mut slide = WorkspaceSlide::default();
-            slide.observe(last, workspaces, 1000, on, false, t0);
-            slide.begin_swipe(last, workspaces, 1000, on, 1000, t0);
+            slide.observe(last, workspaces, ROW, on, false, t0);
+            slide.begin_swipe(last, workspaces, ROW, on, 1000, t0);
             slide.update_swipe(-300.0, 1010);
             slide.update_swipe(-300.0, 1020);
             assert_eq!(slide.value(t0), Some(f64::from(last)));
@@ -1467,14 +1669,15 @@ mod tests {
         for level in [MotionLevel::Full, MotionLevel::FadeOnly, MotionLevel::Off] {
             let p = policy(level, 1.0);
             let mut slide = WorkspaceSlide::default();
-            slide.observe(0, &[0, 1], 1000, p, false, t0);
-            slide.begin_swipe(0, &[0, 1], 1000, p, 1000, t0);
+            slide.observe(0, &[0, 1], ROW, p, false, t0);
+            slide.begin_swipe(0, &[0, 1], ROW, p, 1000, t0);
             slide.update_swipe(-100.0, 1010);
             assert!(slide.running(), "{level:?}");
             assert_eq!(
                 slide.placement(1, t0),
                 Some(Placement {
                     dx: 825,
+                    dy: 0,
                     alpha: 1.0
                 }),
                 "{level:?}"
@@ -1495,9 +1698,9 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
-        slide.observe(1, &[0, 1, 2], 1000, on, false, t0);
+        slide.observe(1, &[0, 1, 2], ROW, on, false, t0);
         assert_eq!(slide.take_progress(), None);
-        slide.begin_swipe(1, &[0, 1, 2], 1000, on, 1000, t0);
+        slide.begin_swipe(1, &[0, 1, 2], ROW, on, 1000, t0);
         assert_eq!(slide.take_progress(), Some((1.0, 0.0)));
         slide.update_swipe(-100.0, 1010);
         assert_eq!(slide.take_progress(), Some((1.25, 0.0)));
@@ -1510,15 +1713,15 @@ mod tests {
         let record = slide.snapshot(t0)["in_flight"]["record"].clone();
         assert_eq!(duration.round(), record["duration_ms"].as_f64().unwrap());
         // Ordinary frames and key switches never publish.
-        slide.observe(2, &[0, 1, 2], 1000, on, false, t0);
+        slide.observe(2, &[0, 1, 2], ROW, on, false, t0);
         slide.step(t0 + ms(50));
         assert_eq!(slide.take_progress(), None);
         // The overview cutting a held swipe off returns the dots home.
         slide.step(t0 + ms(1000));
-        slide.begin_swipe(2, &[0, 1, 2], 1000, on, 3000, t0 + ms(1000));
+        slide.begin_swipe(2, &[0, 1, 2], ROW, on, 3000, t0 + ms(1000));
         slide.update_swipe(150.0, 3010);
         assert_eq!(slide.take_progress(), Some((1.625, 0.0)));
-        slide.observe(2, &[0, 1, 2], 1000, on, true, t0 + ms(1010));
+        slide.observe(2, &[0, 1, 2], ROW, on, true, t0 + ms(1010));
         assert_eq!(slide.take_progress(), Some((2.0, 0.0)));
         assert!(!slide.running());
     }
@@ -1528,12 +1731,12 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let mut slide = WorkspaceSlide::default();
         let on = MotionPolicy::default();
-        slide.observe(0, &[0], 1000, on, false, t0);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(0, &[0], ROW, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         let mid = t0 + ms(50);
         slide.step(mid);
         let shown = slide.value(mid).unwrap();
-        slide.begin_swipe(1, &[0, 1], 1000, on, 1000, mid);
+        slide.begin_swipe(1, &[0, 1], ROW, on, 1000, mid);
         assert!((slide.value(mid).unwrap() - shown).abs() < 1e-9);
         assert!(slide.following());
     }
@@ -1549,9 +1752,9 @@ mod tests {
         let mut slide = WorkspaceSlide::default();
 
         // The first press starts an easing slide 0 -> 1.
-        slide.observe(0, &[0], 1000, on, false, t0);
+        slide.observe(0, &[0], ROW, on, false, t0);
         slide.step(t0);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
         slide.step(t0);
         assert!(slide.running());
         assert!(!slide.following());
@@ -1559,19 +1762,19 @@ mod tests {
         // Fingers catch the switch mid-flight and drag it partway. An
         // unchanged frame while following stays with the fingers.
         let mid = t0 + ms(60);
-        slide.observe(1, &[0, 1], 1000, on, false, mid);
+        slide.observe(1, &[0, 1], ROW, on, false, mid);
         slide.step(mid);
-        slide.begin_swipe(1, &[0, 1], 1000, on, 990, mid);
+        slide.begin_swipe(1, &[0, 1], ROW, on, 990, mid);
         slide.update_swipe(-100.0, 1000);
         let dragged = slide.value(mid).unwrap();
-        slide.observe(1, &[0, 1], 1000, on, false, mid);
+        slide.observe(1, &[0, 1], ROW, on, false, mid);
         slide.step(mid);
         assert!(slide.following());
         assert_eq!(slide.value(mid), Some(dragged));
 
         // A rapid second press retargets from the drawn offset instead
         // of being swallowed by the following early return.
-        slide.observe(2, &[0, 1, 2], 1000, on, false, mid);
+        slide.observe(2, &[0, 1, 2], ROW, on, false, mid);
         slide.step(mid);
         assert!(!slide.following());
         assert!((slide.value(mid).unwrap() - dragged).abs() < 1e-9);
@@ -1581,9 +1784,9 @@ mod tests {
 
         // A third rapid press retargets again from further along.
         let later = mid + ms(60);
-        slide.observe(2, &[0, 1, 2], 1000, on, false, later);
+        slide.observe(2, &[0, 1, 2], ROW, on, false, later);
         slide.step(later);
-        slide.observe(3, &[0, 1, 2, 3], 1000, on, false, later);
+        slide.observe(3, &[0, 1, 2, 3], ROW, on, false, later);
         slide.step(later);
         let record = slide.snapshot(later)["in_flight"]["record"].clone();
         assert_eq!(record["to"], 3);
@@ -1640,8 +1843,8 @@ mod tests {
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
         slide.set_edge_feedback(true);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
-        assert!(slide.bump(1, &[0, 1], 1000, on, 1, t0));
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
+        assert!(slide.bump(1, &[0, 1], ROW, on, 1, t0));
         assert!(slide.running());
         let mid = t0 + ms(150);
         let peak = slide.value(mid).unwrap();
@@ -1663,8 +1866,8 @@ mod tests {
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
         slide.set_edge_feedback(true);
-        slide.observe(0, &[0, 1], 1000, on, false, t0);
-        assert!(slide.bump(0, &[0, 1], 1000, on, -1, t0));
+        slide.observe(0, &[0, 1], ROW, on, false, t0);
+        assert!(slide.bump(0, &[0, 1], ROW, on, -1, t0));
         let mid = t0 + ms(150);
         assert!(slide.value(mid).unwrap() < 0.0);
         assert!(slide.placement(0, mid).unwrap().dx > 0);
@@ -1675,15 +1878,15 @@ mod tests {
         let t0 = Duration::from_secs(10);
         let on = MotionPolicy::default();
         let mut off = WorkspaceSlide::default();
-        off.observe(1, &[0, 1], 1000, on, false, t0);
-        assert!(!off.bump(1, &[0, 1], 1000, on, 1, t0));
+        off.observe(1, &[0, 1], ROW, on, false, t0);
+        assert!(!off.bump(1, &[0, 1], ROW, on, 1, t0));
         assert!(!off.running());
         for level in [MotionLevel::FadeOnly, MotionLevel::Off] {
             let mut slide = WorkspaceSlide::default();
             slide.set_edge_feedback(true);
             let calm = policy(level, 1.0);
-            slide.observe(1, &[0, 1], 1000, calm, false, t0);
-            assert!(!slide.bump(1, &[0, 1], 1000, calm, 1, t0));
+            slide.observe(1, &[0, 1], ROW, calm, false, t0);
+            assert!(!slide.bump(1, &[0, 1], ROW, calm, 1, t0));
             assert!(!slide.running());
         }
     }
@@ -1694,8 +1897,8 @@ mod tests {
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
         slide.set_edge_feedback(true);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
-        slide.begin_swipe(1, &[0, 1], 1000, on, 1000, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
+        slide.begin_swipe(1, &[0, 1], ROW, on, 1000, t0);
         slide.update_swipe(-200.0, 1010);
         let first = slide.value(t0).unwrap();
         assert!(first > 1.0 && first < 1.5, "resisted: {first}");
@@ -1707,8 +1910,8 @@ mod tests {
         // The fingers coming back in work from where they were drawn.
         let mut slide = WorkspaceSlide::default();
         slide.set_edge_feedback(true);
-        slide.observe(1, &[0, 1], 1000, on, false, t0);
-        slide.begin_swipe(1, &[0, 1], 1000, on, 1000, t0);
+        slide.observe(1, &[0, 1], ROW, on, false, t0);
+        slide.begin_swipe(1, &[0, 1], ROW, on, 1000, t0);
         slide.update_swipe(-200.0, 1010);
         slide.update_swipe(200.0, 1020);
         assert_eq!(slide.value(t0), Some(1.0));
@@ -1720,8 +1923,8 @@ mod tests {
         let on = MotionPolicy::default();
         let mut slide = WorkspaceSlide::default();
         slide.set_edge_feedback(true);
-        slide.observe(1, &[0, 1, 2, 3], 1000, on, false, t0);
-        slide.begin_swipe(1, &[0, 1, 2, 3], 1000, on, 1000, t0);
+        slide.observe(1, &[0, 1, 2, 3], ROW, on, false, t0);
+        slide.begin_swipe(1, &[0, 1, 2, 3], ROW, on, 1000, t0);
         slide.update_swipe(-4000.0, 1010);
         assert_eq!(slide.value(t0), Some(2.0));
     }
@@ -1734,10 +1937,173 @@ mod tests {
         for (enabled, policy) in [(false, on), (true, calm)] {
             let mut slide = WorkspaceSlide::default();
             slide.set_edge_feedback(enabled);
-            slide.observe(1, &[0, 1], 1000, policy, false, t0);
-            slide.begin_swipe(1, &[0, 1], 1000, policy, 1000, t0);
+            slide.observe(1, &[0, 1], ROW, policy, false, t0);
+            slide.begin_swipe(1, &[0, 1], ROW, policy, 1000, t0);
             slide.update_swipe(-300.0, 1010);
             assert_eq!(slide.value(t0), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn a_vertical_switch_stacks_the_next_workspace_below() {
+        let t0 = Duration::from_secs(10);
+        let half = t0 + ms(125);
+        let on = MotionPolicy::default();
+        for rtl in [false, true] {
+            let mut slide = WorkspaceSlide::default();
+            slide.set_right_to_left(rtl);
+            slide.observe(0, &[0, 1], STACK, on, false, t0);
+            slide.observe(1, &[0, 1], STACK, on, false, t0);
+            // 87.5% of one output height plus a tenth (880px).
+            let leaving = slide.placement(0, half).unwrap();
+            let entering = slide.placement(1, half).unwrap();
+            assert_eq!((leaving.dx, leaving.dy), (0, -770), "rtl {rtl}");
+            assert_eq!((entering.dx, entering.dy), (0, 110), "rtl {rtl}");
+            // Each output slides by its own height.
+            let short = slide.placement_on(0, (1000, 600), half).unwrap();
+            assert_eq!(
+                (short.dx, short.dy),
+                (0, -(0.875f64 * 660.0).round() as i32)
+            );
+            let flight = slide.snapshot(half)["in_flight"].clone();
+            assert_eq!(flight["axis"], "vertical");
+            assert_eq!(flight["target_dx"], 0.0);
+            assert_eq!(flight["target_dy"], 110.0);
+        }
+    }
+
+    #[test]
+    fn right_to_left_mirrors_a_horizontal_switch_without_a_vertical_offset() {
+        let t0 = Duration::from_secs(10);
+        let half = t0 + ms(125);
+        let on = MotionPolicy::default();
+        for (rtl, dx) in [(false, -963), (true, 963)] {
+            let mut slide = WorkspaceSlide::default();
+            slide.set_right_to_left(rtl);
+            slide.observe(0, &[0, 1], ROW, on, false, t0);
+            slide.observe(1, &[0, 1], ROW, on, false, t0);
+            let leaving = slide.placement(0, half).unwrap();
+            assert_eq!((leaving.dx, leaving.dy), (dx, 0), "rtl {rtl}");
+            let flight = slide.snapshot(half)["in_flight"].clone();
+            assert_eq!(flight["axis"], "horizontal");
+            assert_eq!(flight["target_dy"], 0.0);
+        }
+    }
+
+    #[test]
+    fn a_vertical_fade_has_no_offset() {
+        let t0 = Duration::from_secs(10);
+        let fade = policy(MotionLevel::FadeOnly, 1.0);
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], STACK, fade, false, t0);
+        slide.observe(1, &[0, 1], STACK, fade, false, t0);
+        let shown = slide.placement(0, t0 + ms(125)).unwrap();
+        assert_eq!((shown.dx, shown.dy), (0, 0));
+        assert!(shown.alpha < 1.0);
+    }
+
+    #[test]
+    fn a_vertical_bump_moves_past_the_edge_vertically() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(1, &[0, 1], STACK, on, false, t0);
+        assert!(slide.bump(1, &[0, 1], STACK, on, 1, t0));
+        let peak = slide.placement(1, t0 + ms(150)).unwrap();
+        assert_eq!((peak.dx, peak.dy), (0, -(0.04f64 * 880.0).round() as i32));
+    }
+
+    #[test]
+    fn a_press_during_a_sideways_swipe_or_its_release_finishes_sideways() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let all = [0, 1, 2];
+        for released in [false, true] {
+            let mut slide = WorkspaceSlide::default();
+            slide.observe(0, &all, STACK, on, false, t0);
+            slide.begin_swipe(0, &all, ROW, on, 1000, t0);
+            slide.update_swipe(-240.0, 1010);
+            let mut active = 0;
+            if released {
+                active = slide.end_swipe(false, 1600, t0).unwrap();
+                assert_eq!(active, 1);
+                slide.observe(active, &all, STACK, on, false, t0);
+            }
+            let shown = slide.placement(1, t0).unwrap();
+            assert_eq!((shown.dx, shown.dy), (440, 0));
+            // Scroll mode's key asks for the vertical axis.
+            slide.observe(active + 1, &all, STACK, on, false, t0);
+            assert_eq!(slide.placement(1, t0), Some(shown), "released {released}");
+            let later = slide.placement(active + 1, t0 + ms(125)).unwrap();
+            assert!(later.dx > 0 && later.dy == 0, "{later:?}");
+            assert!(!slide.step(t0 + ms(250)));
+            // Settled, the next key starts vertically.
+            slide.observe(active, &all, STACK, on, false, t0 + ms(300));
+            assert_eq!(slide.axis(), Axis::Vertical);
+        }
+    }
+
+    #[test]
+    fn a_vertical_swipe_during_a_sideways_release_settles_it_and_starts_vertical() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let all = [0, 1, 2];
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &all, STACK, on, false, t0);
+        slide.begin_swipe(0, &all, ROW, on, 1000, t0);
+        slide.update_swipe(-240.0, 1010);
+        assert_eq!(slide.end_swipe(false, 1600, t0), Some(1));
+        slide.observe(1, &all, STACK, on, false, t0);
+        let mid = t0 + ms(50);
+        assert!(slide.step(mid));
+        slide.begin_swipe(1, &all, STACK, on, 2000, mid);
+        assert_eq!(slide.snapshot(mid)["history"][0]["to"], 1);
+        // From the active workspace, not from where the release was drawn.
+        assert_eq!(slide.value(mid), Some(1.0));
+        slide.update_swipe(-100.0, 2010);
+        let next = slide.placement(2, mid).unwrap();
+        // A third of 300 units: two thirds of 880px to go.
+        assert_eq!((next.dx, next.dy), (0, 587));
+        let record = slide.snapshot(mid)["in_flight"]["record"].clone();
+        assert_eq!(
+            (&record["from"], &record["retargets"]),
+            (&1.into(), &0.into())
+        );
+    }
+
+    #[test]
+    fn a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        // Scroll mode's stack, then its sideways swipe, which is also the
+        // only one `windowed` and `mosaic` have.
+        for (path, travel, offset) in [(STACK, 150.0, (0, 440)), (ROW, 200.0, (550, 0))] {
+            let mut slide = WorkspaceSlide::default();
+            slide.observe(0, &[0, 1], path, on, false, t0);
+            slide.begin_swipe(0, &[0, 1], path, on, 1000, t0);
+            slide.update_swipe(-travel, 1010);
+            assert_eq!(slide.value(t0), Some(0.5), "{path:?}");
+            let next = slide.placement(1, t0).unwrap();
+            assert_eq!((next.dx, next.dy), offset, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_swipes_release_uses_the_distance_of_its_axis() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        // Half a workspace at 2 units/ms on each axis: the release keeps
+        // that speed, so it takes as long as the axis's distance is.
+        for (path, travel, time, ms) in [(STACK, 150.0, 75, 225.0), (ROW, 200.0, 100, 300.0)] {
+            let mut slide = WorkspaceSlide::default();
+            slide.observe(0, &[0, 1], path, on, false, t0);
+            slide.begin_swipe(0, &[0, 1], path, on, 1000, t0);
+            slide.update_swipe(-travel, 1000 + time);
+            assert_eq!(slide.end_swipe(false, 1000 + time, t0), Some(1));
+            let record = slide.snapshot(t0)["in_flight"]["record"].clone();
+            assert_eq!(record["velocity"], 2.0, "{path:?}");
+            assert_eq!(record["duration_ms"], ms, "{path:?}");
         }
     }
 }

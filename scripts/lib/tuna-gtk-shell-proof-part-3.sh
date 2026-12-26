@@ -1166,6 +1166,199 @@ sleep 1
     fail G-WM-KEYS-NUMBERED-ALL "the windows or workspaces are not as they were: $all_before became $(numbered_state)"
 pass G-WM-KEYS-NUMBERED-ALL "bound by the user, switch-to-workspace-3 to -12 go to their workspace and nothing else moves, move-to-workspace-3 to -12 take the focused window there and follow it; with 4 workspaces the keys for the 12th do nothing"
 
+# G-WM-KEYS-PLACE and G-WM-KEYS-STACK: GNOME's unbound placement and stacking
+# keys on two dedicated windows of one size, closed again at the end.
+keys_before="$(numbered_state)"
+keys_pids=""
+keys_ids=""
+for keys_title in "Keys One" "Keys Two"; do
+    TUNA_TEST_SIZE=480x320 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "$keys_title" '#1a5fb4' >"$ARTIFACTS/window-$keys_title.log" 2>&1 &
+    keys_pids="$keys_pids $!"
+    keys_app="tuna-test-$(echo "$keys_title" | tr '[:upper:]' '[:lower:]')"
+    cstate ".focused_app_id == \"$keys_app\" and .focused_rect != null" "$keys_title mapped" ||
+        fail G-WM-KEYS-PLACE "the $keys_title window never mapped focused"
+    sleep 1
+    keys_ids="$keys_ids $(jq -r '.focused' "$CSTATE")"
+done
+keys_one="$(echo "$keys_ids" | awk '{print $1}')"
+keys_two="$(echo "$keys_ids" | awk '{print $2}')"
+keys_rect() { jq -r '.focused_rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE"; }
+# Keys Two is focused at rect $1 $2 $3 $4.
+keys_at() { cstate ".focused == $keys_two and .focused_rect == [$1, $2, $3, $4]" "$5"; }
+
+# The work area, as the compositor maximizes into it.
+read -r keys_x keys_y keys_w keys_h <<EOF
+$(keys_rect)
+EOF
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized for the work area" ||
+    fail G-WM-KEYS-PLACE "Super+Up did not maximize"
+sleep 1
+read -r work_x work_y work_w work_h <<EOF
+$(keys_rect)
+EOF
+xdotool key super+Down
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "unmaximized" ||
+    fail G-WM-KEYS-PLACE "Super+Down did not restore the window"
+sleep 1
+[ "$keys_y" != "$work_y" ] || [ "$keys_h" != "$work_h" ] ||
+    fail G-WM-KEYS-PLACE "the window already fills the work area's height"
+[ "$keys_x" != "$work_x" ] || [ "$keys_w" != "$work_w" ] ||
+    fail G-WM-KEYS-PLACE "the window already fills the work area's width"
+
+# NAME:KEYSYM:F-KEY, all on Super+Ctrl.
+keys_place="maximize-vertically:ffbe:F1 maximize-horizontally:ffbf:F2 move-to-corner-nw:ffc0:F3
+    move-to-corner-ne:ffc1:F4 move-to-corner-sw:ffc2:F5 move-to-corner-se:ffc3:F6 move-to-side-n:ffc4:F7
+    move-to-side-s:ffc5:F8 move-to-side-e:ffc6:F9 move-to-side-w:ffc7:F10 move-to-center:ffc8:F11"
+place_tap() { fkey_tap "Super_L Control_L" "$1" || fail G-WM-KEYS-PLACE "the $2 tap failed"; }
+place_tap_all() {
+    for keys_bind in $keys_place; do
+        keys_sym="${keys_bind#*:}"
+        place_tap "${keys_sym%:*}" "$1 ${keys_bind%%:*}"
+    done
+}
+keys_unbound="$(numbered_state)"
+place_tap_all unbound
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-PLACE "Super+Ctrl+F1..F11 acted before they were bound: $keys_unbound became $(numbered_state)"
+keys_mark="$(log_mark)"
+for keys_bind in $keys_place; do
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "${keys_bind%%:*}" "['<Super><Control>${keys_bind##*:}']"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 11)) grabs" 10 ||
+    fail G-WM-KEYS-PLACE "the shell did not grab the eleven keys once they were bound"
+sleep 1
+keys_cx=$((work_x + (work_w - keys_w) / 2))
+keys_cy=$((work_y + (work_h - keys_h) / 2))
+# The other window goes to the centre too, where G-WM-KEYS-STACK wants it.
+xdotool key alt+Tab
+cstate ".focused == $keys_one" "the other window" || fail G-WM-KEYS-PLACE "Alt+Tab did not reach Keys One"
+sleep 1
+place_tap ffc8 "move-to-center"
+cstate ".focused == $keys_one and .focused_rect == [$keys_cx, $keys_cy, $keys_w, $keys_h]" "Keys One centred" ||
+    fail G-WM-KEYS-PLACE "move-to-center did not centre Keys One in the work area"
+sleep 0.5
+xdotool key alt+Tab
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "back to Keys Two" ||
+    fail G-WM-KEYS-PLACE "Alt+Tab did not come back to Keys Two"
+sleep 1
+
+place_tap ffbe "maximize-vertically"
+keys_at "$keys_x" "$work_y" "$keys_w" "$work_h" "maximized vertically" ||
+    fail G-WM-KEYS-PLACE "maximize-vertically did not fill the work area's height alone"
+sleep 1
+place_tap ffbe "maximize-vertically"
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "vertical undone" ||
+    fail G-WM-KEYS-PLACE "a second maximize-vertically did not restore the window"
+sleep 1
+place_tap ffbf "maximize-horizontally"
+keys_at "$work_x" "$keys_y" "$work_w" "$keys_h" "maximized horizontally" ||
+    fail G-WM-KEYS-PLACE "maximize-horizontally did not fill the work area's width alone"
+sleep 1
+place_tap ffbf "maximize-horizontally"
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "horizontal undone" ||
+    fail G-WM-KEYS-PLACE "a second maximize-horizontally did not restore the window"
+sleep 1
+
+keys_right=$((work_x + work_w - keys_w))
+keys_bottom=$((work_y + work_h - keys_h))
+# $1 keysym, $2 key, $3 x, $4 y: the press moves the window there, size kept.
+place_step() {
+    jq -e ".focused_rect != [$3, $4, $keys_w, $keys_h]" "$CSTATE" >/dev/null ||
+        fail G-WM-KEYS-PLACE "the window is where $2 puts it before the press"
+    place_tap "$1" "$2"
+    keys_at "$3" "$4" "$keys_w" "$keys_h" "$2" ||
+        fail G-WM-KEYS-PLACE "$2 did not move the window to $3,$4 in the work area, size kept"
+    sleep 0.5
+}
+place_step ffc3 move-to-corner-se "$keys_right" "$keys_bottom"
+place_step ffc2 move-to-corner-sw "$work_x" "$keys_bottom"
+place_step ffc0 move-to-corner-nw "$work_x" "$work_y"
+place_step ffc1 move-to-corner-ne "$keys_right" "$work_y"
+place_step ffc8 move-to-center "$keys_cx" "$keys_cy"
+# A side keeps the other axis.
+place_step ffc4 move-to-side-n "$keys_cx" "$work_y"
+place_step ffc6 move-to-side-e "$keys_right" "$work_y"
+place_step ffc5 move-to-side-s "$keys_right" "$keys_bottom"
+place_step ffc7 move-to-side-w "$work_x" "$keys_bottom"
+place_step ffc8 move-to-center "$keys_cx" "$keys_cy"
+
+keys_mark="$(log_mark)"
+for keys_bind in $keys_place; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "${keys_bind%%:*}"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-PLACE "the shell did not drop the eleven keys once they were reset"
+sleep 1
+keys_unbound="$(numbered_state)"
+place_tap_all reset
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-PLACE "after the reset Super+Ctrl+F1..F11 still act: $keys_unbound became $(numbered_state)"
+pass G-WM-KEYS-PLACE "bound by the user, maximize-vertically/-horizontally stretch a floating window over the work area on one axis and a second press restores it; the four move-to-corner, four move-to-side and move-to-center keys place it in the work area with its size kept; unbound and reset, their chords do nothing"
+
+# G-WM-KEYS-STACK: both windows are centred, so they overlap exactly, and
+# Keys Two is focused on top.
+cstate ".focused == $keys_two and .stacking[-1] == $keys_two and ([.windows[] | select(.id == $keys_one or .id == $keys_two) | .rect] | length == 2 and .[0] == .[1]) and (any(.above[]; . == $keys_two) | not)" "overlapping windows" ||
+    fail G-WM-KEYS-STACK "the two windows do not overlap with Keys Two on top"
+stack_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-STACK "the $2 tap failed"; }
+keys_unbound="$(numbered_state)"
+for keys_sym in ffc0 ffc1 ffc2 ffc3; do stack_tap "$keys_sym" "unbound chord $keys_sym"; done
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-STACK "Super+F3..F6 acted before they were bound: $keys_unbound became $(numbered_state)"
+keys_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings raise "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings lower "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings raise-or-lower "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings always-on-top "['<Super>F6']"
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-STACK "the shell did not grab the four keys once they were bound"
+sleep 1
+stack_lowered=".stacking[0] == $keys_two and .focused == $keys_two"
+stack_raised=".stacking[-1] == $keys_two and .focused == $keys_two"
+stack_tap ffc1 "lower"
+cstate "$stack_lowered" "lowered" || fail G-WM-KEYS-STACK "lower did not put the window under the others"
+sleep 0.5
+stack_tap ffc0 "raise"
+cstate "$stack_raised" "raised" || fail G-WM-KEYS-STACK "raise did not put the window on top"
+sleep 0.5
+stack_tap ffc2 "raise-or-lower"
+cstate "$stack_lowered" "lowered from the top" ||
+    fail G-WM-KEYS-STACK "raise-or-lower did not lower the window that was on top"
+sleep 0.5
+stack_tap ffc2 "raise-or-lower"
+cstate "$stack_raised" "raised from beneath" ||
+    fail G-WM-KEYS-STACK "raise-or-lower did not raise the covered window"
+sleep 0.5
+stack_tap ffc3 "always-on-top"
+cstate "any(.above[]; . == $keys_two)" "above" || fail G-WM-KEYS-STACK "always-on-top did not keep the window above"
+sleep 0.5
+stack_tap ffc3 "always-on-top"
+cstate "any(.above[]; . == $keys_two) | not" "no longer above" ||
+    fail G-WM-KEYS-STACK "a second always-on-top left the window above"
+keys_mark="$(log_mark)"
+for keys_key in raise lower raise-or-lower always-on-top; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$keys_key"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-STACK "the shell did not drop the four keys once they were reset"
+sleep 1
+keys_unbound="$(numbered_state)"
+for keys_sym in ffc0 ffc1 ffc2 ffc3; do stack_tap "$keys_sym" "reset chord $keys_sym"; done
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-STACK "after the reset Super+F3..F6 still act: $keys_unbound became $(numbered_state)"
+echo "$keys_pids" | xargs kill 2>/dev/null || true
+cstate "(any(.windows[]; .id == $keys_one or .id == $keys_two) | not) and .focused == $numbered_window" "fixtures gone" ||
+    fail G-WM-KEYS-STACK "closing the two windows did not give the focus back"
+sleep 1
+[ "$(numbered_state)" = "$keys_before" ] ||
+    fail G-WM-KEYS-STACK "the windows or workspaces are not as they were: $keys_before became $(numbered_state)"
+pass G-WM-KEYS-STACK "bound by the user, lower puts the focused window under the others and raise on top, raise-or-lower lowers it from the top and raises it when covered, always-on-top turns on and off; unbound and reset, their chords do nothing"
+
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
 # draws the new size, then eases 250 ms (ease-out-quad) to it while a
@@ -1813,10 +2006,10 @@ ROW
     env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
         TUNA_PROOF_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" timeout --kill-after=2s 40s "$PY" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" \
         "$property_shell_pid" "$ENGINE_LOG" "$ARTIFACTS/ibus-properties-receipt.json" \
-        "$privacy_expected_shell" "${IME_PIDS%% *}" \
+        "$privacy_expected_shell" "${IME_PIDS%% *}" "" "$LOG" \
         >"$ARTIFACTS/ibus-properties-proof.log" 2>&1 || fail G-IME-PROPERTIES "live properties proof failed"
     scrot "$ARTIFACTS/24p-ime-properties.png" >/dev/null
-    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; hidden/disabled and forged-peer denials"
+    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; the submenu's 250 ms motion settles; hidden/disabled and forged-peer denials"
     # Separate lifecycle proof: preserve the original 40s property gate above.
     # Two real nested lock cycles use the existing private PAM fixture. No
     # password enters the observer, phase file, trace, or receipt.
@@ -2699,8 +2892,14 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     minimap_fail "focus did not return to column $full_column"
 pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
+# Workspaces are stacked vertically, niri's 300 units apart: 150 units hold
+# the slide half way. The rest of the travel then carries it over.
+swipe_half_way='((.position - .from_slot - 0.5) | . < 0.001 and . > -0.001)'
 strip_swipe begin 0 0 41000
-strip_swipe update 0 -240 41010
+strip_swipe update 0 -150 41010
+cstate ".workspace_slide.in_flight | .following and .axis == \"vertical\" and .target_dx == 0 and .target_dy != 0 and $swipe_half_way" "three fingers half way up" ||
+    fail G-SCROLL-SWIPE "150 units up did not hold the vertical slide half way: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
     fail G-SCROLL-SWIPE "a three-finger up swipe did not switch workspace in scroll mode"
@@ -2720,11 +2919,12 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
     fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
-pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each; four fingers open the overview"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
 # With any other count, or 'disabled', GNOME's workspace tracker takes the
-# swipe and the strip stays where it is; held still and lifted under half
-# way, that returns to the same workspace.
+# swipe and the strip stays where it is. That swipe slides sideways, GNOME's
+# 400 units a workspace: 200 hold it half way. Brought back under half way,
+# held still and lifted, it returns to the same workspace.
 strip_fingers_start() {
     tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
     cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
@@ -2736,11 +2936,14 @@ strip_fingers_start() {
 # strip_fingers_still SETTING FINGERS TIME: the swipe leaves the strip alone.
 strip_fingers_still() {
     strip_swipe begin 0 0 "$3" "$2"
-    strip_swipe update -150 0 "$(($3 + 10))"
+    strip_swipe update -200 0 "$(($3 + 10))"
+    cstate ".workspace_slide.in_flight | .following and .axis == \"horizontal\" and .target_dx != 0 and .target_dy == 0 and $swipe_half_way" "$2 fingers half way with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "200 units sideways with $2 fingers did not hold a sideways slide half way with strip-swipe-fingers $1: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
     cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
         fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
+    strip_swipe update 50 0 "$(($3 + 20))"
     strip_swipe end 0 0 "$(($3 + 600))"
-    cstate "(.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
+    cstate ".workspace_slide.in_flight == null and (.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
         fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe moved the strip or focus with strip-swipe-fingers $1"
 }
 cstate ".focused == $full_column" "focus back before the finger settings" ||
@@ -2759,6 +2962,8 @@ strip_fingers_still disabled 4 47000
 tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
 cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
     fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
+# By default a four-finger sideways swipe is the workspace swipe.
+strip_fingers_still default 4 47300
 strip_swipe begin 0 0 48000
 strip_swipe update -150 0 48010
 strip_swipe update -150 0 48020
@@ -2766,7 +2971,7 @@ strip_swipe end 0 0 48020
 cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
     fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
 strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
-pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three; the other sideways swipes slide sideways, 400 units a workspace"
 # strip-swipe-sensitivity and strip-swipe-friction (#2028). The first
 # column takes the full width meanwhile, so it alone is whole at the
 # strip's start, and the strip is long enough for the longest held swipe.
@@ -3549,7 +3754,9 @@ sleep 1
 
 # The Scrolling tour (#2015), started from the same menu. Its card names the
 # current step, which goes on when the compositor reports it done, and never
-# takes the keyboard from the focused window.
+# takes the keyboard. It practises on two windows of its own on an empty
+# workspace, and leaves the user's window where it is. The shortcuts
+# overlay's footer button starts it too.
 tour_start() {
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     sleep 2
@@ -3557,8 +3764,23 @@ tour_start() {
         "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "$tour_item" ||
             fail G-SCROLL-TOUR "could not press $tour_item"
     done
-    cstate ".session_mode == \"scroll\" and .focused == $1 and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour started" ||
-        fail G-SCROLL-TOUR "the menu item did not turn Scrolling on, show one card and leave window $1 focused"
+    tour_started "the menu item"
+}
+# The tour that $1 started is up.
+tour_started() {
+    # Two new windows on the active workspace, which is not the user's; one
+    # of them has the focus, not the card.
+    cstate ".session_mode == \"scroll\" and .active_workspace != $tour_ws and
+        ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1 and
+        (.active_workspace as \$there | [.windows[] | select(.id as \$id | $tour_ids | index(\$id) | not)] as \$new |
+            (\$new | length) == 2 and all(\$new[]; .workspace == \$there) and
+            (.focused as \$focused | any(\$new[]; .id == \$focused))) and
+        any(.windows[]; .id == $tour_window and .workspace == $tour_ws)" "tour started" ||
+        fail G-SCROLL-TOUR "$1 did not turn Scrolling on, show one card and open two practice windows on an empty workspace, leaving window $tour_window on its own"
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-windows.json" \
+        'any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2") and
+            any(.[]; .showing and .name == "This tour opens two practice windows on an empty workspace.")' ||
+        fail G-SCROLL-TOUR "the practice windows are not named, or the card does not say the tour uses them"
 }
 # The card is at step $1, whose prompt starts with $2.
 tour_step() {
@@ -3567,43 +3789,170 @@ tour_step() {
             any(.[]; .showing and (.role | test(\"button\")) and .name == \"Skip the Scrolling Tour\")" ||
         fail G-SCROLL-TOUR "the card does not show step $1, \"$2\", and Skip"
 }
+# The tour ended by $1, leaving $2 windows: the practice ones are gone, and
+# the user is back on their workspace and window.
 tour_gone() {
     cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour closed by $1" ||
         fail G-SCROLL-TOUR "$1 did not close the card and leave scroll mode"
     layout_key windowed || fail G-SCROLL-TOUR "$1 did not set the layout back to Windowed"
+    cstate "(.windows | length) == $2 and .active_workspace == $tour_ws and .focused == $tour_window" "back after $1" ||
+        fail G-SCROLL-TOUR "$1 did not close the practice windows and go back to window $tour_window on workspace $tour_ws"
 }
 cstate '.session_mode == "gnome" and .focused != null' "windowed before the tour" ||
     fail G-SCROLL-TOUR "no focused window in the Windowed layout to start from"
 tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
 tour_count="$(jq '.windows | length' "$CSTATE")"
-tour_start "$tour_window"
+tuna_gsettings_reset org.tuna.shell.wm scrolling-tour-offer
+tour_start
+# Taken from the menu with no offer made: it counts as the answer.
+[ "$(gsettings get org.tuna.shell.wm scrolling-tour-offer)" = "'tour'" ] ||
+    fail G-SCROLL-TOUR "starting the tour did not answer its offer: $(gsettings get org.tuna.shell.wm scrolling-tour-offer)"
 tour_step 1 "Open a window: Super+Enter"
 scrot -o "$ARTIFACTS/24o-scroll-tour.png" >/dev/null
-WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Toured '#00a040' >"$ARTIFACTS/scroll-tour-window.log" 2>&1 &
-SCROLL_PROBE_PID=$!
-cstate "(.windows | length) == $((tour_count + 1)) and .focused_app_id == \"tuna-test-toured\"" "tour window" ||
-    fail G-SCROLL-TOUR "the test window did not open focused"
+tour_practice="$(jq -r .focused "$CSTATE")"
+# The shortcut the card names, on a practice window, which has no app.
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3)) and .focused != $tour_practice and
+    (.focused as \$new | $tour_ids | index(\$new) | not)" "third practice window" ||
+    fail G-SCROLL-TOUR "Super+Return on a practice window opened no window"
+a11y_until "$ARTIFACTS/a11y-scroll-tour-third.json" 'any(.[]; .showing and .name == "Practice Window 3")' ||
+    fail G-SCROLL-TOUR "Super+Return did not open a third practice window"
 tour_step 2 "Focus the column to the left or right"
 # It opened right of the column that was focused.
 xdotool key super+Left
-cstate ".focused == $tour_window" "column on the left focused" ||
+cstate ".focused == $tour_practice" "column on the left focused" ||
     fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
 tour_step 3 "Move the column left or right"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
     fail G-SCROLL-TOUR "could not press Skip"
-tour_gone "Skip"
-kill "$SCROLL_PROBE_PID" 2>/dev/null || true
-SCROLL_PROBE_PID=""
-cstate "(.windows | length) == $tour_count and .focused == $tour_window" "tour window closed" ||
-    fail G-SCROLL-TOUR "closing the test window did not give window $tour_window the focus back"
-tour_start "$tour_window"
+tour_gone "Skip" "$tour_count"
+tour_start
 tour_step 1 "Open a window"
 xdotool key super+shift+t
-tour_gone "Super+Shift+T"
-cstate ".focused == $tour_window" "focus after the tour" ||
-    fail G-SCROLL-TOUR "the tour did not leave window $tour_window focused"
+tour_gone "Super+Shift+T" "$tour_count"
+# From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
+# search entry round to the footer's button.
+tour_from_overlay() {
+    # A failure keeps where Super+? got to (#3084): the compositor's grab, the
+    # shell's binding, the overlay.
+    tour_overlay_fail() {
+        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
+        grep -E 'accelerator|keybindings:|show-keyboard-shortcuts key|shortcuts overlay|session mode now' "$LOG" |
+            tail -40 >"$ARTIFACTS/scroll-tour-overlay-keys.log" || true
+        cat "$ARTIFACTS/scroll-tour-overlay-keys.log" >&2
+        notify_fail G-SCROLL-TOUR "$1"
+    }
+    overlay_mark="$(log_mark)"
+    xdotool key super+question
+    # Apart from the button (#3084): a key that opened nothing is another fault.
+    cstate 'any(.layers[]; .namespace == "tuna-shortcuts")' "shortcuts overlay for the tour" || {
+        # Which step was lost (#2980): the key or the opening.
+        overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
+        overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
+        tour_overlay_fail "Super+? did not open the shortcuts overlay (since Super+?: key lines $overlay_keys, open lines $overlay_opens)"
+    }
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
+        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' || {
+        overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
+        overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
+        overlay_title="$(jq 'any(.[]; .showing and .name == "Keyboard Shortcuts")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        overlay_button="$(jq 'any(.[]; .showing and .name == "Take the Scrolling Tour")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        tour_overlay_fail "the shortcuts overlay does not show Take the Scrolling Tour (since Super+?: key lines $overlay_keys, open lines $overlay_opens, Keyboard Shortcuts showing $overlay_title, button showing $overlay_button)"
+    }
+    xdotool key shift+Tab
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
+        'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||
+        fail G-SCROLL-TOUR "Shift+Tab did not focus the overlay's Take the Scrolling Tour"
+    scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null
+    xdotool key Return
+    cstate 'all(.layers[]; .namespace != "tuna-shortcuts")' "shortcuts overlay closed for the tour" ||
+        fail G-SCROLL-TOUR "Take the Scrolling Tour did not close the shortcuts overlay"
+    tour_started "the shortcuts overlay"
+}
+tour_from_overlay
+tour_step 1 "Open a window"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR "could not press Skip"
+tour_gone "Skip after the overlay" "$tour_count"
+# The whole tour by keyboard alone, from the overlay to its last step. Each
+# key is a default of the row the card names (SCROLLING in layout_tour.rs).
+# A step is pressed only once the card shows it.
+tour_places="$(jq -c '[.windows[] | {id, workspace}] | sort_by(.id)' "$CSTATE")"
+tour_from_overlay
+tour_step 1 "Open a window"
+tour_practice="$(jq -r .focused "$CSTATE")"
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3)) and .focused != $tour_practice" "third window for the whole tour" ||
+    fail G-SCROLL-TOUR "Super+Return opened no window in the whole tour"
+tour_step 2 "Focus the column to the left or right"
+xdotool key super+Left
+cstate ".focused == $tour_practice" "left column in the whole tour" ||
+    fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
+tour_step 3 "Move the column left or right"
+# The third window is to its right, so there is room that way.
+tour_order="$(column_order)"
+xdotool key super+shift+Right
+cstate ".focused == $tour_practice and $COLUMN_ORDER != $tour_order" "column moved" ||
+    fail G-SCROLL-TOUR "Super+Shift+Right did not move the column: $tour_order then $(column_order)"
+tour_step 4 "Step the column through its widths"
+tour_width="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+r
+cstate ".focused_rect[2] != $tour_width" "width cycled" ||
+    fail G-SCROLL-TOUR "Super+R did not change the column's width from $tour_width"
+tour_step 5 "Make the column a little wider or narrower"
+tour_width="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+equal
+cstate ".focused_rect[2] > $tour_width" "column grown" ||
+    fail G-SCROLL-TOUR "Super+= did not widen the column from $tour_width"
+tour_step 6 "Put two windows in one column"
+# From the first column, which has one to its right to take from.
+xdotool key super+Home
+cstate ".focused == ($COLUMN_ORDER | first)" "first column focused" ||
+    fail G-SCROLL-TOUR "Super+Home did not focus the first column: $(column_order)"
+tour_moved="$(jq -r .focused "$CSTATE")"
+tour_next="$(column_order | jq '.[1]')"
+xdotool key super+i
+cstate ".focused == $tour_moved and (.focused_rect[0] as \$x | any(.windows[]; .id == $tour_next and .rect[0] == \$x))" "two windows in one column" ||
+    fail G-SCROLL-TOUR "Super+I did not take window $tour_next into the column"
+tour_step 7 "Take a window out of the column"
+xdotool key super+o
+cstate ".focused == $tour_moved and (.focused_rect[0] as \$x | any(.windows[]; .id == $tour_next and .rect[0] != \$x))" "window out of the column" ||
+    fail G-SCROLL-TOUR "Super+O did not move window $tour_next out of the column"
+tour_step 8 "Slide the view along the strip"
+# Three columns, the first two over half the screen, leave room to slide.
+tour_offset="$(jq .strip_offset "$CSTATE")"
+xdotool key super+bracketright
+cstate ".focused == $tour_moved and .strip_offset > $tour_offset" "view slid" ||
+    fail G-SCROLL-TOUR "Super+] did not slide the view from $tour_offset"
+tour_step 9 "Switch to another workspace"
+tour_there="$(jq .active_workspace "$CSTATE")"
+# Down to the empty one, not up to the user's, and back for the next step.
+xdotool key super+Page_Down
+cstate ".active_workspace != $tour_there and .active_workspace != $tour_ws" "workspace switched" ||
+    fail G-SCROLL-TOUR "Super+Page_Down did not switch workspace"
+tour_step 10 "Move the window to another workspace: Super+Alt+Shift+"
+xdotool key super+Page_Up
+cstate ".active_workspace == $tour_there and .focused == $tour_moved" "back to the practice workspace" ||
+    fail G-SCROLL-TOUR "Super+Page_Up did not go back to window $tour_moved on workspace $tour_there"
+xdotool key super+shift+alt+Right
+cstate ".focused == $tour_moved and .active_workspace != $tour_there and
+    (.active_workspace as \$here | any(.windows[]; .id == $tour_moved and .workspace == \$here))" "window moved to another workspace" ||
+    fail G-SCROLL-TOUR "Super+Shift+Alt+Right did not move window $tour_moved to another workspace"
+tour_step 11 "Open the overview"
+xdotool key Super_L
+cstate '.overview_open' "tour overview" || fail G-SCROLL-TOUR "Super did not open the overview"
+tour_step 12 "Turn Scrolling off"
+xdotool key Escape
+cstate '.overview_open | not' "tour overview closed" || fail G-SCROLL-TOUR "Escape did not close the overview"
+xdotool key super+shift+t
+# The practice window moved away in step 10 goes too.
+tour_gone "the last step" "$tour_count"
+cstate "([.windows[] | {id, workspace}] | sort_by(.id)) == $tour_places" "user windows in place" ||
+    fail G-SCROLL-TOUR "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace}]' "$CSTATE")"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and shows one card without taking focus; opening a window and Super+Left move it on, Skip closes it and goes back to Windowed, and so does Super+Shift+T"
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too; by keyboard alone all 12 steps go on in turn to the end, which closes every practice window and leaves the user's windows where they were"
 sleep 1
 
 # The offer of the tour (#2015), made once, on the first switch to Scrolling.
@@ -3619,7 +3968,25 @@ cstate ".focused == $tour_window and ([.layers[] | select(.namespace == \"tuna-l
 a11y_until "$ARTIFACTS/a11y-scroll-tour-offer.json" \
     '[.[] | select(.showing and (.role | test("button")) and (.name == "Start the Scrolling Tour" or .name == "Skip the Scrolling Tour")) | .name] | sort == ["Skip the Scrolling Tour", "Start the Scrolling Tour"]' ||
     fail G-SCROLL-TOUR-OFFER "the card does not have Take the tour and Skip"
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-note.json" \
+    'any(.[]; .showing and .name == "This tour opens two practice windows on an empty workspace.")' ||
+    fail G-SCROLL-TOUR-OFFER "the offer does not say the tour uses practice windows"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws" "offer alone" ||
+    fail G-SCROLL-TOUR-OFFER "the offer opened a window or left the workspace before it was taken"
 scrot -o "$ARTIFACTS/24o-scroll-tour-offer.png" >/dev/null
+# The offer's note follows the workspaces. A fixed number without the empty
+# last one, which moves no window, leaves none to practise on.
+tour_fixed="$(($(jq '.workspaces | length' "$CSTATE") - 1))"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces "$tour_fixed"
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-own.json" \
+    'any(.[]; .showing and .name == "This tour uses your own open windows.")' ||
+    fail G-SCROLL-TOUR-OFFER "with no empty workspace left, the offer does not say the tour uses your own windows"
+tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-practice.json" \
+    'any(.[]; .showing and .name == "This tour opens two practice windows on an empty workspace.")' ||
+    fail G-SCROLL-TOUR-OFFER "with an empty workspace again, the offer does not say the tour uses practice windows"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour-offer-skip.json" 20 --press "Skip the Scrolling Tour" ||
     fail G-SCROLL-TOUR-OFFER "could not press Skip"
 cstate '.session_mode == "scroll" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour offer closed" ||
@@ -3633,7 +4000,735 @@ cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second offer" ||
     fail G-SCROLL-TOUR-OFFER "the tour was offered a second time"
 tour_offer_scrolling windowed gnome
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus, whose note follows the workspaces; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+sleep 1
+
+# The Mosaic tour (#2015), started from the same menu. Super+Return, which
+# is scroll mode's key, opens its windows while it runs.
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+for tour_item in "Window Layout Menu" "Take the Mosaic Tour"; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "$tour_item" ||
+        fail G-MOSAIC-TOUR "could not press $tour_item"
+done
+cstate ".mosaic.active and .active_workspace != $tour_ws and
+    ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1 and
+    (.active_workspace as \$there | [.windows[] | select(.id as \$id | $tour_ids | index(\$id) | not)] as \$new |
+        (\$new | length) == 2 and all(\$new[]; .workspace == \$there) and
+        (.focused as \$focused | any(\$new[]; .id == \$focused)))" "Mosaic tour started" ||
+    fail G-MOSAIC-TOUR "the menu item did not turn Mosaic on, show one card and open two practice windows on an empty workspace"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-1.json" \
+    'any(.[]; .showing and .name == "Mosaic Tour") and any(.[]; .showing and .name == "Step 1 of 5") and
+        any(.[]; .showing and (.name | startswith("Open a window and watch the windows arrange: Super+Enter"))) and
+        any(.[]; .showing and (.role | test("button")) and .name == "Skip the Mosaic Tour") and
+        any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2")' ||
+    fail G-MOSAIC-TOUR "the card does not show the Mosaic tour's first step and Skip beside the practice windows"
+[ "$(gsettings get org.tuna.shell.wm mosaic-tour-offer)" = "'tour'" ] ||
+    fail G-MOSAIC-TOUR "starting the tour was not remembered: $(gsettings get org.tuna.shell.wm mosaic-tour-offer)"
+scrot -o "$ARTIFACTS/24o-mosaic-tour.png" >/dev/null
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third practice window in Mosaic" ||
+    fail G-MOSAIC-TOUR "Super+Return on a practice window opened no window"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-2.json" \
+    'any(.[]; .showing and .name == "Step 2 of 5") and any(.[]; .showing and (.name | startswith("Close a window")))' ||
+    fail G-MOSAIC-TOUR "opening a window did not move the card to step 2"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR "could not press Skip"
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "Mosaic tour closed" ||
+    fail G-MOSAIC-TOUR "Skip did not close the card and leave Mosaic"
+layout_key windowed || fail G-MOSAIC-TOUR "Skip did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the Mosaic tour" ||
+    fail G-MOSAIC-TOUR "Skip did not close the practice windows and go back to window $tour_window on workspace $tour_ws"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR "Take the Mosaic Tour turns Mosaic on and opens two practice windows on an empty workspace, with one card; Super+Return opens a third and moves the card to step 2; Skip closes the practice windows and goes back to Windowed and to the user's workspace and window"
+sleep 1
+
+# The offer of Mosaic's tour (#2015), made once, on the first switch to Mosaic.
+tour_offer_mosaic() {
+    tuna_gsettings_set org.tuna.shell.wm layout-mode "$1"
+    cstate ".mosaic.active == $2" "Mosaic tour offer $1" ||
+        fail G-MOSAIC-TOUR-OFFER "layout-mode $1 did not reach the compositor"
+}
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_offer_mosaic mosaic true
+cstate ".focused == $tour_window and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "Mosaic tour offered" ||
+    fail G-MOSAIC-TOUR-OFFER "turning Mosaic on did not show one card and leave window $tour_window focused"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-offer.json" \
+    '[.[] | select(.showing and (.role | test("button")) and (.name == "Start the Mosaic Tour" or .name == "Skip the Mosaic Tour")) | .name] | sort == ["Skip the Mosaic Tour", "Start the Mosaic Tour"]' ||
+    fail G-MOSAIC-TOUR-OFFER "the card does not have Take the tour and Skip"
+scrot -o "$ARTIFACTS/24o-mosaic-tour-offer.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour-offer-skip.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Skip"
+cstate '.mosaic.active and all(.layers[]; .namespace != "tuna-layout-tour")' "Mosaic tour offer closed" ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not close the card and leave Mosaic on"
+[ "$(gsettings get org.tuna.shell.wm mosaic-tour-offer)" = "'skip'" ] ||
+    fail G-MOSAIC-TOUR-OFFER "Skip was not remembered: $(gsettings get org.tuna.shell.wm mosaic-tour-offer)"
+tour_offer_mosaic windowed false
+tour_offer_mosaic mosaic true
+sleep 2
+cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second Mosaic offer" ||
+    fail G-MOSAIC-TOUR-OFFER "the tour was offered a second time"
+tour_offer_mosaic windowed false
+# Taken from the card, with Mosaic already on: no setting changes, and the
+# tour still grabs Super+Return, and gives it back when it ends.
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_offer_mosaic mosaic true
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-offer-again.json" 'any(.[]; .showing and .name == "Start the Mosaic Tour")' ||
+    fail G-MOSAIC-TOUR-OFFER "the reset offer was not made again"
+tour_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+tour_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour-offer-take.json" 20 --press "Start the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Start the Mosaic Tour"
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "Mosaic tour from the offer" ||
+    fail G-MOSAIC-TOUR-OFFER "Take the tour did not open two practice windows on an empty workspace"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-taken.json" \
+    'any(.[]; .showing and .name == "Step 1 of 5") and
+        any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2")' ||
+    fail G-MOSAIC-TOUR-OFFER "the card from the offer does not show the Mosaic tour's first step"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $((tour_grabs + 1)) grabs" 10 ||
+    fail G-MOSAIC-TOUR-OFFER "the tour taken from the offer did not grab Super+Return"
+sleep 1
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third practice window from the offer" ||
+    fail G-MOSAIC-TOUR-OFFER "Super+Return in the tour taken from the offer opened no window"
+tour_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Skip in the tour taken from the offer"
+cstate ".mosaic.active and all(.layers[]; .namespace != \"tuna-layout-tour\") and
+    (.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "tour from the offer closed" ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not close the tour taken from the offer and leave Mosaic on"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $tour_grabs grabs" 10 ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not give Super+Return back"
+tour_offer_mosaic windowed false
+# From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
+# search entry to Scrolling's footer button, then to Mosaic's.
+xdotool key super+question
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-shortcuts.json" \
+    'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Mosaic Tour")' ||
+    fail G-MOSAIC-TOUR-OFFER "the shortcuts overlay does not show Take the Mosaic Tour"
+xdotool key shift+Tab shift+Tab
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-shortcuts-focus.json" \
+    'any(.[]; .name == "Take the Mosaic Tour" and .focused)' ||
+    fail G-MOSAIC-TOUR-OFFER "Shift+Tab twice did not focus the overlay's Take the Mosaic Tour"
+xdotool key Return
+cstate ".mosaic.active and .active_workspace != $tour_ws and
+    all(.layers[]; .namespace != \"tuna-shortcuts\") and
+    ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1 and
+    (.windows | length) == $((tour_count + 2))" "Mosaic tour from the overlay" ||
+    fail G-MOSAIC-TOUR-OFFER "the overlay's button did not close the overlay and start the Mosaic tour"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-overlay.json" 'any(.[]; .showing and .name == "Step 1 of 5")' ||
+    fail G-MOSAIC-TOUR-OFFER "the card does not show the Mosaic tour's first step"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Skip"
+cstate '(.mosaic.active | not) and all(.layers[]; .namespace != "tuna-layout-tour")' "tour from the overlay closed" ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not close the card and leave Mosaic"
+layout_key windowed || fail G-MOSAIC-TOUR-OFFER "Skip did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the overlay's Mosaic tour" ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not close the practice windows and go back to window $tour_window"
+tuna_gsettings_set org.tuna.shell.wm mosaic-tour-offer skip
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR-OFFER "the first switch to Mosaic offers its tour on one card without taking focus; Skip is remembered, leaves Mosaic on, and the next switch offers nothing; the tour taken from the card grabs Super+Return, which opens a window, and Skip gives it back; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts the Mosaic tour"
+sleep 1
+
+# The whole Mosaic tour (#2015) by keyboard alone, from the shortcuts overlay
+# to its last step. Each key is a default of the row the card names (MOSAIC in
+# layout_tour.rs). A step is pressed only once the card shows it.
+mosaic_step() {
+    a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
+        fail G-MOSAIC-TOUR-END "the card does not show step $1, \"$2\""
+}
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_places="$(jq -c '[.windows[] | {id, workspace, rect}] | sort_by(.id)' "$CSTATE")"
+tour_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+tour_mark="$(log_mark)"
+xdotool key super+question
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-shortcuts.json" \
+    'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Mosaic Tour")' ||
+    fail G-MOSAIC-TOUR-END "the shortcuts overlay does not show Take the Mosaic Tour"
+xdotool key shift+Tab shift+Tab
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-focus.json" \
+    'any(.[]; .name == "Take the Mosaic Tour" and .focused)' ||
+    fail G-MOSAIC-TOUR-END "Shift+Tab twice did not focus the overlay's Take the Mosaic Tour"
+xdotool key Return
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "whole Mosaic tour started" ||
+    fail G-MOSAIC-TOUR-END "the overlay's button did not start the Mosaic tour"
+mosaic_step 1 "Open a window and watch the windows arrange: Super+Enter"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $((tour_grabs + 1)) grabs" 10 ||
+    fail G-MOSAIC-TOUR-END "the tour did not grab Super+Return"
+sleep 1
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third window for the whole Mosaic tour" ||
+    fail G-MOSAIC-TOUR-END "Super+Return opened no window"
+mosaic_step 2 "Close a window"
+xdotool key alt+F4
+cstate "(.windows | length) == $((tour_count + 2))" "practice window closed" ||
+    fail G-MOSAIC-TOUR-END "Alt+F4 closed no window"
+mosaic_step 3 "Keep opening windows"
+# How many it takes depends on the screen: open until the card goes on.
+tour_opened=0
+until a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-4.json" 'any(.[]; .showing and .name == "Step 4 of 5")' 3; do
+    [ "$tour_opened" -lt 30 ] ||
+        fail G-MOSAIC-TOUR-END "$tour_opened more windows all fit"
+    tour_opened=$((tour_opened + 1))
+    xdotool key super+Return
+    cstate "(.windows | length) == $((tour_count + 2 + tour_opened))" "window $tour_opened to overflow" ||
+        fail G-MOSAIC-TOUR-END "Super+Return opened no window $tour_opened"
+done
+mosaic_step 4 "Drag or swap a window to a new place: Super+Ctrl+Shift+"
+scrot -o "$ARTIFACTS/24o-mosaic-tour-swap.png" >/dev/null
+# The focus is on the window that did not fit, which has no place to swap:
+# move to a tiled one, then swap it with whichever neighbour it has.
+MOSAIC_TILED='([.mosaic.outputs[].tiled[]])'
+for tour_arrow in Left Up Right Down; do
+    jq -e ".focused as \$f | $MOSAIC_TILED | index(\$f)" "$CSTATE" >/dev/null && break
+    xdotool key "super+ctrl+$tour_arrow"
+    cstate ".focused as \$f | $MOSAIC_TILED | index(\$f)" "a tiled window $tour_arrow" 3 && break
+done
+cstate ".focused as \$f | $MOSAIC_TILED | index(\$f)" "a tiled window focused" ||
+    fail G-MOSAIC-TOUR-END "Super+Ctrl+arrows focused no tiled window"
+tour_order="$(jq -c "$MOSAIC_TILED" "$CSTATE")"
+for tour_arrow in Left Right Up Down; do
+    xdotool key "super+ctrl+shift+$tour_arrow"
+    # No window that way changes nothing: try the next.
+    cstate "$MOSAIC_TILED != $tour_order" "a swap $tour_arrow" 3 && break
+done
+cstate "$MOSAIC_TILED != $tour_order" "windows swapped" ||
+    fail G-MOSAIC-TOUR-END "Super+Ctrl+Shift+arrows swapped no windows: $tour_order"
+mosaic_step 5 "Turn Mosaic off"
+xdotool key super+shift+t
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "whole Mosaic tour closed" ||
+    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout"
+layout_key windowed || fail G-MOSAIC-TOUR-END "the last step did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the whole Mosaic tour" ||
+    fail G-MOSAIC-TOUR-END "the last step did not close the practice windows and go back to window $tour_window"
+cstate "([.windows[] | {id, workspace, rect}] | sort_by(.id)) == $tour_places" "user windows in place" ||
+    fail G-MOSAIC-TOUR-END "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR-END "from the shortcuts overlay, by keyboard alone, all 5 steps of the Mosaic tour go on in turn, the drag step with a keyboard swap; the end closes the card and every practice window, restores Windowed and leaves the user's windows where they were"
+sleep 1
+
+# The whole Mosaic tour (#2015) with the pointer alone, from the Window
+# Layout menu to its last step: no key or chord is sent. Each step is done
+# the way the card's pointer text says (MOSAIC in layout_tour.rs).
+mtp_gate=G-MOSAIC-TOUR-POINTER
+mtp_fail() {
+    # What each menu click was aimed at and what came of it: a click that
+    # misses fails only at a later wait (#3164).
+    if [ -n "${mtp_record:-}" ]; then
+        mtp_trace="$(tail -c +"$((mtp_mark + 1))" "$LOG" | grep -a 'qs-trace:' || true)"
+        case "$mtp_trace" in
+        *'qs-trace: press'*) ;;
+        *) mtp_trace="no press reached the popover since the last menu click${mtp_trace:+
+$mtp_trace}" ;;
+        esac
+        printf '%s\n' "$mtp_record" "$mtp_trace" >&2
+    fi
+    fail "$mtp_gate" "$1"
+}
+mtp_popups() {
+    jq -c '[.layers[] | select(.namespace == "tuna-panel") | .popups[].rect]' "$CSTATE" 2>/dev/null || echo unknown
+}
+# Click Quick Settings at the point mtp_menu_click found for the button $1,
+# keeping a record of the click for mtp_fail.
+mtp_recorded_click() {
+    mtp_clicks=$((${mtp_clicks:-0} + 1))
+    mtp_under="$(jq -r --argjson root "$mtp_root" --argjson x "$mtp_x" --argjson y "$mtp_y" \
+        --argjson ox "$mtp_ox" --argjson oy "$mtp_oy" '. as $all
+        | ([range($root + 1; length) | select($all[.].depth <= $all[$root].depth)][0] // length) as $end
+        | ($x - $ox) as $px | ($y - $oy) as $py
+        | [$all[$root:$end][] | select(.showing and .bounds != null and .bounds[2] > 0)
+            | select($px >= .bounds[0] and $px < .bounds[0] + .bounds[2] and $py >= .bounds[1] and $py < .bounds[1] + .bounds[3])]
+        | last | if . == null then "nothing" else "\(.role) \(.name | tojson) \(.bounds | tojson)" end' \
+        "$mtp_dump" || echo unknown)"
+    mtp_before="$(mtp_popups)"
+    scrot -o "$ARTIFACTS/mosaic-tour-pointer-click-$mtp_clicks.png" >/dev/null 2>&1 || true
+    mtp_mark="$(wc -c <"$LOG")"
+    xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+    sleep 0.5
+    mtp_record="${mtp_record:+$mtp_record
+}menu click $mtp_clicks on \"$1\": point $mtp_x $mtp_y; X pointer $(xdotool getmouselocation || echo unknown); screen $(xdotool getdisplaygeometry || echo unknown), outputs $(jq -c '[.outputs[]?.rect]' "$CSTATE" || echo unknown)
+  popups before $mtp_before, after $(mtp_popups); popover box $mtp_box, margin $mtp_margin, inset $mtp_inset
+  compositor after: $(jq -c '{pointer_focus, pointer_position}' "$CSTATE" || echo unknown)
+  element under the point (computed from the accessibility dump, not observed): $mtp_under"
+}
+mtp_step() {
+    a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
+        mtp_fail "the card does not show step $1, \"$2\""
+}
+# Click the button named $2 on the shell's layer surface $1, at its
+# accessibility bounds in the compositor's place for that surface.
+mtp_layer_click() {
+    mtp_dump="$ARTIFACTS/a11y-$mtp_gate-click.json"
+    a11y_until "$mtp_dump" "any(.[]; .showing and .name == \"$2\" and (.role | test(\"button\")) and .bounds[2] > 0)" ||
+        mtp_fail "no $2 button on screen"
+    cstate ".layers | any(.namespace == \"$1\")" "$1 surface" || mtp_fail "no $1 surface for $2"
+    mtp_point="$(jq -er --arg name "$2" --arg ns "$1" --slurpfile state "$CSTATE" '
+        ([$state[0].layers[] | select(.namespace == $ns) | .rect][0]) as $at
+        | [.[] | select(.showing and .name == $name and (.role | test("button")) and .bounds[2] > 0)][0].bounds
+        | "\($at[0] + .[0] + .[2] / 2 | floor) \($at[1] + .[1] + .[3] / 2 | floor)"' "$mtp_dump")" ||
+        mtp_fail "$2 has no place on screen"
+    xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+}
+# Click the button named $1 in Quick Settings, a popover of the panel. GTK
+# reports a popover's bounds in its own frame: the nearest ancestor about as
+# large as a mapped popup is the popover, its shadow margin included. Inside
+# it, some GTK builds leave each ancestor's CSS padding and border out of
+# the bounds (#3164): add back half of what an ancestor is wider than its
+# children, where they start at its own left edge (the padding is the same
+# all round). Others count it, as CI's does: then the popover's child sits
+# that much further in than centred, and nothing is added.
+# The menu scrolls with the wheel when the button is below it.
+mtp_menu_click() {
+    mtp_dump="$ARTIFACTS/a11y-$mtp_gate-menu.json"
+    a11y_until "$mtp_dump" "any(.[]; .showing and .name == \"$1\" and (.role | test(\"button\")) and .bounds[2] > 0)" ||
+        mtp_fail "Quick Settings does not show $1"
+    # Time for the menu to finish unfolding.
+    sleep 1
+    mtp_scrolls=0
+    while :; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$mtp_dump" 20 >/dev/null ||
+            mtp_fail "accessibility dump failed"
+        mtp_point="$(jq -er --arg name "$1" --slurpfile state "$CSTATE" '
+            . as $all
+            | [$state[0].layers[] | select(.namespace == "tuna-panel") | .popups[].rect] as $popups
+            | ([range(length) | select($all[.] | .showing and .name == $name and (.role | test("button")) and .bounds[2] > 0)][0]) as $i
+            | $all[$i] as $button
+            | (reduce range($i - 1; -1; -1) as $j ({depth: $button.depth, up: []};
+                if $all[$j].depth < .depth then .depth = $all[$j].depth | .up += [$j] else . end) | .up) as $up
+            | def inset($p): $all[$p] as $parent
+                | (first(range($p + 1; $all | length) | select($all[.].depth <= $parent.depth)) // ($all | length)) as $end
+                | [$all[$p + 1:$end][] | select(.depth == $parent.depth + 1 and .showing and .bounds[2] > 0) | .bounds]
+                | if length > 0 and (map(.[0]) | min) == $parent.bounds[0]
+                  then ($parent.bounds[0] + $parent.bounds[2] - (map(.[0] + .[2]) | max)) / 2
+                  else 0 end;
+              [range($up | length) as $k | $all[$up[$k]].bounds | select(. != null) as $box | $popups[] as $popup
+                | [$box[2] - $popup[2], $box[3] - $popup[3]] as $margin
+                | select($margin | all(. >= 0 and . <= 64))
+                | (if $k == 0 then false else
+                    $all[$up[$k - 1]].bounds as $child | inset($up[$k - 1]) as $pad
+                    | $pad > 0 and $child[0] - $box[0] >= ($box[2] - $child[2]) / 2 + $pad end) as $counted
+                | (if $counted then 0 else [$up[0:$k][] as $p | inset($p)] | add // 0 end) as $inset
+                | {$popup, $box, $margin, $inset, root: $up[$k],
+                   ox: ($popup[0] - $margin[0] / 2 + $inset - $box[0]),
+                   oy: ($popup[1] - $margin[1] / 2 + $inset - $box[1]),
+                   x: ($popup[0] - $margin[0] / 2 + $inset + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
+                   y: ($popup[1] - $margin[1] / 2 + $inset + $button.bounds[1] - $box[1] + $button.bounds[3] / 2 | floor)}][0]
+            | select(. != null)
+            | "\(.x) \(.y) \(if .y < .popup[1] + .popup[3] then "in" else "below" end) \(.popup[0] + .popup[2] / 2 | floor) \(.popup[1] + .popup[3] / 2 | floor) \(.root) \(.box | tojson) \(.margin | tojson) \(.inset) \(.ox) \(.oy)"' \
+            "$mtp_dump")" || mtp_fail "$1 has no place on screen"
+        read -r mtp_x mtp_y mtp_where mtp_mid_x mtp_mid_y mtp_root mtp_box mtp_margin mtp_inset mtp_ox mtp_oy <<PLACE
+$mtp_point
+PLACE
+        [ "$mtp_where" = below ] || break
+        [ "$mtp_scrolls" -lt 10 ] || mtp_fail "could not scroll to $1"
+        mtp_scrolls=$((mtp_scrolls + 1))
+        xdotool mousemove --window "$WID" "$mtp_mid_x" "$mtp_mid_y" click 5
+        sleep 0.5
+    done
+    mtp_recorded_click "$1"
+}
+# Open the app $1 as the card says: Activities, then its icon in the dash.
+mtp_open_app() {
+    mtp_windows="$(jq '.windows | length' "$CSTATE")"
+    mtp_layer_click tuna-panel Activities
+    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
+    # Time for the dash to slide into place.
+    sleep 1
+    mtp_layer_click tuna-shell-dash "$1"
+    cstate "(.windows | length) == $((mtp_windows + 1)) and (.overview_open | not)" "$1 opened" ||
+        mtp_fail "clicking $1 in the dash did not open its window"
+    sleep 1
+}
+# An app of a gate's own, "Tour App $1", whose test window has the
+# environment $2.
+mtp_app() {
+    cat >"$ARTIFACTS/bin/tuna-tour-app-$1" <<APP
+#!/bin/sh
+echo \$\$ >>"$ARTIFACTS/tour-app-pids"
+TUNA_TEST_APP_ID=tuna-tour-app-$1 $2 exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tour Window $1"
+APP
+    chmod +x "$ARTIFACTS/bin/tuna-tour-app-$1"
+    printf '[Desktop Entry]\nName=Tour App %s\nExec=%s\nType=Application\n' "$1" "$ARTIFACTS/bin/tuna-tour-app-$1" \
+        >"$XDG_DATA_HOME/applications/tuna-tour-app-$1.desktop"
+}
+# Close the gate's apps and put the dash's favorites back.
+mtp_apps_remove() {
+    while read -r mtp_pid; do kill "$mtp_pid" 2>/dev/null || true; done <"$ARTIFACTS/tour-app-pids"
+    cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "the gate's apps closed" ||
+        mtp_fail "the gate's apps did not close"
+    tuna_gsettings_set org.gnome.shell favorite-apps "$mtp_favorites"
+    rm -f "$XDG_DATA_HOME"/applications/tuna-tour-app-*.desktop "$ARTIFACTS"/bin/tuna-tour-app-*
+}
+# Apps of the gate's own: one that fits beside the practice windows, and
+# fixed-size ones too large to, so that the overflow comes soon.
+mtp_favorites="$(gsettings get org.gnome.shell favorite-apps)"
+: >"$ARTIFACTS/tour-app-pids"
+mtp_app 1 "TUNA_TEST_SIZE=640x420"
+for mtp_n in 2 3 4; do
+    mtp_app "$mtp_n" "TUNA_TEST_SIZE=600x660 TUNA_TEST_FIXED=1"
+done
+tuna_gsettings_set org.gnome.shell favorite-apps \
+    "['tuna-tour-app-1.desktop', 'tuna-tour-app-2.desktop', 'tuna-tour-app-3.desktop', 'tuna-tour-app-4.desktop']"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+tour_places="$(jq -c '[.windows[] | {id, workspace, rect}] | sort_by(.id)' "$CSTATE")"
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Take the Mosaic Tour"
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "pointer Mosaic tour started" ||
+    mtp_fail "the menu item did not start the Mosaic tour"
+
+mtp_step 1 "Open a window and watch the windows arrange"
+mtp_open_app "Tour App 1"
+
+mtp_step 2 "Close a window"
+# A practice window: the one furthest right, clear of the card. A click
+# gives it the focus, which tells its title bar apart from the other's.
+MTP_PRACTICE="[.windows[] | select((.id as \$id | $tour_ids | index(\$id) | not) and ((.app_id // \"\") | startswith(\"tuna-tour-app-\") | not))]"
+read -r mtp_id mtp_x mtp_y <<EOF2
+$(jq -r "$MTP_PRACTICE | max_by(.rect[0]) | \"\\(.id) \\(.rect[0] + .rect[2] / 2 | floor) \\(.rect[1] + .rect[3] / 2 | floor)\"" "$CSTATE")
+EOF2
+xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+cstate ".focused == $mtp_id" "practice window focused" || mtp_fail "clicking a practice window did not focus it"
+MTP_CLOSE='. as $all
+    | ([range(length) | select($all[.] | .showing and .active and (.name | startswith("Practice Window")))][0]) as $i
+    | $all[$i] as $frame
+    | ([range($i + 1; length) | select($all[.].depth <= $frame.depth)][0] // length) as $end
+    | [$all[$i + 1:$end][] | select(.showing and .name == "Close" and (.role | test("button")) and .bounds[2] > 0)][0].bounds
+    | select(. != null)'
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-close.json" "$MTP_CLOSE" ||
+    mtp_fail "the focused practice window has no close button in its title bar"
+# A window's bounds are relative to its window geometry.
+mtp_point="$(jq -r --argjson id "$mtp_id" --slurpfile state "$CSTATE" "([\$state[0].windows[] | select(.id == \$id) | .rect][0]) as \$at
+    | $MTP_CLOSE | \"\\(\$at[0] + .[0] + .[2] / 2 | floor) \\(\$at[1] + .[1] + .[3] / 2 | floor)\"" \
+    "$ARTIFACTS/a11y-mosaic-tour-pointer-close.json")"
+xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+cstate "all(.windows[]; .id != $mtp_id)" "practice window closed by its button" ||
+    mtp_fail "clicking the close button did not close the practice window"
+
+mtp_step 3 "Keep opening windows"
+mtp_n=1
+until a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-4.json" 'any(.[]; .showing and .name == "Step 4 of 5")' 3; do
+    [ "$mtp_n" -lt 4 ] || mtp_fail "$mtp_n apps all fit"
+    mtp_n=$((mtp_n + 1))
+    mtp_open_app "Tour App $mtp_n"
+done
+
+mtp_step 4 "Drag or swap a window to a new place"
+scrot -o "$ARTIFACTS/24o-mosaic-tour-pointer-drag.png" >/dev/null
+MOSAIC_TILED='([.mosaic.outputs[].tiled[]])'
+tour_order="$(jq -c "$MOSAIC_TILED" "$CSTATE")"
+# Each tiled window's title bar, where neither the floating window nor the
+# card covers it, onto the middle of each other tile, until one drop moves.
+jq -r "$MOSAIC_TILED as \$tiled | .active_workspace as \$here
+    | [.windows[] | select(.workspace == \$here)] as \$windows
+    | ([\$windows[] | select(.id as \$id | \$tiled | index(\$id) | not) | .rect]
+        + [.layers[] | select(.namespace == \"tuna-layout-tour\") | .rect]) as \$covers
+    | \$windows[] | select(.id as \$id | \$tiled | index(\$id)) | . as \$from
+    | ([(\$from.rect[0] + 90), (\$from.rect[0] + \$from.rect[2] - 110)]
+        | map([., \$from.rect[1] + 18])
+        | map(select(. as \$p | all(\$covers[];
+            \$p[0] < .[0] or \$p[0] >= .[0] + .[2] or \$p[1] < .[1] or \$p[1] >= .[1] + .[3])))
+        | .[0] // empty) as \$grab
+    | \$windows[] | select(.id != \$from.id and (.id as \$id | \$tiled | index(\$id)))
+    | \"\\(\$grab[0]) \\(\$grab[1]) \\(.rect[0] + .rect[2] / 2 | floor) \\(.rect[1] + .rect[3] / 2 | floor)\"" \
+    "$CSTATE" >"$ARTIFACTS/mosaic-tour-pointer-drags"
+[ -s "$ARTIFACTS/mosaic-tour-pointer-drags" ] ||
+    mtp_fail "no tiled window's title bar is clear to drag: $(jq -c '{mosaic, windows: [.windows[] | {id, rect}]}' "$CSTATE")"
+while read -r mtp_x mtp_y mtp_to_x mtp_to_y; do
+    drag "$mtp_x" "$mtp_y" "$mtp_to_x" "$mtp_to_y"
+    cstate "$MOSAIC_TILED != $tour_order" "a tile dragged" 3 && break
+done <"$ARTIFACTS/mosaic-tour-pointer-drags"
+cstate "$MOSAIC_TILED != $tour_order" "tiles rearranged" ||
+    mtp_fail "dragging a title bar onto another tile moved no window: $tour_order"
+
+mtp_step 5 "Turn Mosaic off"
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Windowed"
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Mosaic tour closed" ||
+    mtp_fail "the last step did not close the card and restore the layout"
+layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
+# Only the apps the gate opened are left beside the user's windows.
+cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Mosaic tour" ||
+    mtp_fail "the last step did not close the practice windows and go back to window $tour_window"
+cstate "([.windows[] | select(.id as \$id | $tour_ids | index(\$id)) | {id, workspace, rect}] | sort_by(.id)) == $tour_places" "user windows in place after the pointer tour" ||
+    mtp_fail "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
+mtp_apps_remove
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 5 steps of the Mosaic tour go on in turn: an app clicked in the overview, a title bar's close button, more apps until one overflows, a title bar dragged to another tile and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
+sleep 1
+
+# The whole Scrolling tour (#2015) with the pointer alone, from the Window
+# Layout menu to its last step: no key or chord is sent. Each step is done
+# the way the card's pointer text says (SCROLLING in layout_tour.rs).
+mtp_gate=G-SCROLL-TOUR-POINTER
+sp_step() {
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-pointer-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 12\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
+        mtp_fail "the card does not show step $1, \"$2\""
+}
+sp_click() { xdotool mousemove --window "$WID" "$1" "$2" click 1; }
+# The active workspace's windows, left to right.
+SP_ROW='(.active_workspace as $here | [.windows[] | select(.workspace == $here)] | sort_by(.rect[0], .rect[1]))'
+sp_ids() { jq -r "${SP_ROW}[].id" "$CSTATE"; }
+# A point of window $1's title bar that is on screen, clear of the card and
+# of the title bar's buttons.
+sp_title() {
+    jq -er --argjson id "$1" --argjson w "$WIDTH" '
+        [.layers[] | select(.namespace == "tuna-layout-tour") | .rect] as $cards
+        | .windows[] | select(.id == $id) | .rect as $r | ($r[1] + 18) as $y
+        | [$r[0] + 90, ((([$r[0], 0] | max) + ([$r[0] + $r[2], $w] | min)) / 2 | floor), $r[0] + $r[2] - 110]
+        | map(select(. >= 14 and . <= $w - 14 and . >= $r[0] + 20 and . <= $r[0] + $r[2] - 60))
+        | map(select(. as $x | all($cards[]; $x < .[0] or $x >= .[0] + .[2] or $y < .[1] or $y >= .[1] + .[3])))
+        | .[0] // empty | "\(.) \($y)"' "$CSTATE"
+}
+# Click window $1's title bar, and wait for the view to follow.
+sp_focus() {
+    sp_point="$(sp_title "$1")" || return 1
+    sp_click "${sp_point% *}" "${sp_point#* }"
+    cstate ".focused == $1" "window $1 clicked" 5 || return 1
+    sleep 1
+}
+# Drag focused window $1 by its title bar to $2,$3.
+sp_drag() {
+    sp_point="$(sp_title "$1")" || return 1
+    drag "${sp_point% *}" "${sp_point#* }" "$2" "$3"
+}
+# "x y way" just outside the focused window's right edge, or its left one
+# (way -1) when the right one is off screen: its resize border.
+sp_edge() {
+    jq -er --argjson w "$WIDTH" '.focused_rect as $r
+        | (if $r[0] + $r[2] + 3 <= $w - 4 then [$r[0] + $r[2] + 3, 1] else [$r[0] - 3, -1] end) as $edge
+        | select($edge[0] >= 4) | "\($edge[0]) \($r[1] + $r[3] / 2 | floor) \($edge[1])"' "$CSTATE"
+}
+# What is at $1,$2: the shell's surfaces and the active workspace's windows.
+sp_under() {
+    jq -c --argjson x "$1" --argjson y "$2" '
+        def here: .rect as $r | $x >= $r[0] and $x < $r[0] + $r[2] and $y >= $r[1] and $y < $r[1] + $r[3];
+        .active_workspace as $ws
+        | {layers: [.layers[] | select(here) | .namespace],
+           windows: [.windows[] | select(.workspace == $ws and here) | {id, app_id, rect}]}' "$CSTATE"
+}
+# Activities opens or closes the overview: $1 is true or false.
+sp_overview() {
+    jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
+    mtp_layer_click tuna-panel Activities
+    cstate ".overview_open == $1" "overview open: $1" || mtp_fail "clicking Activities did not set the overview open: $1"
+    # Time for the overview to settle.
+    sleep 1
+}
+# The middle of workspace $1's thumbnail in the overview.
+sp_thumbnail() {
+    cstate "any(.thumbnails[]; .workspace == $1)" "workspace $1 thumbnail" || mtp_fail "the overview has no thumbnail of workspace $1"
+    jq -r "[.thumbnails[] | select(.workspace == $1) | .rect][0] | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$CSTATE"
+}
+mtp_favorites="$(gsettings get org.gnome.shell favorite-apps)"
+: >"$ARTIFACTS/tour-app-pids"
+mtp_app 1 "TUNA_TEST_SIZE=640x420"
+tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-tour-app-1.desktop']"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+tour_places="$(jq -c '[.windows[] | {id, workspace, rect}] | sort_by(.id)' "$CSTATE")"
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Take the Scrolling Tour"
+cstate ".session_mode == \"scroll\" and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "pointer Scrolling tour started" ||
+    mtp_fail "the menu item did not start the Scrolling tour"
+sp_here="$(jq .active_workspace "$CSTATE")"
+
+sp_step 1 "Open a window"
+mtp_open_app "Tour App 1"
+
+sp_step 2 "Focus the column to the left or right"
+sp_from="$(jq .focused "$CSTATE")"
+for sp_id in $(sp_ids); do
+    [ "$sp_id" != "$sp_from" ] || continue
+    ! sp_focus "$sp_id" || break
+done
+cstate ".focused != $sp_from" "another column clicked" || mtp_fail "no other column could be clicked"
+
+sp_step 3 "Move the column left or right"
+sp_order="$(column_order)"
+for sp_id in $(sp_ids); do
+    sp_focus "$sp_id" || continue
+    # The gap before the column on the left, or after the one on the right,
+    # which closes up to where the dragged one was.
+    sp_to="$(jq -er --argjson id "$sp_id" --argjson w "$WIDTH" "$SP_ROW"' as $row
+        | ($row | map(.id) | index($id)) as $i | $row[$i].rect as $a
+        | [(if $i > 0 then $row[$i - 1].rect[0] + 20 else empty end),
+           (if $i + 1 < ($row | length) then $a[0] + $row[$i + 1].rect[2] + 8 else empty end)]
+        | map(select(. >= 14 and . <= $w - 14)) | .[0] // empty' "$CSTATE")" || continue
+    sp_drag "$sp_id" "$sp_to" $((HEIGHT / 2)) || continue
+    ! cstate "$COLUMN_ORDER != $sp_order" "column dragged" 3 || break
+done
+cstate "$COLUMN_ORDER != $sp_order" "column moved by its title bar" ||
+    mtp_fail "dragging a title bar to another gap moved no column: $sp_order"
+
+sp_step 4 "Step the column through its widths"
+sp_width="$(jq '.focused_rect[2]' "$CSTATE")"
+read -r sp_x sp_y sp_way <<EOF2
+$(sp_edge)
+EOF2
+[ -n "$sp_way" ] || mtp_fail "neither side edge of the focused window is on screen"
+# Each press is held, as a hand holds it: the window asks for the resize only
+# once it gets the press, and after the release it is too late
+# (`xdotool click` releases at once).
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y" sleep 0.3 \
+    mousedown 1 sleep 0.15 mouseup 1 sleep 0.08 mousedown 1 sleep 0.15 mouseup 1
+cstate ".focused_rect[2] != $sp_width" "width cycled by double click" ||
+    mtp_fail "double-clicking the window's edge did not change its width from $sp_width"
+
+sp_step 5 "Make the column a little wider or narrower"
+# Past the time in which another press would still be a double click.
+sleep 1
+sp_width="$(jq '.focused_rect[2]' "$CSTATE")"
+read -r sp_x sp_y sp_way <<EOF2
+$(sp_edge)
+EOF2
+[ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
+# The compositor's own resize cursor shows beside a full-width column.
+sp_cursor=e-resize
+[ "$sp_way" = 1 ] || sp_cursor=w-resize
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
+cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
+    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
+cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
+    sp_side=right
+    [ "$sp_way" = 1 ] || sp_side=left
+    mtp_fail "dragging the window's $sp_side edge from $sp_x,$sp_y did not narrow it from $sp_width; under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+}
+
+sp_step 6 "Put two windows in one column"
+sp_joined=""
+for sp_id in $(sp_ids); do
+    sp_focus "$sp_id" || continue
+    # A neighbor with enough of it on screen once the strip closes up, near
+    # its bottom edge: "other x y".
+    sp_to="$(jq -er --argjson id "$sp_id" --argjson w "$WIDTH" "$SP_ROW"' as $row
+        | ($row | map(.id) | index($id)) as $i | $row[$i].rect as $a
+        | [($i - 1, $i + 1) | select(. >= 0 and . < ($row | length)) | . as $j | $row[$j].rect as $b
+            | ($b[0] - (if $j > $i then $a[2] + 16 else 0 end)) as $x
+            | ([$x, 0] | max) as $low | ([$x + $b[2], $w] | min) as $high
+            | select($high - $low >= 80)
+            | "\($row[$j].id) \(($low + $high) / 2 | floor) \($b[1] + $b[3] - 10)"]
+        | .[0] // empty' "$CSTATE")" || continue
+    read -r sp_other sp_x sp_y <<EOF2
+$sp_to
+EOF2
+    sp_drag "$sp_id" "$sp_x" "$sp_y" || continue
+    SP_PAIR="([.windows[] | select(.id == $sp_id or .id == $sp_other) | .rect[0]])"
+    if cstate "$SP_PAIR | .[0] == .[1]" "two windows in one column by drag" 3; then
+        sp_joined="$sp_id"
+        break
+    fi
+done
+[ -n "$sp_joined" ] || mtp_fail "dragging a title bar to another window's bottom edge joined no column"
+
+sp_step 7 "Take a window out of the column"
+sp_focus "$sp_joined" || mtp_fail "the joined window's title bar cannot be clicked"
+# The gap after the column, or else before it.
+sp_to="$(jq -er --argjson id "$sp_other" --argjson w "$WIDTH" '.windows[] | select(.id == $id) | .rect
+    | if .[0] + .[2] + 8 <= $w - 14 then .[0] + .[2] + 8 else ([.[0] + 20, 14] | max) end' "$CSTATE")"
+sp_drag "$sp_joined" "$sp_to" $((HEIGHT / 2)) || mtp_fail "the joined window's title bar cannot be dragged"
+cstate "$SP_PAIR | .[0] != .[1]" "window dragged out of the column" ||
+    mtp_fail "dragging its title bar to a gap did not take the window out of the column"
+
+sp_step 8 "Slide the view along the strip"
+sp_held=""
+for sp_id in $(sp_ids); do
+    sp_focus "$sp_id" || continue
+    sp_point="$(sp_title "$sp_id")" || continue
+    # The edge the view can still slide to.
+    sp_x=$((WIDTH - 2))
+    jq -e '.strip_offset > 0' "$CSTATE" >/dev/null && sp_x=1
+    xdotool mousemove --window "$WID" "${sp_point% *}" "${sp_point#* }"
+    sleep 0.3
+    xdotool mousedown 1
+    for sp_i in $(seq 1 20); do
+        xdotool mousemove --window "$WID" $((${sp_point% *} + (sp_x - ${sp_point% *}) * sp_i / 20)) \
+            $((${sp_point#* } + (HEIGHT / 2 - ${sp_point#* }) * sp_i / 20))
+        sleep 0.03
+    done
+    # Held there until the card goes on.
+    ! a11y_until "$ARTIFACTS/a11y-scroll-tour-pointer-slid.json" 'any(.[]; .showing and .name == "Step 9 of 12")' || sp_held=1
+    xdotool mouseup 1
+    sleep 1.5
+    [ -z "$sp_held" ] || break
+done
+[ -n "$sp_held" ] || mtp_fail "holding a title bar at the screen's edge did not slide the view"
+
+sp_step 9 "Switch to another workspace"
+sp_overview true
+# The empty one: neither the practice workspace nor the user's.
+sp_there="$(jq -er "[.thumbnails[] | .workspace | select(. != $sp_here and . != $tour_ws)] | max" "$CSTATE")" ||
+    mtp_fail "the overview shows no third workspace: $(jq -c .thumbnails "$CSTATE")"
+sp_point="$(sp_thumbnail "$sp_there")"
+sp_click "${sp_point% *}" "${sp_point#* }"
+cstate ".active_workspace == $sp_there" "workspace clicked in the overview" ||
+    mtp_fail "clicking a workspace in the overview did not switch to it"
+
+sp_step 10 "Move the window to another workspace"
+sleep 1
+sp_overview true
+sp_point="$(sp_thumbnail "$sp_here")"
+sp_click "${sp_point% *}" "${sp_point#* }"
+cstate ".active_workspace == $sp_here" "back on the practice workspace" ||
+    mtp_fail "clicking the practice workspace in the overview did not switch back"
+sleep 1
+sp_overview true
+# A practice window if one shows clear of the card: "id x y".
+sp_to="$(jq -er --argjson ids "$tour_ids" --argjson w "$WIDTH" '
+    [.layers[] | select(.namespace == "tuna-layout-tour") | .rect] as $cards
+    | [.previews[] | select(.id as $id | $ids | index($id) | not)
+        | {id, app: (.app_id // ""), x: (.rect[0] + .rect[2] / 2 | floor), y: (.rect[1] + .rect[3] / 2 | floor)}
+        | select(.x >= 4 and .x <= $w - 4)
+        | select(. as $p | all($cards[]; $p.x < .[0] or $p.x >= .[0] + .[2] or $p.y < .[1] or $p.y >= .[1] + .[3]))]
+    | sort_by(.app | startswith("tuna-tour-app-")) | .[0] // empty | "\(.id) \(.x) \(.y)"' "$CSTATE")" ||
+    mtp_fail "no preview to drag: $(jq -c .previews "$CSTATE")"
+read -r sp_id sp_x sp_y <<EOF2
+$sp_to
+EOF2
+sp_point="$(sp_thumbnail "$sp_there")"
+drag "$sp_x" "$sp_y" "${sp_point% *}" "${sp_point#* }"
+cstate "any(.windows[]; .id == $sp_id and .workspace != $sp_here)" "window dragged to another workspace" ||
+    mtp_fail "dragging window $sp_id to a workspace in the overview did not move it"
+
+sp_step 11 "Open the overview"
+sp_overview false
+sp_overview true
+
+sp_step 12 "Turn Scrolling off"
+scrot -o "$ARTIFACTS/24o-scroll-tour-pointer.png" >/dev/null
+sp_overview false
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Windowed"
+cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Scrolling tour closed" ||
+    mtp_fail "the last step did not close the card and leave scroll mode"
+layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
+# Only the app the gate opened is left beside the user's windows.
+cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Scrolling tour" ||
+    mtp_fail "the last step did not close the practice windows and go back to window $tour_window"
+cstate "([.windows[] | select(.id as \$id | $tour_ids | index(\$id)) | {id, workspace, rect}] | sort_by(.id)) == $tour_places" "user windows in place after the pointer Scrolling tour" ||
+    mtp_fail "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
+mtp_apps_remove
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 12 steps of the Scrolling tour go on in turn: an app clicked in the overview, a column clicked, a title bar dragged to a gap, an edge double-clicked and dragged, a window dragged into a column and out again, a title bar held at the screen's edge, a workspace clicked and a window dragged to one in the overview, Activities and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
@@ -4405,6 +5500,61 @@ cstate '(.animation_clock_manual | not)' "slide clock resumed" || fail G-WORKSPA
 pass G-WORKSPACE-SLIDE "Super+Page_Down slides 250 ms (87.5% at 125 ms), a second press retargets from the drawn offset, fade-only crossfades and animations off switches instantly"
 sleep 1
 
+# Scroll mode stacks workspaces vertically, as niri does (ADR 0016, #1669):
+# the same switch moves the leaving window up there, and sideways in the
+# floating and Mosaic layouts. A window of its own is on the starting
+# workspace, so there is always one to see leave.
+real_clock || fail G-SCROLL-VERTICAL-SLIDE "the animation clock was not real before the vertical slide"
+vslide_layout="$(gsettings get org.tuna.shell.wm layout-mode)"
+vslide_home="$(jq -r '.active_workspace' "$CSTATE")"
+vslide_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Vertical Slide" '#1a5fb4' >"$ARTIFACTS/vertical-slide-probe.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate ".focused != null and (.windows | length) == $((vslide_count + 1)) and .active_workspace == $vslide_home" "vertical slide window" ||
+    fail G-SCROLL-VERTICAL-SLIDE "the window for the slide did not open"
+vslide_window="$(jq -r '.focused' "$CSTATE")"
+# vslide_switch LAYOUT READY CLOCK DRAWN: enter LAYOUT, wait for READY,
+# freeze the clock at CLOCK, press Super+Page_Down and check DRAWN half way.
+vslide_switch() {
+    tuna_gsettings_set org.tuna.shell.wm layout-mode "$1"
+    cstate "$2 and .active_workspace == $vslide_home and .focused == $vslide_window" "$1 layout" ||
+        fail G-SCROLL-VERTICAL-SLIDE "layout-mode $1 did not take effect"
+    sleep 1
+    anim_clock "$3"
+    cstate '.animation_clock_manual and .motion_policy == "full"' "$1 slide clock frozen" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the animation clock did not freeze in $1"
+    xdotool key super+Page_Down
+    slide_began $((vslide_home + 1)) "$1 slide started" ||
+        fail G-SCROLL-VERTICAL-SLIDE "Super+Page_Down did not start a slide in $1"
+    anim_clock $(($3 + 125))
+    cstate ".workspace_slide.in_flight | .window_dx[\"$vslide_window\"] as \$dx | .window_dy[\"$vslide_window\"] as \$dy | $4" "$1 slide half way" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide ran on the wrong axis: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+    snapshot_state "$CSTATE" "$ARTIFACTS/vertical-slide-$1.json"
+    scrot -o "$ARTIFACTS/24g-vertical-slide-$1.png" >/dev/null 2>&1 || true
+    anim_clock $(($3 + 400))
+    slide_settled $((vslide_home + 1)) "$1 slide settled" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide did not settle"
+    xdotool key super+Page_Up
+    slide_began "$vslide_home" "$1 slide back" ||
+        fail G-SCROLL-VERTICAL-SLIDE "Super+Page_Up did not start a slide back in $1"
+    anim_clock $(($3 + 800))
+    slide_settled "$vslide_home" "$1 slid back" ||
+        fail G-SCROLL-VERTICAL-SLIDE "the $1 slide back did not settle"
+    real_clock || fail G-SCROLL-VERTICAL-SLIDE "the animation clock did not resume after $1"
+}
+vslide_sideways='.axis == "horizontal" and .target_dx != 0 and .target_dy == 0 and $dx < 0 and $dy == 0'
+vslide_switch scrolling '.session_mode == "scroll"' 16000 \
+    '.axis == "vertical" and .target_dx == 0 and .target_dy != 0 and $dx == 0 and $dy < 0'
+vslide_switch windowed '.session_mode == "gnome" and (.mosaic.active | not)' 17000 "$vslide_sideways"
+vslide_switch mosaic '.session_mode == "gnome" and .mosaic.active' 18000 "$vslide_sideways"
+tuna_gsettings_set org.tuna.shell.wm layout-mode "$vslide_layout"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate ".session_mode == \"gnome\" and (.mosaic.active | not) and (.windows | length) == $vslide_count and .active_workspace == $vslide_home" "layout restored after the vertical slide" ||
+    fail G-SCROLL-VERTICAL-SLIDE "could not restore the layout, windows and workspace"
+pass G-SCROLL-VERTICAL-SLIDE "Super+Page_Down slides the leaving window straight up in scroll mode, and sideways in the windowed and mosaic layouts"
+sleep 1
+
 # Bump at the first workspace (#1726, gnome-shell!2537; ahead of GNOME, off
 # by default): Super+Page_Up where there is nothing before moves the strip
 # a short way past the edge and springs it back. The animation clock
@@ -4603,6 +5753,7 @@ swipe_gnome_shot() {
     done
     rm -f "$swipe_shot.previous"
 }
+swipe_chrome_up='([.layers[].namespace] | contains(["tuna-shell-overview", "tuna-shell-dash"]))'
 # swipe_gnome_case NAME BASE: replay the case with its times offset by BASE.
 swipe_gnome_case() {
     swipe_case=$1
@@ -4625,6 +5776,8 @@ EOF
         if [ "$swipe_axis" = vertical ]; then
             cstate "(.overview_state - $swipe_held | fabs < 0.001) and .overview_motion.drive.held and (.overview_open | not)" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the overview was not held at $swipe_held at $swipe_t ms, where GNOME 51 drew it"
+            cstate "$swipe_chrome_up" "$1 search entry and dash at $swipe_t ms" ||
+                fail G-SWIPE-GNOME51 "$1: held at $swipe_held without the search entry and dash GNOME 51 draws: $(jq -c '[.layers[].namespace]' "$CSTATE")"
         else
             held_at "$swipe_held" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the strip was not held $swipe_held over at $swipe_t ms, where GNOME 51 drew it"
@@ -4643,6 +5796,10 @@ EOF
     else
         cstate ".workspace_slide.history != $swipe_history and (.workspace_slide.history[-1] | .gesture and .to == $gesture_home + $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1))" "$1 release" 5 ||
             fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(slide_last)"
+    fi
+    if [ "$swipe_axis" = vertical ] && [ "$swipe_visible" = false ]; then
+        cstate "($swipe_chrome_up) | not" "$1 search entry and dash gone" 5 ||
+            fail G-SWIPE-GNOME51 "$1: the search entry or dash stayed on the desktop"
     fi
     swipe_gnome_shot "$1-settled"
     snapshot_state "$CSTATE" "$ARTIFACTS/swipe-gnome51-$1.json"
@@ -4664,7 +5821,7 @@ swipe_at end 0 150500
 slide_settled "$gesture_home" "captured swipes home" || fail G-SWIPE-GNOME51 "could not return to the first workspace"
 "$PY" "$ROOT/scripts/lib/tuna-swipe-frames.py" "$swipe_gnome" "$ARTIFACTS" ||
     fail G-SWIPE-GNOME51 "Tuna's frames of the captured swipes are missing, blank or unmoved"
-pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, each held and settled frame saved"
+pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, the search entry and dash mapped while held, each held and settled frame saved"
 
 # The Activities dots follow a held three-finger swipe and settle on its
 # release (#596): GNOME binds the primary monitor's swipe progress to the
@@ -4800,6 +5957,10 @@ sleep 1
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "eased open" ||
     fail G-OVERVIEW-EASING "the overview did not open"
+# GNOME 51 clips the picture to 30 px before scaling it into the card, so
+# the drawn radius is 30 px x card width / work area width (#499).
+cstate '.overview_motion | .card_width < 1280 and (.card_radius - 30 * .card_width / 1280 | fabs) < 0.05' "eased open radius" ||
+    fail G-OVERVIEW-EASING "the open card's corner radius is not 30 px scaled with the card: $(jq -c '.overview_motion | {card_radius, card_width}' "$CSTATE")"
 sleep 1
 xdotool key Escape
 cstate '(.overview_open | not) and .overview_progress == 0' "eased close" ||
@@ -4819,7 +5980,17 @@ jq -e '
     all($c.samples[] | select(.[0] > 0 and .[0] < 250); .[1] < 1 - .[0] / 250)
 ' "$CSTATE" >/dev/null ||
     fail G-OVERVIEW-EASING "drawn progress did not follow out-sine opening and out-quad closing"
-pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition"
+# A held swipe holds the overview part way: the radius is 30 x progress,
+# scaled with the card.
+swipe_phase begin 0 0
+swipe_phase update 0 -180
+cstate '.overview_progress > 0.55 and .overview_progress < 0.65 and (.overview_motion.card_radius - 30 * .overview_progress * .overview_motion.card_width / 1280 | fabs) < 0.05' "held radius" ||
+    fail G-OVERVIEW-EASING "the card radius did not follow 30 x progress x card scale: $(jq -c '{overview_progress, radius: .overview_motion.card_radius, width: .overview_motion.card_width}' "$CSTATE")"
+swipe_phase update 0 180
+swipe_phase end 0 0
+cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.card_radius == null' "radius swipe closed" ||
+    fail G-OVERVIEW-EASING "the swipe back did not close the overview"
+pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress, scaled with the card"
 
 # GNOME 51's top panel fades between #000000 and transparent over 250 ms
 # ease-out-quad as the overview opens and closes (_panel.scss:11-18).
@@ -5377,8 +6548,13 @@ cast_differing() {
 # cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
 # still picture, raw gray.
 cast_region() {
-    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
-        tail -c $(($2 * $3)) >"$6"
+    # Every frame to a file, then the last from it: uutils tail (Ubuntu
+    # 26.04) can give more than asked from a pipe. A failed decode leaves a
+    # short crop, which pointer_compare names.
+    : >"$6.all"
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo -y "$6.all" || true
+    tail -c $(($2 * $3)) "$6.all" >"$6"
+    rm -f "$6.all"
 }
 # pointer_toggle GATE on|off TREE: turn Show Pointer so in the open screenshot
 # UI, whose accessible tree TREE holds.
@@ -5448,6 +6624,13 @@ pointer_compare() {
         cast_region "$cast_raw.$3" 48 48 48 38 "$cast_raw-at.gray"
         cast_region "$cast_raw.$3" 48 48 48 140 "$cast_raw-plain.gray"
         cast_region "$cast_raw.$3" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+        # A short crop is no picture, not one that looks like the other.
+        for cast_crop in at:2304 plain:2304 away:$((cast_h * (cast_w / 2))); do
+            cast_file="$cast_raw-${cast_crop%:*}.gray"
+            cast_bytes=$(($(wc -c <"$cast_file")))
+            [ "$cast_bytes" -eq "${cast_crop#*:}" ] ||
+                fail "$1" "no picture to compare: $cast_file holds $cast_bytes of ${cast_crop#*:} bytes ($cast_raw.$3 has $(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$cast_raw.$3") decoded frames)"
+        done
     done
     cast_on_off="$(cast_differing "$2-on-at.gray" "$2-off-at.gray")"
     cast_off_plain="$(cast_differing "$2-off-at.gray" "$2-off-plain.gray")"

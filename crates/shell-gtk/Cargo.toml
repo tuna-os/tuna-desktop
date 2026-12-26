@@ -47,14 +47,9 @@ roxmltree = "0.21"
 # The pad OSD's libwacom layout diagram (pad_osd.rs).
 resvg.workspace = true
 svgtypes = "0.16"
-# The keyring prompter's gcr "sx-aes-1" secret exchange (keyring_exchange.rs):
-# 1536-bit MODP Diffie-Hellman, HKDF-SHA256, AES-128-CBC; secrets are zeroized.
-aes = "0.9"
-cbc = "0.2"
-hkdf = "0.13"
-sha2 = "0.11"
-num-bigint = "0.5"
 zeroize = "1"
+# The values of the share prompter's requests (share_prompter.rs).
+zbus.workspace = true
 tuna-shell-host = { path = "../shell-host", version = "0.1.0" }
 tuna-ibus = { path = "../ibus", version = "0.1.0" }
 tuna-ipp = { path = "../ipp", version = "0.1.0" }
@@ -67,6 +62,7 @@ tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] 
 tuna-backlight = { path = "../backlight", version = "0.1.0" }
 tuna-extension = { path = "../extension", version = "0.1.0" }
 tuna-agent = { path = "../agent", version = "0.1.0" }
+tuna-shell-agents = { path = "../shell-agents", version = "0.1.0" }
 
 [build-dependencies]
 # GNOME Shell's own icons, compiled in as a GResource (build.rs).
@@ -74,4 +70,3 @@ glib-build-tools = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
-zbus.workspace = true

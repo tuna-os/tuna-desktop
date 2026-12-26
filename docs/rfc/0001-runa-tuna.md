@@ -2,9 +2,9 @@
 
 - Status: Proof of concept built; continues as an experiment on this branch
   ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
-  [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)); goes to Ohio as an extra, experimental session
+  [ADR 0029](../adr/0029-runa-tuna-proof-of-concept.md)); goes to Ohio as an extra, experimental session
 - Date: 2026-12-23
-- Decision: [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)
+- Decision: [ADR 0029](../adr/0029-runa-tuna-proof-of-concept.md)
 - Work: epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
 - Specs: [docs/spec/runa](../spec/runa/README.md); code: [`runa/`](../../runa/README.md)
 
@@ -83,9 +83,9 @@ Not measured: GPUs other than AMD's.
 ## Open questions
 
 1. Is this worth taking past a proof of concept? **Answered by
-   [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md#what-happens-next-2569):** it continues as
+   [ADR 0029](../adr/0029-runa-tuna-proof-of-concept.md#what-happens-next-2569):** it continues as
    an experiment on this branch, and is decided again when it meets the bar set there.
 2. Who carries the popup patch if Rune doesn't take it?
 3. If it does go on, does it live here, or in a repository of its own? **Answered by
-   [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md#what-happens-next-2569):** here; a move is
+   [ADR 0029](../adr/0029-runa-tuna-proof-of-concept.md#what-happens-next-2569):** here; a move is
    asked again only if the bar is met.

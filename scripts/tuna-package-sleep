@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Measure how deep the CPU package sleeps in one condition, and compare.
+
+`measure LABEL` waits, then reads over a fixed window: each package C-state's
+residency (pmc_core), RAPL package watts, i915 interrupts per second, the
+power source, the USB devices and the PCH blocks left powered. A source that
+cannot be read is recorded as "unreadable". It changes nothing but the JSON
+file it saves. Run it as root: pmc_core and RAPL are root-only.
+
+`compare DIR|FILE...` prints saved phases side by side, in the order they were
+measured. Change one thing between phases: a change is called a blocker only
+when the deepest state reached differs across it. See docs/benchmarks.md.
+"""
+
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+UNREADABLE = "unreadable"
+# Below this share of the window a state is a blip, not a state that was reached.
+REACHED_PERCENT = 1.0
+
+
+def read(root, path):
+    try:
+        return (root / path).read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def cstates(root):
+    """{state: residency in microseconds since boot}."""
+    text = read(root, "sys/kernel/debug/pmc_core/package_cstate_show")
+    found = re.findall(r"^(Package C\d+)\s*:\s*(\d+)\s*$", text or "", re.MULTILINE)
+    return {name: int(value) for name, value in found} or UNREADABLE
+
+
+def powered_blocks(root):
+    """The PCH IP blocks that are not power gated, as "PMC0 NAME"."""
+    text = read(root, "sys/kernel/debug/pmc_core/pch_ip_power_gating_status")
+    rows = re.findall(r"^(PMC\d+:)?PCH IP:\s*\d+\s*-\s*(.*?)\s*State:\s*(On|Off)\s*$", text or "", re.MULTILINE)
+    if not rows:
+        return UNREADABLE
+    return [f"{pmc.rstrip(':')} {name}".strip() for pmc, name, state in rows if state == "On"]
+
+
+def rapl_energy(root):
+    """(package energy in microjoules, the value it wraps at)."""
+    zone = "sys/class/powercap/intel-rapl:0"
+    try:
+        return int(read(root, f"{zone}/energy_uj")), int(read(root, f"{zone}/max_energy_range_uj") or 0)
+    except (TypeError, ValueError):
+        return UNREADABLE
+
+
+def i915_irqs(root):
+    """i915 interrupts since boot, summed over the CPUs."""
+    lines = (read(root, "proc/interrupts") or "").splitlines()
+    cpus = len(lines[0].split()) if lines else 0
+    counts = [sum(int(field) for field in line.split()[1:1 + cpus] if field.isdigit())
+              for line in lines[1:] if line.split()[-1:] == ["i915"]]
+    return sum(counts) if counts else UNREADABLE
+
+
+def power_source(root):
+    """"AC" or "battery"."""
+    mains, discharging = [], False
+    for supply in sorted((root / "sys/class/power_supply").glob("*")):
+        kind = (read(supply, "type") or "").strip()
+        if kind == "Mains":
+            mains.append((read(supply, "online") or "").strip())
+        elif kind == "Battery" and (read(supply, "status") or "").strip() == "Discharging":
+            discharging = True
+    if "1" in mains:
+        return "AC"
+    return "battery" if "0" in mains or discharging else UNREADABLE
+
+
+def usb_devices(root):
+    """Attached devices, internal ones included; root hubs are left out."""
+    base = root / "sys/bus/usb/devices"
+    if not base.is_dir():
+        return UNREADABLE
+    devices = []
+    for device in sorted(base.iterdir()):
+        vendor = read(device, "idVendor")
+        if vendor is None or device.name.startswith("usb"):
+            continue
+        ident = f"{vendor.strip()}:{(read(device, 'idProduct') or '').strip()}"
+        product = (read(device, "product") or "").strip()
+        internal = "(internal)" if (read(device, "removable") or "").strip() == "fixed" else ""
+        devices.append(" ".join(part for part in (device.name, ident, product, internal) if part))
+    return devices
+
+
+def measure(root, label, settle, seconds, wait=time.sleep, clock=time.monotonic):
+    wait(settle)
+    states, energy, irqs, start = cstates(root), rapl_energy(root), i915_irqs(root), clock()
+    wait(seconds)
+    states_end, energy_end, irqs_end = cstates(root), rapl_energy(root), i915_irqs(root)
+    elapsed = max(clock() - start, 1e-6)
+
+    residency = watts = rate = UNREADABLE
+    if states != UNREADABLE and states_end != UNREADABLE:
+        residency = {name: round((end - states[name]) / (elapsed * 1e6) * 100, 2)
+                     for name, end in states_end.items() if name in states}
+    if energy != UNREADABLE and energy_end != UNREADABLE:
+        used = energy_end[0] - energy[0]
+        if used < 0:
+            used += energy_end[1]
+        if used >= 0:
+            watts = round(used / elapsed / 1e6, 3)
+    if irqs != UNREADABLE and irqs_end != UNREADABLE:
+        rate = round((irqs_end - irqs) / elapsed, 1)
+    return {
+        "label": label,
+        "time": time.time(),
+        "seconds": seconds,
+        "power_source": power_source(root),
+        "residency_percent": residency,
+        "rapl_watts": watts,
+        "i915_irqs_per_s": rate,
+        "usb_devices": usb_devices(root),
+        "powered_blocks": powered_blocks(root),
+    }
+
+
+def state_number(name):
+    return int(name.rsplit("C", 1)[1])
+
+
+def deepest(phase):
+    residency = phase["residency_percent"]
+    if residency == UNREADABLE:
+        return UNREADABLE
+    reached = [state_number(name) for name, percent in residency.items() if percent >= REACHED_PERCENT]
+    return f"C{max(reached)}" if reached else "none"
+
+
+def verdict(before, after):
+    step = f"{before['label']} -> {after['label']}"
+    old, new = deepest(before), deepest(after)
+    if UNREADABLE in (old, new):
+        return f"{step}: not comparable, residency is unreadable"
+    if before["power_source"] != after["power_source"]:
+        return f"{step}: not comparable, power source {before['power_source']} -> {after['power_source']}"
+    if old == new:
+        return f"{step}: deepest state stayed {new}: not shown to be a blocker"
+    return f"{step}: deepest state {old} -> {new}: the change is a blocker"
+
+
+def compare(phases):
+    names = set()
+    for phase in phases:
+        if phase["residency_percent"] != UNREADABLE:
+            names.update(phase["residency_percent"])
+
+    def residency(phase, name):
+        values = phase["residency_percent"]
+        if values == UNREADABLE:
+            return UNREADABLE
+        return f"{values[name]:.2f} %" if name in values else "-"
+
+    rows = [["phase"] + [phase["label"] for phase in phases],
+            ["power source"] + [phase["power_source"] for phase in phases],
+            ["deepest state"] + [deepest(phase) for phase in phases]]
+    rows += [[name] + [residency(phase, name) for phase in phases]
+             for name in sorted(names, key=state_number)]
+    rows += [["RAPL package W"] + [str(phase["rapl_watts"]) for phase in phases],
+             ["i915 irq/s"] + [str(phase["i915_irqs_per_s"]) for phase in phases]]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
+
+    for key, title in (("usb_devices", "USB devices"), ("powered_blocks", "Powered PCH blocks")):
+        lines += ["", f"{title}:"]
+        for phase in phases:
+            value = phase[key]
+            text = value if value == UNREADABLE else ", ".join(value) or "none"
+            lines.append(f"  {phase['label']}: {text}")
+
+    if len(phases) > 1:
+        lines += ["", "Each step (one run; repeat it before trusting it):"]
+        lines += [f"  {verdict(before, after)}" for before, after in zip(phases, phases[1:])]
+    return "\n".join(lines)
+
+
+def load(paths):
+    files = []
+    for path in paths:
+        files += path.glob("*.json") if path.is_dir() else [path]
+    return sorted((json.loads(path.read_text()) for path in files), key=lambda phase: phase["time"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("measure", help="measure one labelled phase and save it")
+    one.add_argument("label")
+    one.add_argument("--settle", type=float, default=8, help="seconds to wait first")
+    one.add_argument("--seconds", type=float, default=30, help="length of the window")
+    one.add_argument("--out", type=Path, default=Path("package-sleep"), help="directory for the JSON file")
+    one.add_argument("--root", type=Path, default=Path("/"), help=argparse.SUPPRESS)
+    several = commands.add_parser("compare", help="print saved phases side by side")
+    several.add_argument("paths", type=Path, nargs="+", help="JSON files, or directories of them")
+    args = parser.parse_args()
+
+    if args.command == "compare":
+        phases = load(args.paths)
+        if not phases:
+            print("No saved phases there.", file=sys.stderr)
+            return 1
+        print(compare(phases))
+        return 0
+
+    if args.seconds <= 0 or args.settle < 0:
+        parser.error("--seconds must be positive and --settle not negative")
+    result = measure(args.root, args.label, args.settle, args.seconds)
+    args.out.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.label)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(result["time"]))
+    path = args.out / f"{stamp}-{name}.json"
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    print(compare([result]))
+    print(f"\nSaved {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

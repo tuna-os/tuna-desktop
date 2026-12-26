@@ -28,6 +28,10 @@
 - cargo:idle_fade_then_activity_cancels_without_unlocking_a_lock
 - cargo:idle_lock_follows_gnome_keys
 - proof:G-LOCK-KEY
+- proof:G-LOCK-KEY-SHELL-BUSY
+- proof:G-LOCK-KEY-SETTING
+- cargo:a_key_that_locks_asks_once_and_is_reported_to_nobody
+- cargo:a_lock_key_nobody_grabbed_locks_all_the_same
 - proof:G-LOCK-FIRST-PRINTABLE
 - proof:G-LOCK-WITH-MENU-OPEN
 - cargo:locking_dismisses_the_grab_and_unlock_never_returns_to_the_menu
@@ -73,6 +77,7 @@ the lock curtain, unlock prompt and blurred background are recorded against GNOM
 A lock surface mapped under a pointer that had not moved since used to get no pointer focus, so the first click, drag or scroll on the lock screen was lost (or, with focus left on a window, sent behind the lock);
 the pointer now enters the lock surface before a press or scroll unless a held button keeps its grab (`windows.rs` `lock_input`, #502).
 Keyboard focus leaves the application as the session locks (the lock surface, or nobody without one), not at the first key, and returns to the focused window on unlock (#729).
+The compositor follows the user's `screensaver` keys itself and locks on them, without waiting for the shell (`crates/compositor/src/lock_shortcut.rs`; `scripts/tuna-prompt-entries-proof`).
 Locking with a shell menu open (the date menu, quick settings) once left the menu's popover grab alive behind the lock, and GTK sent every key and click of the lock screen to the hidden menu until Escape closed it (beta.3 qualification);
 as GNOME's lock closes its own menus, the lock now sends `popup_done` to every grabbed popup of the supervised shell, and the shell's lock windows sit in their own GTK window group, so no other window's grab can hold their input (`State::dismiss_shell_popup_grab_for_lock`, `lock.rs`, G-LOCK-WITH-MENU-OPEN).
 An application's popup grab outlives the lock, as GNOME's modal stage grab revokes it without dismissing it: the lock holds the keyboard meanwhile and the popup has it again after unlock (S-LOCK-GRAB).

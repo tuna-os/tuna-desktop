@@ -1,8 +1,9 @@
-//! Which of polkit's requests the session's agent asks the user about, and where, as
-//! polkitAgent.js `_onInitiate` has it: while the session is locked only a parent's approval of
-//! more screen time shows, and every other request waits for the unlock. That approval shows only
-//! once the time is up, when the lock screen has no password field: nothing may take the keys of
-//! one. Shared with Runa Tuna.
+//! Which of polkit's requests the session's agent asks the user about, and
+//! where, as polkitAgent.js `_onInitiate` has it: while the session is
+//! locked only a parent's approval of more screen time ([`EXTEND_ACTION`])
+//! shows, and every other request waits for the unlock. That approval shows
+//! only once the time is up, when the lock screen has no password field:
+//! nothing may take the keys of one.
 
 use std::collections::VecDeque;
 
@@ -22,7 +23,7 @@ pub enum Place {
 }
 
 /// How many requests may wait for the unlock.
-const MAX_WAITING: usize = 32;
+pub(crate) const MAX_WAITING: usize = 32;
 
 /// `limited`: the time a parent allows is up.
 pub fn place(locked: bool, limited: bool, action_id: &str) -> Place {
@@ -35,15 +36,15 @@ pub fn place(locked: bool, limited: bool, action_id: &str) -> Place {
 
 /// A request polkit made of the agent; `T` is what it takes to ask and
 /// answer it.
-pub struct Asked<T> {
-    pub action_id: String,
-    pub cookie: String,
-    pub request: T,
+pub(crate) struct Asked<T> {
+    pub(crate) action_id: String,
+    pub(crate) cookie: String,
+    pub(crate) request: T,
 }
 
 /// What became of a new request.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Begun<T> {
+pub(crate) enum Begun<T> {
     Show,
     Deferred,
     /// Another request is being shown, or too many wait.
@@ -52,7 +53,7 @@ pub enum Begun<T> {
 
 /// What the lock or unlock did to the request being shown.
 #[derive(Debug, PartialEq, Eq)]
-pub enum LockChange<T> {
+pub(crate) enum LockChange<T> {
     Nothing,
     /// It waits for the unlock now, before every other.
     Suspended,
@@ -64,16 +65,16 @@ pub enum LockChange<T> {
 
 /// The requests polkit waits on: at most one shown, and those that wait
 /// for the unlock, oldest first.
-pub struct Requests<T> {
-    pub locked: bool,
+pub(crate) struct Requests<T> {
+    pub(crate) locked: bool,
     /// The time a parent allows is up.
-    pub limited: bool,
-    pub shown: Option<Asked<T>>,
-    deferred: VecDeque<Asked<T>>,
+    pub(crate) limited: bool,
+    pub(crate) shown: Option<Asked<T>>,
+    pub(crate) deferred: VecDeque<Asked<T>>,
 }
 
 impl<T> Requests<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             locked: false,
             limited: false,
@@ -82,7 +83,7 @@ impl<T> Requests<T> {
         }
     }
 
-    pub fn begin(&mut self, asked: Asked<T>) -> Begun<T> {
+    pub(crate) fn begin(&mut self, asked: Asked<T>) -> Begun<T> {
         if place(self.locked, self.limited, &asked.action_id) == Place::Deferred {
             if self.deferred.len() >= MAX_WAITING {
                 return Begun::Busy(asked.request);
@@ -98,28 +99,28 @@ impl<T> Requests<T> {
     }
 
     /// Where the shown request is. An approval stays when more time was given meanwhile.
-    pub fn shown_place(&self) -> Option<Place> {
+    pub(crate) fn shown_place(&self) -> Option<Place> {
         let shown = self.shown.as_ref()?;
         Some(place(self.locked, true, &shown.action_id))
     }
 
-    pub fn is_shown(&self, cookie: &str) -> bool {
+    pub(crate) fn is_shown(&self, cookie: &str) -> bool {
         self.shown.as_ref().is_some_and(|a| a.cookie == cookie)
     }
 
     /// The shown request is over.
-    pub fn finish(&mut self) -> Option<T> {
+    pub(crate) fn finish(&mut self) -> Option<T> {
         self.shown.take().map(|a| a.request)
     }
 
     /// Drop the waiting request for `cookie`.
-    pub fn cancel_deferred(&mut self, cookie: &str) -> Option<T> {
+    pub(crate) fn cancel_deferred(&mut self, cookie: &str) -> Option<T> {
         let at = self.deferred.iter().position(|a| a.cookie == cookie)?;
         self.deferred.remove(at).map(|a| a.request)
     }
 
     /// Unlocked with nothing shown: the oldest waiting request is shown.
-    pub fn show_next(&mut self) -> bool {
+    pub(crate) fn show_next(&mut self) -> bool {
         if self.locked || self.shown.is_some() {
             return false;
         }
@@ -127,7 +128,7 @@ impl<T> Requests<T> {
         self.shown.is_some()
     }
 
-    pub fn set_locked(&mut self, locked: bool) -> LockChange<T> {
+    pub(crate) fn set_locked(&mut self, locked: bool) -> LockChange<T> {
         if std::mem::replace(&mut self.locked, locked) == locked {
             return LockChange::Nothing;
         }

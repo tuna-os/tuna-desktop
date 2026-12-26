@@ -1,34 +1,36 @@
 //! The `list-windows` prompt for `org.tunaos.compass.Shell.Windows`
-//! (#1687): when an app with no verdict calls the contract, the call is
-//! refused and the user is asked once, "Allow “App” to see and switch your
-//! windows?". Allow and Deny (and Escape, Deny's key) are saved to
-//! `org.tuna.shell.launcher list-windows-allowed-clients` /
-//! `list-windows-denied-clients`; closing the prompt otherwise saves
-//! nothing. The app calls again after a grant, as it does after any change.
+//! (#1687): "Allow “App” to see and switch your windows?" with Deny and
+//! Allow (Escape is Deny). The stored grants, the verdict and the pending
+//! request are `tuna_shell_agents::windows_consent`.
 //!
 //! The same shape as the clipboard history's `read-clipboard-history`
 //! prompt (#1651); the two can share one dialog once both have landed.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4::gio;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_shell_agents::windows_consent::{Choice, WindowsConsent};
 
-use crate::client_grants::{
-    detail, display_name, read_clients, title, write_verdict, Choice, WINDOWS,
-};
+use crate::client_grants::{self, detail, display_name, WINDOWS};
+
+pub use tuna_shell_agents::windows_consent::settings;
+
+/// The app's name from its desktop file, else its id.
+fn name_of(app: &str) -> String {
+    display_name(app, &tuna_shell_host::apps::default_app_dirs())
+}
 
 pub struct Consent {
     window: gtk::Window,
     fade: crate::transient::ModalFade,
     title: gtk::Label,
-    /// The app on screen; one prompt at a time, later ones wait for the
-    /// app's next call.
-    pending: RefCell<Option<String>>,
-    settings: Option<gio::Settings>,
+    service: Rc<WindowsConsent>,
+    /// The request the dialog was last shown for.
+    shown: Cell<u64>,
 }
 
 impl Consent {
@@ -74,8 +76,17 @@ impl Consent {
             fade: crate::transient::ModalFade::new(&window),
             window,
             title,
-            pending: RefCell::default(),
-            settings,
+            service: WindowsConsent::new(settings),
+            shown: Cell::default(),
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.service.on_question(move |question| {
+            if let Some(ui) = weak.upgrade() {
+                ui.title
+                    .set_text(&client_grants::title(WINDOWS, &question.name));
+                ui.shown.set(question.request);
+                ui.fade.present();
+            }
         });
         for (button, choice) in [(&deny, Choice::Deny), (&allow, Choice::Allow)] {
             let weak = Rc::downgrade(&ui);
@@ -109,36 +120,44 @@ impl Consent {
 
     /// The grant lists as saved.
     pub fn clients(&self) -> (Vec<String>, Vec<String>) {
-        read_clients(self.settings.as_ref(), WINDOWS)
+        self.service.clients()
     }
 
-    /// Ask about `app_id`, unless a prompt is already up. Without the
-    /// settings schema there is nowhere to keep a verdict: no prompt.
+    /// Ask about `app_id`, unless a prompt is already up.
     pub fn ask(&self, app_id: &str) {
-        if self.settings.is_none() || self.pending.borrow().is_some() {
-            return;
-        }
-        let dirs = tuna_shell_host::apps::default_app_dirs();
-        self.title
-            .set_text(&title(WINDOWS, &display_name(app_id, &dirs)));
-        *self.pending.borrow_mut() = Some(app_id.to_owned());
-        self.fade.present();
+        self.service.ask(app_id, &name_of(app_id));
+    }
+
+    /// Put the question about `app_id` on screen.
+    #[cfg(test)]
+    pub(crate) fn prompt(&self, app_id: &str) {
+        self.service.prompt(app_id, &name_of(app_id));
     }
 
     /// Take the prompt down unanswered (the session locked).
     pub fn dismiss(&self) {
-        if self.pending.borrow_mut().take().is_some() {
+        if self.service.dismiss() {
             self.fade.hide();
         }
     }
 
     fn choose(&self, choice: Choice) {
-        let Some(app_id) = self.pending.borrow_mut().take() else {
-            return;
-        };
-        self.fade.hide();
-        if let Some(allow) = choice.verdict() {
-            write_verdict(self.settings.as_ref(), WINDOWS, &app_id, allow);
+        if self.service.answer(self.shown.get(), choice) {
+            self.fade.hide();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_names_the_app() {
+        assert_eq!(
+            client_grants::title(WINDOWS, "Compass"),
+            "Allow “Compass” to see and switch your windows?"
+        );
+        assert_eq!(name_of("sub/evil"), "sub/evil");
     }
 }

@@ -886,7 +886,7 @@ pub enum Cmd {
     /// Answers the question of [`crate::removal`].
     Remove(crate::removal::Answer),
     /// Answers a question of [`crate::permits`], by its number.
-    Grant(u64, crate::client_grants::Choice),
+    Grant(u64, tuna_shell_agents::clipboard_consent::Choice),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.

@@ -7,6 +7,8 @@ use gio::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
 
+use tuna_shell_control::features::lock_effects::LockEffects;
+
 use crate::{NAME, TOOLKIT};
 
 /// Tuna's shell blur settings.
@@ -598,6 +600,29 @@ pub fn lock_blur(
     crate::blur_my_shell::part_blur(root, lockscreen, dark).map(|pipeline| pipeline.wire())
 }
 
+/// The lock background's colour, noise and luminosity (the `lock_effects`
+/// feature): the same pipeline's as [`lock_blur`], and neutral whenever that
+/// is `None`.
+pub fn lock_effects(
+    prefs: Prefs,
+    high_contrast: bool,
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> LockEffects {
+    if lock_blur(prefs, high_contrast, root, lockscreen, dark).is_none() {
+        return LockEffects::NEUTRAL;
+    }
+    crate::blur_my_shell::part_blur(root, lockscreen, dark).map_or(LockEffects::NEUTRAL, |p| {
+        LockEffects {
+            color_rgba_milli: p.effects.color_rgba_milli,
+            blend_mode: p.effects.blend_mode,
+            noise_milli: p.effects.noise_milli,
+            saturation_milli: p.effects.saturation_milli,
+        }
+    })
+}
+
 /// Whether the compositor offers ext-background-effect-v1 with the blur
 /// capability, asked once on a connection of its own (GDK binds the
 /// global but keeps its capabilities to itself).
@@ -659,8 +684,130 @@ pub fn compositor_offers_blur() -> bool {
     answered && probe.blur
 }
 
+/// Blur my Shell's overview component styles (`style-components`): the
+/// search entry, the dash and the app grid's folders over the overview's
+/// blurred backdrop. The looks are Tuna's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverviewStyle {
+    Light,
+    Dark,
+    Transparent,
+}
+
+/// The colours of one [`OverviewStyle`].
+#[derive(Clone, Copy, Debug)]
+pub struct OverviewPalette {
+    /// Text and icons.
+    pub text: [u8; 3],
+    /// The search entry, the dash and folders at rest.
+    pub fill: Tint,
+    /// The search entry and folders under the pointer.
+    pub hover: Tint,
+    /// The search entry while typing.
+    pub typing: Tint,
+    /// The dash's hover and checked overlays: colour and alphas.
+    pub highlight: ([u8; 3], [f64; 2]),
+    /// The focus and urgent launcher rings, where style.css's would not
+    /// show.
+    pub rings: Option<([u8; 3], [u8; 3])>,
+}
+
+/// White, the text of the dark overview styles.
+const LIGHT_TEXT: [u8; 3] = [0xff; 3];
+/// The text of the light overview style.
+const DARK_TEXT: [u8; 3] = [0x22, 0x22, 0x26];
+
+impl OverviewStyle {
+    /// The colours over a backdrop at the overview's `brightness`. The dark
+    /// styles thin with it ([`Tint::over_brightness`]); the light style's
+    /// worst backdrop is black, which no brightness changes.
+    pub fn palette(self, brightness: f64) -> OverviewPalette {
+        let tint = |rgb, alpha| Tint { rgb, alpha };
+        match self {
+            Self::Light => OverviewPalette {
+                text: DARK_TEXT,
+                fill: tint([0xfa, 0xfa, 0xfb], 0.75),
+                hover: tint([0xe6, 0xe6, 0xea], 0.8),
+                typing: tint([0xff, 0xff, 0xff], 0.85),
+                highlight: (DARK_TEXT, [0.08, 0.14]),
+                rings: Some(([0x1a, 0x5f, 0xb4], [0xa0, 0x40, 0x00])),
+            },
+            Self::Dark | Self::Transparent => {
+                let [fill, hover, typing] = if self == Self::Dark {
+                    [
+                        tint([0x1e, 0x1e, 0x22], 0.75),
+                        tint([0x36, 0x36, 0x3c], 0.8),
+                        tint([0x2a, 0x2c, 0x34], 0.82),
+                    ]
+                } else {
+                    // 0.54 black is the least that keeps white text at
+                    // 4.5:1 over white; a clear fill would not.
+                    [
+                        tint([0, 0, 0], 0.54),
+                        tint([0, 0, 0], 0.62),
+                        tint([0, 0, 0], 0.66),
+                    ]
+                }
+                .map(|t| t.over_brightness(brightness));
+                OverviewPalette {
+                    text: LIGHT_TEXT,
+                    fill,
+                    hover,
+                    typing,
+                    highlight: (LIGHT_TEXT, [0.06, 0.1]),
+                    rings: None,
+                }
+            }
+        }
+    }
+}
+
+/// The component style to draw now: only in the open overview, while its
+/// backdrop is blurred ([`overview_blurred`]) and Blur my Shell's
+/// `override-overview-component-style` is on. Automatic, and any value out
+/// of range, follows the style: `dark`, or light.
+pub fn overview_style(
+    prefs: Prefs,
+    now: Conditions,
+    overview: Option<&gio::Settings>,
+    dark: bool,
+) -> Option<OverviewStyle> {
+    use crate::blur_my_shell::{style_components, switch};
+    if !now.overview
+        || !overview_blurred(prefs, now.high_contrast)
+        || !switch(overview, "override-overview-component-style")
+    {
+        return None;
+    }
+    Some(match style_components(overview) {
+        0 => OverviewStyle::Light,
+        1 => OverviewStyle::Dark,
+        2 => OverviewStyle::Transparent,
+        _ if dark => OverviewStyle::Dark,
+        _ => OverviewStyle::Light,
+    })
+}
+
+/// Whether the component styles reach the dash: not one Tuna's `dash` key
+/// or Blur my Shell's `dash-to-dock blur` leaves unblurred, nor one made
+/// transparent (`style-dash-to-dock` 0), whose tint the parts' rules draw
+/// for its white dots.
+pub fn styles_dash(prefs: Prefs, transparent: bool) -> bool {
+    prefs.dash && !transparent
+}
+
+/// The overview's components as they are drawn now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverviewComponents {
+    pub style: OverviewStyle,
+    /// The brightness of the backdrop behind them (1 is unchanged).
+    pub brightness: f64,
+    /// The style reaches the dash too ([`styles_dash`]).
+    pub dash: bool,
+}
+
 /// Draws the parts.
-pub type Paint = Box<dyn Fn(&Blurred, Look)>;
+pub type Paint = Box<dyn Fn(&Blurred, Look, Option<OverviewComponents>)>;
 
 /// The shell's blurred parts, kept to the settings, the overview and the
 /// compositor's window proximity.
@@ -683,6 +830,7 @@ pub struct ShellBlur {
     pub overview: Cell<Option<(u32, u32)>>,
     /// The lock background's blur now ([`lock_blur`]).
     pub lock: Cell<Option<(u32, u32)>>,
+    pub lock_effects: Cell<LockEffects>,
     /// The windows blurred behind now ([`window_blur`]).
     pub windows: std::cell::RefCell<WindowBlur>,
     pub now: Cell<Conditions>,
@@ -695,6 +843,8 @@ pub struct ShellBlur {
     /// Compositor probes so far that answered no.
     pub probes: Cell<u32>,
     pub me: OnceCell<Weak<Self>>,
+    /// The overview components' style now ([`overview_style`]).
+    pub components: Cell<Option<OverviewStyle>>,
     /// What follows a settings change ([`ShellBlur::watch`]).
     pub on_settings: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -716,12 +866,14 @@ impl ShellBlur {
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
             lock: Cell::new(None),
+            lock_effects: Cell::default(),
             windows: Default::default(),
             now: Cell::default(),
             shown: Cell::default(),
             supported: Cell::new(None),
             probes: Cell::new(0),
             me: OnceCell::new(),
+            components: Cell::new(None),
             on_settings: Default::default(),
         });
         blur.follow();
@@ -832,6 +984,63 @@ impl ShellBlur {
         .collect()
     }
 
+    /// Where each part's refraction looks up the backdrop, for the
+    /// `refraction_sampling` feature.
+    pub fn refraction_sampling(
+        &self,
+    ) -> tuna_shell_control::features::refraction_sampling::RefractionSampling {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.sampling)
+        };
+        tuna_shell_control::features::refraction_sampling::RefractionSampling {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
+    /// How each part's refraction glass is shaped, for the
+    /// `refraction_shape` feature.
+    pub fn refraction_shape(
+        &self,
+    ) -> tuna_shell_control::features::refraction_shape::RefractionShape {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.shape)
+        };
+        tuna_shell_control::features::refraction_shape::RefractionShape {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
+    /// How each part's refraction lights its glass, for the
+    /// `refraction_lighting` feature.
+    pub fn refraction_lighting(
+        &self,
+    ) -> tuna_shell_control::features::refraction_lighting::RefractionLighting {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.lighting)
+        };
+        tuna_shell_control::features::refraction_lighting::RefractionLighting {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// Which parts show the wallpaper blurred once instead of the live
     /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
     /// dock. None while the blur is off, so that the compositor keeps no
@@ -880,9 +1089,30 @@ impl ShellBlur {
         self.lock.get()
     }
 
+    /// The lock background's colour, noise and luminosity now, for the
+    /// `lock_effects` feature.
+    pub fn lock_effects(&self) -> LockEffects {
+        self.lock_effects.get()
+    }
+
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
+    }
+
+    /// Blur my Shell's `applications` `blur-on-overview`: whether the
+    /// windows blurred behind stay so in the overview. Off while none is.
+    pub fn overview_window_blur(
+        &self,
+    ) -> tuna_shell_control::features::overview_window_blur::OverviewWindowBlur {
+        let key = "blur-on-overview";
+        let on = self.window_blur() != WindowBlur::default()
+            && self.apps.as_ref().is_some_and(|apps| {
+                apps.settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+                    && apps.boolean(key)
+            });
+        tuna_shell_control::features::overview_window_blur::OverviewWindowBlur { on }
     }
 
     /// Whether GTK sends blur regions and the compositor blurs: GTK's
@@ -995,10 +1225,37 @@ impl ShellBlur {
         if self.lock.replace(lock) != lock {
             eprintln!("{NAME}: lock blur: {lock:?}");
         }
+        let effects = lock_effects(
+            prefs,
+            now.high_contrast,
+            self.style_settings.as_ref(),
+            self.bms.lockscreen.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.lock_effects.replace(effects) != effects {
+            eprintln!("{NAME}: lock effects: {effects:?}");
+        }
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
-        (self.paint)(&blurred, self.look());
+        let style = overview_style(
+            prefs,
+            now,
+            self.bms.overview.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.components.replace(style) != style {
+            eprintln!("{NAME}: overview component style: {style:?}");
+        }
+        let components = style.map(|style| OverviewComponents {
+            style,
+            brightness: overview.map_or(1.0, |(_, milli)| f64::from(milli.min(1000)) / 1000.0),
+            dash: styles_dash(
+                prefs,
+                crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+            ),
+        });
+        (self.paint)(&blurred, self.look(), components);
         if blurred == self.shown.replace(blurred) {
             return;
         }
@@ -1014,7 +1271,7 @@ impl ShellBlur {
 pub fn shell_blur(root: &gio::Settings, bms: BlurMyShell) -> ShellBlur {
     ShellBlur {
         toolkit: || false,
-        paint: Box::new(|_, _| {}),
+        paint: Box::new(|_, _, _| {}),
         settings: None,
         a11y: None,
         shell: None,
@@ -1024,12 +1281,14 @@ pub fn shell_blur(root: &gio::Settings, bms: BlurMyShell) -> ShellBlur {
         interface: None,
         overview: Cell::default(),
         lock: Cell::default(),
+        lock_effects: Cell::default(),
         windows: Default::default(),
         now: Cell::default(),
         shown: Cell::default(),
         supported: Cell::default(),
         probes: Cell::default(),
         me: OnceCell::new(),
+        components: Cell::default(),
         on_settings: Default::default(),
     }
 }
