@@ -369,11 +369,18 @@ fn mount_write_conflict_keeps_both() {
 
 #[test]
 fn mount_refuses_folder_link_and_online_only_changes() {
-    let remote = MockRemote::with(&[("online.txt", "one"), ("docs/kept.txt", "two")]);
+    let remote = MockRemote::with(&[
+        ("online.txt", "one"),
+        ("docs/kept.txt", "two"),
+        ("gone.txt", "three"),
+    ]);
     let fixture = fixture(remote);
     fixture.drive.pin("docs/kept.txt", &|_| {}).unwrap();
+    fixture.drive.open("gone.txt", &|_| {}).unwrap();
     let public = fixture.public.clone();
     let (refused, exchange) = bounded(move || {
+        // The server keeps it, so no folder may take its name.
+        fs::remove_file(public.join("gone.txt")).unwrap();
         fs::create_dir(public.join("empty")).unwrap();
         let kept = public.join("docs/kept.txt");
         let online = public.join("online.txt");
@@ -404,6 +411,7 @@ fn mount_refuses_folder_link_and_online_only_changes() {
                 std::os::unix::fs::symlink("online.txt", public.join("symlink")),
             ),
             ("mknod", fifo.map_err(io::Error::from)),
+            ("mkdir hidden", fs::create_dir(public.join("gone.txt"))),
         ]
         .map(|(what, result)| (what, result.err().and_then(|e| e.raw_os_error())));
         (refused, exchange.map_err(|error| error.raw_os_error()))
@@ -417,8 +425,11 @@ fn mount_refuses_folder_link_and_online_only_changes() {
     content.sort();
     let (docs, empty) = (fixture.content.join("docs"), fixture.content.join("empty"));
     assert_eq!(content, [docs.clone(), docs.join("kept.txt"), empty]);
-    assert_eq!(fixture.remote.paths(), ["docs/kept.txt", "online.txt"]);
-    assert_eq!(fixture.remote.fetches(), 1);
+    assert_eq!(
+        fixture.remote.paths(),
+        ["docs/kept.txt", "gone.txt", "online.txt"]
+    );
+    assert_eq!(fixture.remote.fetches(), 2);
 }
 
 /// As GLib saves: a temporary file, renamed over the target.

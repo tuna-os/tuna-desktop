@@ -588,19 +588,43 @@ impl Drive {
     /// the remote may have it, the catalogue no longer shows it (see
     /// [`Catalogue::hide`]). The caller [saves](Self::save_numbers).
     pub(crate) fn removed(&self, path: &RelPath) {
-        let (known, revision) = match lock(&self.records).get(path) {
-            Some(record) => {
-                let base = record.base.as_ref().map(|base| &base.revision);
-                let revision = record.remote.as_ref().or(base);
-                (true, revision.map(|r| r.as_str().to_owned()))
-            }
-            None => (false, None),
-        };
+        // Held until the mark is set, so that no upload ends in between.
+        let records = lock(&self.records);
+        let record = records.get(path);
+        // The base first: a newer revision that was seen but not downloaded
+        // is a change that must show.
+        let revision = record.and_then(|record| {
+            let base = record.base.as_ref().map(|base| &base.revision);
+            base.or(record.remote.as_ref())
+                .map(|r| r.as_str().to_owned())
+        });
+        let uploading = record.is_some_and(|r| r.activity == Activity::Transferring);
         let mut catalogue = lock(&self.catalogue);
-        if known || catalogue.get(path).is_some() {
+        let listed = catalogue.get(path);
+        if uploading || revision.is_some() || listed.is_some() {
+            let revision = revision.or_else(|| listed.and_then(|entry| entry.revision));
             catalogue.hide(path, revision);
         }
         catalogue.renumber(path);
+    }
+
+    /// Whether the name at `path` is that of a removed file that the remote
+    /// still has.
+    pub(crate) fn hidden(&self, path: &RelPath) -> bool {
+        lock(&self.catalogue).is_marked(path)
+    }
+
+    /// Whether the remote may have a file at `path`, shown or not.
+    pub(crate) fn has_remote_file(&self, path: &RelPath) -> bool {
+        let recorded = lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.base.is_some() || record.remote.is_some());
+        let catalogue = lock(&self.catalogue);
+        recorded
+            || catalogue.is_marked(path)
+            || catalogue
+                .get(path)
+                .is_some_and(|entry| entry.kind == CatalogueKind::File)
     }
 
     /// Shows the name at `path` again: something is there.
@@ -1699,10 +1723,16 @@ impl Drive {
         let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.
-        file.sync_all()?;
-        self.tree.sync_folder(path)?;
-        self.agree(path, Some(digest), Some(revision));
-        Ok(())
+        let durable = file.sync_all().and_then(|()| self.tree.sync_folder(path));
+        if durable.is_ok() {
+            self.agree(path, Some(digest), Some(revision.clone()));
+        }
+        // After `agree`: a mark that `removed` set from the replaced base is
+        // moved here, and a later one has the new base.
+        let mut catalogue = lock(&self.catalogue);
+        catalogue.uploaded(path, revision.as_str());
+        catalogue.save();
+        Ok(durable?)
     }
 }
 

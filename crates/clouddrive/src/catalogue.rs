@@ -73,6 +73,10 @@ pub struct CatalogueEntry {
     pub size: Option<u64>,
     /// In seconds since the Unix epoch. `None` if unknown, and for a folder.
     pub modified: Option<i64>,
+    /// Of a file: that of the last listing or of an upload since, so that it
+    /// is known after a restart without a record.
+    #[serde(default)]
+    pub revision: Option<String>,
     /// Stays while each listing has the item, and is never given to another.
     pub inode: u64,
 }
@@ -82,8 +86,7 @@ pub(crate) struct Listed {
     pub kind: CatalogueKind,
     pub size: Option<u64>,
     pub modified: Option<i64>,
-    /// Of a file. Not kept, but compared with what a
-    /// [hidden mark](Catalogue::hide) hides.
+    /// Of a file.
     pub revision: Option<String>,
 }
 
@@ -144,8 +147,8 @@ pub(crate) struct Catalogue {
     entries: BTreeMap<RelPath, CatalogueEntry>,
     /// The numbers given out that `entries` does not tell.
     numbers: BTreeMap<RelPath, Numbered>,
-    /// The listed files that a mount does not show, each with the revision
-    /// that was hidden, if it was known.
+    /// The files that a mount does not show, each with the revision that was
+    /// hidden: `None` if this device knows of none on the remote.
     hidden: BTreeMap<RelPath, Option<String>>,
     /// `None` keeps it in memory only.
     kept: Option<Kept>,
@@ -258,20 +261,12 @@ impl Catalogue {
         let mut replaced = Vec::new();
         let mut changed = false;
         // A mark stays while the listing has the revision it hid.
-        let marks = self.hidden.clone();
+        let marks = self.hidden.len();
         self.hidden.retain(|path, hidden| {
-            let file = listed
-                .get(path)
-                .filter(|item| item.kind == CatalogueKind::File);
-            let Some(item) = file else {
-                return false;
-            };
-            if hidden.is_none() {
-                hidden.clone_from(&item.revision);
-            }
-            *hidden == item.revision
+            let item = listed.get(path);
+            item.is_some_and(|item| item.kind == CatalogueKind::File && item.revision == *hidden)
         });
-        changed |= marks != self.hidden;
+        changed |= marks != self.hidden.len();
         for (path, item) in listed {
             let old = before.remove(&path);
             let same = old.as_ref().filter(|old| old.kind == item.kind);
@@ -281,6 +276,7 @@ impl Catalogue {
                 kind: item.kind,
                 size: item.size,
                 modified: item.modified,
+                revision: item.revision,
                 inode,
             };
             changed |= old.as_ref() != Some(&entry);
@@ -347,7 +343,28 @@ impl Catalogue {
     }
 
     fn is_hidden(&self, path: &RelPath, entry: &CatalogueEntry) -> bool {
-        entry.kind == CatalogueKind::File && self.hidden.contains_key(path)
+        entry.kind == CatalogueKind::File && self.is_marked(path)
+    }
+
+    /// Whether `path` has a [hidden mark](Self::hide), listed or not.
+    pub fn is_marked(&self, path: &RelPath) -> bool {
+        self.hidden.contains_key(path)
+    }
+
+    /// Notes that an upload from here gave the file at `path` this
+    /// `revision`. A mark, set while the upload ran, moves to it: nobody
+    /// else changed the file.
+    pub fn uploaded(&mut self, path: &RelPath, revision: &str) {
+        let revision = Some(revision.to_owned());
+        let entry = self.entries.get_mut(path);
+        if let Some(entry) = entry.filter(|entry| entry.kind == CatalogueKind::File) {
+            self.changed |= entry.revision != revision;
+            entry.revision.clone_from(&revision);
+        }
+        if let Some(hidden) = self.hidden.get_mut(path) {
+            self.changed |= *hidden != revision;
+            *hidden = revision;
+        }
     }
 
     /// Takes the file at `path`, which was removed or renamed here and is

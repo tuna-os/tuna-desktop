@@ -630,6 +630,11 @@ impl View {
             Err(error) if error.code() == Errno::ENOENT.code() => {}
             Err(error) => return Err(error),
         }
+        // A symlink is not synced, so in the place of a file of the remote it
+        // would fail every sync.
+        if file_type(&source) != Some(FileType::RegularFile) && self.drive.has_remote_file(&to) {
+            return Err(Errno::EPERM);
+        }
         let tree = self.drive.tree();
         let renamed = tree
             .make_parents(&to)
@@ -671,9 +676,12 @@ impl View {
     fn make_folder(&self, folder: u64, name: &OsStr, mode: u32) -> Result<FileAttr, Errno> {
         // A scan does not enter a folder any deeper.
         let path = self.new_path(folder, name, MAX_DEPTH - 1)?;
+        // The remote still has a file there, so no folder could be synced.
+        if self.drive.hidden(&path) {
+            return Err(Errno::EPERM);
+        }
         let made = self.drive.tree().create_folder(&path, mode);
         made.map_err(|error| io_errno(&error))?;
-        self.drive.unhide(&path);
         self.attributes(&path)
     }
 
@@ -1622,22 +1630,157 @@ mod tests {
         assert_ne!(fixture.stat("a.txt").unwrap().ino.0, number);
     }
 
+    /// Removes `from`, or renames it to `to`, while the next upload runs.
+    fn during_upload(fixture: &Fixture, from: &'static str, to: Option<&'static str>) {
+        let drive = fixture.view.drive.clone();
+        fixture.remote.during_next_upload(move || {
+            let view = View::new(drive);
+            let from = (ROOT, OsStr::new(from));
+            let done = match to {
+                Some(to) => view.rename(from, (ROOT, OsStr::new(to)), RenameFlags::empty()),
+                None => view.unlink(from.0, from.1),
+            };
+            assert!(done.is_ok());
+        });
+    }
+
+    #[test]
+    fn no_folder_takes_a_hidden_name() {
+        let fixture = fixture(&[("a", "one"), ("b", "two")]);
+        for name in ["a", "b"] {
+            fixture.view.drive.open(name, &|_| {}).unwrap();
+        }
+        assert_eq!(remove(&fixture, ROOT, "a"), None);
+        assert_eq!(renamed(&fixture, (ROOT, "b"), (ROOT, "c")), None);
+        for name in ["a", "b"] {
+            let made = fixture.view.make_folder(ROOT, OsStr::new(name), 0o700);
+            assert_eq!(code(made), Some(Os::PERM.raw_os_error()), "{name}");
+        }
+        synced(&fixture);
+        synced(&fixture);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "c"]);
+    }
+
+    #[test]
+    fn no_symlink_takes_the_name_of_a_server_file() {
+        let fixture = fixture(&[("a", "one"), ("b", "two"), ("c", "three")]);
+        for name in ["b", "c"] {
+            fixture.view.drive.open(name, &|_| {}).unwrap();
+        }
+        assert_eq!(remove(&fixture, ROOT, "c"), None);
+        std::os::unix::fs::symlink("target", fixture.content.join("link")).unwrap();
+        // Online-only, local and hidden.
+        for name in ["a", "b", "c"] {
+            let result = renamed(&fixture, (ROOT, "link"), (ROOT, name));
+            assert_eq!(result, Some(Os::PERM.raw_os_error()), "{name}");
+        }
+        assert_eq!(renamed(&fixture, (ROOT, "link"), (ROOT, "free")), None);
+        synced(&fixture);
+    }
+
+    #[test]
+    fn a_name_freed_during_its_upload_stays_hidden() {
+        for to in [None, Some("z")] {
+            // An edit of a synced file, and the first upload of a new one.
+            for name in ["a", "new"] {
+                let fixture = fixture(&[("a", "one")]);
+                if name == "a" {
+                    fixture.view.drive.open(name, &|_| {}).unwrap();
+                    fs::write(fixture.content.join(name), "edited").unwrap();
+                } else {
+                    drop(made(&fixture, name, "edited"));
+                }
+                during_upload(&fixture, name, to);
+                synced(&fixture);
+                synced(&fixture);
+                assert_eq!(fixture.remote.read(name).as_deref(), Some("edited"));
+                assert_eq!(fixture.stat(name), Err(Os::NOENT.raw_os_error()), "{to:?}");
+                fixture.remote.write(name, "changed there");
+                synced(&fixture);
+                assert!(fixture.stat(name).is_ok(), "{name} {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_devices_file_shows_after_a_failed_first_upload() {
+        let fixture = fixture(&[]);
+        drop(made(&fixture, "new", "mine"));
+        let (drive, remote) = (fixture.view.drive.clone(), fixture.remote.clone());
+        fixture.remote.during_next_upload(move || {
+            assert!(View::new(drive).unlink(ROOT, OsStr::new("new")).is_ok());
+            remote.set_offline(true);
+        });
+        let _ = fixture.view.drive.sync(&|_| {});
+        fixture.remote.set_offline(false);
+        fixture.remote.write("new", "theirs");
+        synced(&fixture);
+        assert!(fixture.stat("new").is_ok());
+    }
+
+    #[test]
+    fn a_change_after_an_offline_restart_is_not_hidden() {
+        for changed in [false, true] {
+            let mut fixture = fixture(&[("a", "one")]);
+            fixture.remote.set_offline(true);
+            fixture.restart();
+            drop(made(&fixture, "new", "mine"));
+            assert_eq!(renamed(&fixture, (ROOT, "new"), (ROOT, "a")), None);
+            assert_eq!(remove(&fixture, ROOT, "a"), None);
+            fixture.remote.set_offline(false);
+            if changed {
+                fixture.remote.write("a", "theirs");
+            }
+            synced(&fixture);
+            assert_eq!(fixture.stat("a").is_ok(), changed);
+        }
+    }
+
+    #[test]
+    fn a_server_change_not_downloaded_is_not_hidden() {
+        let fixture = fixture(&[("a", "one")]);
+        fixture.view.drive.pin("a", &|_| {}).unwrap();
+        let inode = fixture.stat("a").unwrap().ino.0;
+        let open = fixture.view.open(inode, OFlags::RDONLY).ok().unwrap();
+        fixture.remote.write("a", "theirs");
+        // Seen, but the open file is not replaced.
+        synced(&fixture);
+        assert_eq!(remove(&fixture, ROOT, "a"), None);
+        drop(open);
+        fixture.view.drive.refresh(&|_| {}).unwrap();
+        assert!(fixture.stat("a").is_ok());
+    }
+
     #[test]
     fn pin_and_download_show_a_removed_name_again() {
-        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two")]);
+        let fixture = fixture(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
         let drive = &fixture.view.drive;
         drive.pin("a.txt", &|_| {}).unwrap();
-        drive.open("b.txt", &|_| {}).unwrap();
-        for name in ["a.txt", "b.txt"] {
+        for name in ["b.txt", "c.txt"] {
+            drive.open(name, &|_| {}).unwrap();
+        }
+        for name in ["a.txt", "b.txt", "c.txt"] {
             fixture.stat(name).unwrap();
             assert_eq!(remove(&fixture, ROOT, name), None);
         }
         assert_eq!(fixture.names(ROOT), [".nomedia"]);
+        // Put there without the view, so that the pin downloads nothing.
+        fs::write(fixture.content.join("c.txt"), "three").unwrap();
+        drive.pin("c.txt", &|_| {}).unwrap();
         // A pinned file is downloaded again.
         synced(&fixture);
-        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt"]);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "c.txt"]);
         drive.pin("b.txt", &|_| {}).unwrap();
-        assert_eq!(fixture.names(ROOT), [".nomedia", "a.txt", "b.txt"]);
+        shown_without_content(&fixture, &["a.txt", "b.txt", "c.txt"]);
+    }
+
+    /// That no mark is left: the names are listed without their content.
+    fn shown_without_content(fixture: &Fixture, names: &[&str]) {
+        for name in names {
+            fixture.view.drive.free_up_space(name, &|_| {}).unwrap();
+            assert_eq!(local(fixture, name), None);
+            assert!(fixture.stat(name).is_ok(), "{name}");
+        }
     }
 
     #[test]
@@ -1748,6 +1891,18 @@ mod tests {
         assert_eq!(fixture.remote.paths(), ["a.txt", "b.txt", "b~"]);
         assert_eq!(fixture.remote.read("a.txt").as_deref(), Some("new a"));
         assert_eq!(fixture.remote.read("b.txt").as_deref(), Some("new b"));
+        shown_without_content(&fixture, &["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn a_file_renamed_onto_a_freed_name_shows_it_again() {
+        let fixture = fixture(&[("a.txt", "one")]);
+        fixture.view.drive.open("a.txt", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "a.txt"), None);
+        drop(made(&fixture, "new", "mine"));
+        assert_eq!(renamed(&fixture, (ROOT, "new"), (ROOT, "a.txt")), None);
+        synced(&fixture);
+        shown_without_content(&fixture, &["a.txt"]);
     }
 
     #[test]

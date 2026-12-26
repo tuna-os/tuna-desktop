@@ -1619,8 +1619,14 @@ As built in 3d-2b-1, which lifts some of the refusals of 3d-2a:
   `RENAME_EXCHANGE` is `EINVAL`.
 - `.goutputstream-*` and `.xdp-*` files can be made. The scan and the file
   watch still leave them out, so one that stays is not uploaded.
-- A name is marked hidden if the listing has it or the drive has a record of
-  it. The mark is kept in the catalogue's file with the revision it hides.
+- A name is marked hidden if the remote may have the file. The mark is kept in
+  the catalogue's file with the revision it hides: the one that the local
+  content was based on, else the listed one, which the catalogue now keeps. So
+  a newer version that was not downloaded shows at once. An upload that ends
+  after the file was removed or renamed moves the mark to what it uploaded.
+- A new file, or a rename, can take a hidden name. `mkdir` of it is `EPERM`, as
+  the remote's file would be in the folder's way. So is renaming a symbolic
+  link onto a name where the remote may have a file.
 - A file that is replaced or removed while open stays readable and writable
   through its handle, and `ftruncate` works on it. Its name stays held until it
   is closed, so a sync does not update what took its place before then.
@@ -1772,7 +1778,8 @@ and:
   to the real folder today. The core treats the old name as today: its
   placeholder remains, a new file uploads, a pinned file is downloaded again.
 - So that the old name does not come back at once as online-only, the catalogue
-  marks it hidden: it is not shown, and a new file may take the name. The mark
+  marks it hidden: it is not shown, and a new file, but no folder, may take the
+  name. The mark
   goes when the remote revision changes, the file is pinned or downloaded, or
   a file is made there. A lost catalogue shows the name again.
 - `unlink` and `rename` of an online-only file are refused: nothing local would
