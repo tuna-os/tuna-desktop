@@ -614,6 +614,7 @@ jobs:
       - run: python3 scripts/tests/test_core_apps_system.py
       - run: python3 scripts/tests/test_core_apps_web.py
       - run: python3 scripts/tests/test_core_apps_autotz.py
+      - run: python3 scripts/tests/test_geoclue_fixture.py
       - run: python3 scripts/tests/test_core_apps_legs.py
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       # The Tailscale extension's Nautilus plugin against a fake LocalAPI;
