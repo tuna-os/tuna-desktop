@@ -3,7 +3,8 @@
 
 Usage: drm_hw_cursor.py check PID STATE
        drm_hw_cursor.py refusals LOG
-       drm_hw_cursor.py combine OUTPUT DUAL DOCK SMOKE
+       drm_hw_cursor.py live PID LOG
+       drm_hw_cursor.py combine OUTPUT DUAL DOCK SMOKE IDLE SCROLL
 
 The proofs run once without TUNA_HW_CURSOR and again with it set to 1. The
 second pass must not pass for having silently drawn the cursor itself:
@@ -13,15 +14,19 @@ sessions, which do not require a plane in use: some run at a fractional
 scale, where the cursor stays composited). `refusals` fails if the
 compositor log LOG has a refused plane call, which `check`, run as a
 session starts, would not see. The two multi-output proofs call `problems`
-and `refusals` themselves and require a plane in use.
+and `refusals` themselves and require a plane in use. `live` is the check of
+a session with no state file (tuna-idle-wakeups-proof, and
+tuna-scroll-parity-proof through `live_problems`): the thread, and no
+refused plane call in the log so far.
 
-`combine` writes the D-CURSOR-PLANE-LANES line to OUTPUT from the three
+`combine` writes the D-CURSOR-PLANE-LANES line to OUTPUT from the five
 passes' own assertions files (tuna-drm-dual, tuna-dock-monitors-proof,
-tuna-drm-smoke). It writes nothing and exits 1 unless each has its last
+tuna-drm-smoke, tuna-idle-wakeups-proof, tuna-scroll-parity-proof). It writes nothing and exits 1 unless each has its last
 gates and no failed one. The parity ledger reads OUTPUT, never those files,
 whose gate ids repeat the flag-off runs'.
 """
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -35,6 +40,8 @@ PASSES = (
     ("tuna-drm-dual", (GATE, "D-A11Y-DWELL-OUTPUT")),
     ("tuna-dock-monitors-proof", (GATE, "D-DOCK-LIVE")),
     ("tuna-drm-smoke", ("D-HOT-CORNER", "D-HOT-CORNER-RTL", "D-POINTER-SETTINGS")),
+    ("tuna-idle-wakeups-proof", ("D-IDLE-WAKEUPS",)),
+    ("tuna-scroll-parity-proof", ("G-SCROLL-PARITY",)),
 )
 
 
@@ -63,12 +70,48 @@ def thread_names(pid, proc="/proc"):
     return names
 
 
+def thread_problems(threads):
+    if THREAD in threads:
+        return []
+    return [f"no {THREAD} thread among {sorted(set(threads))}"]
+
+
+def live_problems(pid, log, proc="/proc"):
+    """`problems` for a session with no state file: the compositor PID has
+    the thread, and its log LOG no refused plane call so far."""
+    found = thread_problems(thread_names(pid, proc))
+    try:
+        return found + refusals(Path(log).read_text(errors="replace"))
+    except OSError as error:
+        return found + [str(error)]
+
+
+def descendant(pid, argv0, proc="/proc"):
+    """PID, or the first process below it, running as `argv0`; None if there
+    is none. A session started through sudo is not the process spawned."""
+    children = {}
+    for stat in Path(proc).glob("[0-9]*/stat"):
+        try:
+            # The parent follows the state, after the last ")" of the name.
+            parent = int(stat.read_text(errors="replace").rsplit(")", 1)[1].split()[1])
+        except OSError:
+            continue  # the process ended while being read
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    queue = [pid]
+    for current in queue:
+        try:
+            if Path(proc, str(current), "cmdline").read_bytes().split(b"\0")[0] == os.fsencode(argv0):
+                return current
+        except OSError:
+            pass
+        queue += sorted(children.get(current, []))
+    return None
+
+
 def problems(threads, state, in_use=True, connector=None):
     """Why this session is not showing what the flag asks for; [] when it
     is. `connector` requires that output's plane to be the one in use."""
-    found = []
-    if THREAD not in threads:
-        found.append(f"no {THREAD} thread among {sorted(set(threads))}")
+    found = thread_problems(threads)
     planes = state.get("cursor_planes")
     if not planes:
         return found + ["the state file has no cursor_planes"]
@@ -107,8 +150,9 @@ def combine(output, paths):
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(f"{LANES_GATE} pass with {FLAG}=1 every gate of tuna-drm-dual and tuna-dock-monitors-proof, "
-                   "and drm-smoke's hot-corner and pointer-settings sessions, passed on vkms with a tuna-input "
-                   "thread, cursor planes and no refused plane call; both multi-output proofs had a plane in use\n")
+                   "drm-smoke's hot-corner and pointer-settings sessions, the idle wakeup budget and scroll "
+                   "parity passed on vkms with a tuna-input thread and no refused plane call; both multi-output "
+                   "proofs had a plane in use\n")
 
 
 def main():
@@ -121,6 +165,10 @@ def main():
         refused = refusals(Path(sys.argv[2]).read_text(errors="replace"))
         if refused:
             raise SystemExit(f"drm_hw_cursor: {refused[0]}")
+    elif len(sys.argv) == 4 and sys.argv[1] == "live":
+        found = live_problems(sys.argv[2], sys.argv[3])
+        if found:
+            raise SystemExit(f"drm_hw_cursor: {'; '.join(found)}")
     elif len(sys.argv) >= 3 and sys.argv[1] == "combine":
         combine(sys.argv[2], sys.argv[3:])
     else:

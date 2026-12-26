@@ -141,9 +141,10 @@ PaperWM's `edge-preview-*` does
 `crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
 size, level with the pointer. It stays while the pointer is on it, and a click
 focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
-column partly in view gets none. Previews show only at the primary output's
-edges, for the primary's strip, even while another output's strip has the
-focus; a secondary output's edges have none yet.
+column partly in view gets none. Previews show at the left and right edges of
+every output, for the strip visible there, whichever output has the focus; a
+click or dwell also makes that output the focused one
+(`H-SCROLL-EDGE-SECONDARY`).
 
 With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
 keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
@@ -561,8 +562,8 @@ the strip under the pointer, a finger's swipe the strip under the finger, and
 either focuses a column there. A window moved by pointer or finger drops into
 the strip under it, which becomes its home, while a resize, and a client's
 toplevel drag, stay in their strip. A client's drag-and-drop
-scrolls the strip under the pointer, edge previews show for the primary's
-strip only, and an unplugged output's columns join the primary's, going back
+scrolls the strip under the pointer, edge previews show at every
+output's left and right edges for its own strip, and an unplugged output's columns join the primary's, going back
 with their order, widths, tabs and heights when it is plugged in again. With
 `workspaces-only-on-primary` on, GNOME's default, a secondary output's strip
 is on every workspace, so its windows cannot be moved to another one. With it
@@ -571,7 +572,7 @@ the neighbouring monitor and Super+Ctrl+Shift+arrows move the focused column
 there ([#2005](https://github.com/tuna-os/tuna-desktop/issues/2005)).
 [ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
-view offset. Its slices are implemented, but for secondary edge previews
+view offset. Its slices are implemented
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)). A strip's columns are not drawn and take no input on other
 outputs.
 

@@ -639,6 +639,8 @@ FORMATS_ROW_EXTENTS, GERMANY_EXTENTS, SELECT_EXTENTS = [333, 231, 558, 54], [129
 UNLOCK_EXTENTS, ADD_PRINTER_EXTENTS = [869, 46, 30, 34], [533, 460, 159, 44]
 REGION_NAMES = {"": "United States", "de_DE.UTF-8": "Germany"}
 # The Add Printer dialog as ci run 51782434998 dumped it, trimmed; its own window.
+# Its place and app_id in the scene are those of ci run 51920681093.
+ADD_DIALOG_RECT = [400, 171, 480, 490]
 SEARCH_EXTENTS, PAGE_EXTENTS, ADD_EXTENTS = [0, 432, 456, 34], [0, 46, 480, 386], [382, 0, 85, 34]
 FAKE_ADDRESS, FAKE_QUEUE = "127.0.0.1:8631", "tuna-loopback"
 
@@ -832,6 +834,12 @@ class World:
     def click_add_printer(self):
         self.printer_clicks.append("add")
         self.add_dialog = self.unlocked
+        if self.add_dialog:
+            owner = 4242 if "printers-foreign-dialog" in self.quirks else 90
+            self.windows[91] = {"id": 91, "app_id": "gnome-control-center", "rect": list(ADD_DIALOG_RECT),
+                                "application_window_id": owner, "workspace": 0, "layout": "floating", "stash": None}
+            self.stack.append(91)
+            self.focus(91)
 
     def found(self):
         return self.address == FAKE_ADDRESS and "printers-no-device" not in self.quirks
@@ -847,6 +855,7 @@ class World:
             return
         self.printer_clicks.append("queue")
         self.add_dialog = self.entry_active = False
+        self.close_window(91)
         if "printers-second-prompt" in self.quirks:
             self.auth_dialog, self.password = True, ""
         else:
@@ -1086,11 +1095,15 @@ class World:
         self.stack.append(90)
         self.focus(90)
 
-    def close_settings(self):
-        if self.windows.pop(90, None):
-            self.stack.remove(90)
-            self.mru.remove(90)
+    def close_window(self, ident):
+        if self.windows.pop(ident, None):
+            self.stack.remove(ident)
+            self.mru.remove(ident)
             self.focus(self.mru[0])
+
+    def close_settings(self):
+        self.close_window(91)
+        self.close_window(90)
         self.settings_focus = self.profile_item = self.row_shows = None
 
     def balance(self, sub):
@@ -1274,7 +1287,8 @@ class World:
         self.qs, self.ui_focus = not dead, 0
 
     def scene(self):
-        windows = [{"id": i, "app_id": w["app_id"], "rect": list(w["rect"]), "workspace": w["workspace"]}
+        windows = [{"id": i, "app_id": w["app_id"], "rect": list(w["rect"]), "workspace": w["workspace"],
+                    "application_window_id": w.get("application_window_id", i)}
                    for i, w in sorted(self.windows.items())]
         output = {"name": "Virtual-1", "primary": True, "rect": [0, 0, self.logical_width(), self.logical_height()]}
         return {"windows": windows, "focused": self.focused, "minimized": sorted(self.minimized),
@@ -1360,7 +1374,7 @@ class World:
             return
         if self.auth_dialog and self.panel == "printers" and names != ("esc",):
             return self.password_key(names)
-        if self.entry_active and self.panel == "printers" and self.focused == 90 and names[0] != "meta_l" \
+        if self.entry_active and self.panel == "printers" and self.focused == 91 and names[0] != "meta_l" \
                 and names != ("esc",):
             keys = {("dot",): ".", ("shift", "semicolon"): ":"}
             self.address += keys.get(names, names[-1])
@@ -1515,8 +1529,9 @@ class World:
         if self.panel == "network" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
             rows.append(([left + x, top + y, w, h], self.click_switch))
-        if self.panel in ("region", "printers") and self.focused == 90 and not self.auth_dialog:
-            left, top = self.windows[90]["rect"][:2]
+        if self.panel in ("region", "printers") and self.focused == (91 if self.add_dialog else 90) \
+                and not self.auth_dialog:
+            left, top = self.windows[self.focused]["rect"][:2]
             wanted = self.region_targets() if self.panel == "region" else self.printers_targets()
             rows += [([left + x, top + y, w, h], action) for (x, y, w, h), action in wanted]
         if self.panel == "users" and self.focused == 90:
@@ -2696,6 +2711,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
         self.assertFalse(world.auth_dialog, "the prompt is cancelled")
         self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertNotIn(91, world.windows, "its Add Printer dialog is closed")
         order = [(action, *args[:1]) for action, args in agent.calls]
         self.assertLess(order.index((f"gates-{report.split('-')[1].replace('printer', 'printers')}", "release")),
                         order.index(("gates-network", "start")), "Network stays last")
@@ -2751,6 +2767,12 @@ class EndToEnd(unittest.TestCase):
                 if quirk != "printers-queue-stuck":
                     self.assertEqual(world.queues, {})
                     self.assertIn("settings-printer-add-tree.json", dumps)
+
+    def test_settings_printer_add_types_only_into_the_dialog_of_settings(self):
+        """A gnome-control-center window that is not Settings' own dialog gets no click."""
+        world, result, _, _ = self.settings_outcome("settings-printer-add", "printers-foreign-dialog")
+        self.assertIn("Settings never took the focus", result["detail"])
+        self.assertEqual((world.address, world.queues), ("", {}))
 
     def test_settings_printer_add_names_a_failed_unlock(self):
         for quirk, message in (("printers-no-polkit", "showed no Authentication Required"),

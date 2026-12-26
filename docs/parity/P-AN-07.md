@@ -26,6 +26,17 @@
 - cargo:overview::tests::the_app_grid_card_radius_matches_the_gnome_51_capture
 - cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
+- cargo:the_app_grid_swap_previews_match_the_gnome_51_capture
+- cargo:a_drag_during_the_app_grid_swap_leaves_the_other_previews_alone
+- cargo:a_drag_starting_during_the_app_grid_swap_picks_the_preview_up_where_it_is
+- cargo:a_hovered_preview_keeps_its_growth_through_the_app_grid_swap
+- cargo:the_app_grid_swap_starts_from_an_unfinished_morph
+- cargo:a_window_still_scaling_in_keeps_a_real_size_through_the_app_grid_swap
+- cargo:a_window_closing_on_the_way_to_the_grid_does_not_move_the_others
+- cargo:a_window_off_the_screen_is_cut_by_the_workspace_box_through_the_app_grid_swap
+- cargo:an_interrupted_app_grid_swap_keeps_what_it_cut_hidden_at_first
+- cargo:closing_during_the_app_grid_swap_returns_whole_windows_to_the_desktop
+- cargo:a_dragged_preview_is_not_clipped_during_the_app_grid_swap
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
@@ -171,9 +182,22 @@ The compositor stacks the dash above it, so the grid slides behind the dash; whi
 G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
 A swipe holds the grid on the same travel.
 
-The committed capture does not sample the window previews inside the card during the picker/app-grid swap;
-Tuna blends them straight between their two rests.
-The capture now records them, in two further directions with a landscape and a portrait window open (`app-grid-show-windows`, `app-grid-hide-windows`), but it has not been run yet and Tuna is not compared.
+The window previews inside the card during the picker/app-grid swap are captured on GNOME 51.2 with a 640x360 and a 360x560 window (directions `app-grid-show-windows` and `app-grid-hide-windows`, `gnome-reference-capture.yml` run 51927462332).
+`the_app_grid_swap_previews_match_the_gnome_51_capture` holds each preview's rectangle and opacity (255 throughout) at every sampled time, both ways; its values are written into the test.
+Tuna now derives the active card's previews as gnome-shell 51.0 does, instead of blending them straight between the rests (up to 85 px off): every frame the windows are spread anew in the workspace box (`workspace.js` `_getWindowSlots`), and each preview lies `(1 - q)^2` of the way from its window's place on the workspace to its slot, `q` being the way to the grid (`workspacesView.js` `_updateWorkspacesState`).
+It is clipped to that box, with the 24.2 px GNOME leaves below it for the icon shrinking to none, so a window hanging off the screen is cut where its path leaves the box.
+The box is widened only for what a hovered or still-moving end frame carries a preview further past it than the path, and that room fades out with the difference; a dragged preview is not clipped.
+Turned back or replaced part way toward the picker, the clip opens out to the screen instead of dropping in one frame, and so it does when the overview closes mid-swap.
+Before, a preview going to the grid was clipped to the grid's small card from the first frame.
+x and y are within 1.01 px and width and height within 1 px of GNOME's (the worst measured: x 0.002 px; y 1.0017 px, as GNOME floors the box a pixel apart between frames; width 0.45 px; height 0.49 px).
+The settled picker rests match too: 32 px between previews (6 px CSS spacing and `_adjustSpacingAndPadding`'s largest overhang, half a 42 px close button and 5 px of hover growth, workspace.js and windowPreview.js, gnome-shell 51.0), with the two windows at 163,213 608x342 and 807,141 313.0x486.9 against GNOME's 163,213 608x342 and 807,141 313x487.
+The room below the box for the app icon stays 24.2 px.
+A morph reversed part way and the scroll-mode column still blend previews straight between the two scenes.
+A hovered or dragged preview, and a swap that begins during another motion, start and end on the drawn previews: how either end frame is off GNOME's path (its center's offset, and its size as a ratio of the path's) is blended across it, so a preview still scaling in never gets a negative size.
+The other previews are spread as if a dragged window were still in place.
+These interruptions are held by unit tests, not captured on GNOME.
+Neighbouring cards keep their windows in place on them, and pixels are not compared.
+
 Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
 the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, and the title and close button fade in and out, all 200 ms ease-out-quad with no delay.
 `hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways;
@@ -219,7 +243,6 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- window previews inside the card during the picker/app-grid swap;
 - hover growth of a portrait or square preview;
 - a held swipe's card corner radius and shadow;
 - the app grid's fade back in as a search is cleared from Show Apps;

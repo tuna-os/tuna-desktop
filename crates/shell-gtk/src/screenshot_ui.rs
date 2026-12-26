@@ -1674,6 +1674,23 @@ fn save(
     Some((cropped, Some(path)))
 }
 
+/// The screenshot UI in selection mode, for the accessible bounds test.
+#[cfg(test)]
+pub(crate) fn bounds_preview(app: &gtk::Application) -> (gtk::Window, Rc<ScreenshotUi>) {
+    let ui = ScreenshotUi::new(
+        app,
+        Rc::new(|_| {}),
+        Rc::new(|_, _, _| {}),
+        Recorder::new(Rc::new(|_, _| {})),
+        Rc::new(|_| {}),
+    );
+    ui.opening.set(Some(UiMode::Screenshot));
+    ui.show_opening();
+    let window = ui.window.borrow().clone().expect("the UI opened");
+    window.set_default_size(1920, 1080);
+    (window, ui)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

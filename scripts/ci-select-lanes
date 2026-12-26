@@ -178,8 +178,9 @@ CODE_OWNED = [
     # Scroll-mode layout and client DnD's Wayland integration tests emit
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
-    # G-SCROLL-EDGE-PREVIEW, G-SCROLL-EDGE-DWELL (#2011).
-    ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
+    # G-SCROLL-EDGE-PREVIEW, G-SCROLL-EDGE-DWELL (#2011), and
+    # H-SCROLL-EDGE-SECONDARY on a second connector (hotplug).
+    ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs", "hotplug"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
     # G-SCROLL-STRIP-DBUS (#2014): the strip's session-bus interface, on a
     # private bus; in a live session G-SCROLL-SCRIPTING, in gtk-shell.
@@ -839,6 +840,8 @@ OWNED = [
     # client. orca-speech runs it: its Ubuntu 26.04 bus reports ProcessFD.
     ("scripts/lib/tuna-share-prompt-isolation-proof.sh", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-share-prompt-a11y.py", ["orca-speech"]),
+    # The compositor of G-CLOUDDRIVE-SHARE-PROMPT-SERVICE there.
+    ("scripts/lib/tuna-share-identity-stub.py", ["orca-speech"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
@@ -885,7 +888,9 @@ OWNED = [
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
     # included. The packages ship the binary and its user unit, which
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
-    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    # orca-speech runs it with the shell's share prompter
+    # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088).
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs", "orca-speech"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
     # desktop-proofs checks them against the shell and the service
@@ -908,9 +913,12 @@ OWNED = [
     # portal-security runs G-ASSIST-CONSENT, the screen request after Allow
     # against the real portal (ADR 0028 step 3).
     ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs", "portal-security"]),
-    # The host's app for attended help (step 5a): G-ASSIST-HOST-APP-LOGIC
-    # in desktop-proofs. No package installs it yet.
-    ("crates/assist-app/*", ["journey", "desktop-proofs"]),
+    # The host's app for attended help (step 5): G-ASSIST-HOST-APP-LOGIC in
+    # desktop-proofs, the G-ASSIST-HOST-APP journey in gtk-shell, and the
+    # packages build and install it.
+    ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),
     ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
     # The installed-package check those lanes and fedora-package run.

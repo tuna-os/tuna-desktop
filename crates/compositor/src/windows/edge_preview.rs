@@ -57,16 +57,19 @@ enum Side {
 }
 
 /// Where the pointer reached a screen edge.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct EdgeHover {
+    /// The output whose edge it is.
+    output: String,
     side: Side,
     /// The pointer's height there, which the preview is centred on.
     y: f64,
 }
 
 /// The pointer's stay at one screen edge, from reaching it to leaving it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct EdgeVisit {
+    output: String,
     side: Side,
     /// The previewed window the dwell would activate, and since when; `None`
     /// once cancelled or done.
@@ -119,7 +122,11 @@ impl WindowManager {
 
     /// The edge preview shown this frame, if any.
     pub fn edge_preview(&self, state: &State) -> Option<Preview> {
-        let EdgeHover { side, y } = self.edge_hover?;
+        let EdgeHover {
+            ref output,
+            side,
+            y,
+        } = *self.edge_hover.as_ref()?;
         if !self.edge_previews.enabled
             || self.mode != SessionMode::Scroll
             || self.overview_open
@@ -128,7 +135,7 @@ impl WindowManager {
         {
             return None;
         }
-        let screen = Self::primary_rect(state)?;
+        let screen = Self::output_rect(state, output)?;
         // The shell, a popup or a window over the strip keeps its edge.
         let edge = match side {
             Side::Left => f64::from(screen.loc.x) + 0.5,
@@ -143,14 +150,14 @@ impl WindowManager {
         {
             return None;
         }
-        let (id, window) = self.edge_preview_target(side, screen)?;
+        let (id, window) = self.edge_preview_target(output, side, screen)?;
         let exact = placement(
             side,
             y,
             (window.size.w, window.size.h),
             self.edge_previews.scale,
             screen,
-            Self::primary_work_area(state),
+            Self::placement_work_area(state, Some(screen)),
         );
         Some(Preview {
             id,
@@ -163,29 +170,39 @@ impl WindowManager {
         })
     }
 
-    /// The window past `side` of the screen and where it is drawn: the one
+    /// `output`'s rectangle in the global space.
+    fn output_rect(state: &State, output: &str) -> Option<Rectangle<i32, Logical>> {
+        state
+            .outputs
+            .iter()
+            .find(|entry| entry.name == output)
+            .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+    }
+
+    /// The window past `side` of `output` and where it is drawn: the one
     /// its column shows. `None` when the column crossing the edge still
     /// shows in part, being its own preview. A column cut off at the edge
     /// shows nothing on a neighbouring output its rectangle reaches.
     fn edge_preview_target(
         &self,
+        output: &str,
         side: Side,
         screen: Rectangle<i32, Logical>,
     ) -> Option<(u64, Rectangle<i32, Logical>)> {
-        // The preview is at the primary's edges, so of the primary's strip,
-        // whichever output has the focus.
-        let primary = self.key_for(&self.strip_primary, self.model.active_workspace());
-        let mut columns =
-            self.strip_columns_on(&primary)
-                .into_iter()
-                .filter_map(|(_, mut members)| {
-                    members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
-                    if members.is_empty() {
-                        return None;
-                    }
-                    let id = self.tab_active(&members);
-                    Some((id, self.render_geometry(id)?))
-                });
+        // The preview is at `output`'s edges, so of its strip, whichever
+        // output has the focus.
+        let key = self.key_for(output, self.model.active_workspace());
+        let mut columns = self
+            .strip_columns_on(&key)
+            .into_iter()
+            .filter_map(|(_, mut members)| {
+                members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
+                if members.is_empty() {
+                    return None;
+                }
+                let id = self.tab_active(&members);
+                Some((id, self.render_geometry(id)?))
+            });
         // The column nearest the edge of those reaching past it.
         let (id, rect) = match side {
             Side::Left => columns.rfind(|(_, rect)| rect.loc.x < screen.loc.x),
@@ -211,18 +228,22 @@ impl WindowManager {
         }
         let at_edge = self.edge_hover_at(state, pos);
         if at_edge.is_some() || !self.on_edge_preview(state, pos) {
-            self.edge_hover = at_edge;
+            self.edge_hover.clone_from(&at_edge);
         }
         self.settle_edge_visit(state);
         if !moved
             || self
                 .edge_visit
+                .as_ref()
                 .is_some_and(|visit| visit.activated || visit.dwell.is_some())
         {
             return;
         }
-        if let (Some(EdgeHover { side, .. }), Some(id)) = (at_edge, self.edge_dwell_target(state)) {
+        if let (Some(EdgeHover { output, side, .. }), Some(id)) =
+            (at_edge, self.edge_dwell_target(state))
+        {
             self.edge_visit = Some(EdgeVisit {
+                output,
                 side,
                 dwell: Some((id, Instant::now())),
                 activated: false,
@@ -246,12 +267,12 @@ impl WindowManager {
     /// End the visit once the pointer is off its edge, and cancel its dwell
     /// once the preview it began on is not the one shown.
     fn settle_edge_visit(&mut self, state: &State) {
-        let Some(visit) = self.edge_visit else {
+        let Some(visit) = &self.edge_visit else {
             return;
         };
         if self
             .edge_hover_at(state, self.pointer_pos)
-            .is_none_or(|hover| hover.side != visit.side)
+            .is_none_or(|hover| hover.side != visit.side || hover.output != visit.output)
         {
             self.edge_visit = None;
         } else if visit
@@ -272,7 +293,7 @@ impl WindowManager {
 
     /// When the running dwell activates its preview.
     pub(super) fn edge_dwell_deadline(&self) -> Option<Instant> {
-        let (_, since) = self.edge_visit?.dwell?;
+        let (_, since) = self.edge_visit.as_ref()?.dwell?;
         Some(since + self.edge_previews.timeout)
     }
 
@@ -283,7 +304,7 @@ impl WindowManager {
         if self.edge_dwell_deadline().is_none_or(|due| now < due) {
             return false;
         }
-        let Some((id, _)) = self.edge_visit.and_then(|visit| visit.dwell) else {
+        let Some((id, _)) = self.edge_visit.as_ref().and_then(|visit| visit.dwell) else {
             return false;
         };
         self.activate_edge_preview(state, id, self.pointer_pos);
@@ -291,9 +312,14 @@ impl WindowManager {
     }
 
     fn edge_hover_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<EdgeHover> {
-        let screen = Self::primary_rect(state)?.to_f64();
+        let output = state
+            .outputs
+            .iter()
+            .find(|entry| contains(Rectangle::new(entry.loc.into(), entry.size), pos))?;
+        let rect = Rectangle::new(output.loc.into(), output.size);
+        let screen = rect.to_f64();
         let (left, right) = (screen.loc.x, screen.loc.x + screen.size.w);
-        let work = Self::primary_work_area(state);
+        let work = Self::placement_work_area(state, Some(rect));
         let (top, bottom) = (work.loc.y, work.loc.y.saturating_add(work.size.h));
         if pos.y < f64::from(top) || pos.y >= f64::from(bottom) {
             return None;
@@ -305,7 +331,11 @@ impl WindowManager {
         } else {
             return None;
         };
-        Some(EdgeHover { side, y: pos.y })
+        Some(EdgeHover {
+            output: output.name.clone(),
+            side,
+            y: pos.y,
+        })
     }
 
     /// Whether `pos` is on the edge preview; the shell and popups over it
@@ -346,14 +376,18 @@ impl WindowManager {
         // Still at the edge, the pointer brings up the next column's, which
         // a dwell leaves alone until the pointer has been away.
         self.edge_hover = self.edge_hover_at(state, pos);
-        self.edge_visit =
-            self.edge_hover_at(state, self.pointer_pos)
-                .map(|EdgeHover { side, .. }| EdgeVisit {
-                    side,
-                    dwell: None,
-                    activated: true,
-                });
+        self.edge_visit = self.edge_hover_at(state, self.pointer_pos).map(
+            |EdgeHover { output, side, .. }| EdgeVisit {
+                output,
+                side,
+                dwell: None,
+                activated: true,
+            },
+        );
         self.apply_focus_raise(state, Some(id), false);
+        // Its output is the focused one, also when the window had the focus
+        // already.
+        self.focus_output_named(state, self.strip_owner(id).to_owned());
         // Focus alone leaves the view where it is when the window already
         // had it and was scrolled away.
         self.follow_strip_column(state, id);
