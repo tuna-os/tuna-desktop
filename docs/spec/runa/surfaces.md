@@ -12,7 +12,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad or a [touch screen](#touch-screens); folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash. Other monitors take no drop, in the GTK shell neither | |
-| Window previews | Icon, title and close button, which fade in; keyboard navigation | |
+| Window previews | Icon, title and close button, which fade in and out and go with the window as it grows; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
@@ -187,7 +187,16 @@ in a slowed down session, and checks that nothing is drawn once they are over.
   which Runa tells where the button is. Runa toggles it for the keyboard and screen readers only, so
   that the end of a click doesn't undo its start (`runa/effects` clicks it).
 - The dots of Activities and the app grid follow fingers on a touchpad, and take the compositor's
-  time to settle when those let go.
+  time to settle when those let go. The search and the dash are there from when a swipe begins to
+  open the overview; the keyboard goes to the search only once it is open.
+- The app grid comes from below the screen, behind the dash, and goes back there. A search and the
+  grid fade into each other instead (`grid_moving` and `results_fading` in `shell/motion.rs`).
+- A window that is dragged in the overview dims the dash, which comes back slowly at first.
+- A part of quick settings opens on GNOME's cubic curve, and the rest of the menu gets darker
+  meanwhile. Pressed again on the way, it turns round where it is.
+- A notification in the date menu shows one line. Its button uncovers the rest and what it offers to
+  do; that of a closed group opens the group and its first notification. What is uncovered isn't
+  stretched meanwhile, as it is in GNOME: Rune can't animate one axis of a scale.
 - What is started from the dash, the grid, a folder or the search grows and fades on a surface of
   its own, `tuna-shell-launch-zoom`.
 - The compositor draws how a menu of the top bar closes (`menu_close.rs`), whoever closes it.

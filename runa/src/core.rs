@@ -267,6 +267,7 @@ struct Core {
     /// Whether a locked session may be restarted.
     restart: Option<gio::Settings>,
     hint_timer: Option<glib::SourceId>,
+    swipe_timer: Option<glib::SourceId>,
     prompts: Option<Rc<Prompts>>,
     /// The icon that says that something knows where the user is.
     located: Option<String>,
@@ -443,6 +444,7 @@ fn run(
         touch: false,
         restart: end_session::restart_settings(),
         hint_timer: None,
+        swipe_timer: None,
         prompts: None,
         located: None,
         input: None,
@@ -2228,6 +2230,15 @@ fn handle(core: &Shared, message: Handled) {
             c.session.swipe.overview = Some((at, settle));
             if settle.is_some() && c.session.overview && !c.session.searching {
                 set_app_grid(c, at >= 2.0);
+            }
+            c.swipe_timer.take().into_iter().for_each(|t| t.remove());
+            // Nothing says that an overview which didn't open is gone again.
+            if let Some(settle) = settle.filter(|_| at <= 0.0) {
+                let gone = Duration::from_secs_f32(settle.max(0.0));
+                rearm(core, &mut c.swipe_timer, gone, |c| {
+                    c.swipe_timer = None;
+                    c.session.swipe.overview = None;
+                });
             }
         }
         Handled::OverviewWindowDrag(dragging) => {

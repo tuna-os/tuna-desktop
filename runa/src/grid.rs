@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use adw::shell;
+use adw::shell::{self, GridWay};
 use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 
@@ -26,7 +26,7 @@ pub const ICON: f32 = 64.0;
 /// Over the first row, and under the last one for the dots.
 const ABOVE: f32 = 24.0;
 const DOTS: f32 = 30.0;
-/// Space GNOME leaves under the grid, for the dash.
+/// Space GNOME leaves under the grid, for the dash. Its surface has that too.
 pub const BOTTOM: f32 = 127.0;
 /// The arrows with the space around them.
 const ARROW: f32 = 60.0;
@@ -72,8 +72,16 @@ pub fn cell_at(at: usize, columns: usize, width: f32) -> (f32, f32) {
 
 pub struct Grid {
     returning: Option<String>,
-    /// It comes and goes with a fade.
+    /// It is in its place, or on its way there.
     pub shown: bool,
+    /// Its surface is on the screen, where it comes and goes.
+    pub there: bool,
+    /// Why it came or went last.
+    way: GridWay,
+    /// It faded out for a search, or was still fading in after one when it went.
+    faint: bool,
+    /// When the last search ended.
+    searched: Option<f64>,
     /// How far fingers have it in, and how many seconds it takes to get there: none while they
     /// hold it.
     pub pull: Option<(f32, f32)>,
@@ -93,6 +101,10 @@ impl Grid {
     pub fn new(cmds: Cmds, keys: Keys, links: Links) -> Self {
         Self {
             shown: false,
+            there: false,
+            way: GridWay::Apps,
+            faint: false,
+            searched: None,
             pull: None,
             session: Arc::default(),
             cmds,
@@ -123,6 +135,17 @@ impl Grid {
         }
         self.page = self.page.min(self.pages().len().saturating_sub(1));
         placed
+    }
+
+    /// It is about to come, or to go.
+    pub fn moves(&mut self, on: bool, way: GridWay, now: f64) {
+        let fading = self
+            .searched
+            .is_some_and(|at| now - at < f64::from(shell::grid_time(way)));
+        self.faint = !on && (way == GridWay::Search || !self.shown && self.faint || fading);
+        self.searched = (on && way == GridWay::Search).then_some(now);
+        self.there |= on;
+        (self.way, self.pull) = (way, None);
     }
 
     /// The icon of the folder that the last state closed, for the keyboard to go back to.
@@ -427,11 +450,13 @@ pub fn dots<S: 'static>(
 
 pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     shell::focus_ring(cx);
-    if !g.shown && g.pull.is_none() {
+    if !g.there {
         return el();
     }
     let view = g.view();
     let (width, height) = cx.window_size();
+    // Below that it only passes by on its way.
+    let height = height - BOTTOM;
     let held = g.drag.held.as_ref();
     let near = |i: usize| i.abs_diff(g.page) <= 1 || (held.is_some() && i == g.from);
     let shown = g.pages();
@@ -502,17 +527,19 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             width - ARROW - 6.0,
         ));
     }
-    let (part, motion) = match g.pull {
-        Some((part, seconds)) => (part, shell::settling(seconds)),
-        None => (1.0, Curve::Instant),
+    // From below the screen, which the dash is in front of.
+    let away = height + BOTTOM;
+    let all = all.key("pages");
+    let all = match g.pull {
+        Some((part, seconds)) => shell::grid_pulled(all, part, shell::settling(seconds), away),
+        None => shell::grid_moving(all, g.shown, g.way, away, g.faint),
     };
-    let all = all
-        .key("pages")
-        .opacity(part)
-        .opacity_motion(motion)
-        .offset(0.0, (1.0 - part) * height)
-        .offset_motion(motion);
-    direction::read(el().size(width, height).child(shell::grid_fading(all)))
+    let page = direction::read(el().size(width, height).child(all));
+    match g.shown || g.pull.is_some() {
+        true => page.hit(),
+        // The pointer is for what comes in its place.
+        false => page.a11y_hidden(),
+    }
 }
 
 /// One item with all that can be done with it.

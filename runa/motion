@@ -214,6 +214,33 @@ class Check:
         some = ", ".join(f"{v} at {t:.1f} s" for t, v in between[::max(1, len(between) // 4)])
         print(f"ok: {what}: from {first} to {last}, {some}", flush=True)
 
+    def top(self, at):
+        """How far down in this part of the screen its first bright words are."""
+        box = self.picture(at).convert("L").point(lambda v: 255 if v > 200 else 0).getbbox()
+        return box[1] if box else at[3]
+
+    def slides(self, what, at, act, seconds):
+        """`act` has the words here come from below or go there, as bright as ever."""
+        self.rests(what)
+
+        top = lambda: self.top(at)  # noqa: E731
+        first = top()
+        act()
+        start, places = time.monotonic(), []
+        while (now := time.monotonic() - start) < seconds * SLOWER + 4.5:
+            places.append((now, top()))
+        self.pressed()
+        self.rests(what)
+        last = top()
+        low, high = sorted((first, last))
+        between = [(t, y) for t, y in places if low + 4 < y < high - 4]
+        rows = [y for _, y in between]
+        assert high == at[3] and low < at[3], f"{what}: {first} to {last}"
+        assert len(set(rows)) > 3, f"{what}: it is there at once: {rows}"
+        assert rows == sorted(rows, reverse=last < first), f"{what}: it goes to and fro: {rows}"
+        some = ", ".join(f"{y} at {t:.1f} s" for t, y in between[::max(1, len(between) // 4)])
+        print(f"ok: {what}: from {first} to {last}, {some}", flush=True)
+
     def moves(self, what, at, act, seconds, wait=0.0):
         """`act` changes this part of the screen within so many seconds, and not at once."""
         self.rests(what)
@@ -341,6 +368,7 @@ class Check:
         print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
 
     def overview(self):
+        window = self.window("Preview", "300x200")
         bar = (300, 4, 200, 24)
         self.moves("the bar gets clear in the overview", bar, lambda: self.key("super"), 0.25)
         dash = self.wait("the dash is there", lambda: self.state()["dash_icon_targets"])
@@ -349,6 +377,49 @@ class Check:
                    lambda: self.pointer(x + width / 2, y + height / 2), 0.15, 0.3)
         self.moves("and out", (int(x) - 100, int(y) - 65, 264, 44),
                    lambda: self.pointer(5, 500), 0.1)
+        # The title of a window under the pointer, below its icon.
+        preview = self.wait("the window has a preview", lambda: [
+            p for p in self.state()["previews"] if p["id"] == window])[0]["rect"]
+        left, top, width, height = preview
+        middle = left + width / 2
+        title = (int(middle) - 30, int(top + height) + 32, 60, 20)
+        self.fades("the title of a window comes", title,
+                   lambda: self.pointer(middle, top + height / 2), 0.2)
+        self.fades("and goes", title, lambda: self.pointer(5, 500), 0.2)
+        # Its button is over a wallpaper of the same brightness.
+        button = (int(left + width) - 16, int(top) - 16, 32, 32)
+        self.moves("so does its button", button,
+                   lambda: self.pointer(middle, top + height / 2), 0.2)
+        # The dash steps back for a window that is dragged, and comes back.
+        self.pointer(middle, top + height / 2, "mousedown", "1")
+        lift = lambda: self.pointer(middle + 60, top + height / 2 + 40)  # noqa: E731
+        part = (int(x), int(y), int(dash[0][3]), int(dash[0][4]))
+        self.moves("the dash steps back for a window that is dragged", part, lift, 0.125)
+        self.moves("and comes back", part, lambda: self.run("xdotool", "mouseup", "1"), 0.125)
+        self.pointer(5, 500)
+        self.key("super")
+        self.wait("the overview closes", lambda: not self.state()["overview_open"])
+        self.held()
+
+    def held(self):
+        """The search entry and the dash are there while fingers open the overview."""
+        self.rests("the desktop")
+        there = lambda: {"tuna-shell-overview", "tuna-shell-dash"} <= {  # noqa: E731
+            layer["namespace"] for layer in self.state()["layers"]}
+        assert not there(), "the search and the dash are on the desktop"
+        focused = self.state()["focused"]
+        self.swipe("begin")
+        for step in range(3):
+            self.swipe("update", dy=-20, at=20 * step + 20)
+        self.wait("the search and the dash come with the fingers", there)
+        self.picture().save(self.out / "held.png")
+        assert not self.state()["overview_open"] and self.state()["focused"] == focused, "it is open"
+        # Slowly back.
+        for step in range(3):
+            self.swipe("update", dy=20, at=500 * step + 600)
+        self.swipe("end", at=2500)
+        self.wait("they go with it", lambda: not there())
+        print("ok: the search and the dash are there while fingers hold the overview", flush=True)
 
     def grid(self):
         # The apps of its own, so that it doesn't matter which ones are installed: their names are lit
@@ -358,16 +429,23 @@ class Check:
         self.pointer(5, 500)
         self.key("super")
         time.sleep(0.4 * SLOWER)
-        self.fades("the app grid fades in", words, lambda: self.key("super+a"), 0.4, 0.1)
-        self.fades("and out", words, lambda: self.press("Show Apps"), 0.4, 3.0 / SLOWER)
+        self.slides("the app grid comes up from below", words, lambda: self.key("super+a"), 0.25)
+        # It makes way for what a search finds, and comes back.
+        look = lambda: self.run("xdotool", "type", "qqq")  # noqa: E731
+        self.fades("it fades out for a search", words, look, 0.25)
+        nothing = (440, 120, 400, 60)
+        again = lambda: self.key("Escape")  # noqa: E731
+        self.fades("what that found goes", nothing, again, 0.25)
+        self.fades("and comes", nothing, look, 0.25)
+        self.fades("the app grid is back after it", words, again, 0.25)
+        self.slides("and goes down again", words, lambda: self.press("Show Apps"), 0.25)
 
         def pull():
             self.swipe("begin")
             for step in range(5):
                 self.swipe("update", dy=-40, at=20 * step + 20)
 
-        # How bright the words are, whichever row they are on.
-        seen = lambda: self.picture(words).convert("L").getextrema()[1]  # noqa: E731
+        seen = lambda: self.top(words)  # noqa: E731
         self.rests("the pointer")
         none = seen()
         pull()
@@ -379,7 +457,7 @@ class Check:
         self.rests("the app grid")
         there = seen()
         self.picture().save(self.out / "let-go.png")
-        assert none + 20 < held < there - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
+        assert there + 20 < held < none - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
         print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
 
     def keyboard(self):

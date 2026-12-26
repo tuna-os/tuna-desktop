@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use rune::edit::Mods;
 use rune::{GesturePhase, TouchPhase, Tx, WheelEvent};
 
+use adw::shell::{self, GridWay};
+
 use super::*;
 use crate::app_menu::{self, Anchor, Command, Menu, Row};
 use crate::dash::Names;
@@ -16,12 +18,13 @@ use crate::launcher_entries::Entry as Marks;
 use crate::results::{Hit, Program, Section};
 use crate::sheet::{self, Sheet};
 use crate::spot::Spot;
+use crate::surfaces::Content;
 
 pub fn grid(s: Session) -> Surface<Grid> {
-    let size = (s.screen.0, app_grid::height(s.screen));
+    let size = (s.screen.0, app_grid::height(s.screen) + app_grid::BOTTOM);
     let make = |session, cmds| {
         let mut grid = Grid::new(cmds, Keys::default(), Links::default());
-        grid.shown = true;
+        (grid.shown, grid.there) = (true, true);
         _ = grid.set(session);
         grid
     };
@@ -299,12 +302,16 @@ fn windows_are_chosen_with_the_keyboard() {
         focused: None,
     };
     let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
-    assert!(chrome.runtime.find("close-2").is_none());
+    let closes = |chrome: &Surface<Previews>| {
+        let close = seen(&chrome.runtime, "close-2").expect("it is there");
+        close.opacity == 1.0
+    };
+    assert!(!closes(&chrome));
     chrome.runtime.update(|p, tx| p.enter(At::First, tx));
     chrome.settle();
     chrome.surface_key(overview::preview_key, Key::Right, false);
     assert_eq!(chrome.focused(), "preview-2");
-    assert!(chrome.runtime.find("close-2").is_some());
+    assert!(closes(&chrome));
     assert_eq!(chrome.press(Key::Enter), does(Do::Raise(2)));
 
     // Past them when there is none.
@@ -811,31 +818,102 @@ fn rests<T: 'static>(rt: &mut Runtime<T>) -> bool {
     (0..6).any(|_| !rt.frame(0.02))
 }
 
-#[test]
-fn the_grid_fades_and_follows_fingers() {
-    let mut s = grid(many());
-    s.runtime.update(|g, tx| {
-        g.shown = false;
+/// Has the grid come or go as the surfaces do.
+fn turns(s: &mut Surface<Grid>, on: bool, way: GridWay) {
+    s.runtime.update(move |g, tx| {
+        g.moves(on, way, tx.clock());
+        g.shown = on;
         tx.animated();
     });
     s.runtime.frame(0.0);
-    s.runtime.frame(0.2);
-    let going = seen(&s.runtime, "pages").expect("it is still seen").opacity;
-    assert!((0.05..0.95).contains(&going), "{going}");
+}
+
+/// How far down the grid is, and how much of it can be seen.
+fn drawn(s: &Surface<Grid>) -> (f32, f32) {
+    let pages = seen(&s.runtime, "pages").expect("it is there");
+    (pages.rect[1], pages.opacity)
+}
+
+#[test]
+fn the_grid_slides_below_the_screen_and_back() {
+    let mut s = grid(many());
+    let away = app_grid::height((1280.0, 800.0)) + app_grid::BOTTOM;
+    turns(&mut s, false, GridWay::Apps);
+    s.runtime.frame(0.125);
+    // Clutter's ease-out-sine is 71% there after half of the time.
+    let (down, seen_) = drawn(&s);
+    assert!((down / away - 0.707).abs() < 0.02, "{down} of {away}");
+    assert_eq!(seen_, 1.0);
+    // It turns round where it is.
+    turns(&mut s, true, GridWay::Apps);
+    assert!((drawn(&s).0 - down).abs() < 1.0, "it jumps");
+    s.runtime.frame(0.26);
+    assert!(rests(&mut s.runtime), "it is drawn after its end");
+    assert_eq!(drawn(&s), (0.0, 1.0));
+    turns(&mut s, false, GridWay::Apps);
+    s.runtime.frame(0.26);
+    assert!(rests(&mut s.runtime), "it is drawn after its end");
+    assert!((drawn(&s).0 - away).abs() < 1.0);
+    // Nothing of it is left once its surface is gone.
+    s.runtime.update(|g, tx| {
+        g.hidden();
+        tx.instant();
+    });
+    s.runtime.frame(0.0);
+    assert!(seen(&s.runtime, "pages").is_none());
+}
+
+#[test]
+fn the_grid_only_fades_for_a_search() {
+    let mut s = grid(many());
+    turns(&mut s, false, GridWay::Search);
+    s.runtime.frame(0.05);
+    let (down, faint) = drawn(&s);
+    assert_eq!(down, 0.0);
+    assert!((0.4..0.9).contains(&faint), "{faint}");
     s.runtime.frame(0.21);
     assert!(rests(&mut s.runtime), "it is drawn after its end");
-    assert!(seen(&s.runtime, "pages").is_none());
+    // It comes back, and doesn't get brighter when it is sent away half-way.
+    turns(&mut s, true, GridWay::Search);
+    s.runtime.frame(0.05);
+    let half = drawn(&s).1;
+    assert!((0.1..0.6).contains(&half), "{half}");
+    turns(&mut s, false, GridWay::Apps);
+    s.runtime.frame(0.05);
+    assert!(drawn(&s).0 > 0.0 && drawn(&s).1 < half + 0.01);
+}
+
+#[test]
+fn the_grid_fades_where_nothing_is_to_move() {
+    shell::set_look(shell::Look {
+        fades_only: true,
+        ..shell::Look::default()
+    });
+    let mut s = grid(many());
+    turns(&mut s, false, GridWay::Apps);
+    // Rune ends such a fade within 180 ms.
+    s.runtime.frame(0.08);
+    let (down, faint) = drawn(&s);
+    shell::set_look(shell::Look::default());
+    assert_eq!(down, 0.0);
+    assert!((0.05..0.95).contains(&faint), "{faint}");
+}
+
+#[test]
+fn the_grid_follows_fingers() {
+    let mut s = grid(many());
+    s.runtime.update(|g, _| g.shown = false);
     // It is where the fingers are, without a motion of its own.
-    let height = app_grid::height((1280.0, 800.0));
+    let away = app_grid::height((1280.0, 800.0)) + app_grid::BOTTOM;
     for part in [0.25, 0.75] {
         s.runtime.update(move |g, tx| {
             g.pull = Some((part, 0.0));
             tx.instant();
         });
         s.runtime.frame(0.0);
-        let pages = seen(&s.runtime, "pages").unwrap();
-        assert!((pages.opacity - part).abs() < 0.01, "{}", pages.opacity);
-        assert!((pages.rect[1] - (1.0 - part) * height).abs() < 1.0);
+        let (down, seen_) = drawn(&s);
+        assert!((down - (1.0 - part) * away).abs() < 1.0, "{down}");
+        assert_eq!(seen_, 1.0);
     }
     // They let go, and it goes on for as long as the compositor says.
     s.runtime.update(|g, tx| {
@@ -844,11 +922,11 @@ fn the_grid_fades_and_follows_fingers() {
     });
     s.runtime.frame(0.0);
     s.runtime.frame(0.05);
-    let pages = seen(&s.runtime, "pages").unwrap();
-    assert!((0.76..0.99).contains(&pages.opacity), "{}", pages.opacity);
+    let down = drawn(&s).0;
+    assert!(down > 1.0 && down < 0.24 * away, "{down}");
     s.runtime.frame(0.16);
     assert!(rests(&mut s.runtime));
-    assert_eq!(seen(&s.runtime, "pages").unwrap().rect[1], 0.0);
+    assert_eq!(drawn(&s).0, 0.0);
 }
 
 #[test]
