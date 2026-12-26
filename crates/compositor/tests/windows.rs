@@ -19997,6 +19997,108 @@ mod client_resize {
         }
     }
 
+    /// The rectangle a column floats back to is on the named output, as
+    /// the window's own, early or late.
+    #[test]
+    fn strip_window_rule_output_floats_on_the_named_output_later() {
+        let mut f = two_outputs();
+        let mut kept = Vec::new();
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Side'>, 'open-on-output': <'secondary'>},
+              {'title': <'/^late$/'>, 'open-on-output': <'secondary'>,
+               'open-floating': <true>}]",
+        );
+        let side = open_kept(&mut f, &mut kept, "side", "org.tuna.Side");
+        assert!(on_output(&f, side, "secondary"));
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, side));
+        assert!(floats(&f, side));
+        let at = f.manager.geometry(side).unwrap();
+        assert!(at.loc.x >= 1280 && at.loc.x < 2304, "{at:?}");
+
+        let mut late = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        first_commit(&mut f, &mut late, |toplevel| {
+            toplevel.set_title("late".to_owned());
+        });
+        assert!(floats(&f, id));
+        let at = f.manager.geometry(id).unwrap();
+        assert!(at.loc.x >= 1280 && at.loc.x < 2304, "{at:?}");
+    }
+
+    /// A late app id names the output and the workspace at once: the
+    /// output comes first, and a window sent out of sight leaves the focus
+    /// and the focused output alone.
+    #[test]
+    fn strip_window_rule_output_comes_before_the_workspace_of_a_late_app_id() {
+        for only_on_primary in [true, false] {
+            let mut f = named_workspaces();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            with_secondary(&mut f);
+            f.manager.apply_workspace_policy(
+                &mut f.comp.state,
+                tuna_shell_control::WorkspacePolicy {
+                    only_on_primary,
+                    ..Default::default()
+                },
+            );
+            f.manager.reconcile(&mut f.comp.state);
+            set_rules(
+                &mut f,
+                "[{'app-id': <'org.tuna.Mail'>, 'open-on-workspace': <'Mail'>,
+                   'open-on-output': <'secondary'>}]",
+            );
+            let active = f.manager.model().active_workspace();
+            let focused = f.manager.model().focused();
+            let mut late = map_uncommitted(&mut f, |_| {});
+            let id = id_of(&f, "untitled");
+            first_commit(&mut f, &mut late, |toplevel| {
+                toplevel.set_app_id("org.tuna.Mail".to_owned());
+            });
+            assert!(on_output(&f, id, "secondary") || !only_on_primary);
+            assert_eq!(f.manager.preferred_output(id), Some("secondary"));
+            if only_on_primary {
+                assert_eq!(workspace_of(&f, id), active);
+                assert_eq!(f.manager.model().focused(), Some(id));
+            } else {
+                assert_ne!(workspace_of(&f, id), active);
+                assert_eq!(f.manager.model().focused(), focused);
+                // The focused output stayed: the next window opens there.
+                let next = open_kept(&mut f, &mut Vec::new(), "next", "org.tuna.Plain");
+                assert!(on_output(&f, next, "tuna-0"));
+            }
+        }
+    }
+
+    /// A rule's move to another output is no step of the user's tour.
+    #[test]
+    fn strip_window_rule_output_move_is_no_layout_event() {
+        let mut f = two_outputs();
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                only_on_primary: false,
+                ..Default::default()
+            },
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager
+            .set_open_window_position(OpenWindowPosition::Below);
+        set_rules(
+            &mut f,
+            "[{'title': <'/^late$/'>, 'open-on-output': <'secondary'>}]",
+        );
+        let mut late = map_uncommitted(&mut f, |_| {});
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        events.observe(f.manager.layout_snapshot());
+        first_commit(&mut f, &mut late, |toplevel| {
+            toplevel.set_title("late".to_owned());
+        });
+        let late_id = id_of(&f, "late");
+        assert!(on_output(&f, late_id, "secondary"));
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+    }
+
     #[test]
     fn strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone() {
         let mut f = two_outputs();

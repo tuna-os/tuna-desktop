@@ -1989,8 +1989,11 @@ jobs:
               client_resize::strip_window_rule_output_leaves_a_shared_column_it_joined \
               client_resize::strip_window_rule_output_combines_with_the_other_settings \
               client_resize::strip_window_rule_output_combines_with_a_named_workspace \
+              client_resize::strip_window_rule_output_floats_on_the_named_output_later \
+              client_resize::strip_window_rule_output_comes_before_the_workspace_of_a_late_app_id \
+              client_resize::strip_window_rule_output_move_is_no_layout_event \
               client_resize::strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 32 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+            && grep -q '^test result: ok. 35 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
             && grep -Eq '^test result: ok\. (2[0-9]|[3-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
             && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \

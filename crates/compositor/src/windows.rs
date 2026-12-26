@@ -4357,14 +4357,7 @@ impl WindowManager {
         // window sent away, and a maximize or fullscreen request the layer
         // it is in.
         for id in self.committed_openings() {
-            let focus = (self.focused_output.clone(), self.focused_output_window);
-            let moved = self.settle_rule_output(state, id);
-            self.settle_rule_workspace(state, id);
-            // Sent out of sight, it takes neither focus nor the focused output.
-            if moved && !self.on_active_workspace(id) {
-                (self.focused_output, self.focused_output_window) = focus;
-                self.sync_focused_output(state);
-            }
+            self.settle_rule_placement(state, id);
             self.settle_rule_floating(state, id);
         }
         self.follow_capture_marks();
@@ -4713,10 +4706,12 @@ impl WindowManager {
         );
         self.place_transient(surface, id);
         self.float_by_rule(id);
-        self.open_on_rule_output(state, id);
         // A window its session restores (xdg-session-management): the
-        // client hears `restored` before the configure carrying it.
-        if let Some(restore) = state.window_sessions.take_restore(surface.wl_surface()) {
+        // client hears `restored` before the configure carrying it. It
+        // stays where the session had it, not where a rule would open it.
+        let restore = state.window_sessions.take_restore(surface.wl_surface());
+        self.open_on_rule_output(state, id, restore.is_none());
+        if let Some(restore) = restore {
             restore.announce();
             self.apply_session_restore(state, id, &restore.state);
         }
@@ -5039,7 +5034,7 @@ impl WindowManager {
     /// Move a mapped window whose app id has only now arrived to its named
     /// workspace.
     fn move_to_named_workspace(&mut self, state: &mut State, id: u64) {
-        if self.settle_rule_workspace(state, id) {
+        if self.settle_rule_placement(state, id) {
             return;
         }
         if let Some(workspace) = self.take_named_workspace(id) {
@@ -5590,6 +5585,7 @@ impl WindowManager {
                 continue;
             };
             restore.announce();
+            self.return_from_rule_output(state, id);
             self.apply_session_restore(state, id, &restore.state);
             let focused = self.model.focused() == Some(id);
             self.configure(id, focused);
@@ -5716,7 +5712,7 @@ impl WindowManager {
             self.place_above(parent, id);
         }
         self.float_by_rule(id);
-        self.open_on_rule_output(state, id);
+        self.open_on_rule_output(state, id, true);
         self.note_preferred_output(state, id);
         // maybe_automaximize at the size the client asked for.
         if let Some(size) = wanted {
@@ -11924,23 +11920,24 @@ impl WindowManager {
     }
 
     /// Put a window being mapped on the output its rule names, by the name
-    /// it has so far ([`Self::settle_rule_output`] has the last word).
-    fn open_on_rule_output(&mut self, state: &State, id: u64) {
+    /// it has so far ([`Self::settle_rule_output`] has the last word). Not
+    /// when `apply` is false, as for a window its session restores.
+    fn open_on_rule_output(&mut self, state: &State, id: u64, apply: bool) {
         let before = self
             .windows
             .get(&id)
             .map(|window| window.strip_output.clone());
-        if let Some(name) = self.rule_output(id) {
-            let floating = self
-                .windows
-                .get(&id)
-                .is_some_and(|window| window.strip_floating);
-            let target = floating
-                .then(|| state.outputs.iter().find(|entry| entry.name == name))
-                .flatten()
+        if let Some(name) = self.rule_output(id).filter(|_| apply) {
+            // Its rectangle moves with it, as the one it restores to from a
+            // column; the size it has (an X11 client's) stays.
+            let target = state
+                .outputs
+                .iter()
+                .find(|entry| entry.name == name)
                 .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
+            let wanted = self.windows.get(&id).map(|window| window.geometry.size);
             let geometry =
-                target.map(|_| self.placement_on(state, None, target, self.center_new_windows));
+                target.map(|_| self.placement_on(state, wanted, target, self.center_new_windows));
             if let Some(window) = self.windows.get_mut(&id) {
                 window.strip_output.clone_from(&name);
                 window.preferred_output = Some(name);
@@ -11992,10 +11989,16 @@ impl WindowManager {
         if target == current {
             return false;
         }
+        self.relocate_opening(state, id, &target)
+    }
+
+    /// Put the opening window `id` on output `target`, out of a column it
+    /// shares. A window rule did it, not the user.
+    fn relocate_opening(&mut self, state: &mut State, id: u64, target: &str) -> bool {
         if self.strip_floated(id) == Some(true) {
-            self.move_to_output(state, id, &target);
+            self.move_to_output(state, id, target);
             if let Some(window) = self.windows.get_mut(&id) {
-                window.strip_output.clone_from(&target);
+                target.clone_into(&mut window.strip_output);
             }
             self.configure(id, self.model.focused() == Some(id));
         } else if self.takes_column(id) {
@@ -12006,17 +12009,52 @@ impl WindowManager {
                 let width = self.new_column_width_for(id);
                 self.strip_widths.insert(own, width);
             }
-            if !self.move_column_to(state, id, &target) {
+            if !self.move_column_to(state, id, target) {
                 return false;
             }
         } else {
             return false;
         }
+        self.note_sent_move(id);
         if self.model.focused() == Some(id) {
             self.focus_output_of(id);
             self.sync_focused_output(state);
         }
         true
+    }
+
+    /// A session restores the mapped window `id`, which wins over its
+    /// rule's output: it goes back to the one it opened on without the rule.
+    fn return_from_rule_output(&mut self, state: &mut State, id: u64) {
+        let Some(opening) = self.opening.get_mut(&id) else {
+            return;
+        };
+        opening.asked_output = true;
+        let (before, opened) = (opening.output_before.clone(), opening.output_opened.clone());
+        let current = self.strip_owner(id).to_owned();
+        if before == opened || Some(&current) != opened.as_ref() {
+            return;
+        }
+        if let Some(name) = before.filter(|name| self.strip_output_connected(name)) {
+            self.relocate_opening(state, id, &name);
+        }
+    }
+
+    /// Settle what the window rule of `id` says of its output and its
+    /// workspace, in that order. A window sent out of sight by the
+    /// workspace takes neither focus nor the focused output. Returns whether
+    /// a rule names a workspace.
+    fn settle_rule_placement(&mut self, state: &mut State, id: u64) -> bool {
+        let focus = (self.focused_output.clone(), self.focused_output_window);
+        let moved = self.settle_rule_output(state, id);
+        let named = self.settle_rule_workspace(state, id);
+        if moved && !self.on_active_workspace(id) {
+            // Its own output is no longer the window it opened on.
+            (self.focused_output, self.focused_output_window) =
+                (focus.0, focus.1.filter(|window| *window != id));
+            self.sync_focused_output(state);
+        }
+        named
     }
 
     /// Whether `id`'s window rule opens it in the floating layer.
