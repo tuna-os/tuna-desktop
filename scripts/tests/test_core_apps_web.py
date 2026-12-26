@@ -1324,5 +1324,70 @@ class MapTilesFailureRecord(unittest.TestCase):
         self.assertFalse(valid_core_apps_error(receipt))
 
 
+class HelpSearchResults(unittest.TestCase):
+    """Run 51888758936: "Set keyboard shortcuts" is the 17th result for
+    "keyboard". WebKit reports the links below the window as not showing."""
+
+    NAMES = ('Find the accessibility menu', 'Read screen aloud', 'Turn on slow keys', 'Turn on sticky keys',
+             'Accessibility', 'Turn Bluetooth on or off', 'Copy or move files and folders',
+             'Delete files and folders', 'Make the keyboard cursor blink', 'What is the Menu key?',
+             'What is the Super key?', 'Use alternative keyboard layouts', 'Keyboard navigation',
+             'Use an on-screen keyboard', 'Manage repeated key presses', 'Set keyboard shortcuts')
+
+    def test_a_result_below_the_window_is_scrolled_into_view(self):
+        from core_apps_web import _help_reveal, nodes
+        names = self.NAMES
+
+        class Desktop:
+            top = 0
+            turns = []
+
+            def observe(self, label, actor):
+                rows = [{'name': 'Help', 'role': 'frame', 'path': [0], 'showing': True,
+                         'bounds': [0, 0, 960, 630]}]
+                for index, name in enumerate(names):
+                    y = 87 + 60 * index - self.top
+                    seen = 0 <= y < 630
+                    rows.append({'name': name, 'role': 'link', 'path': [0, index], 'showing': seen,
+                                 'bounds': [0, y, 960, 60] if seen else None})
+                return {'nodes': rows}
+
+            def wheel(self, actor, tree, node, button):
+                assert node['showing'] and node['role'] == 'link'
+                self.turns.append(button)
+                self.top += 160
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(20):
+                    row = read()
+                    if predicate(row):
+                        return row
+                raise TimeoutError(label)
+
+        desktop = Desktop()
+        row = _help_reveal(desktop, {}, 'help-real-installed-search', 'Set keyboard shortcuts')
+        self.assertIn('Set keyboard shortcuts', [n['name'] for n in nodes(row)])
+        self.assertEqual(set(desktop.turns), {'wheel-down'})
+
+
+class HelpInstalledContent(unittest.TestCase):
+    """Yelp draws neither Mallard comments nor page info, so their
+    paragraphs can never be on screen."""
+
+    def test_editorial_comment_paragraphs_are_not_expected_on_screen(self):
+        import web
+        page = (b'<page xmlns="http://projectmallard.org/1.0/" id="keyboard-shortcuts-set">'
+                b'<info><license><p>Licence text.</p></license></info><title>Set keyboard shortcuts</title>'
+                b'<comment><p>Define shortcuts, using Shortcuts tab.</p></comment>'
+                b'<p>To change the key or keys to be pressed for a keyboard shortcut:</p>'
+                b'<steps><item><p>Click on <gui>Settings</gui>.</p></item></steps></page>')
+        with mock.patch.object(web.Path, 'is_file', return_value=True), \
+                mock.patch.object(web.Path, 'read_bytes', return_value=page):
+            found = web._help_content(mock.Mock())
+        self.assertEqual(found['pages'][2]['paragraphs'],
+                         ['To change the key or keys to be pressed for a keyboard shortcut:',
+                          'Click on Settings.'])
+
+
 if __name__ == '__main__':
     unittest.main()
