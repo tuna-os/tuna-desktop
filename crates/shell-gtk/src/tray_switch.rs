@@ -19,8 +19,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4 as gtk;
-use gtk4::prelude::*;
+use gio::prelude::*;
 
 pub const SCHEMA: &str = "org.tuna.shell.tray";
 pub const UUID: &str = "appindicatorsupport@rgcjonas.gmail.com";
@@ -108,19 +107,19 @@ fn from_gsettings(shell: &gio::Settings) -> GnomeExtensions {
     }
 }
 
-/// Show `slot` (the box holding the tray) only while the tray is on, and
-/// follow both settings live.
-pub fn bind(slot: &gtk::Box) {
+/// Call `show` with whether the tray is on, now and whenever either
+/// setting changes.
+pub fn follow(show: impl Fn(bool) + 'static) {
     let tuna = crate::settings(SCHEMA);
     let shell = crate::settings("org.gnome.shell");
     let gnome = Rc::new(RefCell::new(
         shell.as_ref().map(from_gsettings).unwrap_or_default(),
     ));
     let apply = {
-        let (slot, tuna, gnome) = (slot.clone(), tuna.clone(), gnome.clone());
+        let (tuna, gnome) = (tuna.clone(), gnome.clone());
         Rc::new(move || {
             let on = tuna.as_ref().is_some_and(|s| s.boolean("enabled"));
-            slot.set_visible(shown(on, &gnome.borrow()));
+            show(shown(on, &gnome.borrow()));
         })
     };
     apply();

@@ -1668,6 +1668,41 @@ fn pointer_enters_the_subsurface_taking_input_under_it() {
 }
 
 #[test]
+fn a_bar_under_a_fullscreen_window_opens_no_menu() {
+    // GNOME's panel is unmapped then: Super+S and Super+V do nothing, and
+    // a menu that was open closes. Unseen, it would swallow what is typed.
+    for grab in [true, false] {
+        let mut f = shell_fixture();
+        f.comp.state.set_output_size(1280, 800);
+        let (_panel, role) = map_named_layer(
+            &mut f,
+            ClientLayer::Top,
+            tuna_shell_control::GTK_PANEL_NAMESPACE,
+            ClientKeyboard::OnDemand,
+        );
+        let covered = || vec!["tuna-0".to_owned()];
+
+        assert!(f.comp.state.set_fullscreen_outputs(covered()));
+        let (_menu, popup) = open_popup_on(&mut f, Some(&role), grab);
+        assert!(f.client.popup_done, "refused, grab: {grab}");
+        assert!(!f.comp.state.popup_grab_active());
+        popup.destroy();
+        sync(&mut f);
+
+        // Without the window it opens, until another one covers the bar.
+        assert!(f.comp.state.set_fullscreen_outputs(Vec::new()));
+        (f.client.popup_done, f.client.popup_configure) = (false, None);
+        let _menu = open_popup_on(&mut f, Some(&role), grab);
+        assert!(!f.client.popup_done, "opens, grab: {grab}");
+        assert_eq!(f.comp.state.popup_grab_active(), grab);
+        assert!(f.comp.state.set_fullscreen_outputs(covered()));
+        sync(&mut f);
+        assert!(f.client.popup_done, "closed, grab: {grab}");
+        assert!(!f.comp.state.popup_grab_active());
+    }
+}
+
+#[test]
 fn only_a_menu_lifts_its_shell_surface_above_the_dash() {
     // #3073: an input method's candidate popup or a tooltip takes no
     // grab, and left the app grid stacked over the dash.
@@ -1707,39 +1742,4 @@ fn only_a_menu_lifts_its_shell_surface_above_the_dash() {
     sync(&mut f);
     sync(&mut f);
     assert_eq!(order(&f), [grid, dash], "closed again");
-}
-
-#[test]
-fn a_bar_under_a_fullscreen_window_opens_no_menu() {
-    // GNOME's panel is unmapped then: Super+S and Super+V do nothing, and
-    // a menu that was open closes. Unseen, it would swallow what is typed.
-    for grab in [true, false] {
-        let mut f = shell_fixture();
-        f.comp.state.set_output_size(1280, 800);
-        let (_panel, role) = map_named_layer(
-            &mut f,
-            ClientLayer::Top,
-            tuna_shell_control::GTK_PANEL_NAMESPACE,
-            ClientKeyboard::OnDemand,
-        );
-        let covered = || vec!["tuna-0".to_owned()];
-
-        assert!(f.comp.state.set_fullscreen_outputs(covered()));
-        let (_menu, popup) = open_popup_on(&mut f, Some(&role), grab);
-        assert!(f.client.popup_done, "refused, grab: {grab}");
-        assert!(!f.comp.state.popup_grab_active());
-        popup.destroy();
-        sync(&mut f);
-
-        // Without the window it opens, until another one covers the bar.
-        assert!(f.comp.state.set_fullscreen_outputs(Vec::new()));
-        (f.client.popup_done, f.client.popup_configure) = (false, None);
-        let _menu = open_popup_on(&mut f, Some(&role), grab);
-        assert!(!f.client.popup_done, "opens, grab: {grab}");
-        assert_eq!(f.comp.state.popup_grab_active(), grab);
-        assert!(f.comp.state.set_fullscreen_outputs(covered()));
-        sync(&mut f);
-        assert!(f.client.popup_done, "closed, grab: {grab}");
-        assert!(!f.comp.state.popup_grab_active());
-    }
 }

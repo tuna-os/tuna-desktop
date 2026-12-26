@@ -490,7 +490,11 @@ mod tests {
     /// so what the service serves is read from its source.
     #[test]
     fn the_shipped_cloud_drive_provider_is_selected_and_matches_the_service() {
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // Runa builds this file too, from another folder of the repository.
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|root| root.join("share/gnome-shell/search-providers").is_dir())
+            .expect("the repository");
         let share = |path: &str| std::fs::read_to_string(repository.join("share").join(path));
         let info = parse_ini(
             &share("gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini").unwrap(),

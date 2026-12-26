@@ -281,3 +281,5 @@ It also holds a moved placeholder to appearing at once, as dash.js `handleDragOv
 One difference was found and fixed: the capture's frames show nothing in the slot, and `.placeholder` in gnome-shell 51.0's `_dash.scss` has `background-image: none`, while Tuna drew a rounded 12% white box there.
 The base style no longer paints it; the Blur my Shell overview component styles (`blur.rs`), which follow that extension and were not captured, still tint it.
 Not compared: Tuna's pixels, the neighbours' own positions, the placeholder's height (nothing is drawn in it), and a dock down a side, which GNOME's dash does not have.
+Runa Tuna has the app grid's slide, its cross-fade with search, the title and close button of a hovered window both ways, the dash's return after a drag and the search entry and dash during a swipe, checked part of the way in a slowed-down session by `runa/motion`, not against GNOME's capture.
+In Runa's dash the icon also grows and shrinks as in GNOME's frames, to a point and a frame, and a dragged app's room isn't painted (`an_icon_in_the_dash_grows_later_than_its_item_and_shrinks_sooner` in rune-adwaita).

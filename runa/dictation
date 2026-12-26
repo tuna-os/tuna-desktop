@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Dictates into an app with Tuna's input method and Runa's keyboard menu, in a headless session.
+#
+# Usage: runa/dictation GTK_BIN_DIR RUNA_BINARY DICTATION_ENGINE
+#
+# tuna-dictation-engine, IBus's daemon, tuna-ibus-bridge (in GTK_BIN_DIR) and the app are real. The
+# recorder and the server that turns speech into text are stand-ins: no microphone, no model. Needs
+# ibus and its bindings for Python.
+set -euo pipefail
+[ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bridge=$(realpath "$1")/tuna-ibus-bridge
+[ -x "$bridge" ] || { echo "runa/dictation needs $bridge" >&2; exit 2; }
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi; gi.require_version("IBus", "1.0")' 2>/dev/null && break
+done
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/components"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+sed "s|/usr/libexec/tuna-dictation-engine|$(realpath "$3")|" \
+    "$root/share/ibus/component/tuna-dictation.xml" >"$work/components/tuna-dictation.xml"
+name=runa-dictation-$$
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+server=
+end() {
+    [ -z "$server" ] || kill "$server" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$work"
+}
+trap end EXIT
+touch "$work/recorder" "$work/asked" "$work/typed"
+
+fail() {
+    echo "FAIL: $1" >&2
+    agent snapshot >&2 || true
+    agent logs >&2 || true
+    tail -n 5 "$work/recorder" "$work/asked" "$work/typed" >&2
+    exit 1
+}
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
+recorder() { [ "$(tail -n 1 "$work/recorder")" = "$1" ]; }
+typed() { [ "$(cat "$work/typed")" = "$1" ]; }
+asked() { [ "$(wc -l <"$work/asked")" = "$1" ]; }
+# `xdotool key F9` taps Alt around the press, so the key is tapped by its keycode.
+f9() { agent run sh -c "exec \"\$0\" \"\$1\" \"\$DISPLAY\" ffc6" "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null; }
+shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
+
+# As pw-record: a WAV file, complete once it is interrupted.
+cat >"$work/bin/pw-record" <<END
+#!$(command -v "$python")
+import signal, struct, sys, time
+def say(what):
+    with open("$work/recorder", "a") as log:
+        print(what, file=log)
+def finish(*_):
+    sound = b"\1\0" * 1600
+    with open(sys.argv[-1], "wb") as out:
+        out.write(b"RIFF" + struct.pack("<I", 36 + len(sound)) + b"WAVEfmt ")
+        out.write(struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16))
+        out.write(b"data" + struct.pack("<I", len(sound)) + sound)
+    say("stopped")
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+say("recording")
+while True:
+    time.sleep(0.05)
+END
+chmod +x "$work/bin/pw-record"
+# It answers once \$work/answer is there.
+"$python" - "$work" 2>/dev/null <<'END' &
+import http.server, json, os, sys, time
+work = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        sound = self.rfile.read(int(self.headers["Content-Length"]))
+        with open(f"{work}/asked", "a") as log:
+            print(self.path, b"RIFF" in sound, file=log)
+        while not os.path.exists(f"{work}/answer"):
+            time.sleep(0.05)
+        answer = json.dumps({"text": "hello from tuna"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(f"{work}/port.new", "w") as f:
+    f.write(str(server.server_port))
+os.rename(f"{work}/port.new", f"{work}/port")
+server.serve_forever()
+END
+server=$!
+check "the stand-in for the server is there" test -s "$work/port"
+
+IBUS_COMPONENT_PATH=$work/components:/usr/share/ibus/component TUNA_IBUS_BRIDGE_BIN=$bridge \
+    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+check "the bar has its buttons" shows 'button "Activities"'
+agent run gsettings set org.tuna.dictation endpoint "http://127.0.0.1:$(cat "$work/port")/v1"
+cat >"$work/app.py" <<'END'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.proof.Dictation")
+def start(app):
+    entry = Gtk.Entry()
+    entry.connect("changed", lambda e: open(sys.argv[1], "w").write(e.get_text()))
+    Gtk.ApplicationWindow(application=app, title="Dictation app", child=entry).present()
+app.connect("activate", start)
+app.run([])
+END
+agent open "$python" "$work/app.py" "$work/typed" >/dev/null
+agent run gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-dictation')]"
+check "there is a menu of the sources" shows 'menu "Keyboard"'
+open_menu() { agent click menu:Keyboard >/dev/null; }
+open_menu
+check "with dictation in it" shows 'radio menu item "Dictation (Tuna)"'
+agent click "radio menu item:Dictation (Tuna)" >/dev/null
+check "the menu closes" hides 'radio menu item'
+in_use() { agent run ibus engine | grep -qx tuna-dictation; }
+check "it is in use" in_use
+sleep 1
+[ ! -s "$work/recorder" ] || fail "nothing is recorded until the user says so"
+open_menu
+check "the menu says that it is ready" shows "Dictation: ready"
+check "and offers to start" shows "Start dictation (F9)"
+hides "Cancel dictation" || fail "there is nothing to cancel yet"
+shot dictation-ready
+
+agent click "Start dictation (F9)" >/dev/null
+check "that records" recorder recording
+sleep 2
+recorder recording || fail "it goes on after the menu closed"
+echo "ok: also after the menu closed"
+shot dictation-listening
+f9
+check "F9 ends the recording" recorder stopped
+check "and sends it, once" asked 1
+typed "" || fail "nothing is typed before the answer"
+touch "$work/answer"
+check "what was said is typed into the app" typed "hello from tuna"
+
+f9
+check "F9 records too" recorder recording
+agent key Escape >/dev/null
+check "Escape ends that" recorder stopped
+sleep 1
+{ asked 1 && typed "hello from tuna"; } || fail "it is thrown away"
+echo "ok: and throws it away"
+
+f9
+check "it records again" recorder recording
+open_menu
+check "opening the menu takes the keyboard from the field, which ends it too" recorder stopped
+check "so the menu offers to start" shows "Start dictation (F9)"
+agent key Escape >/dev/null
+sleep 1
+asked 1 || fail "that isn't sent either"
+echo "ok: that isn't sent either"
+
+agent run gsettings set org.tuna.dictation endpoint "http://speech.example/v1"
+before=$(wc -l <"$work/recorder")
+f9
+check "a server that isn't this computer is refused, and the user told" shows "off this computer"
+shot dictation-refused
+[ "$(wc -l <"$work/recorder")" = "$before" ] || fail "nothing is recorded for it"
+echo "ok: before anything is recorded"
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

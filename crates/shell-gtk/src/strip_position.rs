@@ -4,12 +4,10 @@
 //! layout (`layout-mode`) is on, and updated live from both keys.
 
 use gio::prelude::*;
-use gtk::prelude::*;
-use gtk4 as gtk;
 
 use crate::layout_mode;
 
-const KEY_POSITION: &str = "open-window-position";
+pub const KEY_POSITION: &str = "open-window-position";
 
 /// The panel icon for a position nick (`right`, `left`, `start`, `end`,
 /// `below`, `above`); unknown values read as the default, `right`.
@@ -53,51 +51,6 @@ pub fn indicator(
         icon(&nick),
         tooltip(&nick),
     )
-}
-
-fn refresh(image: &gtk::Image, strip: &gio::Settings, layout: &gio::Settings) {
-    let (shown, name, tip) = indicator(strip, layout);
-    image.set_icon_name(Some(name));
-    image.set_tooltip_text(Some(tip));
-    image.update_property(&[gtk::accessible::Property::Label(tip)]);
-    image.set_visible(shown);
-}
-
-/// Drive `image` from `strip` and `layout`. Without their keys (an older
-/// installed schema) the indicator stays hidden.
-pub fn wire(image: &gtk::Image, strip: Option<&gio::Settings>, layout: Option<&gio::Settings>) {
-    image.set_visible(false);
-    let (Some(strip), Some(layout)) = (strip, layout) else {
-        return;
-    };
-    if !strip
-        .settings_schema()
-        .is_some_and(|schema| schema.has_key(KEY_POSITION))
-    {
-        return;
-    }
-    refresh(image, strip, layout);
-    {
-        let (image, layout) = (image.downgrade(), layout.clone());
-        strip.connect_changed(Some(KEY_POSITION), move |strip, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, strip, &layout);
-            }
-        });
-    }
-    {
-        let (image, strip) = (image.downgrade(), strip.clone());
-        layout.connect_changed(Some(layout_mode::KEY), move |layout, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, &strip, layout);
-            }
-        });
-    }
-    // Greppable signal for the CI proof.
-    eprintln!(
-        "tuna-shell: open-window-position indicator {}",
-        strip.string(KEY_POSITION)
-    );
 }
 
 #[cfg(test)]

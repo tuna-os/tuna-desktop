@@ -8,9 +8,7 @@
 use std::ffi::OsString;
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
+use gio::prelude::*;
 use tuna_agent::{Selection, TerminalSetting};
 
 use crate::notify::NotifyUi;
@@ -70,11 +68,14 @@ pub(crate) fn launch_path() -> Option<OsString> {
 pub fn open(notify: &Rc<NotifyUi>) {
     let agent = match selection() {
         Selection::Off => {
-            eprintln!("tuna-shell-gtk: open-agent: no default agent (org.tuna.shell default-agent is empty)");
+            eprintln!(
+                "{}: open-agent: no default agent (org.tuna.shell default-agent is empty)",
+                crate::NAME
+            );
             return;
         }
         Selection::Unknown(id) => {
-            eprintln!("tuna-shell-gtk: open-agent: unknown default-agent {id:?}");
+            eprintln!("{}: open-agent: unknown default-agent {id:?}", crate::NAME);
             return;
         }
         Selection::Agent(agent) => agent,
@@ -99,18 +100,13 @@ pub fn open(notify: &Rc<NotifyUi>) {
         .await;
         let failure = match launch {
             Ok(Ok(launch)) => match run(&launch) {
-                Ok(()) => {
-                    if let Some(notice) = launch.notice(agent) {
-                        notify.post(SOURCE, ICON, &format!("Opened {}", agent.name), &notice);
-                    }
-                    return;
-                }
+                Ok(()) => return,
                 Err(e) => e,
             },
             Ok(Err(e)) => e.to_string(),
             Err(_) => return,
         };
-        eprintln!("tuna-shell-gtk: open-agent: {failure}");
+        eprintln!("{}: open-agent: {failure}", crate::NAME);
         notify.post(
             SOURCE,
             ICON,
@@ -129,17 +125,12 @@ fn app_info(app_id: &str) -> Option<gio::AppInfo> {
         .find(|app| app.id().as_deref() == Some(id.as_str()))
 }
 
-/// Carry out a [`tuna_agent::Launch`]: spawn its argv, or launch its app
-/// and put the prompt it cannot take on the clipboard.
+/// Carry out a [`tuna_agent::Launch`] without a prompt: spawn its argv, or
+/// launch its app.
 fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
     match launch {
         tuna_agent::Launch::Command(argv) => spawn(argv).map_err(|e| e.to_string()),
-        tuna_agent::Launch::App { app_id, copy } => {
-            if let Some(text) = copy {
-                if let Some(display) = gtk4::gdk::Display::default() {
-                    display.clipboard().set_text(text);
-                }
-            }
+        tuna_agent::Launch::App { app_id, .. } => {
             let info = app_info(app_id).ok_or_else(|| format!("{app_id} is not installed"))?;
             info.launch(
                 &[],

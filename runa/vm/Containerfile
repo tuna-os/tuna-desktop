@@ -1,0 +1,28 @@
+# Runa on the VM lane's test image (packaging/marlin/vm-lane/Containerfile): for runa/vm/drive only,
+# never shipped. It replaces the shell in the package's own session, as ohio's runa.bst does.
+ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci
+FROM ${BASE_IMAGE} AS app
+COPY runa/vm/location.c /build/location.c
+# An app that asks GeoClue for the location from inside Flatpak's sandbox. Its runtime is the one
+# that tuna-vm-flatpak-build made of its own programs' libraries, GLib among them.
+RUN set -eux; pacman -Sy --needed --noconfirm gcc pkgconf glib2 flatpak ostree; \
+    mkdir -p /build/app/files/bin /build/app/export/share/applications; \
+    cc -O2 -Wall -Werror /build/location.c $(pkg-config --cflags --libs gio-2.0) -o /build/app/files/bin/location; \
+    printf '%s\n' '[Application]' 'name=org.tuna.VmLocation' \
+        'runtime=org.tuna.VmProof.Platform/x86_64/1' 'command=location' \
+        '[System Bus Policy]' 'org.freedesktop.GeoClue2=talk' > /build/app/metadata; \
+    printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Runa location test' 'Exec=location' \
+        > /build/app/export/share/applications/org.tuna.VmLocation.desktop; \
+    flatpak build-export --arch=x86_64 /usr/share/tuna-vm/flatpak-repo /build/app 1; \
+    flatpak build-update-repo /usr/share/tuna-vm/flatpak-repo
+
+FROM ${BASE_IMAGE}
+COPY --from=app /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
+# lavapipe: the VM has no GPU that can do Vulkan.
+RUN pacman -S --needed --noconfirm vulkan-swrast vulkan-icd-loader malcontent accountsservice python-pillow \
+    && /usr/libexec/tuna-image-kernels vm \
+    && systemd-sysusers && pacman -Q vulkan-swrast malcontent gdm polkit orca geoclue
+COPY --chmod=0755 runa-bin/runa-tuna runa-bin/tuna-settings /usr/bin/
+COPY runa/data/tuna.desktop /usr/share/wayland-sessions/tuna.desktop
+COPY --chmod=0755 runa/vm/guest /usr/libexec/runa-vm
+RUN ! ldd /usr/bin/runa-tuna | grep 'not found'

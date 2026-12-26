@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use jiff::tz::TimeZone;
-use zbus::{OwnedVariant as OwnedValue, Variant as Value};
+use zbus::OwnedVariant as OwnedValue;
+pub use zbus::Variant as Value;
 
 /// The `a{sv}` argument of `Confirm` and `Warn`.
 pub type Values = HashMap<String, OwnedValue>;
@@ -26,7 +27,7 @@ pub enum Invalid {
 }
 
 /// One labelled or fixed line of a dialog. Plain text, never markup.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
     /// The shell's label and a value of the request, shown in full.
     Field(&'static str, String),
@@ -35,7 +36,7 @@ pub enum Line {
 }
 
 /// A dialog as data. [`CANCEL`] has the focus and is what Escape does.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogContent {
     pub title: &'static str,
     /// The confirming button's label; empty for a warning, which has none.

@@ -60,3 +60,5 @@ The V-MULTITASKING-SETTINGS-APPS-EDGES gate is added for the page's App Switchin
 V-WORKSPACES-PERSIST now also checks restart persistence of those keys (`edge-tiling` stored and applied, app switching's `current-workspace-only` stored value only, not the switcher's behaviour), but the extended gate is not yet shown passing.
 Also not verified: `center-new-windows`, covered only by cargo tests and the nested G-CENTER-NEW-WINDOWS.
 Startup-sequence workspace leases are not applicable: GNOME produces them only for launches onto a named workspace, a path Tuna's overview lacks ([#337](https://github.com/tuna-os/tuna-desktop/issues/337); [scope](../testing/multitasking-preferences.md))
+
+Runa Tuna opens an app from the dock, the overview or a shortcut at its window on this workspace first, by the same rule (`ShellModel::raise_order`), checked in a session by `runa/defaults`.

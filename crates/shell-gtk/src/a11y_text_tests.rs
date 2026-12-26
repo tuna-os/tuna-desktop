@@ -383,7 +383,7 @@ fn close_prompt(app: &adw::Application) -> Surface {
 }
 
 fn audio_devices(app: &adw::Application) -> Surface {
-    use audio_selection::Device;
+    use audio_selection_service::Device;
     let ui = audio_selection::preview(
         app.upcast_ref(),
         &[Device::Headphones, Device::Headset, Device::Microphone],
@@ -407,13 +407,30 @@ fn windows_access(app: &adw::Application) -> Surface {
 }
 
 fn location_access(app: &adw::Application) -> Surface {
-    let ui = location::LocationPrompt::new(app.upcast_ref());
+    let ui = location::LocationPrompt::new(|chosen| {
+        consent_window::ConsentWindow::build(
+            app.upcast_ref(),
+            "Location access",
+            "tuna-location-consent",
+            chosen,
+        )
+    });
     ui.show(LONG_APP.to_owned(), 8, Rc::new(|_| {}));
     window("location consent", "tuna-end-session", vec![Box::new(ui)])
 }
 
 fn shortcut_access(app: &adw::Application) -> Surface {
-    let ui = shortcut_consent::Consent::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    let ui = shortcut_consent::Consent::new(
+        |chosen| {
+            consent_window::ConsentWindow::build(
+                app.upcast_ref(),
+                "Allow inhibiting shortcuts",
+                tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE,
+                chosen,
+            )
+        },
+        Rc::new(|_, _| {}),
+    );
     ui.sync(Some((1, LONG_APP.to_owned())));
     window("shortcut consent", "tuna-end-session", vec![Box::new(ui)])
 }
@@ -745,7 +762,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
 
 /// The overlay's card in a window of `size`, standing in for its layer.
 fn shortcuts(app: &adw::Application, size: (i32, i32)) -> Surface {
-    let ui = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    let ui = shortcuts_window::ShortcutsOverlay::new(app.upcast_ref());
     ui.reload();
     let content = ui.take_content();
     let window = gtk::Window::new();

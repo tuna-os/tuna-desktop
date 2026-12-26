@@ -660,35 +660,7 @@ pub fn pressure_threshold(prefs: Prefs) -> u32 {
     }
 }
 
-/// The outputs that get a dock, primary first: every one with
-/// `multi-monitor`, else the one `preferred-monitor-by-connector` names
-/// (`primary`, or a connector that is not connected, is the primary).
-/// `outputs` are `(connector, primary)`.
-pub fn dock_outputs(multi: bool, preferred: &str, outputs: &[(String, bool)]) -> Vec<String> {
-    let primary = outputs
-        .iter()
-        .find(|(_, p)| *p)
-        .or(outputs.first())
-        .map(|(name, _)| name.clone());
-    let Some(primary) = primary else {
-        return Vec::new();
-    };
-    if multi {
-        let mut all = vec![primary.clone()];
-        all.extend(
-            outputs
-                .iter()
-                .map(|(n, _)| n.clone())
-                .filter(|n| *n != primary),
-        );
-        return all;
-    }
-    if preferred != "primary" && outputs.iter().any(|(n, _)| n == preferred) {
-        vec![preferred.to_owned()]
-    } else {
-        vec![primary]
-    }
-}
+pub use crate::dock_outputs::dock_outputs;
 
 /// Whether the edge strip of a hidden dock reveals it: with autohide on
 /// (Dash to Dock's edge or pressure reveal), and over a fullscreen window

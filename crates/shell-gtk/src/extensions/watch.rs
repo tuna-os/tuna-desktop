@@ -10,6 +10,8 @@ use std::rc::Rc;
 
 use tuna_extension::image::Image;
 
+use super::host::SHELL;
+
 #[derive(Clone, Copy)]
 pub(super) enum Interest {
     Manifests,
@@ -92,7 +94,7 @@ impl Watch {
                 });
                 self.monitor = Some((anchor, identity, monitor));
             }
-            Err(error) => eprintln!("tuna-shell-gtk: cannot watch {}: {error}", anchor.display()),
+            Err(error) => eprintln!("{SHELL}: cannot watch {}: {error}", anchor.display()),
         }
     }
 

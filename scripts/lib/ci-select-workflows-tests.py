@@ -66,8 +66,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["README.md"]), ["ratchet"])
 
     def test_paths_pick_their_workflow(self):
-        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage"])
-        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]), ["ratchet", "coverage", "fuzz"])
+        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage", "runa"])
+        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]),
+                         ["ratchet", "coverage", "fuzz", "runa"])
+        self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
+        self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
@@ -86,7 +89,7 @@ class Selection(unittest.TestCase):
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
 
     def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
-        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress"])
+        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress", "runa"])
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
@@ -350,6 +353,119 @@ class RunaSettings(unittest.TestCase):
         self.assertIn("settings", ids)
         self.assertLess(ids.index("settings"), ids.index("parity"))
         self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
+
+
+class RunaSession(unittest.TestCase):
+    """The session job's log shows only its tail: each check keeps its output, and its status."""
+
+    def setUp(self):
+        self.steps = load("runa-gpu.yml")["jobs"]["session"]["steps"]
+
+    def test_each_check_keeps_its_output_and_fails_as_before(self):
+        checks = [step["run"] for step in self.steps
+                  if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
+        self.assertEqual(len(checks), 35)
+        for run in checks:
+            with tempfile.TemporaryDirectory() as tmp:
+                # The check itself is stood in for by one that fails.
+                stubbed, count = re.subn(r"^\S.* >session-report/", 'sh -c "echo FAIL: it; exit 3" '
+                                         ">session-report/", run, flags=re.M)
+                self.assertEqual(count, 1, run)
+                done = subprocess.run(["bash", "-e", "-c", stubbed], cwd=tmp,
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual((done.returncode, done.stdout), (3, "FAIL: it\n"), run)
+                self.assertEqual(len(list(Path(tmp, "session-report").iterdir())), 1)
+
+    def test_what_the_checks_read_the_tree_with_is_installed(self):
+        installed = next(step["run"].split() for step in self.steps
+                         if "ci-apt-get install" in step.get("run", ""))
+        root = Path(__file__).resolve().parents[2]
+        for script in re.findall(r"runa/[a-z-]+", " ".join(s.get("run", "") for s in self.steps)):
+            if "tuna-a11y-dump.py" in (root / script).read_text():
+                self.assertIn("python3-pyatspi", installed, f"{script} imports pyatspi")
+
+    def test_the_output_is_uploaded(self):
+        upload = self.steps[-1]
+        self.assertEqual(upload["with"]["name"], "runa-session-report")
+        self.assertEqual(upload["with"]["path"], "session-report")
+        self.assertEqual(upload["if"], "always()")
+
+
+class RunaSpeech(unittest.TestCase):
+    """runa/speech is the proof that Orca reads Runa (#2562), with the GTK shell's Orca."""
+
+    def setUp(self):
+        self.job = load("runa-gpu.yml")["jobs"].get("speech", {})
+        self.steps = self.job.get("steps", [])
+
+    def test_the_speech_job_runs_the_check(self):
+        runs = [step.get("run", "") for step in self.steps]
+        self.assertIn("runa/speech bin bin/runa-tuna speech-report", runs)
+        self.assertEqual(self.job["needs"], "build")
+        self.assertNotIn("continue-on-error", str(self.job))
+
+    def test_it_installs_the_gtk_shells_orca(self):
+        def install(steps):
+            return next((step["run"] for step in steps
+                         if step.get("name") == "Build and install pinned native Orca"), None)
+
+        gtk = install(load("ci.yml")["jobs"]["orca-speech"]["steps"])
+        self.assertEqual(install(self.steps), gtk.replace("orca-speech-artifacts", "speech-report"))
+
+    def test_a_moved_toggle_is_counted_among_all_of_its_group(self):
+        """Orca says "Bluetooth, 2 of N": N is every toggle of its group that Runa has."""
+        root = Path(__file__).resolve().parents[2]
+        tiles = (root / "runa/src/tiles.rs").read_text()
+        group = len(re.findall(r'^    tile\("[^"]+", "[^"]+", CONNECTIVITY\),$', tiles, re.M))
+        script = (root / "runa/speech").read_text()
+        steps = re.search(r"^step edit-moves space\n.*?^step edit-close ", script, re.M | re.S).group(0)
+        # Night Light is one of them only where gnome-settings-daemon has its schema.
+        for schema, count in (("org.gnome.settings-daemon.plugins.color", group),
+                              ("org.gnome.desktop.interface", group - 1)):
+            with self.subTest(schema=schema):
+                stubs = (f'gsettings() {{ echo {schema}; }}\n'
+                         'step() { :; }\n'
+                         'said() { echo "$3"; }\n')
+                done = subprocess.run(["sh", "-euc", stubs + steps.rsplit("\n", 1)[0]],
+                                      check=True, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.stdout.splitlines(),
+                                 [f"Bluetooth, 2 of {count}", f"Bluetooth, 1 of {count}"])
+
+    def test_the_reply_banner_keeps_its_buttons_on_ubuntu(self):
+        """Ubuntu's AppArmor profile for notify-send denies GetCapabilities: it drops every -A."""
+        script = (ROOT / "runa/speech").read_text()
+        send = re.search(r"^step reply\n(.*?)^said ", script, re.M | re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("gdbus", "notify-send"):
+                stub = Path(tmp) / tool
+                stub.write_text(f'#!/bin/sh\nprintf "%s\\n" {tool} "$@" >>"{tmp}/sent"\n')
+                stub.chmod(0o755)
+            subprocess.run(["sh", "-euc", 'PIDS=\n' + send + 'wait'], check=True, timeout=30,
+                           env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}",
+                                "OUT": tmp, "SOCKET": "none"})
+            sent = (Path(tmp) / "sent").read_text().splitlines()
+        self.assertEqual(sent[0], "gdbus")
+        self.assertIn("org.freedesktop.Notifications.Notify", sent)
+        self.assertIn("['inline-reply', 'Answer', 'open', 'Open']", sent)
+        # gdbus takes a value that starts with "-" for an option of its own.
+        values = sent[sent.index("org.freedesktop.Notifications.Notify") + 1:]
+        self.assertEqual([value for value in values if value.startswith("-")], [])
+
+    def test_a_line_never_reached_reports_what_was_said_on_the_way(self):
+        script = (Path(__file__).resolve().parents[2] / "runa/speech").read_text()
+        go_to = re.search(r"^go_to\(\) \{\n.*?^\}$", script, re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs = (
+                'sleep() { :; }\n'
+                'step() { echo "=== $1" >>"$SPOKEN"; [ $# = 1 ] || echo "Open button" >>"$SPOKEN"; }\n'
+            )
+            done = subprocess.run(
+                ["sh", "-euc", stubs + go_to + '\ngo_to reply-button Answer Tab'],
+                env={**os.environ, "SPOKEN": f"{tmp}/spoken.log", "PY": "python3",
+                     "LIB": str(ROOT / "scripts/lib/tuna-orca-speech.py")},
+                capture_output=True, text=True, check=True)
+        self.assertIn('never reached "Answer"', done.stderr)
+        self.assertEqual(done.stderr.count("Open button"), 15)
 
 
 class RunaScale2(unittest.TestCase):

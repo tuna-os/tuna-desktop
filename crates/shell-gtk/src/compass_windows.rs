@@ -5,9 +5,6 @@
 
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
-
 pub use tuna_shell_agents::window_list::{Backend, Relay, Window, Workspace};
 use tuna_shell_control::introspect::{
     CALLER_APP_ID_FOR, FORWARDED_INTERFACE, NAME as IDENTITY_NAME, PATH as IDENTITY_PATH,
