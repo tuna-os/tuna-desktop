@@ -783,10 +783,14 @@ mod tests {
             send: accepted.1,
             recv: accepted.2,
         };
-        // Longer than the test waits: a busy machine must not end it.
+        // A busy machine must not end these sessions. Silence outlasts any one
+        // wait and the lifetime all of them together. `alive` is as slow as
+        // shipped: delayed messages arrive together, and 100 ms apart, those
+        // of two seconds are a flood.
         let patient = Timing {
+            alive: Timing::default().alive,
             silence: WAIT * 2,
-            ..QUICK
+            lifetime: WAIT * 6,
         };
         let mut host = Session::start(Role::Host, host, patient, Some(only(1)));
         let helper = Link {
@@ -814,7 +818,14 @@ mod tests {
                 "the path check saw the migration: {early:?}"
             );
         }
-        assert!(far_heard.len() > 3, "traffic still goes to the new address");
+        // Waited for, not counted: a busy machine sends fewer in those 4 s.
+        timeout(WAIT, async {
+            for _ in 0..4 {
+                far_heard.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("traffic still goes to the new address");
         let paths = helper.connection.paths();
         assert!(
             paths
