@@ -1144,7 +1144,7 @@ def report_verdicts():
     print("\n".join(report_only_lines(verdicts, 900)), flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
-        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+        print(annotation(level, "Report-only gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
 
 
 def finish(results, *, tour, video, serial, reached, ok, timeout):

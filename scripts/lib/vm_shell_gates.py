@@ -169,7 +169,8 @@ PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tu
                 "port": "4"}
 PROFILE_CARD_LABEL = "USB Audio"
 # The Configuration to choose when the list offers it: the card has a native
-# six-channel setting. The report prints the last 8 KB of the evidence.
+# six-channel setting. The evidence, which repeats the card's profiles and two
+# journals, is kept small enough to read whole.
 PREFERRED_PROFILE, PROFILE_EVIDENCE_BYTES = "output:analog-surround-51", 8000
 SETTINGS_APP_ID = "org.gnome.Settings"
 SOUND_MENU_BUTTON = "Open sound output menu"

@@ -2217,7 +2217,7 @@ class EndToEnd(unittest.TestCase):
         result = json.loads(text)
         self.assertIs(result["passed"], passed)
         record.assert_called_once_with("V-SOUND-PROFILE-RESTART", passed, result["detail"])
-        self.assertLess(len(text), 8192, "the report prints the whole file")
+        self.assertLess(len(text), 8192, "the result stays bounded")
         self.assertIsNone(world.card, "the card is unplugged")
         return result, [(args[0], args[2:]) for action, args in agent.calls[start:] if action == "gates-profile"]
 
@@ -2477,7 +2477,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual((world.volumes, world.muted), initial, "the level and mute state are back, balanced")
             self.assertFalse(world.qs, "quick settings is closed")
             self.assertNotIn(90, world.windows, "Settings is closed")
-            # The report-only gate's USB card is plugged in only after the blocking gate is done.
+            # V-SOUND-PROFILE's USB card is plugged in only after this gate is done.
             actions = [(action, *args[:1]) for action, args in agent.calls]
             self.assertLess(actions.index(("gates-balance", "release")), actions.index(("gates-profile", "attach")))
             return records["V-SOUND-BALANCE"], evidence
@@ -2786,6 +2786,21 @@ class EndToEnd(unittest.TestCase):
         name, passed, detail = record.call_args.args
         self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
         self.assertIn("not run", detail)
+
+    def test_the_restart_half_records_when_its_result_file_cannot_be_written(self):
+        write_text = Path.write_text
+
+        def refuse(path, *args, **kwargs):
+            if path.name == "sound-profile-restart-result.json":
+                raise OSError("disk full")
+            return write_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(Path, "write_text", refuse):
+            record = mock.Mock()
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out, record))
+        name, passed, detail = record.call_args.args
+        self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
+        self.assertIn("result file not written: disk full", detail)
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
         records, world, _ = run_world({"sound-silent-on-wayland"})

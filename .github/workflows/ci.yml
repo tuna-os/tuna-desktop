@@ -133,7 +133,7 @@ jobs:
       # Which proof lanes this run executes (scripts/ci-select-lanes):
       # every lane on main, nightly and dispatch (a core_apps_only dispatch
       # runs the native Core consumer alone, a sound_gates_only one the
-      # lifecycle VM leg and its sound reports); the gtk-shell smoke alone
+      # lifecycle VM leg and its gate reports); the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
       # affect, with a rotating slice of the end-to-end lanes for code
       # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
