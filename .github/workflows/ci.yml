@@ -1303,7 +1303,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost scripts/tuna-share-prompt-drm-proof
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost scripts/tuna-share-confirm-proof scripts/tuna-share-prompt-drm-proof
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_hw_cursor.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -1333,6 +1333,10 @@ jobs:
         env:
           TUNA_HW_CURSOR: "1"
         run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups-hw-cursor --assertions drm-smoke-artifacts/idle-wakeups-hw-cursor/assertions.txt
+      # G-CLOUDDRIVE-SHARE-PROMPT-CONFIRM (#3383, ADR 0020): the cloud drive
+      # service with the shell's share prompter on the DRM backend, answered
+      # by a uinput keyboard; the line joins drm-smoke's assertions.txt.
+      - run: scripts/tuna-share-confirm-proof --artifacts drm-smoke-artifacts/share-confirm --assertions drm-smoke-artifacts/assertions.txt
       # G-SCROLL-PARITY: himachal's touchpad and two wheel mice (uinput,
       # real libinput) on the vkms card; what a client window is sent
       # against Mutter 51's capture (tests/gnome-reference/scroll-reference.json).
