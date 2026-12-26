@@ -226,7 +226,7 @@ async fn open_all(
     let mut names = Names::read(home, state)?;
     for (path, account) in usable(accounts) {
         let result = match account {
-            Ok(account) => open_account(connection, &account, &mut names, data).await,
+            Ok(account) => open_account(connection, &account, &mut names, data, &|_| {}).await,
             Err(reason) => Err(reason),
         };
         match result {
@@ -358,19 +358,22 @@ async fn open_account(
     account: &Usable,
     names: &mut Names,
     data: Option<&Path>,
+    kept: &dyn Fn(&str),
 ) -> Result<Folder, Reason> {
     names.mountable(&account.id, data)?;
     names.existing(&account.id)?;
     let password = password(connection, &account.path).await;
-    open_drive(account, password, names, data)
+    open_drive(account, password, names, data, kept)
 }
 
-/// The last step, with the answer of GOA.
+/// The last step, with the answer of GOA. `kept` gets the name of a folder
+/// that could not be mounted and stays a real one.
 fn open_drive(
     account: &Usable,
     password: Option<Zeroizing<String>>,
     names: &mut Names,
     data: Option<&Path>,
+    kept: &dyn Fn(&str),
 ) -> Result<Folder, Reason> {
     let password = password.ok_or(Reason::NoPassword)?;
     let engine = WebDav::new(account.address.as_str(), &account.user, &password);
@@ -403,6 +406,7 @@ fn open_drive(
             Some((drive, mounted)) => (drive, Some(mounted)),
             None => {
                 eprintln!("tuna-clouddrive: cannot mount a new folder, it stays a real one");
+                kept(&name);
                 (open(&root).map_err(|_| Reason::Local)?, None)
             }
         },
@@ -410,6 +414,7 @@ fn open_drive(
             Some((drive, mounted)) => (drive, Some(mounted)),
             None => {
                 eprintln!("tuna-clouddrive: cannot mount an existing folder, it stays a real one");
+                kept(&name);
                 (open(&root).map_err(|_| Reason::Local)?, None)
             }
         },

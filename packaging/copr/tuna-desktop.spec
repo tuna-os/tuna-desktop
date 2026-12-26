@@ -78,6 +78,9 @@ Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
+# FUSE is optional: only the cloud drive's placeholders (tuna-clouddrive
+# --placeholders, opt-in) need it, and the service runs without it.
+Recommends:     fuse3
 Suggests:       orca
 # pw-record for the opt-in Dictation input source (#1915).
 Suggests:       pipewire-utils
@@ -178,6 +181,9 @@ install -Dpm0644 share/pam.d/tuna-lock-smartcard %{buildroot}%{_sysconfdir}/pam.
 install -Dpm0644 share/compat/pam.d/roost-lock %{buildroot}%{_sysconfdir}/pam.d/roost-lock
 # tuna-rename: keep-end
 install -Dpm0644 docs/nested-session.md %{buildroot}%{_docdir}/%{name}/nested-session.md
+# The opt-in drop-in of the cloud drive's placeholders: documentation, which
+# nothing installs into place.
+install -Dpm0644 share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf %{buildroot}%{_docdir}/%{name}/examples/tuna-clouddrive/placeholders.conf
 
 %posttrans
 glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
@@ -188,6 +194,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %files
 %license LICENSE
 %doc %{_docdir}/%{name}/nested-session.md
+%doc %{_docdir}/%{name}/examples/tuna-clouddrive/placeholders.conf
 %{_bindir}/tuna-*
 %{_datadir}/wayland-sessions/tuna.desktop
 # tuna-rename: keep-begin

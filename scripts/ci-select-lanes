@@ -901,6 +901,12 @@ OWNED = [
     ("crates/clouddrive/*",
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
+    # The example drop-in that turns on placeholders (ADR 0020, 3f): nothing
+    # installs it, the packages ship it as documentation (the .deb in journey,
+    # the Arch, AUR and Fedora recipes in theirs), and desktop-proofs runs the
+    # test that parses it (G-CLOUDDRIVE-MOUNT-DEB).
+    ("share/systemd/user/tuna-clouddrive.service.d-example/*",
+     ["journey", "arch-package", "aur-package", "fedora-package", "desktop-proofs"]),
     # Its search provider and desktop file (#1978): packaged the same way, and
     # desktop-proofs checks them against the shell and the service
     # (G-CLOUDDRIVE-SEARCH).

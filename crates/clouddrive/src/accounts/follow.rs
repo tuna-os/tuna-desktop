@@ -1,6 +1,6 @@
 //! Keeps the folders of a running service in step with the accounts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::{leave, list, open_drive, password, usable, Account, Error, Names, Usable};
 use super::{BUS_NAME, MANAGER_PATH};
+use crate::open::notify_kept;
 use crate::schedule::{Alarm, Woken};
 use crate::service::{Mounts, Served, Service, Take};
 
@@ -187,6 +188,7 @@ async fn start(
         slots: BTreeMap::new(),
         trash,
         names: Arc::default(),
+        told: Mutex::default(),
     };
     let thread = std::thread::Builder::new()
         .name("clouddrive-accounts".into())
@@ -335,6 +337,9 @@ struct Follower {
     trash: Trash,
     /// Held while the folder names are changed, also by a removal.
     names: Arc<Mutex<()>>,
+    /// The accounts whose folder was said to be kept as a real one, so that a
+    /// later try does not say it again.
+    told: Mutex<BTreeSet<String>>,
 }
 
 impl Follower {
@@ -551,7 +556,13 @@ impl Follower {
     ) -> Option<(Open, Arc<AtomicBool>)> {
         let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names = Names::read(&self.home, &self.state).ok()?;
-        let folder = open_drive(account, password, &mut names, self.data.as_deref());
+        let kept = |name: &str| {
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            if told.insert(account.id.clone()) {
+                notify_kept(name);
+            }
+        };
+        let folder = open_drive(account, password, &mut names, self.data.as_deref(), &kept);
         // Also if it failed: a folder that could not be moved back stays one.
         for root in names.mounted_roots() {
             self.service.refuse_removal(root);

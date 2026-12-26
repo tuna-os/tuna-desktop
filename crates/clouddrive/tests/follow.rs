@@ -1119,3 +1119,97 @@ fn an_existing_folder_that_cannot_be_mounted_stays_a_real_one() {
         "{errors}"
     );
 }
+
+/// Keeps what it is asked to show.
+struct Notifications(mpsc::Sender<String>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Notifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app: &str,
+        _replaces: u32,
+        _icon: &str,
+        summary: &str,
+        body: &str,
+        _actions: Vec<String>,
+        _hints: std::collections::HashMap<String, zbus::OwnedVariant>,
+        _timeout: i32,
+    ) -> u32 {
+        let _ = self.0.send(format!("{app}|{summary}|{body}"));
+        1
+    }
+}
+
+#[test]
+fn a_failed_mount_keeps_the_real_folder() {
+    use std::os::unix::fs::MetadataExt;
+    // An existing real folder is entered, and a missing one is made.
+    for existing in [true, false] {
+        let machine = Machine::new();
+        let (shown, notifications) = mpsc::channel();
+        let _notifier = zbus::block_on(
+            connect(&machine.bus.address)
+                .name("org.freedesktop.Notifications")
+                .serve_at("/org/freedesktop/Notifications", Notifications(shown))
+                .build(),
+        )
+        .unwrap();
+        let server = DavServer::with(&[("a.txt", "one")]);
+        let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+        let base = machine.home.parent().unwrap().to_owned();
+        let (state, data) = (base.join("xdg-state"), base.join("xdg-data"));
+        let root = machine.home.join("Nextcloud");
+        let mut inode = None;
+        if existing {
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("kept.txt"), "kept").unwrap();
+            inode = Some(root.metadata().unwrap().ino());
+            std::fs::create_dir_all(state.join("tuna-clouddrive")).unwrap();
+            let names = r#"{"version":1,"folders":{"a":"Nextcloud"}}"#;
+            std::fs::write(state.join("tuna-clouddrive/folders.json"), names).unwrap();
+        }
+        let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+            .arg("--placeholders")
+            .env("HOME", &machine.home)
+            .env("XDG_STATE_HOME", &state)
+            .env("XDG_DATA_HOME", &data)
+            .env("DBUS_SESSION_BUS_ADDRESS", &machine.bus.address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+            // The mount itself fails.
+            .env("FUSERMOUNT_PATH", "/nonexistent/fusermount3")
+            .spawn()
+            .unwrap();
+        let _process = Process(Some(child));
+        wait_until("the folder", || {
+            let folders = call::<_, Vec<(String, String)>>(&machine.client, "ListFolders", &());
+            folders.is_ok_and(|folders| folders.len() == 1)
+        });
+
+        // The folder is a real one, and its files are as they were.
+        let content = data.join("tuna-clouddrive/a/files");
+        assert!(!content.exists() || std::fs::read_dir(content).unwrap().count() == 0);
+        if let Some(inode) = inode {
+            assert_eq!(root.metadata().unwrap().ino(), inode);
+            let kept = std::fs::read_to_string(root.join("kept.txt"));
+            assert_eq!(kept.unwrap(), "kept");
+        }
+        // It says so, once, and names the folder and not the account.
+        let told = notifications.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (summary, body) = ("Cloud drive folder kept as a normal folder", "“Nextcloud” could not be mounted for online-only files, so it is kept as a normal synced folder. Nothing in it was changed.");
+        assert_eq!(told, format!("Cloud Drives|{summary}|{body}"));
+        assert!(!told.contains(&server.account_url()));
+        // A new try for the same account, after its drive closed, is not told.
+        goa.switch_files("a", false);
+        machine.wait_for_folders(&[]);
+        goa.switch_files("a", true);
+        machine.wait_for_folders(&["Nextcloud"]);
+        give_it_time();
+        assert!(notifications.try_recv().is_err());
+        if existing {
+            let kept = std::fs::read_to_string(root.join("kept.txt"));
+            assert_eq!(kept.unwrap(), "kept");
+        }
+    }
+}

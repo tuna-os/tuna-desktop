@@ -1565,10 +1565,10 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a and
-   3e-2b are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
-   The service mounts drive folders only with `--placeholders`. 3f, the
-   packaging, is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a,
+   3e-2b and 3f are done, of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+   The service mounts drive folders only with `--placeholders`. 3g, the VM
+   test, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1576,7 +1576,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a and 3e-2b are implemented.** This is the design
+3d-2b-1, 3d-2b-2a, 3d-2b-2b, 3e-1, 3e-2a, 3e-2b and 3f are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -2169,7 +2169,7 @@ work and a missing `/dev/fuse` fails the job.
 | 3e-1 (done) | Leaving at start without the option, and recovery of a move that stopped | `a_mounted_folder_without_the_option_becomes_a_real_one`, `a_crash_at_each_step_of_a_move_loses_nothing` (leaving only), `files_in_the_mount_point_stop_the_move` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3e-2a (done) | Unmounting on `SIGTERM`, and detaching the service's own dead mount at start | `a_dead_mount_is_replaced`, `a_live_mount_is_not_detached`, `only_a_dead_mount_of_this_file_system_is_detached`, `sigterm_unmounts_the_folder`, `the_service_process_ends_successfully_on_sigterm` | `G-CLOUDDRIVE-MOUNT-STOP` |
 | 3e-2b (done) | Entering existing folders, recovery of entering, leaving while the service runs, lazy unmounts at run time, disabled or removed accounts with the option on, `RemoveFolder` of a mounted folder; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing` (entering too), `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back`, `an_existing_folder_is_not_mounted_under_the_option`, `an_existing_folder_that_cannot_be_mounted_stays_a_real_one` | `G-CLOUDDRIVE-MOUNT-MOVE` |
-| 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
+| 3f (done) | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
 With the option, an existing real folder is entered, and a mounted one is moved
@@ -2177,7 +2177,11 @@ back when its account is disabled, removed or has no drive (3e-2b). If a move or
 the mount fails, the service opens no drive for it and says so, and
 `RemoveFolder` of it is `Failed`. A dead mount that cannot be detached is left
 for the person, and its account is skipped meanwhile. A folder whose first mount
-fails is recorded as `folder` and is a real one. Making placeholders the default is not part of these, and
+fails is recorded as `folder` and is a real one. Then the service posts one
+notification, which names the folder and says that it is kept as a normal synced
+folder. It posts it once for each account while it runs, so a later try, after
+the drive was closed and opened again, does not repeat it, and it does not
+remember it across a restart. Making placeholders the default is not part of these, and
 needs 3g first.
 
 ## Alternatives

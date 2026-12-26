@@ -1102,6 +1102,18 @@ class Selection(unittest.TestCase):
                         self.assertIn(lane, lanes)
                     self.assertNotIn('gtk-shell', lanes)
 
+    def test_the_clouddrive_example_drop_in_runs_the_lanes_that_ship_and_test_it(self):
+        # #1977, 3f: the packages ship it as documentation, and the cargo test
+        # that parses it is a desktop-proofs gate (G-CLOUDDRIVE-MOUNT-DEB).
+        path = "share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf"
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr(path, run=run)
+                for lane in ('journey', 'arch-package', 'aur-package', 'fedora-package',
+                             'desktop-proofs'):
+                    self.assertIn(lane, lanes)
+                self.assertNotIn('gtk-shell', lanes)
+
     def test_the_share_prompts_isolation_gate_runs_in_orca_speech(self):
         # #3175: G-CLOUDDRIVE-SHARE-PROMPT-ISOLATION needs a bus with
         # ProcessFD, so it runs on orca-speech's Ubuntu 26.04 runner.

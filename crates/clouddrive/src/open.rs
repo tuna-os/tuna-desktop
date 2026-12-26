@@ -25,6 +25,8 @@ const LIMIT_SUMMARY: &str = "Too many cloud files opened at once";
 const LIMIT_BODY: &str = "Some were not downloaded. Try again in a minute, or use \
     “Always keep on this device” for the files you need.";
 
+const KEPT_SUMMARY: &str = "Cloud drive folder kept as a normal folder";
+
 /// The item was not opened. It says no more: see [`open`].
 #[derive(Debug)]
 pub struct NotOpened;
@@ -68,6 +70,27 @@ pub(crate) fn notify_limit() {
             // Nothing to do if this fails.
             if let Ok(session) = session.await {
                 let _ = notify(&session, LIMIT_SUMMARY, LIMIT_BODY).await;
+            }
+        });
+    };
+    let _ = std::thread::Builder::new().spawn(tell);
+}
+
+/// Tells that the folder `name` of an account could not be mounted, and is
+/// kept as a normal synced folder, on a thread of its own: the service must not
+/// wait for it. `name` is the folder's own name, as the service made it, and
+/// nothing of the account.
+pub(crate) fn notify_kept(name: &str) {
+    let body = format!(
+        "“{name}” could not be mounted for online-only files, so it is kept as a \
+         normal synced folder. Nothing in it was changed."
+    );
+    let tell = move || {
+        futures_lite::future::block_on(async {
+            let session = Builder::session().method_timeout(TIMEOUT).build();
+            // Nothing to do if this fails.
+            if let Ok(session) = session.await {
+                let _ = notify(&session, KEPT_SUMMARY, &body).await;
             }
         });
     };
