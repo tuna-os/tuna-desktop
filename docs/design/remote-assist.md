@@ -295,7 +295,7 @@ requires.
    So is step 4a: the frame stream, fed with bytes (`G-ASSIST-FRAMES`).
    So is step 4b-i: the VP8 encoder, tested with test pictures (`G-ASSIST-ENCODE`).
    So is step 4b-ii: after the portal grant the screen is sent to the paired helper, view only
-   (`G-ASSIST-VIEW`).
+   (`G-ASSIST-VIEW`, passed on `main` in [run 51982194428](https://github.com/tuna-os/tuna-desktop/actions/runs/51982194428)).
    Of its step 5, 5a is built: the host app with the consent prompt, in `crates/assist-app`
    (`G-ASSIST-HOST-APP-LOGIC`). So is 5b: the packages install it (shown in the app grid since step 6c), and a
    journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`). So are 6a to 6c: the
