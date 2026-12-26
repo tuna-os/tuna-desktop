@@ -84,6 +84,7 @@ impl State {
         for (end, _) in path.match_indices('/') {
             self.folders.insert(path[..end].to_owned());
         }
+        self.folders.remove(path);
         self.files.insert(path.to_owned(), (content, self.clock));
         self.times.remove(path);
     }
@@ -462,6 +463,11 @@ fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
     let Some(shares) = &state.shares else {
         return ocs("404 Not Found", 998, "");
     };
+    // Without a path: all the account's shares.
+    if query.is_empty() {
+        let all: String = shares.values().map(String::as_str).collect();
+        return ocs("200 OK", 200, &all);
+    }
     let path = query
         .strip_prefix("?path=")
         .and_then(|query| query.strip_suffix("&reshares=true"));

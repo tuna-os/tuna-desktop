@@ -16,6 +16,10 @@ use tuna_extension::supervisor::{launch, Launched};
 use tuna_extension::{Capability, Manifest};
 
 const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
 
 fn manifest(name: &str, caps: &[Capability]) -> Manifest {
     let id = format!("org.tuna.test.{name}");
@@ -382,11 +386,9 @@ fn a_wrapper_needs_fs_read_for_what_it_execs() {
     if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let wrapper = dir.path().join("wrapper");
-    std::fs::write(&wrapper, format!("#!/bin/sh\nexec \"{HELLO}\"\n")).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&wrapper, &format!("#!/bin/sh\nexec \"{HELLO}\"\n"));
     let bin_dir = std::path::Path::new(HELLO).parent().unwrap();
     // `Connect0` exits 3 once it runs (nothing listens on port 0), so 3
     // means the wrapper got to exec it and 126 means the exec was refused.
@@ -403,4 +405,34 @@ fn a_wrapper_needs_fs_read_for_what_it_execs() {
     assert_eq!(run("[sandbox]\n"), 126);
     let allow = format!("[sandbox]\nfs-read = [\"{}\"]\n", bin_dir.display());
     assert_eq!(run(&allow), 3);
+}
+
+/// #3276: a script a test writes must run at once, while other threads
+/// fork.
+#[test]
+fn a_script_just_written_runs_while_other_threads_fork() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let mut child = Command::new("true");
+                    // SAFETY: does nothing; forces a real fork, as `launch` does.
+                    unsafe { child.pre_exec(|| Ok(())) };
+                    child.status().unwrap();
+                }
+            });
+        }
+        let failed = (0..300).find_map(|n| {
+            let path = dir.path().join(n.to_string());
+            write_executable(&path, "#!/bin/sh\n");
+            Command::new(&path).status().err()
+        });
+        done.store(true, Ordering::Relaxed);
+        assert!(failed.is_none(), "{failed:?}");
+    });
 }

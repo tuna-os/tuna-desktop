@@ -54,7 +54,7 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-hover-panel.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
+case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-dash.js | overview-hover-panel.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
 export GREF_TIMEOUT=240
 # settings-scenes.js locks twice and waits out every provider and crossfade.
@@ -103,6 +103,10 @@ fi
 if [ "$GREF_SCRIPT" = desktop-motion.js ] || [ "$GREF_SCRIPT" = shield-motion.js ]; then
     rm -f /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gnome.service
 fi
+# notifications.js: its two apps, where GNOME Shell reads them.
+if [ "$GREF_SCRIPT" = notifications.js ]; then
+    python3 -I /proof-lib/tuna-notify-capture-client.py apps /root/.local/share/applications
+fi
 # settings-scenes.js: the providers, apps and icon theme its scenes use, where
 # GNOME Shell reads them.
 if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
@@ -111,7 +115,7 @@ fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
 dbus-run-session -- sh -c '
-  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-hover-panel.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | message-motion.js | shield-motion.js | overview-transitions.js | overview-thumbnails.js | overview-drag.js | overview-dash.js | overview-hover-panel.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"

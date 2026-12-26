@@ -763,27 +763,33 @@ itself. A sandboxed app must not be given this bus name.
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
 text below. Of it, these are implemented: `ListShareIds`, `FindRecipients`, the
-three `Request…` members as far as their arguments and the rules that refuse
-without a dialog, the compositor's `org.tuna.Shell.Identity`, the shell's logic
+three `Request…` members up to the person's answer, with the rules that refuse
+without a dialog and the service's busy and pause rules, the service's checks of
+the compositor and the prompter and its calls of them, the reads after a yes
+(the file, the share and a new recipient again, and the list of all the
+account's shares before what would be a `POST`, with `Changed`, `Offline` and
+`Failed`), the compositor's
+`org.tuna.Shell.Identity`, the shell's logic
 (`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
 (`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
-their dialog (`crates/shell-gtk/src/share_prompter.rs`). `ShowLink` and `Warn`
-pass the caller check and then fail as not supported: there is no link offer and
-no warning on screen. Nothing in the service calls the prompter or the identity
-interface yet. **Confirmation and sending are not implemented**: the service has
-no client of the compositor or a prompter, so a request that passes the rules is
-always `NoConfirmation`, and it sends only reading requests. Also missing in the
-service are the busy and pause rules, the checks after a yes and after sending,
-and public links. Limits of the dialog as it is: the accept path is tested only
-with stand-ins, not in a nested shell; a press is dated by its event's time,
-which the compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input
-stamped otherwise, as by the on-screen keyboard or a nested compositor, confirms
-nothing; there is no test yet for the second [condition](#conditions)
-(accessibility through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on
-the smallest screen is refused rather than scrolled; and being covered by a
-surface that does not take the keyboard focus does not restart the delay.
-Code that creates, changes or removes a share needs its own security review, and
-must meet the review's
+their dialog, `ShowLink` with the link offer and `Warn` with the warning
+(`crates/shell-gtk/src/share_prompter.rs`). A `Confirm` dialog, the offer and a
+warning are on screen one at a time, in that order of precedence. Nothing in the
+service calls `ShowLink` or `Warn` yet. The service and the GTK shell's prompter
+have not been tested together: each is tested with stand-ins. **Sending is not
+implemented**: an unchanged request with a yes is also `NoConfirmation`, and the
+service sends only reading requests. The list of the account's shares is read but
+not yet used. Also missing in the service are the checks after sending and public
+links. Limits of the dialog as it is: the accept path is tested only with
+stand-ins, not in a nested shell; a press is dated by its event's time, which the
+compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input stamped
+otherwise, as by the on-screen keyboard or a nested compositor, confirms nothing;
+there is no test yet for the second [condition](#conditions) (accessibility
+through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest
+screen is refused rather than scrolled; and being covered by a surface that does
+not take the keyboard focus does not restart the delay. Code that creates,
+changes or removes a share needs its own security review, and must meet the
+review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -856,10 +862,10 @@ confirmation, and no other member or signal does.
 
 *The path to the person.* The shell, not the service, shows the dialog. It can
 draw above every client and knows whether the session is locked; a window of the
-service could be covered or imitated. The shell serves (`Confirm` and
-`Cancel` so far)
+service could be covered or imitated. The shell serves
 `org.tuna.Shell.SharePrompter1` at `/org/tuna/Shell/SharePrompter` under the
-name `org.tuna.Shell.SharePrompter`:
+name `org.tuna.Shell.SharePrompter`. Its `Busy` error is
+`org.tuna.Shell.SharePrompter1.Error.Busy`.
 
 | Member | Signature | Meaning |
 | --- | --- | --- |
@@ -1511,8 +1517,8 @@ open call, not a file on disk.
    above).
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
-3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a
-   and 3a-2b are done, of the sub-slices 3a to 3g under
+3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
+   3a-2b and 3b are done, of the sub-slices 3a to 3g under
    [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
    folders read-only, and only with `--placeholders`.
 4. Emblems and conflict notifications in Files.
@@ -1521,9 +1527,9 @@ open call, not a file on disk.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1, 3a-2a and 3a-2b are implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a, 3a-2b and 3b are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
-size and time in listings, the catalogue in memory, a read-only mount of them
+size and time in listings, the catalogue and its file, a read-only mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)) and the service's use of it for
 new folders under `--placeholders` exist. The packaged unit does not pass that
 option, so by default a placeholder is not on disk for anyone. Where it says
@@ -1587,16 +1593,26 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
 
 - A listing gives each file's size and modification time, where the service
   tells them (`RemoteItem`). The catalogue keeps them, with the folders, in
-  memory and, from 3b, in its own file
+  memory and, for a mounted drive, in its own file
   beside the store, written like the store, so that they are known offline and
   after a restart. Its loss costs no local content: online-only files are then
   not shown until the next listing.
-- It also keeps an inode number for each path. A number is never reused, stays
-  through a download and follows a rename. The kernel builds a FUSE file handle
+- It also keeps an inode number for each path, also for what the mount shows
+  from the content folder only. A number is not reused, stays through a
+  download and a restart and, from 3d, follows a rename. The kernel builds a FUSE file handle
   from this number and a generation
   ([`fuse_encode_fh`](https://github.com/torvalds/linux/blob/master/fs/fuse/inode.c)),
   and the document portal stores the handle of a document's folder, so numbers
   that change at a restart would break stored documents (*unverified*).
+- The file is `<store>.catalogue`, such as `drive-<id>.json.catalogue`, and
+  is removed with the store. New numbers are saved before they are shown, with
+  a mark above all of them, past which the next start begins. It also begins no
+  lower than the time (seconds since 1970 × 2²⁰), so that a lost file, or a
+  save that failed, does not bring old numbers back. **Limit:** they can come
+  back if that happens and the clock was set back, or more than a million
+  numbers were given for each second. A failed save is not reported; it is
+  tried again. The numbers do not fit in 32 bits, so a program built without
+  large file support may fail to `stat` in the mount (*unverified*).
 - A file whose size is not known fails `stat` with an I/O error. It is never
   shown with size 0: the kernel then reads nothing and reports the end of the
   file.
@@ -1900,7 +1916,7 @@ work and a missing `/dev/fuse` fails the job.
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
 | 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
-| 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
+| 3b (done) | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |

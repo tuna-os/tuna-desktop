@@ -12,6 +12,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
+
 struct Process(Child);
 
 impl Drop for Process {
@@ -37,8 +42,7 @@ fn check(mode: &[&str]) {
     let root = dir.path();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let shell = root.join("shell");
-    std::fs::write(&shell, "#!/bin/sh\nexec sleep 60\n").unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&shell, "#!/bin/sh\nexec sleep 60\n");
 
     let mut daemon = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address=1"])

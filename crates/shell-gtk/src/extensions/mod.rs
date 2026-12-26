@@ -2690,6 +2690,11 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/write_executable.rs"
+    ));
+
     use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::protocol::Request;
@@ -3352,14 +3357,13 @@ mod tests {
         let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
         let runtime = tempfile::tempdir().unwrap();
         let private = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(runtime.path(), private.clone()).unwrap();
+        std::fs::set_permissions(runtime.path(), private).unwrap();
 
         // It writes down what the shell sends it.
         let exec = runtime.path().join("developed");
         let build = || {
             let staging = runtime.path().join("staging");
-            std::fs::write(&staging, "#!/bin/sh\nexec cat >>\"$0.heard\"\n").unwrap();
-            std::fs::set_permissions(&staging, private.clone()).unwrap();
+            write_executable(&staging, "#!/bin/sh\nexec cat >>\"$0.heard\"\n");
             std::fs::rename(&staging, &exec).unwrap();
         };
         build();

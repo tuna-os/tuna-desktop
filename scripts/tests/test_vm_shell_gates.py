@@ -1995,7 +1995,7 @@ def run_world(quirks=(), results=None):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "sound-profile-result.json")
+        result = Path(out, "shell-gates", "settings-users-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -2004,7 +2004,8 @@ def run_world(quirks=(), results=None):
 class EndToEnd(unittest.TestCase):
     def test_every_gate_passes_on_a_session_that_behaves(self):
         records, world, steps = run_world()
-        self.assertEqual(set(records), set(shell.GATES))
+        # The restart half records after the reboot, not here.
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
         failed = {name: detail for name, (ok, detail) in records.items() if not ok}
         self.assertEqual(failed, {})
         self.assertFalse(world.dnd, "banners are back on at the end")
@@ -2081,6 +2082,8 @@ class EndToEnd(unittest.TestCase):
             "balance-settings-dead": ("V-SOUND-BALANCE", "Balance slider"),
             "balance-not-hda": ("V-SOUND-BALANCE", "not the ALSA HDA device"),
             "balance-node-stale": ("V-SOUND-BALANCE", "sink node"),
+            "profile-ignored": ("V-SOUND-PROFILE", "active profile"),
+            "profile-shell-stale": ("V-SOUND-PROFILE", "output list"),
         }
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
@@ -2093,13 +2096,15 @@ class EndToEnd(unittest.TestCase):
                 also = ["V-ACCENT-COLOR"] if quirk == "no-edge-preview" else []
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate, *also])
                 self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
+                self.assertIsNone(world.card, "the USB card is unplugged")
+                self.assertNotIn(90, world.windows, "Settings is closed")
 
     def test_report_only_gate_survives_unexpected_exceptions(self):
         good, _, _ = run_world()
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "sound_profile", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "settings_users", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
@@ -2140,32 +2145,39 @@ class EndToEnd(unittest.TestCase):
                 self.assertTrue(bad_world.sound_stopped)
 
     def profile_outcome(self, *quirks):
-        """The profile and restart results and the profile evidence; the blocking gates all pass."""
+        """The two profile gates' records and the profile evidence; every other blocking gate passes."""
         world, clock, records = World(quirks), Clock(), {}
         self.world = world
+
+        def record(name, ok, detail):
+            self.assertNotIn(name, records, "one verdict per gate")
+            records[name] = (ok, detail)
         with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                 mock.patch("time.monotonic", clock.monotonic):
             qmp, agent = FakeQmp(world), FakeAgent(world)
-            shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
-                      lambda _path: accent(world))
-            shell.run_sound_profile_restart(qmp, agent, out)
-            profile, restart = (json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
-                                for name in ("sound-profile", "sound-profile-restart"))
+            shell.run(qmp, agent, out, record, lambda _path: accent(world))
+            self.assertNotIn(shell.RESTART_GATE, records, "not judged before the reboot")
+            shell.run_sound_profile_restart(qmp, agent, out, record)
             text = Path(out, "shell-gates", "sound-profile.json").read_text()
             path = Path(out, "shell-gates", "sound-profile-restart.json")
             restarted = path.read_text() if path.exists() else "null"
-        self.assertLess(len(restarted), 8192, "the report prints only the last 8 KB")
+        self.assertLess(len(restarted), 8192)
         self.restarted = json.loads(restarted)
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertEqual(set(records), set(shell.GATES))
+        profile, restart = ({"passed": records[name][0], "detail": records[name][1]}
+                            for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"))
+        self.assertEqual({name: ok for name, (ok, _) in records.items() if name not in
+                          ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")},
+                         dict.fromkeys(set(shell.GATES) - {"V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"}, True))
         self.assertIsNone(world.card, "the card is unplugged")
         self.assertNotIn(90, world.windows, "Settings is closed")
-        self.assertLess(len(text), 8192, "the report prints only the last 8 KB")
+        self.assertLess(len(text), 8192)
         return profile, restart, json.loads(text)
 
-    def test_sound_profile_is_report_only_and_survives_a_restart(self):
+    def test_sound_profile_is_blocking_and_survives_a_restart(self):
         for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"):
-            self.assertIn(name, shell.REPORT_ONLY_GATES)
-            self.assertNotIn(name, shell.GATES)
+            self.assertIn(name, shell.GATES)
+            self.assertNotIn(name, shell.REPORT_ONLY_GATES)
         profile, restart, evidence = self.profile_outcome()
         self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
         self.assertIn("output:analog-surround-51", restart["detail"])
@@ -2199,12 +2211,13 @@ class EndToEnd(unittest.TestCase):
                 mock.patch("time.monotonic", clock.monotonic):
             qmp, agent = FakeQmp(world), FakeAgent(world)
             shell.run(qmp, agent, out, lambda *_: None, lambda _path: accent(world))
-            start = len(agent.calls)
-            passed = shell.run_sound_profile_restart(qmp, agent, out)
+            start, record = len(agent.calls), mock.Mock()
+            passed = shell.run_sound_profile_restart(qmp, agent, out, record)
             text = Path(out, "shell-gates", "sound-profile-restart-result.json").read_text()
         result = json.loads(text)
         self.assertIs(result["passed"], passed)
-        self.assertLess(len(text), 8192, "the report prints the whole file")
+        record.assert_called_once_with("V-SOUND-PROFILE-RESTART", passed, result["detail"])
+        self.assertLess(len(text), 8192, "the result stays bounded")
         self.assertIsNone(world.card, "the card is unplugged")
         return result, [(args[0], args[2:]) for action, args in agent.calls[start:] if action == "gates-profile"]
 
@@ -2464,7 +2477,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual((world.volumes, world.muted), initial, "the level and mute state are back, balanced")
             self.assertFalse(world.qs, "quick settings is closed")
             self.assertNotIn(90, world.windows, "Settings is closed")
-            # The report-only gate's USB card is plugged in only after the blocking gate is done.
+            # V-SOUND-PROFILE's USB card is plugged in only after this gate is done.
             actions = [(action, *args[:1]) for action, args in agent.calls]
             self.assertLess(actions.index(("gates-balance", "release")), actions.index(("gates-profile", "attach")))
             return records["V-SOUND-BALANCE"], evidence
@@ -2493,8 +2506,9 @@ class EndToEnd(unittest.TestCase):
             result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
                                 for name in ("settings-network-result.json", "settings-network.json"))
             frames = sorted(path.stem for path in Path(out, "shell-gates").glob("settings-network*.png"))
-            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out), "the restart half still works")
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out, mock.Mock()),
+                            "the restart half still works")
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
         self.assertFalse(world.qs, "quick settings is closed")
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertIsNone(world.wired_saved, "the release action ran")
@@ -2626,7 +2640,7 @@ class EndToEnd(unittest.TestCase):
                       lambda _path: accent(world))
             result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
                                 for name in ("settings-users-result.json", "settings-users.json"))
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
         self.assertFalse(world.qs or world.power_menu or world.end_session or world.auth_dialog, "all closed")
         self.assertNotIn(90, world.windows, "Settings is closed")
         self.assertIsNone(world.users_saved, "the release action ran")
@@ -2679,7 +2693,7 @@ class EndToEnd(unittest.TestCase):
                                 for name in (f"{report}-result.json", f"{report}.json"))
             dumps = {path.name: json.loads(path.read_text())
                      for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
-        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertEqual(records, dict.fromkeys(set(shell.GATES) - {shell.RESTART_GATE}, True))
         self.assertFalse(world.auth_dialog, "the prompt is cancelled")
         self.assertNotIn(90, world.windows, "Settings is closed")
         order = [(action, *args[:1]) for action, args in agent.calls]
@@ -2757,19 +2771,36 @@ class EndToEnd(unittest.TestCase):
         self.addCleanup(shell.VERDICTS.clear)
         self.assertEqual(shell.report_only_verdicts(),
                          [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
-        run_world({"profile-ignored"})
+        run_world({"printers-add-fails"})
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-PROFILE": False, "V-SETTINGS-USERS": True, "V-SETTINGS-REGION": True,
-                          "V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-NETWORK": True,
-                          "V-SOUND-PROFILE-RESTART": False})
-        self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
-        self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
+                         {"V-SETTINGS-USERS": True, "V-SETTINGS-REGION": True,
+                          "V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-NETWORK": True})
+        self.assertIn("CUPS has no queue", verdicts["V-SETTINGS-PRINTER-ADD"][1])
 
     def test_the_restart_half_never_raises(self):
         with tempfile.TemporaryDirectory() as out:
-            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out))
+            record = mock.Mock()
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out, record))
+        name, passed, detail = record.call_args.args
+        self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
+        self.assertIn("not run", detail)
+
+    def test_the_restart_half_records_when_its_result_file_cannot_be_written(self):
+        write_text = Path.write_text
+
+        def refuse(path, *args, **kwargs):
+            if path.name == "sound-profile-restart-result.json":
+                raise OSError("disk full")
+            return write_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(Path, "write_text", refuse):
+            record = mock.Mock()
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out, record))
+        name, passed, detail = record.call_args.args
+        self.assertEqual((name, passed), ("V-SOUND-PROFILE-RESTART", False))
+        self.assertIn("result file not written: disk full", detail)
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
         records, world, _ = run_world({"sound-silent-on-wayland"})
@@ -2791,7 +2822,7 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                 mock.patch("time.monotonic", clock.monotonic):
             shell.run(FakeQmp(world), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), None)
-        self.assertEqual(set(records), set(shell.GATES))
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
         self.assertTrue(all(not ok and "no map" in detail for ok, detail in records.values()))
         self.assertEqual([a for a, _ in agent.calls][-2:], ["gates-banners", "gates-stop"])
 
@@ -2806,7 +2837,7 @@ class EndToEnd(unittest.TestCase):
                 mock.patch("time.monotonic", clock.monotonic), self.assertRaises(RuntimeError) as raised:
             shell.run(FakeQmp(world), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), None)
         self.assertIn("windows remain", str(raised.exception))
-        self.assertEqual(set(records), set(shell.GATES))
+        self.assertEqual(set(records), set(shell.GATES) - {shell.RESTART_GATE})
 
 
 # ---- the guest probe's new actions -------------------------------------------

@@ -6,8 +6,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::network_agent::WifiSecret;
+use crate::Secret;
 use gio::prelude::*;
-use tuna_shell_agents::Secret;
 use zeroize::Zeroizing;
 
 #[derive(Debug)]

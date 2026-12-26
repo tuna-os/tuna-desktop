@@ -140,6 +140,8 @@ pub struct ShareDetails {
     pub file: Option<String>,
     pub can_edit: bool,
     pub can_delete: bool,
+    /// Whether those it is with may share the file on.
+    pub can_share_on: bool,
 }
 
 #[derive(Debug)]
@@ -224,6 +226,12 @@ pub trait Engine: Send + Sync {
     /// must never create, restore or delete a version.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
 
+    /// The host name of the server in ASCII, with any port, for a person to
+    /// read. `None` without a server.
+    fn server_host(&self) -> Option<String> {
+        None
+    }
+
     /// The shares of a file, or `None` if the service offers no sharing for
     /// it. Read-only: asking must never create, change or remove a share.
     /// Works for a web-only item too.
@@ -245,6 +253,13 @@ pub trait Engine: Send + Sync {
     /// As [`listed_shares`](Self::listed_shares), with what decides whether
     /// each may be changed. Read-only.
     fn share_details(&self, _path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        Ok(None)
+    }
+
+    /// The ids of all the shares of the account, of any file or folder, or
+    /// `None` if the service offers no sharing. Untrusted: the drive checks
+    /// them. Read-only.
+    fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
         Ok(None)
     }
 

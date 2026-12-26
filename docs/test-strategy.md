@@ -139,9 +139,13 @@ The floors guard this documented source-file measurement scope; they do not
 claim branch coverage, GUI journey coverage or complete security boundary
 cases. Those remaining gates stay tracked by #8.
 
-Every instrumented process writes its `.profraw` profile while it exits, and
-`llvm-profdata` rejects the whole merge if any profile is truncated. A test or
-supervisor must not SIGKILL an instrumented child that may already be exiting.
+Every instrumented process writes its `.profraw` profile while it exits. The
+measured lane passes `--failure-mode all`, so a corrupt profile is left out of
+the merge and the job log says how many were; the merge fails only if no
+profile can be read. A failed `cargo llvm-cov` run also prints the end of
+`test-stderr.log`. A left-out profile still loses that process's coverage, so a
+test or supervisor must not SIGKILL an instrumented child that may already be
+exiting.
 A process that tells its owner it is done (for example by closing a pipe) must
 do so only when it has finished exiting.
 

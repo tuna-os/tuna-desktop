@@ -14,6 +14,8 @@ name = "mount"
 required-features = ["mount-tests"]
 
 [dependencies]
+# The 130 seconds that a confirmation may take.
+async-io = "2"
 base64 = "0.23"
 blocking = "1"
 futures-lite = "2"

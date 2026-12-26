@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
@@ -18,6 +17,11 @@ use tuna_extension::broker::{Contribution, Outcome, Session};
 use tuna_extension::protocol::{write_frame, Event, FrameReader, IconTone};
 use tuna_extension::supervisor::launch;
 use tuna_extension::Manifest;
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
 
 /// Skip when the kernel lacks the Landlock ABI a test needs, unless
 /// `TUNA_REQUIRE_LANDLOCK=1`, which makes the missing ABI a failure.
@@ -53,8 +57,7 @@ fn home() -> &'static Path {
 }
 
 fn script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 /// The shipped manifest `id`, run through a wrapper that puts `dir`

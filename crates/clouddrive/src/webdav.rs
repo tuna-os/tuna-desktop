@@ -495,6 +495,10 @@ fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
         // Nextcloud's XML has `1` for true and nothing for false.
         can_edit: text("can_edit") == Some("1"),
         can_delete: text("can_delete") == Some("1"),
+        // `listed_share` has checked that it is a number.
+        can_share_on: text("permissions")
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .is_some_and(|permissions| permissions & 16 != 0),
     })
 }
 
@@ -1048,23 +1052,61 @@ impl WebDav {
         }
     }
 
-    /// Nextcloud's sharee search, asked with one `GET` for people and groups
-    /// of this server only, and never a global lookup (ADR 0020).
-    fn sharees(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
-        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
-            return Ok(None);
-        };
-        // The same forms of address as for listing shares.
+    /// Where the server has its sharing API, for the same forms of address as
+    /// for listing the shares of a file.
+    fn sharing_api(&self) -> Option<String> {
+        let entry = self.collection.iter().position(|n| n == b"remote.php")?;
         match &self.collection[entry + 1..] {
             [dav, files, _, ..] if dav == b"dav" && files == b"files" => {}
             [webdav, ..] if webdav == b"webdav" => {}
-            _ => return Ok(None),
+            _ => return None,
         }
-        let address = format!(
-            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/sharees?search={}&itemType=file\
-             &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20",
+        Some(format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1",
             self.origin,
             encode(&self.collection[..entry]),
+        ))
+    }
+
+    /// The ids of all the account's shares, asked with one `GET` without a
+    /// path (ADR 0020).
+    fn every_share_id(&self) -> Result<Option<Vec<String>>, EngineError> {
+        let Some(api) = self.sharing_api() else {
+            return Ok(None);
+        };
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &format!("{api}/shares"), &headers, ())?;
+        match response.status().as_u16() {
+            200 => {}
+            // Without the sharing app, or without Nextcloud.
+            404 => return Ok(None),
+            _ => return Err(refusal("GET", &response)),
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        let malformed = || other("the server's list of shares is malformed");
+        let Some(("200", data)) = document.as_ref().and_then(ocs) else {
+            return Err(malformed());
+        };
+        let id = |element: Node| {
+            let id = field(element, "id").and_then(|id| id.text());
+            let id = id.filter(|_| element.has_tag_name("element"));
+            id.map(str::to_owned).ok_or_else(malformed)
+        };
+        let shares = data.children().filter(Node::is_element);
+        shares.map(id).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// Nextcloud's sharee search, asked with one `GET` for people and groups
+    /// of this server only, and never a global lookup (ADR 0020).
+    fn sharees(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
+        let Some(api) = self.sharing_api() else {
+            return Ok(None);
+        };
+        let address = format!(
+            "{api}/sharees?search={}&itemType=file\
+             &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20",
             utf8_percent_encode(query, COMPONENT),
         );
         let headers = [("OCS-APIRequest", "true")];
@@ -1267,8 +1309,17 @@ impl Engine for WebDav {
         self.share_list(path, listed_share)
     }
 
+    fn server_host(&self) -> Option<String> {
+        let (_, host) = self.origin.split_once("://")?;
+        Some(host.to_owned())
+    }
+
     fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
         self.share_list(path, share_details)
+    }
+
+    fn account_share_ids(&self) -> Result<Option<Vec<String>>, EngineError> {
+        self.every_share_id()
     }
 
     fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {

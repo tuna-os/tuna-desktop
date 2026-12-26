@@ -557,6 +557,10 @@ OWNED = [
     ("scripts/lib/tuna-overview-drag-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-drag-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-drag.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-dash-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-dash-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-dash-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-dash.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
@@ -572,6 +576,12 @@ OWNED = [
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
     # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
     ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
+    # P-NT-03's notification frames.
+    ("tests/gnome-reference/notifications.js", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notify-capture-client.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-parity-notifications.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notifications-compare", ["desktop-proofs"]),
+    ("scripts/lib/tuna-notifications-capture-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
     ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
     ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),
@@ -665,6 +675,7 @@ OWNED = [
     ("scripts/tuna-greeter-proof", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/tuna-gdm-mock.py", ["gtk-shell", "journey", "orca-speech"]),
     ("scripts/lib/org.gnome.login-screen.gschema.xml", ["gtk-shell", "journey", "orca-speech"]),
+    ("scripts/lib/tuna-wire-frames.py", ["gtk-shell", "journey", "orca-speech"]),
     # The greeter's Screen Reader toggle (a11y.rs, control.rs) and the
     # compositor's gdm-mode services (the a11y Manager Orca listens on)
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
@@ -1206,6 +1217,7 @@ NO_LANE = [
     "tests/gnome-reference/overview-transitions.js",
     "tests/gnome-reference/overview-thumbnails.js",
     "tests/gnome-reference/overview-drag.js",
+    "tests/gnome-reference/overview-dash.js",
     "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

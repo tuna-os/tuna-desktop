@@ -26,6 +26,7 @@ import vm_background_persist  # noqa: E402
 import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
 import vm_notify_persist  # noqa: E402
+import vm_shell_gates  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_vm_custom_shortcuts import Guest as FakeSettings  # noqa: E402
 
@@ -1644,24 +1645,48 @@ class ConfirmedPowerGates(unittest.TestCase):
                                               "NumlockPersist": stand_in("V-NUMLOCK-PERSIST")}
             guest.frame = lambda path: None
             guest.shortcut_steps = {}
+            logged_in, boots = [], {}
+            log_in_again = lane.log_in_again
+
+            def log_in(*arguments):
+                log_in_again(*arguments)
+                logged_in.append(arguments[-1])
+
             def record(gate, ok, detail):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
-                recorded[gate] = (ok, detail)
+                recorded[gate], boots[gate] = (ok, detail), guest.boot
             with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
                     patch.object(vm_background_persist, "BackgroundPersist", BackgroundPersistStub), \
                     patch.object(vm_custom_shortcuts, "time", guest), \
                     patch.object(vm_notify_persist, "NotifyPersist", stand_in("V-NOTIFY-PERSIST")), \
                     patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
-                    patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
+                    patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)), \
+                    patch.object(lane, "log_in_again", log_in):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
+        # Judged in every drive that reaches the first new session, there; the
+        # lane's own setdefault fails it in the others.
+        profile = recorded.pop("V-SOUND-PROFILE-RESTART", None)
+        self.assertEqual(profile is not None, "restart" in logged_in, logged_in)
+        if profile is not None:
+            self.assertEqual(boots["V-SOUND-PROFILE-RESTART"], 2)
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
                                          "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
                                          "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST"})
         return guest, recorded, evidence
+
+    def test_a_sound_profile_probe_that_hangs_costs_the_later_gates_nothing(self):
+        """The restart half shares their session: they get a new connection."""
+        def hang(qmp, agent, out, record):
+            agent.poisoned = True
+            record("V-SOUND-PROFILE-RESTART", False, "TimeoutError: the probe hung")
+        with patch.object(vm_shell_gates, "run_sound_profile_restart", hang):
+            _, recorded, _ = self.drive()
+        self.assertTrue(all(ok for ok, _ in recorded.values()), recorded)
+        self.assertLessEqual({"V-RESTART", "V-POWER-OFF", "V-PRIVACY-PERSIST", "V-FOCUS-PERSIST"}, set(recorded))
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
         _, recorded, evidence = self.drive()

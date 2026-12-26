@@ -1328,7 +1328,10 @@ def _logs(desktop):
     def probe(current, phase):
         desktop.select(current)
         _click(desktop, current, "All")
-        _search(desktop, current, fixture["token"] + " producer-payload")
+        # One word: Logs 50 reads "a b" as journal field a holding b
+        # (gl-journal-model.c tokenize_search_string). "producer-payload" is
+        # in the selected message only; the token is in both producers'.
+        _search(desktop, current, "producer-payload")
         tree = _await_text(desktop, current, "logs-consumer-" + phase, fixture["token"] + " producer-payload")
         # Inspect the actual producer entry; negative producer must not satisfy it.
         rows = [n for n in _visible(tree) if n.get("name") == fixture["token"] + " producer-payload" and n.get("role") == "label"]
