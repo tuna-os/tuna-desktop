@@ -267,6 +267,7 @@ impl MenuClose {
                 snapshot_alpha: f.alpha as f32,
             },
             view,
+            None,
         )
     }
 

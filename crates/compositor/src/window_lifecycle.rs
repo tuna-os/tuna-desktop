@@ -290,6 +290,7 @@ struct Cached {
             WaylandSurfaceRenderElement<GlesRenderer>,
         >,
     >,
+    clip: Option<Rect>,
 }
 #[derive(Clone, Copy)]
 struct MinRun {
@@ -404,6 +405,9 @@ pub struct Ghost {
     order: usize,
     parent: Option<u64>,
     geometry: RectF,
+    /// Where the window was cut to when it was last drawn
+    /// ([`crate::windows::WindowManager::window_clip`]).
+    clip: Option<Rect>,
     live_source_size: Option<smithay::utils::Size<i32, Logical>>,
     snapshot: Snapshot,
     pixels: u64,
@@ -541,6 +545,7 @@ impl Lifecycle {
         >,
     > {
         let f = self.destroy_frame(ghost);
+        let clip = crate::runtime::slide_clip(ghost.clip, view);
         let (geometry, alpha) = if let Some(run) = ghost.minimizing {
             let d = crate::minimize::duration(self.policy).as_secs_f64();
             let progress = if d > 0.0 {
@@ -567,6 +572,7 @@ impl Lifecycle {
                 &ghost.snapshot,
                 alpha,
                 live_snapshot_destination(geometry, source, view),
+                clip,
             );
         }
         crate::size_change::snapshot_element(
@@ -580,6 +586,7 @@ impl Lifecycle {
                 snapshot_alpha: alpha,
             },
             view,
+            clip,
         )
     }
     /// Record a minimize or unminimize.
@@ -950,7 +957,7 @@ pub fn step_frame(
                 };
                 origin = view.physical(live.loc.x, live.loc.y);
                 resize_snapshot =
-                    crate::size_change::snapshot_element(renderer, snapshot, &f, view);
+                    crate::size_change::snapshot_element(renderer, snapshot, &f, view, None);
             }
             let elements: Vec<_> = if live_visible {
                 render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
@@ -977,6 +984,7 @@ pub fn step_frame(
             shown.push((
                 *id,
                 Cached {
+                    clip: manager.window_clip(*id),
                     geometry: capture_geometry,
                     presentation,
                     scale,
@@ -1114,6 +1122,7 @@ pub fn step_frame(
                     minimizing || old.restoring || old.miniature.is_some(),
                 ),
                 pixels,
+                clip: old.clip,
                 live_source_size: (minimizing || old.restoring || old.miniature.is_some())
                     .then_some(old.geometry.size),
                 snapshot: Snapshot {
@@ -1261,6 +1270,7 @@ mod tests {
                 id: Id::new(),
             },
             pixels: 64,
+            clip: None,
             running: run(Duration::ZERO),
             minimizing,
         };
@@ -1273,6 +1283,7 @@ mod tests {
         life.cache.insert(
             3,
             Cached {
+                clip: None,
                 geometry: Rectangle::default(),
                 presentation: Rectangle::default(),
                 scale: 1.0,

@@ -52,6 +52,13 @@
 //! holds the pointer grab, with the position it really has; the X server
 //! then delivers it by the grab's own rules. Presses on the shell's own
 //! surfaces stay the shell's.
+//!
+//! A menu cut to its owner's strip output (ADR 0019) is still whole to
+//! the X server. While the pointer, a finger or a pen is on the cut-off
+//! part, Xwayland is told a point outside every X11 window instead, and
+//! again as soon as a menu opens or closes under it
+//! ([`WindowManager::resync_x11_pointer`]). When X11 windows leave no such
+//! point, what happens there reaches no X11 window.
 
 use super::WindowManager;
 use crate::State;
@@ -60,8 +67,32 @@ use std::collections::HashSet;
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
-use smithay::xwayland::{xwm::WmWindowType, X11Surface};
+use smithay::xwayland::{xwm::WmWindowType, X11Surface, XWaylandClientData};
+
+/// Whether an unmanaged window of this type is a menu, which is cut to
+/// its owner's strip output. A drag icon follows the pointer and a
+/// notification or tooltip is put where it is wanted, so none of those is.
+/// Neither is a window without a type, which EWMH reads as a normal one.
+fn is_menu(kind: Option<WmWindowType>) -> bool {
+    matches!(
+        kind,
+        Some(
+            WmWindowType::DropdownMenu
+                | WmWindowType::PopupMenu
+                | WmWindowType::Menu
+                | WmWindowType::Combo
+        )
+    )
+}
+
+/// An unmanaged window to draw: its surface, rectangle and clip.
+pub(crate) type UnmanagedDrawn = (
+    WlSurface,
+    Rectangle<i32, Logical>,
+    Option<Rectangle<i32, Logical>>,
+);
 
 /// One unmanaged window as the state file lists it: X11 window id,
 /// rectangle, owner, shown flag and type name.
@@ -72,6 +103,38 @@ type X11UnmanagedEntry = (
     bool,
     &'static str,
 );
+
+/// Whether an unmanaged window's `surface`, at `rect`, takes input at
+/// `point`: its buffer is there and its input region covers it.
+fn takes_input(
+    surface: &WlSurface,
+    rect: Rectangle<i32, Logical>,
+    point: Point<i32, Logical>,
+) -> bool {
+    let local = point - rect.loc;
+    super::buffer_size(surface).is_some_and(|size| Rectangle::from_size(size).contains(local))
+        && crate::layer::accepts_input(surface, (local.x, local.y))
+}
+
+/// A point of one of the `outputs`, outside every rectangle of `taken`.
+/// The leftmost, topmost free point of an output has its `x` at the
+/// output's left edge or at a rectangle's right edge, and its `y` likewise,
+/// so those are all there is to try. Space no output covers is never
+/// offered: Xwayland moves a pointer there back to a monitor's edge.
+fn free_point(
+    outputs: &[Rectangle<i32, Logical>],
+    taken: &[Rectangle<i32, Logical>],
+) -> Option<Point<i32, Logical>> {
+    outputs.iter().find_map(|output| {
+        let xs = std::iter::once(output.loc.x).chain(taken.iter().map(|r| r.loc.x + r.size.w));
+        xs.flat_map(|x| {
+            std::iter::once(output.loc.y)
+                .chain(taken.iter().map(|r| r.loc.y + r.size.h))
+                .map(move |y| Point::from((x, y)))
+        })
+        .find(|at| output.contains(*at) && !taken.iter().any(|rect| rect.contains(*at)))
+    })
+}
 
 /// How many `WM_TRANSIENT_FOR` links are followed to find an owner: a
 /// submenu of a submenu of a menu of a window, with room to spare. A
@@ -218,9 +281,10 @@ impl WindowManager {
         }
     }
 
-    /// The managed window an unmanaged window belongs to, if any.
-    fn x11_unmanaged_owner(&self, surface: &X11Surface) -> Option<u64> {
-        let by_transient = transient_owner(
+    /// The managed window on an unmanaged window's `WM_TRANSIENT_FOR`
+    /// chain.
+    fn x11_transient_owner(&self, surface: &X11Surface) -> Option<u64> {
+        transient_owner(
             surface.is_transient_for(),
             |xid| self.x11_managed_id(xid),
             |xid| {
@@ -229,8 +293,24 @@ impl WindowManager {
                     .find(|other| other.window_id() == xid)
                     .and_then(X11Surface::is_transient_for)
             },
-        );
-        by_transient.or_else(|| {
+        )
+    }
+
+    /// The rectangle an unmanaged window is cut to: the strip's output,
+    /// for a menu ([`is_menu`]) on the `WM_TRANSIENT_FOR` chain of a strip
+    /// window. An owner guessed from the process decides only whether the
+    /// window shows: it may be on another output than the menu.
+    fn x11_unmanaged_clip(&self, surface: &X11Surface) -> Option<Rectangle<i32, Logical>> {
+        if !is_menu(surface.window_type()) {
+            return None;
+        }
+        self.x11_transient_owner(surface)
+            .and_then(|id| self.strip_clip(id))
+    }
+
+    /// The managed window an unmanaged window belongs to, if any.
+    fn x11_unmanaged_owner(&self, surface: &X11Surface) -> Option<u64> {
+        self.x11_transient_owner(surface).or_else(|| {
             let pid = surface.pid()?;
             let candidates: Vec<u64> = self
                 .stacking
@@ -280,13 +360,18 @@ impl WindowManager {
     /// reach.
     pub fn x11_unmanaged_entries(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
         self.x11_unmanaged_entries_without(&HashSet::new())
+            .into_iter()
+            .map(|(surface, rect, _)| (surface, rect))
+            .collect()
     }
 
-    /// [`Self::x11_unmanaged_entries`] less those of the windows in `excluded`.
+    /// [`Self::x11_unmanaged_entries`] less those of the windows in
+    /// `excluded`, each with the rectangle it is cut to, if any
+    /// (`x11_unmanaged_clip`).
     pub(crate) fn x11_unmanaged_entries_without(
         &self,
         excluded: &HashSet<u64>,
-    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    ) -> Vec<UnmanagedDrawn> {
         if !self.x11_unmanaged_on_screen() {
             return Vec::new();
         }
@@ -298,12 +383,19 @@ impl WindowManager {
         self.x11_unmanaged
             .iter()
             .filter(|surface| surface.alive() && surface.is_override_redirect())
-            .filter(|surface| {
+            .filter_map(|surface| {
                 let owner = self.x11_unmanaged_owner(surface);
-                self.x11_unmanaged_shows(owner, &visible)
-                    && !owner.is_some_and(|id| excluded.contains(&id))
+                if !self.x11_unmanaged_shows(owner, &visible)
+                    || owner.is_some_and(|id| excluded.contains(&id))
+                {
+                    return None;
+                }
+                Some((
+                    surface.wl_surface()?,
+                    surface.geometry(),
+                    self.x11_unmanaged_clip(surface),
+                ))
             })
-            .filter_map(|surface| Some((surface.wl_surface()?, surface.geometry())))
             .collect()
     }
 
@@ -319,19 +411,141 @@ impl WindowManager {
     /// transparent parts pass it on).
     pub(super) fn x11_unmanaged_at(
         &self,
+        state: &State,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<i32, Logical>)> {
+        if self.x11_unreachable(state, pos) {
+            return None;
+        }
         let point = Point::<i32, Logical>::from((pos.x.floor() as i32, pos.y.floor() as i32));
-        self.x11_unmanaged_entries()
+        self.x11_unmanaged_entries_without(&HashSet::new())
             .into_iter()
             .rev()
-            .find(|(surface, rect)| {
-                let local = point - rect.loc;
-                super::buffer_size(surface)
-                    .is_some_and(|size| Rectangle::from_size(size).contains(local))
-                    && crate::layer::accepts_input(surface, (local.x, local.y))
-            })
-            .map(|(surface, rect)| (surface, rect.loc))
+            // Not where it is cut off.
+            .filter(|(_, _, clip)| clip.is_none_or(|clip| clip.to_f64().contains(pos)))
+            .find(|(surface, rect, _)| takes_input(surface, *rect, point))
+            .map(|(surface, rect, _)| (surface, rect.loc))
+    }
+
+    /// Where Xwayland is told the pointer, a finger or a pen at `pos` is.
+    /// The X server picks a window by the root position alone, so on the
+    /// cut-off part of a menu (the topmost unmanaged window there, as it
+    /// stacks them) it would give the event to the menu nobody sees. There
+    /// it hears a point outside every X11 window instead: a press is one
+    /// outside the menu, which closes it. `None` when X11 windows cover
+    /// the whole X screen and no such point is left.
+    fn x11_position(&self, state: &State, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        let point = Point::<i32, Logical>::from((pos.x.floor() as i32, pos.y.floor() as i32));
+        let cut_off = self
+            .x11_unmanaged_entries_without(&HashSet::new())
+            .into_iter()
+            .rev()
+            .find(|(surface, rect, _)| takes_input(surface, *rect, point))
+            .and_then(|(_, _, clip)| clip)
+            .is_some_and(|clip| !clip.to_f64().contains(pos));
+        if !cut_off {
+            return Some(pos);
+        }
+        let outputs: Vec<_> = state
+            .outputs
+            .iter()
+            .map(|output| Rectangle::new(output.loc.into(), output.size))
+            .collect();
+        let taken: Vec<_> = self
+            .x11_unmanaged
+            .iter()
+            .map(X11Surface::geometry)
+            .chain(
+                self.windows
+                    .values()
+                    .filter_map(|window| window.surface.x11_surface())
+                    .filter(|surface| surface.is_mapped())
+                    .map(X11Surface::geometry),
+            )
+            .collect();
+        free_point(&outputs, &taken).map(Point::to_f64)
+    }
+
+    /// Whether no X11 surface may take what happens at `pos`: it is on the
+    /// cut-off part of a menu and Xwayland can be told no other point
+    /// ([`Self::x11_position`]).
+    pub(super) fn x11_unreachable(&self, state: &State, pos: Point<f64, Logical>) -> bool {
+        self.x11_position(state, pos).is_none()
+    }
+
+    /// Where the client of `surface` is told a pointer, finger or pen at
+    /// `pos` is: `pos`, but for Xwayland on the cut-off part of an X11
+    /// menu ([`Self::x11_position`]). With no point to give, which only a
+    /// press held since before can meet, the X screen's corner: its
+    /// release goes to the window pressed wherever it is.
+    pub(super) fn surface_location(
+        &self,
+        state: &State,
+        surface: Option<&WlSurface>,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let x11 = surface
+            .and_then(|surface| surface.client())
+            .is_some_and(|client| client.get_data::<XWaylandClientData>().is_some());
+        if x11 {
+            self.x11_position(state, pos).unwrap_or_default()
+        } else {
+            pos
+        }
+    }
+
+    /// Tell Xwayland the pointer's position anew when a menu opened,
+    /// closed or moved under it since it was last told: the X server
+    /// delivers a wheel turn or a release where it last heard the pointer.
+    pub(super) fn resync_x11_pointer(&mut self, state: &mut State, time: u32) {
+        if self.x11_unmanaged.is_empty() && state.pointer_reported_away.is_none() {
+            return;
+        }
+        // An interactive move or resize, or a constraint, owns the pointer.
+        if self.grab.is_some() || self.pointer_constraint_owns_motion(state) {
+            return;
+        }
+        let Some(pointer) = self.pointer.clone() else {
+            return;
+        };
+        let pos = self.pointer_pos;
+        // A held button keeps its surface.
+        let held = pointer
+            .grab_start_data()
+            .and_then(|start| start.focus)
+            .filter(|_| !state.client_dnd_pointer());
+        let target = match &held {
+            Some((surface, _)) => self.held_focus(state, surface, pos).or(held.clone()),
+            None => self.pointer_pick(state, pos).0,
+        };
+        // Only the position is news. A change of focus is the repick's,
+        // which knows when there may be one.
+        if target.as_ref().map(|(surface, _)| surface) != pointer.current_focus().as_ref() {
+            return;
+        }
+        let location =
+            self.surface_location(state, target.as_ref().map(|(surface, _)| surface), pos);
+        let away = (location != pos).then_some(location);
+        let told = state
+            .pointer_reported_away
+            .map(|(told, _)| told)
+            .filter(|told| *told == pointer.current_location());
+        if away == told {
+            return;
+        }
+        state.pointer_reported_away = away.map(|told| (told, pos));
+        state.held_focus = held.and(target.clone());
+        pointer.motion(
+            state,
+            target,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(state);
+        state.held_focus = None;
     }
 
     /// Give a press at the pointer to the X server when it belongs to an
@@ -341,7 +555,8 @@ impl WindowManager {
     /// surface, a popup or an X11 window, which the X server hears of
     /// anyway) while an unmanaged window shows and a client holds the
     /// grab. The pointer enters the topmost unmanaged window's surface
-    /// at the position it really has, outside the surface: Xwayland
+    /// at the position it really has, outside the surface (or, on the
+    /// cut-off part of a menu, at [`Self::x11_position`]): Xwayland
     /// turns it into the root position and the X server delivers the
     /// press by the grab's own rules. Smithay's implicit grab then sends
     /// the release the same way. The press is the grab's alone, as on an
@@ -358,7 +573,8 @@ impl WindowManager {
             return false;
         }
         let pos = self.pointer_pos;
-        if self.chrome_at(state, pos).is_some()
+        if self.x11_unreachable(state, pos)
+            || self.chrome_at(state, pos).is_some()
             || self.popup_at(state, pos).is_some()
             || self.window_at(pos).is_some_and(|id| self.is_x11(id))
         {
@@ -375,11 +591,12 @@ impl WindowManager {
                 return false;
             }
         }
+        let location = self.pointer_location(state, Some(&surface), pos);
         pointer.motion(
             state,
             Some((surface, rect.loc.to_f64())),
             &MotionEvent {
-                location: pos,
+                location,
                 serial: SERIAL_COUNTER.next_serial(),
                 time,
             },
@@ -486,7 +703,25 @@ impl WindowManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{client_owner, restack, transient_owner};
+    use super::{client_owner, free_point, restack, transient_owner};
+    use smithay::utils::{Logical, Point, Rectangle};
+
+    #[test]
+    fn a_free_point_is_never_in_space_no_output_covers() {
+        let rect = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        // 800x600 beside 800x900: the bounding box has dead space below
+        // the first output.
+        let outputs = [rect(0, 0, 800, 600), rect(800, 0, 800, 900)];
+        // Fullscreen on the shorter output: the free point is on the other.
+        let taken = [rect(0, 0, 800, 600)];
+        assert_eq!(free_point(&outputs, &taken), Some(Point::from((800, 0))));
+        // Fullscreen on both: only dead space is left.
+        let taken = [rect(0, 0, 800, 600), rect(800, 0, 800, 900)];
+        assert_eq!(free_point(&outputs, &taken), None);
+        // The taller output is covered, the shorter one is not.
+        let taken = [rect(800, 0, 800, 900)];
+        assert_eq!(free_point(&outputs, &taken), Some(Point::from((0, 0))));
+    }
 
     #[test]
     fn a_menu_belongs_to_the_window_it_is_transient_for() {

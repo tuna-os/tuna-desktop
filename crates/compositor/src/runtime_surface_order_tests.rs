@@ -2180,3 +2180,126 @@ fn slot_physical(slot: Rectangle<i32, Logical>) -> Rectangle<i32, smithay::utils
         (slot.size.w, slot.size.h).into(),
     )
 }
+
+/// Scroll mode with a second output to the right of the primary and three
+/// columns, the view on the first, so that the third reaches past the
+/// primary's right edge. `None` without surfaceless EGL.
+#[cfg(feature = "drm")]
+fn overflowing_strip() -> Option<Stash> {
+    let renderer = headless_renderer()?;
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    s.comp.state.add_output("secondary", None, 1024, 768);
+    s.comp.state.set_output_location("secondary", (1280, 0));
+    s.manager.set_scroll(&mut s.comp.state, true);
+    let mut t = Stash {
+        renderer,
+        s,
+        front: 0,
+        stashed: 0,
+        clients: Vec::new(),
+    };
+    for _ in 0..3 {
+        t.open_sized(600, 400);
+    }
+    let first = t.clients[0].0;
+    assert!(t.s.manager.focus(&mut t.s.comp.state, Some(first)));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    for _ in 0..400 {
+        if !t.s.manager.step_strip_view(0.016) && !t.s.manager.strip_animating() {
+            break;
+        }
+    }
+    // Their map effects are over.
+    t.step(0);
+    t.step(1000);
+    Some(t)
+}
+
+/// Where the size-change and closing snapshots are drawn on the output at
+/// the origin.
+#[cfg(feature = "drm")]
+fn snapshots_drawn(t: &mut Stash) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
+    let scene = scene_elements(
+        &mut t.renderer,
+        &t.s.manager,
+        &mut Default::default(),
+        &Default::default(),
+        &t.s.comp.state,
+        View {
+            offset: (0, 0),
+            scale: 1.0,
+        },
+        true,
+        None,
+        None,
+        None,
+        Ghosts::Drawn,
+        &HashSet::new(),
+    );
+    scene
+        .snapshots
+        .iter()
+        .map(|(_, element, _)| element.geometry(1.0.into()))
+        .collect()
+}
+
+/// ADR 0019 slice 2: a closing strip window's ghost stays on the strip's
+/// output.
+#[cfg(feature = "drm")]
+#[test]
+fn a_closing_strip_windows_ghost_stays_off_the_neighbouring_output() {
+    let Some(mut t) = overflowing_strip() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let third = t.s.manager.geometry(t.clients[2].0).unwrap();
+    assert!(third.loc.x + third.size.w > 1280, "{third:?}");
+    let (_, surface, xdg, toplevel) = t.clients.pop().unwrap();
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    t.s.roundtrip();
+    t.step(1001);
+    assert_eq!(t.s.manager.window_lifecycle().ghosts().count(), 1);
+    let drawn = snapshots_drawn(&mut t);
+    assert!(
+        drawn.iter().all(|r| r.loc.x + r.size.w <= 1280),
+        "{drawn:?}"
+    );
+}
+
+/// ADR 0019 slice 2: a strip window's size-change snapshot is cut to the
+/// strip's output.
+#[cfg(feature = "drm")]
+#[test]
+fn a_strip_size_change_snapshot_is_cut_to_the_strips_output() {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::backend::renderer::Offscreen;
+    let Some(mut t) = overflowing_strip() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let third = t.clients[2].0;
+    // An old frame straddling the primary's right edge.
+    let from = Rectangle::new((1180, 100).into(), (200, 100).into());
+    let texture = t
+        .renderer
+        .create_buffer(Fourcc::Abgr8888, (200, 100).into())
+        .unwrap();
+    t.s.manager.size_changes_mut().begin(
+        third,
+        from,
+        from,
+        from.size,
+        crate::size_change::Snapshot {
+            texture,
+            id: Id::new(),
+        },
+        Duration::from_millis(1000),
+    );
+    assert_eq!(
+        snapshots_drawn(&mut t),
+        [Rectangle::new((1180, 100).into(), (100, 100).into())]
+    );
+}
