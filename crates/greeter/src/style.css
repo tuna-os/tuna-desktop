@@ -9,10 +9,14 @@ window.tuna-greeter {
   font-size: 11pt;
 }
 
+/* GTK 4.22 leaves a parent's padding and border out of its children's
+   accessible bounds (#3312), so around controls the space is a margin and
+   a border an outline, which takes no room. */
+
 /* #panel.login-screen: transparent, the clock in the middle. */
 window.tuna-greeter .login-screen-panel {
   min-height: 32px;
-  padding: 0 8px;
+  margin: 0 8px;
 }
 window.tuna-greeter .login-screen-panel .clock {
   font-weight: bold;
@@ -45,8 +49,8 @@ window.tuna-greeter .login-dialog-banner {
 /* .login-dialog-user-selection-box: clear of the panel and the bottom
    button group; the list view 25em. */
 window.tuna-greeter .login-dialog-user-selection-box {
-  padding-top: 4em;
-  padding-bottom: 8em;
+  margin-top: 4em;
+  margin-bottom: 8em;
 }
 window.tuna-greeter .login-dialog-user-list-view {
   min-width: 366px;
@@ -124,12 +128,18 @@ window.tuna-greeter .login-dialog-prompt-entry-area {
    room for the next button at the end. */
 window.tuna-greeter entry.login-dialog-prompt-entry {
   min-height: 45px;
-  padding: 0 2.5em 0 12px;
+  padding: 0;
   border-radius: 12px;
   background-color: #2e2e33;
   color: #fafafb;
   box-shadow: none;
   outline: none;
+}
+window.tuna-greeter entry.login-dialog-prompt-entry > text {
+  margin-left: 12px;
+}
+window.tuna-greeter entry.login-dialog-prompt-entry > :last-child {
+  margin-right: 2.5em;
 }
 window.tuna-greeter entry.login-dialog-prompt-entry:focus-within {
   box-shadow: inset 0 0 0 2px rgba(53, 132, 228, 0.5);
@@ -199,13 +209,31 @@ window.tuna-greeter .login-screen-panel menubutton.panel-button > button:hover {
   background-color: rgba(250, 250, 251, 0.1);
 }
 
+/* The login screen's menus: the theme's 8px padding and 1px border as
+   the child's margin and an outline. */
+window.tuna-greeter popover.quick-settings > contents,
+window.tuna-greeter popover.input-source-popup > contents,
+window.tuna-greeter popover.login-dialog-auth-menu-button-popup > contents {
+  padding: 0;
+  border-width: 0;
+  outline: 1px solid rgba(0, 0, 0, 0.14);
+  outline-offset: -1px;
+}
+window.tuna-greeter popover.input-source-popup > contents > *,
+window.tuna-greeter popover.login-dialog-auth-menu-button-popup > contents > * {
+  margin: 9px;
+}
+
 /* Quick settings and the accessibility menu (.quick-settings, GNOME
    Shell 51): 18px padding, 36px corners, 176x48 pill toggles 12px
    apart, 38px round icon buttons. */
 window.tuna-greeter popover.quick-settings > contents {
-  padding: 18px;
   border-radius: 36px;
-  min-width: 364px;
+  /* 364px inside the padding and border. */
+  min-width: 402px;
+}
+window.tuna-greeter popover.quick-settings > contents > * {
+  margin: 19px;
 }
 window.tuna-greeter popover.quick-settings .quick-toggle {
   min-width: 149px;
@@ -272,7 +300,7 @@ window.tuna-greeter .end-session-dialog .message-dialog-title {
   font-weight: 800;
 }
 window.tuna-greeter .end-session-dialog .modal-dialog-button-box {
-  padding: 0 24px 24px;
+  margin: 0 24px 24px;
 }
 window.tuna-greeter .end-session-dialog button.modal-dialog-button {
   min-height: 40px;
@@ -295,6 +323,13 @@ window.tuna-greeter.high-contrast button.login-dialog-not-listed-button,
 window.tuna-greeter.high-contrast popover.quick-settings .quick-toggle {
   box-shadow: inset 0 0 0 2px #ffffff;
   color: #ffffff;
+}
+/* libadwaita's high-contrast popover border, on the outline standing in
+   for it (#3312). */
+window.tuna-greeter.high-contrast popover.quick-settings > contents,
+window.tuna-greeter.high-contrast popover.input-source-popup > contents,
+window.tuna-greeter.high-contrast popover.login-dialog-auth-menu-button-popup > contents {
+  outline-color: rgba(255, 255, 255, 0.5);
 }
 window.tuna-greeter.high-contrast row.login-dialog-user-list-item {
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.5);
