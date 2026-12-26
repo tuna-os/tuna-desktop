@@ -35,6 +35,11 @@ use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Folder, Following, Syncing};
 use zbus::Connection;
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/support/write_executable.rs"
+));
+
 struct Session<E = MockRemote> {
     root: String,
     remote: Arc<E>,
@@ -500,9 +505,7 @@ fn open_with_fake_gio(session: &Session, path: &str) -> (ExitStatus, String, Opt
     let _ = std::fs::remove_file(&log);
     std::fs::create_dir_all(&bin).unwrap();
     let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display());
-    std::fs::write(bin.join("gio"), script).unwrap();
-    let executable = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(bin.join("gio"), executable).unwrap();
+    write_executable(&bin.join("gio"), &script);
     let search = std::env::var("PATH").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
         .args(["open", path])

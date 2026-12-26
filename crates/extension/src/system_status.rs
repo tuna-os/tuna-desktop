@@ -319,9 +319,13 @@ impl Subscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{File, Permissions};
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs::File;
     use std::time::SystemTime;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/write_executable.rs"
+    ));
 
     const STAGED_AT: u64 = 1_700_000_000;
 
@@ -343,8 +347,9 @@ mod tests {
     }
 
     fn fake_bootc(root: &Path, script: &str) {
-        let path = write(root, BOOTC, &format!("#!/bin/sh\n{script}\n"));
-        std::fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+        // Creates the parent directory; the child then fills the file.
+        let path = write(root, BOOTC, "");
+        write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
     }
 
     /// Poll as a host does until the restart state is known.
