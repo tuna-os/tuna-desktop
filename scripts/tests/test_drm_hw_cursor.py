@@ -418,6 +418,55 @@ class ColourLegTest(unittest.TestCase):
         self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", host)
         self.assertNotIn("D-CURSOR", host)
 
+    def lifecycle(self, *argv):
+        """Run the guest agent's root entry point (tuna-vm-lifecycle) on `argv`
+        with the helper it dispatches to stubbed out. Returns the helper's
+        command lines and what main() printed."""
+        lifecycle = ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        owner = types.SimpleNamespace(pw_uid=1000)
+        with mock.patch("pwd.getpwnam", return_value=owner):
+            namespace = runpy.run_path(str(lifecycle), run_name="lifecycle")
+        calls = []
+
+        def run(command, **options):
+            calls.append((command, options))
+            return types.SimpleNamespace(stdout='{"flag": "1"}', stderr="", returncode=0)
+
+        out = io.StringIO()
+        with mock.patch.object(namespace["subprocess"], "run", run), \
+                mock.patch.object(namespace["os"], "geteuid", return_value=0), \
+                mock.patch.object(sys, "argv", ["tuna-vm-lifecycle", *argv]), \
+                contextlib.redirect_stdout(out):
+            namespace["main"]()
+        return calls, out.getvalue()
+
+    def test_the_lifecycle_entry_point_dispatches_hw_cursor_to_the_colour_helper(self):
+        calls, printed = self.lifecycle("colour", "hw-cursor", '{"nonce": "n"}')
+        self.assertEqual([call[0] for call in calls],
+                         [["/usr/libexec/tuna-vm-colour", "hw-cursor", '{"nonce": "n"}']])
+        self.assertEqual(printed.strip(), '{"flag": "1"}')
+        # It must wait longer than the helper's own journal read.
+        helper = (ROOT / "packaging/marlin/vm-lane/tuna-vm-colour").read_text()
+        read = int(re.search(r"errors='replace', timeout=(\d+)\)", helper).group(1))
+        self.assertGreater(calls[0][1]["timeout"], read)
+
+    def test_the_lifecycle_entry_point_still_refuses_an_unknown_colour_operation(self):
+        with self.assertRaisesRegex(ValueError, "colour requires one fixed operation"):
+            self.lifecycle("colour", "hw-cursors", "{}")
+
+    def test_every_operation_the_host_and_the_helper_know_passes_the_lifecycle_allowlist(self):
+        import ast
+        helper = (ROOT / "packaging/marlin/vm-lane/tuna-vm-colour").read_text()
+        schemas = next(node.value for node in ast.walk(ast.parse(helper))
+                       if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SCHEMAS")
+        operations = {key.value for key in schemas.keys}
+        host = (ROOT / "scripts/lib/colour_vm.py").read_text()
+        self.assertEqual(operations, set(re.findall(r"invoke\('([a-z-]+)'", host)))
+        for operation in sorted(operations):
+            with self.subTest(operation=operation):
+                calls, _ = self.lifecycle("colour", operation, "{}")
+                self.assertEqual(calls[0][0][:2], ["/usr/libexec/tuna-vm-colour", operation])
+
 
 class HotplugStormTest(unittest.TestCase):
     """The hotplug storm's second run, with the flag."""
