@@ -109,7 +109,8 @@ the thread's boundary runs.
     - (ii) No regression in the performance and pointer lanes with the flag
       on. Partly covered. The flag-on performance run passed and was read
       ([as read](#as-read-the-flag-on-performance-run)). Still open: the DRM
-      lanes that run without the flag, and CI's confirmation of
+      lanes that run without the flag, the `marlin-vm` legs other than
+      integration, and CI's confirmation of
       `D-CURSOR-PLANE-LANES` ([as built](#as-built-the-flag-on-proof-passes)),
       which no run has recorded yet.
     - (iii) The cursor stays responsive on a physical device under memory
@@ -251,20 +252,32 @@ passes; until it has passed them, they are no evidence.
   use, since the guest's vkms may have primary planes only. The proof
   writes `hw-cursor.json` as its receipt. It adds no gate to
   `D-CURSOR-PLANE-LANES`.
+- Added on 2026-12-26: the integration leg of `marlin-vm` (artifact
+  `marlin-vm-integration`) runs its Tuna session with `TUNA_HW_CURSOR=1`.
+  Only its image layer, `packaging/marlin/vm-lane/Containerfile.protocol-clients`,
+  sets it, in the session's `environment.d`; the lifecycle, autotz, colour,
+  explicit-sync and reference legs and the fresh-accounts boot do not. The
+  app-integration boot's `app-hw-cursor` probe reads the session's flag, the
+  compositor's `tuna-input` thread and the journal's cursor plane lines. With
+  the flag, V-PROTOCOL-CLIENTS, the last gate, fails unless the thread exists
+  and no refused plane call was logged during the whole boot, and
+  `app-integration/hw-cursor.json` is the receipt. It does not require a cursor
+  plane in use, since virtio-vga may offer none. Without the flag the gates are
+  unchanged. It adds no gate to `D-CURSOR-PLANE-LANES`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
 
 Which lanes build a DRM backend, and so can read the flag at all:
 
-- With the flag, in these passes: `drm-smoke`, `hotplug` and `colour-native`,
-  as above. Other
+- With the flag, in these passes: `drm-smoke`, `hotplug`, `colour-native` and
+  the integration leg of `marlin-vm`, as above. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
   `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours). The hotplug
   storm and the idle wakeup and scroll parity proofs run both ways. The
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
-- Without it: the rest of `scripts/tuna-drm-smoke`, the installed-VM lanes
-  (`marlin-vm`), the other colour-native passes, and the performance samples
+- Without it: the rest of `scripts/tuna-drm-smoke`, the other legs of
+  `marlin-vm`, the other colour-native passes, and the performance samples
   (`.github/workflows/performance-baseline.yml`) unless dispatched with
   `hw_cursor`.
 - The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on
@@ -286,8 +299,8 @@ GNOME fixture.
 The first such run has been read
 ([as read](#as-read-the-flag-on-performance-run)). `D-CURSOR-COST` still
 records software-rendering figures from vkms without a threshold. (ii) stays
-open for the DRM lanes listed without the flag and for the CI confirmation of
-`D-CURSOR-PLANE-LANES`.
+open for the DRM lanes listed without the flag, the other `marlin-vm` legs and
+the CI confirmation of `D-CURSOR-PLANE-LANES`.
 
 ### As read: the flag-on performance run
 
@@ -437,8 +450,8 @@ numbers below come from its `perf-gate.json`. The artifact is not committed.
   [as read](#as-read-the-flag-on-performance-run): all enforced budgets
   passed in run 51966505372, and the `tuna-input` thread was confirmed in
   each Tuna session.
-- Open: the rest of (d)(ii) (the DRM lanes without the flag, and CI's
-  confirmation of `D-CURSOR-PLANE-LANES`), then (iii), the check on a physical
+- Open: the rest of (d)(ii) (the DRM lanes without the flag, the other
+  `marlin-vm` legs, and CI's confirmation of `D-CURSOR-PLANE-LANES`), then (iii), the check on a physical
   device under memory pressure
   ([runbook](../hardware-qualification.md#cursor-under-memory-pressure-1931)),
   and (iv).

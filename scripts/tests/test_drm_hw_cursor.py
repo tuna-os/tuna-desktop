@@ -286,6 +286,62 @@ class ColourProofTest(unittest.TestCase):
                               r'--backend drm --hdr .*--artifacts "\$ARTIFACTS/colour-hdr-hw-cursor" && TUNA_SDR_SCANOUT=1')
 
 
+class InstalledVmTest(unittest.TestCase):
+    """The flag-on check of marlin-vm's integration leg (#1931), from what
+    the guest probe `app-hw-cursor` read in the installed session."""
+
+    def sample(self, **changes):
+        return {"flag": "1", "pid": 7, "threads": THREADS, "log": "", **changes}
+
+    def test_without_the_flag_nothing_is_checked(self):
+        for sample in (self.sample(flag=None, threads=["tuna-compositor"], log=REFUSAL), {"flag": None},
+                       self.sample(flag="0", threads=[])):
+            self.assertIsNone(hw.guest_receipt(sample, "app-integration"))
+
+    def test_the_thread_and_a_clean_log_pass_with_no_plane_in_use(self):
+        got = hw.guest_receipt(self.sample(log="tuna-compositor: drm: Virtual-1: cursor plane in use\n"),
+                               "app-integration")
+        self.assertEqual(got, {"lifecycle": "app-integration", "pid": 7, "flag": "TUNA_HW_CURSOR=1",
+                               "thread": "tuna-input", "problems": []})
+
+    def test_a_missing_thread_is_a_problem(self):
+        got = hw.guest_receipt(self.sample(threads=["tuna-compositor"]), "app-integration")
+        self.assertEqual(len(got["problems"]), 1, got)
+        self.assertIn("no tuna-input thread", got["problems"][0])
+
+    def test_a_refused_plane_call_is_a_problem(self):
+        got = hw.guest_receipt(self.sample(log="unrelated\n" + REFUSAL + "\n"), "app-integration")
+        self.assertEqual(got["problems"], [REFUSAL])
+
+    def test_no_compositor_process_is_a_problem(self):
+        got = hw.guest_receipt(self.sample(pid=None, threads=[]), "app-integration")
+        self.assertEqual(len(got["problems"]), 1, got)
+        self.assertIn("tuna-compositor process", got["problems"][0])
+
+    def test_only_the_integration_leg_sets_the_flag(self):
+        lane = ROOT / "packaging/marlin/vm-lane"
+        protocol = (lane / "Containerfile.protocol-clients").read_text()
+        self.assertRegex(protocol, r"TUNA_HW_CURSOR=1\\n.*>> /usr/share/tuna-vm/environment\.conf")
+        others = [path for path in sorted(lane.glob("Containerfile*")) if path.name != "Containerfile.protocol-clients"]
+        self.assertGreater(len(others), 5)
+        for other in others:
+            self.assertFalse("TUNA_HW_CURSOR" in other.read_text(), other.name)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(ci, r'if \[\[ "\$MATRIX_PROFILE" == integration \]\]; then\n\s+sudo podman build -f '
+                             r'packaging/marlin/vm-lane/Containerfile\.protocol-clients ')
+        self.assertEqual(ci.count("Containerfile.protocol-clients"), 1)
+
+    def test_the_probe_and_the_lane_read_it_back_into_the_integration_artifacts(self):
+        probe = (ROOT / "packaging/marlin/vm-lane/tuna-vm-app-integration").read_text()
+        self.assertIn('action == "app-hw-cursor"', probe)
+        self.assertIn("TUNA_HW_CURSOR", probe)
+        lane = (ROOT / "scripts/lib/vm_app_integration.py").read_text()
+        self.assertIn("drm_hw_cursor.guest_receipt(", lane)
+        self.assertIn('"hw-cursor.json"', lane)
+        self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", lane)
+        self.assertNotIn('"V-HW-CURSOR', lane)
+
+
 class HotplugStormTest(unittest.TestCase):
     """The hotplug storm's second run, with the flag."""
 
