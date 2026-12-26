@@ -1496,6 +1496,20 @@ class HardwareCursorTookEffect(unittest.TestCase):
         self.assertIs(result["input_thread"], True)
         self.assertIn("boottime_s", result)
 
+    def test_probe_skips_a_thread_that_exited_during_the_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "700/task/699").mkdir(parents=True)
+            (root / "700/task/701").mkdir()
+            (root / "700/task/701/comm").write_text("tuna-input\n")
+            real_path = phase.Path
+            with patch.object(phase, "tuna_process", return_value={"pid": 700}), \
+                 patch.object(phase, "Path", side_effect=lambda path: root if path == "/proc" else real_path(path)):
+                self.assertIs(phase.tuna_input_thread(), True)
+                (root / "700/task/701/comm").write_text("tuna-compositor\n")
+                with self.assertRaisesRegex(RuntimeError, "no tuna-input thread"):
+                    phase.tuna_input_thread()
+
     def test_probe_fails_without_the_input_thread(self):
         with self.assertRaisesRegex(RuntimeError, "no tuna-input thread"):
             self.probe(["tuna-compositor", "tuna-inputs"])

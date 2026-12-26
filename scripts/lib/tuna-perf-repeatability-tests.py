@@ -293,6 +293,11 @@ class Repeatability(unittest.TestCase):
                                    ('stock', 'Check budgets against the paired GNOME 51 run')):
             step = source.split(f'      - name: Measure three alternating {profile} pairs\n', 1)[1].split(following, 1)[0]
             self.assertIn("          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}\n", step)
+        self.assertIn("name: marlin-performance${{ inputs.hw_cursor && '-hw-cursor' || '' }}\n", source)
+        validation = source.split('Validate compact disk export request', 1)[1].split('python3-yaml', 1)[0]
+        self.assertIn('HW_CURSOR: ${{ inputs.hw_cursor }}', validation)
+        for export in ('"$EXPORT_ONLY" == true', '"$EXPORT_DISK" == stock', '"$EXPORT_DISK" == diagnostic'):
+            self.assertIn(export, validation.split('hw_cursor cannot be combined', 1)[0].split('HW_CURSOR" == true', 1)[1])
         session = (ROOT / 'packaging/marlin/perf/tuna-perf-session').read_text()
         self.assertNotIn('TUNA_HW_CURSOR', session)
         container = (ROOT / 'packaging/marlin/perf/Containerfile').read_text()

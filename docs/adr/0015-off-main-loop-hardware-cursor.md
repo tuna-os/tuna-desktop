@@ -265,7 +265,11 @@ and pull request runs still do not set it. With it, both profiles build the
 Tuna session with `TUNA_HW_CURSOR=1`, label their reports
 `observer_hw_cursor=true`, and fail a Tuna run whose `tuna-compositor` has no
 `tuna-input` thread. A cursor plane in use is not required. Sampled metrics and
-budgets are unchanged.
+budgets are unchanged. Such a run uploads `marlin-performance-hw-cursor`, not
+`marlin-performance`, so the site never publishes it as the default benchmark;
+the gate result and summary say it ran with the flag, and `tuna-perf-gate
+propose` refuses it. It cannot be combined with a disk export, which builds a
+GNOME fixture.
 
 No performance result is claimed with the flag on until such a run has been
 read, and `D-CURSOR-COST` records software-rendering figures from vkms without a

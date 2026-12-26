@@ -482,9 +482,13 @@ def tuna_process():
 def tuna_input_thread():
     """A TUNA_HW_CURSOR=1 run must have the compositor's input thread."""
     tasks = Path('/proc') / str(tuna_process()['pid']) / 'task'
-    if not any((task / 'comm').read_text() == 'tuna-input\n' for task in tasks.iterdir()):
-        raise RuntimeError('measured tuna-compositor has no tuna-input thread')
-    return True
+    for task in tasks.iterdir():
+        try:
+            if (task / 'comm').read_text() == 'tuna-input\n':
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the thread exited after the listing
+    raise RuntimeError('measured tuna-compositor has no tuna-input thread')
 
 
 def tuna_journal(identity, cursor=None):
