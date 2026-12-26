@@ -1,5 +1,5 @@
 //! A FUSE file system at a drive's public root (ADR 0020, sub-slices 3a-2a,
-//! 3d-2a, 3d-2b-1 and 3d-2b-2a). The service mounts new drive folders with it under
+//! 3d-2a, 3d-2b-1, 3d-2b-2a and 3d-2b-2b). The service mounts new drive folders with it under
 //! `--placeholders` (3a-2b).
 //!
 //! A folder shows the entries of the content folder and, where that has none
@@ -14,8 +14,9 @@
 //! has, can be removed and renamed, in the content folder only: nothing is
 //! removed or renamed on the server, and the old name of a file is hidden until
 //! it changes there. Online-only files and server folders cannot be removed or
-//! renamed, no rename takes anything past the depth limit, and nothing can be
-//! linked. Free space is that of the content folder.
+//! renamed, and no rename takes anything past the depth limit. Symlinks can be
+//! made, and are not synced, and local files can be hard-linked, each name
+//! with a number of its own. Free space is that of the content folder.
 //!
 //! Nothing here logs: names and errors may be private.
 
@@ -344,7 +345,13 @@ fn local_attr(inode: u64, kind: FileType, stat: &Stat) -> FileAttr {
     };
     let modified = time(stat.st_mtime, stat.st_mtime_nsec as u32);
     let perm = (stat.st_mode & 0o777) as u16;
+    // Of a file with more than one name, also as each has its own number.
+    let nlink = match kind {
+        FileType::Directory => 2,
+        _ => stat.st_nlink as u32,
+    };
     FileAttr {
+        nlink,
         atime: time(stat.st_atime, stat.st_atime_nsec as u32),
         ctime: time(stat.st_ctime, stat.st_ctime_nsec as u32),
         uid: stat.st_uid,
@@ -758,6 +765,45 @@ impl View {
         self.attributes(&path)
     }
 
+    /// The [`target`](Self::target) of a new name for a symlink, which is not
+    /// synced, or for a file if `file`. No name that is shown is taken.
+    fn link_path(&self, folder: u64, name: &OsStr, file: bool) -> Result<RelPath, Errno> {
+        let path = self.target(folder, name, MAX_DEPTH)?;
+        match self.item(&path) {
+            Ok(_) => return Err(Errno::EEXIST),
+            Err(error) if error.code() == Errno::ENOENT.code() => {}
+            Err(error) => return Err(error),
+        }
+        // A symlink in the place of a file of the remote would fail every sync.
+        if !file && self.drive.has_remote_file(&path) {
+            return Err(Errno::EPERM);
+        }
+        let made = self.drive.tree().make_parents(&path);
+        made.map_err(|error| io_errno(&error))?;
+        Ok(path)
+    }
+
+    /// A new symlink to `target`, which is never followed here.
+    fn symlink(&self, folder: u64, name: &OsStr, target: &Path) -> Result<FileAttr, Errno> {
+        let path = self.link_path(folder, name, false)?;
+        let made = self.drive.tree().symlink(&path, target);
+        made.map_err(|error| io_errno(&error))?;
+        self.attributes(&path)
+    }
+
+    /// Another name, with a number of its own, for the local file or symlink
+    /// at `inode`. Nothing is made on the server because of it.
+    fn link(&self, inode: u64, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
+        let from = self.path(inode)?.ok_or(Errno::EPERM)?;
+        let source = self.local_file(&from)?;
+        let file = file_type(&source) == Some(FileType::RegularFile);
+        let to = self.link_path(folder, name, file)?;
+        let linked = self.drive.tree().hard_link(&from, &to);
+        linked.map_err(|error| io_errno(&error))?;
+        self.drive.unhide(&to);
+        self.attributes(&to)
+    }
+
     /// Changes size, permissions, owner or times of a local item. `open` is
     /// the file of the handle that asks, if one does.
     fn change(&self, inode: u64, changes: &SetAttr, open: Option<&File>) -> Result<Changed, Errno> {
@@ -889,7 +935,7 @@ fn read_at(file: &File, offset: u64, size: u32) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-/// Linking and making special files are refused.
+/// Making special files is refused.
 struct DriveFs {
     view: Arc<View>,
     handles: Arc<Handles>,
@@ -1171,25 +1217,31 @@ impl Filesystem for DriveFs {
     fn link(
         &self,
         _req: &Request,
-        _ino: INodeNo,
-        _newparent: INodeNo,
-        _newname: &OsStr,
+        ino: INodeNo,
+        newparent: INodeNo,
+        newname: &OsStr,
         reply: ReplyEntry,
     ) {
-        reply.error(Errno::EPERM);
+        match self.view.link(ino.0, newparent.0, newname) {
+            Ok(attributes) => reply.entry(&TTL, &attributes, Generation(0)),
+            Err(error) => reply.error(error),
+        }
     }
 
     fn symlink(
         &self,
         _req: &Request,
-        _parent: INodeNo,
-        _link_name: &OsStr,
-        _target: &Path,
+        parent: INodeNo,
+        link_name: &OsStr,
+        target: &Path,
         _owner: Owner,
         _security_contexts: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        reply.error(Errno::EPERM);
+        match self.view.symlink(parent.0, link_name, target) {
+            Ok(attributes) => reply.entry(&TTL, &attributes, Generation(0)),
+            Err(error) => reply.error(error),
+        }
     }
 
     fn read(
@@ -1539,6 +1591,150 @@ mod tests {
         assert!(fixture.content.join("docs/new").is_file());
         assert_eq!(folder(docs, ".Trash"), None);
         assert_eq!(fixture.remote.fetches(), 0);
+    }
+
+    fn symlinked(fixture: &Fixture, folder: u64, name: &str, target: &str) -> Option<i32> {
+        let made = fixture
+            .view
+            .symlink(folder, OsStr::new(name), Path::new(target));
+        code(made)
+    }
+
+    fn linked(fixture: &Fixture, from: &str, folder: u64, name: &str) -> Option<i32> {
+        let inode = fixture.stat(from).unwrap().ino.0;
+        code(fixture.view.link(inode, folder, OsStr::new(name)))
+    }
+
+    #[test]
+    fn a_symlink_is_made_in_the_content_folder_and_not_synced() {
+        let fixture = fixture(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        // Any target, and a server folder is made first.
+        assert_eq!(symlinked(&fixture, docs, "link", "/no/../where"), None);
+        let link = fixture.content.join("docs/link");
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("/no/../where"));
+        assert_eq!(fixture.stat("docs/link").unwrap().kind, FileType::Symlink);
+        synced(&fixture);
+        assert_eq!(fixture.remote.paths(), ["a.txt", "docs/b.txt"]);
+        assert_eq!(fixture.remote.fetches(), 0);
+    }
+
+    #[test]
+    fn links_take_no_name_that_is_taken_or_forbidden() {
+        let fixture = fixture(&[("a", "one"), ("gone", "two"), ("docs/b", "three")]);
+        fixture.view.drive.open("gone", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "gone"), None);
+        fs::write(fixture.content.join("local"), "mine").unwrap();
+        fs::create_dir(fixture.content.join("mine")).unwrap();
+        assert_eq!(symlinked(&fixture, ROOT, "link", "local"), None);
+        let error = |error: Os| Some(error.raw_os_error());
+        for name in ["a", "docs", "local", "link", ".nomedia"] {
+            let result = symlinked(&fixture, ROOT, name, "x");
+            assert_eq!(result, error(Os::EXIST), "{name}");
+            for from in ["local", "link"] {
+                let result = linked(&fixture, from, ROOT, name);
+                assert_eq!(result, error(Os::EXIST), "{from} {name}");
+            }
+        }
+        for name in ["gone", ".Trash"] {
+            let result = symlinked(&fixture, ROOT, name, "x");
+            assert_eq!(result, error(Os::PERM), "{name}");
+            let result = linked(&fixture, "link", ROOT, name);
+            assert_eq!(result, error(Os::PERM), "{name}");
+        }
+        assert_eq!(linked(&fixture, "local", ROOT, ".Trash"), error(Os::PERM));
+        // Online-only, a folder and what only the mount has.
+        for from in ["a", "docs", "mine", ".nomedia"] {
+            let result = linked(&fixture, from, ROOT, "new");
+            assert_eq!(result, error(Os::PERM), "{from}");
+        }
+        assert!(!fixture.content.join("new").exists());
+        assert_eq!(fixture.remote.fetches(), 1);
+    }
+
+    #[test]
+    fn a_hard_link_is_another_name_with_its_own_number() {
+        let mut fixture = fixture(&[("docs/b.txt", "two")]);
+        let docs = fixture.stat("docs").unwrap().ino.0;
+        let temporary = ".goutputstream-ABC123";
+        drop(made(&fixture, temporary, "sent"));
+        assert_eq!(linked(&fixture, temporary, docs, "sent"), None);
+        let (old, new) = (fixture.stat(temporary), fixture.stat("docs/sent"));
+        let (old, new) = (old.unwrap(), new.unwrap());
+        assert_ne!(old.ino, new.ino);
+        assert_eq!((old.nlink, new.nlink), (2, 2));
+        assert_eq!(remove(&fixture, ROOT, temporary), None);
+        assert_eq!(fixture.stat("docs/sent").unwrap().nlink, 1);
+        synced(&fixture);
+        assert_eq!(fixture.remote.paths(), ["docs/b.txt", "docs/sent"]);
+        assert_eq!(fixture.remote.read("docs/sent").as_deref(), Some("sent"));
+        fixture.remote.set_offline(true);
+        fixture.restart();
+        assert_eq!(fixture.stat("docs/sent").unwrap().ino, new.ino);
+    }
+
+    #[test]
+    fn a_hard_link_takes_a_hidden_name() {
+        let fixture = fixture(&[("a", "one")]);
+        fixture.view.drive.open("a", &|_| {}).unwrap();
+        assert_eq!(remove(&fixture, ROOT, "a"), None);
+        drop(made(&fixture, "new", "mine"));
+        assert_eq!(linked(&fixture, "new", ROOT, "a"), None);
+        assert_eq!(fixture.names(ROOT), [".nomedia", "a", "new"]);
+        synced(&fixture);
+        assert_eq!(fixture.remote.read("a").as_deref(), Some("mine"));
+    }
+
+    /// An open handle keeps both names of its file, whenever the second was
+    /// made and also once the name it was opened by is gone.
+    #[test]
+    fn an_open_file_stays_protected_under_every_name() {
+        for open_first in [true, false] {
+            let fixture = fixture(&[]);
+            let drive = &fixture.view.drive;
+            let written = made(&fixture, "a", "mine");
+            let written = open_first.then_some(written);
+            assert_eq!(linked(&fixture, "a", ROOT, "b"), None);
+            let opened = written.unwrap_or_else(|| {
+                let inode = fixture.stat("a").unwrap().ino.0;
+                let opened = fixture.view.open(inode, OFlags::WRONLY).ok().unwrap();
+                opened.ok().unwrap()
+            });
+            synced(&fixture);
+            assert_eq!(remove(&fixture, ROOT, "a"), None);
+            fixture.remote.write("b", "theirs");
+            let refused = drive.free_up_space("b", &|_| {});
+            assert!(refused.is_err(), "{open_first}");
+            synced(&fixture);
+            assert_eq!(local(&fixture, "b").as_deref(), Some("mine"));
+            opened.0.write_all_at(b"more", 0).unwrap();
+            assert_eq!(local(&fixture, "b").as_deref(), Some("more"));
+            drop(opened);
+            synced(&fixture);
+            synced(&fixture);
+            assert_eq!(local(&fixture, "b").as_deref(), Some("theirs"));
+            let copy = fixture.remote.read("b (conflicted copy)");
+            assert_eq!(copy.as_deref(), Some("more"), "{open_first}");
+        }
+    }
+
+    /// A sync and Free up space replace or remove one name, and never write
+    /// the file that the other name has too.
+    #[test]
+    fn a_sync_of_one_name_leaves_the_content_of_the_other() {
+        let fixture = fixture(&[]);
+        drop(made(&fixture, "a", "mine"));
+        assert_eq!(linked(&fixture, "a", ROOT, "b"), None);
+        synced(&fixture);
+        fixture.remote.write("a", "theirs");
+        synced(&fixture);
+        assert_eq!(local(&fixture, "a").as_deref(), Some("theirs"));
+        assert_eq!(local(&fixture, "b").as_deref(), Some("mine"));
+        assert_eq!(linked(&fixture, "b", ROOT, "c"), None);
+        synced(&fixture);
+        fixture.view.drive.free_up_space("b", &|_| {}).unwrap();
+        assert_eq!(local(&fixture, "b"), None);
+        assert_eq!(local(&fixture, "c").as_deref(), Some("mine"));
     }
 
     #[test]

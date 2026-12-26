@@ -1549,9 +1549,10 @@ open call, not a file on disk.
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
 3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a,
-   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1 and 3d-2b-2a are done, of the sub-slices 3a to 3g
-   under [Placeholders on disk](#placeholders-on-disk). The service mounts new
-   drive folders only with `--placeholders`. 3d-2b-2b, links, is next.
+   3a-2b, 3b, 3c, 3d-1, 3d-2a, 3d-2b-1, 3d-2b-2a and 3d-2b-2b are done, of the
+   sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk). The
+   service mounts new drive folders only with `--placeholders`. 3e, entering and
+   leaving, is next.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
@@ -1559,7 +1560,7 @@ open call, not a file on disk.
 ## Placeholders on disk
 
 **Decided; only sub-slices 3a-1, 3a-2a, 3a-2b, 3b, 3c, 3d-1, 3d-2a,
-3d-2b-1 and 3d-2b-2a are implemented.** This is the design
+3d-2b-1, 3d-2b-2a and 3d-2b-2b are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
 size and time in listings, the catalogue and its file, a mount of them
 ([`mount`](../../crates/clouddrive/src/mount.rs)), what keeps programs from
@@ -1654,6 +1655,26 @@ folders that only this device has:
 - A folder whose file was removed during its upload is a server folder.
 - A folder that shows nothing but holds what the mount does not show, such as a
   pipe or a temporary file of the service, is `ENOTEMPTY`.
+
+As built in 3d-2b-2b, which lifts the refusal of `link` and `symlink`:
+
+- A symbolic link is made in the content folder, with any target, which the
+  service never follows. It is shown and read back, and not synced. A shown
+  name, also of an online-only item, is `EEXIST`. A name where the remote may
+  have a file, hidden ones included, is `EPERM`.
+- A hard link can be made of a local file or symbolic link. Of an online-only
+  item, the mount's `.nomedia` or a folder it is `EPERM`. It never replaces
+  anything. A file may take a hidden name, as a new file may; a symbolic link
+  may not. A sync uploads each name of a file as a file of its own.
+- This differs from a real folder. Each name has its own inode number, so
+  programs cannot tell that two names are one file, though `stat` reports the
+  link count of the content file. The kernel caches each name's content by
+  itself, so a program that holds one open may not see what is written through
+  the other until it opens again. And the names can come apart: a download or
+  Free up space replaces or removes one name and never writes into the file, so
+  the other keeps the old content.
+- While a file is open through the mount, every name of it is left alone, also
+  once the name it was opened by is removed.
 
 3a-2b differs from the design below, or does not yet have it, in this:
 
@@ -2054,8 +2075,8 @@ work and a missing `/dev/fuse` fails the job.
 | 3d-1 (done) | Files open through the mount are left alone; `.xdp-*` left out. The mount stays read-only | `sync_leaves_an_open_file_alone`, `mount_open_file_is_left_alone_until_closed`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-OPEN` |
 | 3d-2a (done) | Writes and truncate; new files and folders; `chmod` and times of local items. Delete, rename and links are refused | `mount_write_uploads`, `mount_write_of_an_online_only_file_offline_changes_nothing`, `mount_write_conflict_keeps_both` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3d-2b-1 (done) | Replace, delete and rename of files, with the hidden marks | `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `a_new_file_at_a_freed_name_takes_its_base`, `mount_open_file_is_left_alone_after_a_rename` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_link_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3d-2b-2b | Links, as above | | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2a (done) | Delete and rename of folders, the server folders, and stand-ins as above | `mount_refuses_to_remove_or_rename_a_server_folder`, `mount_removes_and_renames_local_folders`, `mount_rename_of_a_folder_during_an_upload_loses_nothing`, `stand_ins_act_as_in_a_real_folder`, `mount_refuses_special_files_and_online_only_changes` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3d-2b-2b (done) | Links, as above | `mount_makes_symlinks_that_are_not_synced`, `mount_hard_links_local_files`, `mount_refuses_links_over_remote_files` | `G-CLOUDDRIVE-MOUNT-WRITE` |
 | 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
