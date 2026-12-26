@@ -813,7 +813,7 @@ class AlarmConfigFailure(unittest.TestCase):
             n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
     def expire(self, alarms, observation, guest_error=None, remapped=False, press_error=None,
-               remap_error=None, restarted=False, restart_error=None):
+               remap_error=None, restarted=False, restart_error=None, drawn=False):
         from core_apps_web import alarm_config_content
         from vm_native_desktop import NativeDesktop
         expired = TimeoutError(self.EXPIRED)
@@ -857,6 +857,8 @@ class AlarmConfigFailure(unittest.TestCase):
                 pressed.append((name, role))
 
             def observe(self, label, actor):
+                if label.endswith('-drawn'):
+                    return {'frame_path': 'frame.png', 'frame_bounds': [0, 0, 870, 690]}
                 if label.endswith('-restarted'):
                     return {'nodes': label_after_restart}
                 return {'nodes': reported}
@@ -865,22 +867,49 @@ class AlarmConfigFailure(unittest.TestCase):
                 if restart_error is not None:
                     raise restart_error
                 restarts.append(search_name)
-                return actor
+                return actor | {'window_id': 2}
 
             def guest(self, domain, operation, **arguments):
                 reads.append((domain, operation, arguments))
                 if guest_error is not None:
                     raise guest_error
                 return {'values': {'alarms': alarms}}
-        with self.assertRaises(TimeoutError) as caught:
-            alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+        failure = None
+        with mock.patch('core_apps_web._ocr_frame', return_value='07:05\nCore-alarm-x' if drawn else '07:05'):
+            try:
+                self.passed = alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5)
+            except TimeoutError as error:
+                failure = error
         self.assertEqual(reads, [('web', 'state', {'app': 'org.gnome.clocks'})])
-        return expired, caught.exception
+        return expired, failure
+
+    def unnamed_row(self):
+        """Run 51857517359: the row holds its controls and no label at all."""
+        return {'nodes': [node for node in self.tree()['nodes'] if node['role'] != 'label']}
+
+    def test_a_drawn_name_reported_after_restart_passes_and_says_so(self):
+        _, failure = self.expire([self.SAVED], self.unnamed_row(), restarted=True, drawn=True)
+        self.assertIsNone(failure)
+        actor, record = self.passed
+        self.assertEqual(actor, self.ACTOR | {'window_id': 2})
+        self.assertEqual((record['accessible_name'], record['drawn_after_add']), ('only-after-restart', True))
+
+    def test_the_restart_reading_never_excuses_a_product_failure(self):
+        filtered = self.tree()
+        next(n for n in filtered['nodes'] if n['role'] == 'label').update(name='core-alarm-x', showing=False)
+        cases = {'not drawn': dict(drawn=False), 'not persisted': dict(alarms=[]),
+                 'no name after restart': dict(restarted=False), 'label filtered out': dict(observation=filtered),
+                 'no row': dict(observation={'nodes': self.tree()['nodes'][:2]})}
+        for case, change in cases.items():
+            with self.subTest(case):
+                arguments = dict(alarms=[self.SAVED], observation=self.unnamed_row(), restarted=True, drawn=True) | change
+                _, failure = self.expire(**arguments)
+                self.assertIsInstance(failure, TimeoutError)
 
     def test_persisted_alarm_still_fails_and_describes_its_row(self):
         tree = self.tree()
         _, failure = self.expire([self.SAVED], tree)
-        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; '
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; name drawn: no; '
                          'after remapping the Alarms page: name still not reported; '
                          'after restarting Clocks: name still not reported; alarm row: '
                          'row [9,8,700,90], frame [0,0,870,690]; '
@@ -914,12 +943,12 @@ class AlarmConfigFailure(unittest.TestCase):
         for change in ({'name': 'other'}, {'hour': 8}, {'minute': 6}):
             with self.subTest(change):
                 _, failure = self.expire([self.SAVED | change], self.tree())
-                self.assertIn('; alarm persisted: no; ', str(failure))
+                self.assertIn('; alarm persisted: no; name drawn: not checked; ', str(failure))
 
     def test_a_missing_row_or_tree_is_named(self):
         for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
             _, failure = self.expire([], observation)
-            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; '
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; name drawn: not checked; '
                              'after remapping the Alarms page: name still not reported; '
                              'after restarting Clocks: name still not reported; alarm row: not found')
 
@@ -992,7 +1021,67 @@ class AlarmConfigFailure(unittest.TestCase):
             def await_state(self, label, read, predicate, timeout=10):
                 assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
                 return shown
-        self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
+        self.assertEqual(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5),
+                         (self.ACTOR, {'accessible_name': 'after-add'}))
+
+
+class ForecastRetry(unittest.TestCase):
+    """Run 51859607353: one request to the live weather services failed, and
+    the failure named neither the service nor the error."""
+
+    DOWN = {'ok': False, 'status': 503, 'error': 'HTTP Error 503'}
+    UP = {'ok': True, 'status': 200, 'error': None}
+    UNAVAILABLE = {'available': False, 'reason': 'invalid-or-network-error', 'station': 'KNYC',
+                   'latitude': 40.7, 'longitude': -74.0,
+                   'provider_messages': ['Failed to get METAR data: timed out']}
+
+    def read(self, answers, metar=UP):
+        from core_apps_web import _forecast_reading
+        calls = []
+        up = self.UP
+
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'forecast':
+                    return dict(answers.pop(0))
+                return {'metar': metar, 'met.no': up}
+        with mock.patch('core_apps_web.time.sleep'):
+            return _forecast_reading(Desktop()), calls
+
+    def test_a_retry_that_succeeds_keeps_the_failed_attempt(self):
+        value, calls = self.read([self.UNAVAILABLE, {'available': True, 'celsius': 3}], self.DOWN)
+        self.assertEqual(calls, ['forecast', 'forecast-services', 'forecast'])
+        self.assertEqual(value['earlier_attempts'][0]['services']['metar'], self.DOWN)
+
+    def test_a_service_that_does_not_answer_is_an_outage(self):
+        with self.assertRaisesRegex(RuntimeError, 'external-weather-outage: metar: HTTP Error 503.*'
+                                    'Failed to get METAR data: timed out'):
+            self.read([self.UNAVAILABLE] * 3, self.DOWN)
+
+    def test_services_that_answer_make_it_a_product_failure(self):
+        with self.assertRaisesRegex(RuntimeError, 'weather-product-failure: both services answered'):
+            self.read([self.UNAVAILABLE] * 3)
+
+
+class ForecastServices(unittest.TestCase):
+    def test_each_service_is_named_with_its_status_and_error(self):
+        sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/core-apps'))
+        import urllib.error
+        import web
+
+        class Response(io.BytesIO):
+            status = 200
+
+        def urlopen(request, timeout):
+            if 'aviationweather' in request.full_url:
+                return Response(b'<response><data num_results="0" /></response>')
+            raise urllib.error.HTTPError(request.full_url, 503, 'Service Unavailable', {}, None)
+        with mock.patch('web.urllib.request.urlopen', urlopen):
+            result = web._forecast_services('KNYC', 40.7789, -73.9692)
+        self.assertEqual(result['metar'], {'ok': False, 'status': 200, 'error': 'no observation in the answer'})
+        self.assertEqual((result['met.no']['ok'], result['met.no']['status']), (False, 503))
+        self.assertIn('503', result['met.no']['error'])
 
 
 class MapTilesFailureRecord(unittest.TestCase):

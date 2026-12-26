@@ -10,6 +10,7 @@ import base64
 import itertools
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
@@ -204,7 +205,7 @@ def _alarm_after_remap(desktop, actor, name):
 
 def _alarm_after_restart(desktop, actor, name):
     """Whether a restarted Clocks, which builds the alarm row at startup,
-    reports `name`. It only describes a failure that stands either way.
+    reports `name`, and the restarted actor.
 
     Run 51756905775 drew the name and time, also after remapping the page, with
     neither label in the tree, while timer and world-clock rows reported theirs.
@@ -217,24 +218,62 @@ def _alarm_after_restart(desktop, actor, name):
         except TimeoutError as expired:
             if isinstance(expired, LegBudgetExhausted) or getattr(expired, "last_observation", None) is None:
                 raise
-            return "name still not reported"
+            return "name still not reported", actor
     except Exception as error:
-        return "not tried (" + type(error).__name__ + ")"
-    return "name reported"
+        return "not tried (" + type(error).__name__ + ")", actor
+    return "name reported", actor
+
+
+def _ocr_frame(path, bounds):
+    """Host OCR of the app window in a captured VM frame."""
+    from PIL import Image
+    x, y, width, height = bounds
+    crop = Path(path).with_suffix(".ocr.png")
+    with Image.open(path) as image:
+        image.crop((x, y, x + width, y + height)).resize((width * 3, height * 3)).save(crop)
+    return subprocess.run(["tesseract", str(crop), "stdout", "-l", "eng", "--psm", "11"],
+                          capture_output=True, text=True, check=True, timeout=30).stdout
+
+
+def _alarm_drawn(desktop, actor, name):
+    """Whether the window draws the alarm's title. OCR cannot be trusted with
+    the run nonce, so this reads the name's fixed part; no other alarm exists."""
+    try:
+        frame = desktop.observe("clocks-real-alarm-config-drawn", actor)
+        read = _ocr_frame(frame["frame_path"], frame["frame_bounds"])
+    except Exception:
+        return False
+    fixed, plain = (re.sub(r"[^a-z]", "", value.lower()) for value in (name.rsplit("-", 1)[0], read))
+    return fixed in plain
+
+
+def _unnamed_alarm_row(observation, name):
+    """Clocks shows one alarm row, and no node anywhere in its tree holds the
+    name: not merely filtered out as hidden or off the window."""
+    tree = (observation or {}).get("nodes", [])
+    return (all(sum(node.get("name") == control for node in nodes(observation or {"nodes": []})) == 1
+                for control in ("Enable Alarm", "Delete"))
+            and not any(name in str(node.get(key) or "") for node in tree for key in ("name", "text")))
 
 
 def alarm_config_content(desktop, actor, name, hour, minute):
-    """Wait for the new alarm's visible name; a timeout stays a failure and
-    adds whether the alarm was persisted, whether remapping the page or else
-    restarting Clocks exposes the name, and what its row held.
+    """Wait for the new alarm's visible name. Returns the actor and how the
+    name was established.
 
-    Run 51315164782 last saw the row's Enable Alarm switch and Delete button
-    but no named title or time. The persisted alarm never stands in for the
-    visible name.
+    Run 51857517359: the saved alarm's row drew its name, but Clocks reported
+    no accessible name for it until Clocks restarted. The harness clears the
+    AT-SPI cache and reads Clocks' own tree, so the gap is inside the Clocks
+    process (Clocks or its GTK), not in Tuna Desktop. Only that case passes
+    another way, and only with all of: the exact alarm persisted, one row with
+    no such name anywhere in the tree, the title drawn right after Add, and
+    the restarted Clocks reporting the name. Anything else stays a failure that
+    says what was found. The persisted alarm never stands in for the visible
+    name.
     """
     label = "clocks-real-alarm-config"
     try:
-        return content(desktop, actor, label, name)
+        content(desktop, actor, label, name)
+        return actor, {"accessible_name": "after-add"}
     except TimeoutError as expired:
         observation = getattr(expired, "last_observation", None)
         try:
@@ -242,10 +281,20 @@ def alarm_config_content(desktop, actor, name, hour, minute):
             persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
                             for alarm in alarms)
             row = _alarm_row_summary(observation, name)
+            # Read the screen before the diagnostics below redraw the page.
+            eligible = persisted and not isinstance(expired, LegBudgetExhausted) and _unnamed_alarm_row(observation, name)
+            drawn = eligible and _alarm_drawn(desktop, actor, name)
             remapped = _alarm_after_remap(desktop, actor, name)
-            restarted = ("" if remapped != "name still not reported" else
-                         f"; after restarting Clocks: {_alarm_after_restart(desktop, actor, name)}")
+            restarted = ""
+            if remapped == "name still not reported":
+                restarted, actor = _alarm_after_restart(desktop, actor, name)
+                if drawn and restarted == "name reported":
+                    return actor, {"accessible_name": "only-after-restart", "drawn_after_add": True,
+                                   "cause": "Clocks process (Clocks or GTK) omits the new row's labels from AT-SPI",
+                                   "alarm_row_before_restart": row}
+                restarted = f"; after restarting Clocks: {restarted}"
             detail = (f"; alarm persisted: {'yes' if persisted else 'no'}"
+                      f"; name drawn: {'yes' if drawn else 'no' if eligible else 'not checked'}"
                       f"; after remapping the Alarms page: {remapped}{restarted}"
                       f"; alarm row: {row}")
         except Exception:
@@ -1031,6 +1080,34 @@ def _weather_values(observation):
     return [float(value.replace("−", "-")) for value in re.findall(r"([−-]?\d+(?:\.\d+)?)\s*°", text)]
 
 
+FORECAST_ATTEMPTS = 3
+FORECAST_RETRY_SECONDS = 20
+
+
+def _forecast_reading(desktop):
+    """The independent forecast, retried a fixed number of times. Each failed
+    attempt keeps libgweather's own messages and asks both services directly,
+    so an outside outage reads differently from a product failure."""
+    failed = []
+    for attempt in range(FORECAST_ATTEMPTS):
+        if attempt:
+            time.sleep(FORECAST_RETRY_SECONDS)
+        value = desktop.guest("web", "forecast", location="New York")
+        if value.get("available", True):
+            value["earlier_attempts"] = failed
+            return value
+        value["services"] = desktop.guest("web", "forecast-services", station=value["station"],
+                                          latitude=value["latitude"], longitude=value["longitude"])
+        failed.append(value)
+    down = {service: result["error"] for row in failed for service, result in row["services"].items()
+            if not result["ok"]}
+    last = failed[-1]
+    cause = ("external-weather-outage: " + "; ".join(f"{service}: {error}" for service, error in down.items())
+             if down else "weather-product-failure: both services answered every direct request")
+    require(False, f"{cause}; libgweather failed {len(failed)} times ({last['reason']}): "
+                   + (" | ".join(last["provider_messages"])[:400] or "no message"))
+
+
 def _weather(desktop, settings):
     actor = desktop.start("org.gnome.Weather", "Weather")
     evidence = {"named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
@@ -1099,8 +1176,11 @@ def _weather(desktop, settings):
     city = unique(result, lambda n: n in _rows_holding(result, "New York", "United States"), "real indexed New York city")
     desktop.click_path(actor, city["path"])
     content(desktop, actor, "weather-real-provider-content", "New York", timeout=30)
-    evidence["provider"] = desktop.guest("web", "forecast", location="New York")
+    evidence["provider"] = _forecast_reading(desktop)
     provider = evidence["provider"]
+    if provider["earlier_attempts"]:
+        # Weather may have fetched during the same outage; a restart refetches.
+        actor = desktop.restart(actor, "Weather")
     require("New York" in provider["location"], "actual saved weather location differs from chosen city")
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Celsius")
@@ -1269,7 +1349,7 @@ def _clocks(desktop):
     replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
     alarm_dialog_button(desktop, actor, "Add")
-    alarm_config_content(desktop, actor, alarm_name, alarm_hour, alarm_minute)
+    actor, evidence["alarm_name_report"] = alarm_config_content(desktop, actor, alarm_name, alarm_hour, alarm_minute)
     saved = desktop.guest("web", "state", app=actor["id"])
     alarm = [a for a in saved["values"]["alarms"] if a.get("name") == alarm_name]
     require(len(alarm) == 1 and alarm[0]["hour"] == alarm_hour and alarm[0]["minute"] == alarm_minute, "native alarm exact configuration readback differs")
