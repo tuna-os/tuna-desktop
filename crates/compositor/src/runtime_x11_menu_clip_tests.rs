@@ -697,6 +697,21 @@ fn a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it() {
 }
 
 #[test]
+fn a_pen_held_still_while_a_menu_opens_with_x11_windows_everywhere_does_not_tip_into_x11() {
+    let mut menu = Menu::open(Beneath::Window, false);
+    menu.unmap_menu();
+    menu.fullscreen(1);
+    menu.fullscreen(0);
+    let pen = menu.pen();
+    menu.tablet(pen.proximity(CUT));
+    menu.map_menu();
+    menu.grab();
+    let mut heard = menu.tablet(pen.tip(true, CUT));
+    heard.extend(menu.tablet(pen.tip(false, CUT)));
+    assert_eq!(heard, []);
+}
+
+#[test]
 fn a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner() {
     let mut menu = Menu::open(Beneath::Window, false);
     menu.fullscreen(0);
