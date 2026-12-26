@@ -661,9 +661,14 @@ and in B's again after the replug. A second drag brings it back to A.
 presses on A's client and moves its column to B with Super+Shift+Ctrl+Right,
 then back with Super+Shift+Ctrl+Left.
 
+`H-SCROLL-EDGE-SECONDARY` plugs B to the right of A, turns scroll mode on,
+opens a second client on B and makes both columns there full width. With the
+pointer at B's right edge the preview must be of B's off-screen column, and a
+click must focus it.
+
 `H-SCROLL-ORIGIN`, `H-SCROLL-CLIP`, `H-SCROLL-OUTPUTS`, `H-SCROLL-REPLUG`,
-`H-SCROLL-FOCUSED-OUTPUT`, `H-SCROLL-DRAG` and `H-SCROLL-MOVE-MONITOR`
-each leave A the only connected output, whether they pass or fail.
+`H-SCROLL-FOCUSED-OUTPUT`, `H-SCROLL-DRAG`, `H-SCROLL-MOVE-MONITOR` and
+`H-SCROLL-EDGE-SECONDARY` each leave A the only connected output, whether they pass or fail.
 
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
