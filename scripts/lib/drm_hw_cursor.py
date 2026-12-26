@@ -89,6 +89,17 @@ def live_problems(pid, log, proc="/proc"):
         return found + [str(error)]
 
 
+def colour_receipt(environ, pid, log, label, proc="/proc"):
+    """The flag-on check of tuna-color-capture-proof's DRM backend, as a
+    receipt for its artifacts; None without the flag. The guest's vkms may
+    have primary planes only, so no plane need be in use. `problems` lists
+    why the session shows nothing of the flag: no thread, a refused call."""
+    if not flag_on(environ):
+        return None
+    found = live_problems(pid, log, proc)
+    return {"lifecycle": label, "pid": pid, "flag": f"{FLAG}=1", "thread": THREAD, "problems": found}
+
+
 def descendant(pid, argv0, proc="/proc"):
     """PID, or the first process below it, running as `argv0`; None if there
     is none. A session started through sudo is not the process spawned."""
