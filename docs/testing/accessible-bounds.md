@@ -24,16 +24,20 @@ and toggle menu items, the dialogs' buttons, entries and check buttons, and
 the buttons, entries, search entries, list rows and message cards of the date
 menu, clipboard history, layout tour, shortcuts overlay, notification banner,
 tray, dwell, app and window menus, lock screen, parental controls shield,
-screenshot UI and dock previews to their drawn positions. `GREETER-BOUNDS`
+screenshot UI and dock previews to their drawn positions, with the
+switchers' items, the dash, app grid, folder dialog, input method candidates
+and the on-screen keyboard's keys and popups. `GREETER-BOUNDS`
 (`crates/greeter/src/bounds_tests.rs`) does the same for the login screen's
-buttons, entries, check buttons and user rows, the entry's text and the peek
-icon.
+buttons, entries, check buttons and user rows, the entry's text, the peek
+icon, the choice list, web login, the timed-out conflict notice and the
+on-screen keyboard.
 
 ## Measured offsets
 
 Shell surfaces, GTK 4.22.5, text scale 1. An offset is the reported position
 minus the drawn one, in pixels (x, y). Widgets measured: buttons, entries,
-switches, scales and check buttons that the surface showed under test.
+switches, scales and check buttons that the surface showed under test, and
+the switchers' items and candidate rows.
 
 | Surface | Containers (left, top inset) | Offset | Status |
 |---|---|---|---|
@@ -68,6 +72,20 @@ switches, scales and check buttons that the surface showed under test.
 | Screenshot UI: close button | none | (0, 0) | Already correct |
 | Dock previews: windows and close buttons | popover contents (7, 7) | (-7, -7) | Fixed |
 | Lock screen: parental controls shield | none | (0, 0) | Already correct |
+| App, window and thumbnail switchers: items | `.switcher-list` (13, 13) | (-13, -13) | Fixed |
+| Ctrl+Alt+Tab, monitor and input source switchers: items | `.switcher-list` (13, 13) | (-13, -13) | Fixed |
+| App grid: tiles and page controls | none | (0, 0) | Already correct |
+| Folder dialog: name entry and rename button | `.app-folder-dialog` (1, 0), `.folder-name-container` (36, 24) | (-37, -24) | Fixed |
+| Folder dialog: app tiles | `.app-folder-dialog` (1, 0) | (-1, 0) | Fixed |
+| Dash | `.overview-dash` (10, 12) | (-10, -12) | Fixed |
+| Dock on a side edge | `.overview-dash` (12, 10) | (-12, -10) | Fixed |
+| IBus candidates: rows | `.candidate-popup-content` (7, 7) | (-7, -7) | Fixed |
+| IBus candidates: page buttons, vertical | `.candidate-popup-content` (7, 7), `.candidate-page-button-box` (0, 12) | (-7, -19) | Fixed |
+| IBus candidates: page buttons, horizontal | `.candidate-popup-content` (7, 7), `.candidate-page-button-box` (12, 12) | (-19, -19) | Fixed |
+| On-screen keyboard (lock screen's widget, shared with the session): keys | `.key-container` (4, 4) | (-4, -4) | Fixed |
+| Keyboard popup: extended keys | popover contents (9, 9), `.key-container` (4, 4) | (-13, -13) | Fixed |
+| Keyboard popup: language menu | popover contents (9, 9) | (-9, -9) | Fixed |
+| Keyboard emoji panel: keys | `.key-container` (4, 4) | (-4, -4) | Fixed |
 
 Login screen surfaces, GTK 4.22.5, text scale 1. The greeter's High Contrast
 style gives the same offsets.
@@ -85,6 +103,10 @@ style gives the same offsets.
 | Prompt: Back, the entry and the next button | none | (0, 0) | Already correct |
 | Bottom button group: Login Options and accessibility buttons | none (spaced by margin, #3241) | (0, 0) | Already correct |
 | Conflicting-session dialog: buttons | none | (0, 0) | Already correct |
+| Prompt: choice list rows and web login buttons | none | (0, 0) | Already correct |
+| Timed-out conflict notice: close button, left to right (right to left) | `toast` (12, 6) ((6, 6)) | (-12, -6) ((-6, -6)) | Fixed |
+| On-screen keyboard: keys | `.key-container` (4, 4) | (-4, -4) | Fixed |
+| On-screen keyboard: extended keys popup | popover contents (9, 9), `.key-container` (4, 4) | (-13, -13) | Fixed |
 
 The avatar, name and timed-login bar inside a user row still sit under the
 row's 9px padding; they are not controls and are not measured.
@@ -95,12 +117,13 @@ same margins but is not measured.
 The screenshot UI's window selector is recorded, not measured: its buttons are
 built only from pictures of windows, which a live compositor captures.
 
-## Not measured yet
+The keyboard popups keep GTK's arrow. Their border is now an outline, which
+goes around the box only, so the arrow is expected to lose its 1px edge; this
+was not checked by eye.
 
-These have padding or a border around controls in their stylesheets:
+## Recorded, not measured
 
-- Shell: dock and dash, app grid and folder dialog, window switcher, IBus
-  candidate popup and on-screen keyboard popovers.
-- Lock screen (`window.tuna-lock`): the on-screen keyboard.
-- Login screen: the on-screen keyboard's popovers, the prompt's choice list
-  and web login steps, and the timed-out conflict toast.
+- Screenshot UI's window selector: see above.
+- Docks on further monitors: they are built only for a second `GdkMonitor`,
+  which the test's X server does not have. They share the dash's box and
+  style rules (`dash_background` in `overview.rs`).

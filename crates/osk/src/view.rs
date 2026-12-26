@@ -125,6 +125,11 @@ fn key_container(button: &gtk::Button) -> gtk::Box {
     container
 }
 
+/// What a popup key's margins add to the `key-container` padding they
+/// stand in for (style.css), across and down. GTK counts a margin inside a
+/// size request, so the request adds it to keep the key the anchor's size.
+const POPUP_KEY_MARGIN: i32 = 8;
+
 /// The grid cell where `units` keys start on `KeyContainer`'s grid:
 /// Clutter's integer attach truncates, as GJS passes the product.
 fn cell(units: f64) -> i32 {
@@ -523,7 +528,7 @@ impl View {
         let (w, h) = (anchor.width(), anchor.height());
         for text in extended {
             let button = key_button(Some(text), None, text);
-            button.set_size_request(w, h);
+            button.set_size_request(w + POPUP_KEY_MARGIN, h + POPUP_KEY_MARGIN);
             let weak = Rc::downgrade(self);
             let text = text.clone();
             button.connect_clicked(move |button| {
@@ -814,7 +819,10 @@ impl EmojiInner {
                     row.add_css_class("key-container");
                     for variant in &variants {
                         let b = key_button(Some(variant), None, variant);
-                        b.set_size_request(anchor.width(), anchor.height());
+                        b.set_size_request(
+                            anchor.width() + POPUP_KEY_MARGIN,
+                            anchor.height() + POPUP_KEY_MARGIN,
+                        );
                         let (weak, variant) = (Rc::downgrade(&view), variant.clone());
                         b.connect_clicked(move |b| {
                             if let Some(view) = weak.upgrade() {

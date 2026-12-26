@@ -147,6 +147,11 @@ fn close(surface: Surface) {
         popover.popdown();
     }
     toplevel.set_visible(false);
+    // A surface may bring others: the switcher's thumbnails, the
+    // overview's grid.
+    for other in gtk::Window::list_toplevels() {
+        other.set_visible(false);
+    }
     drop(surface.keep);
     pump(Duration::from_millis(200));
 }
@@ -838,6 +843,10 @@ fn is_control(widget: &gtk::Widget) -> bool {
         || widget.is::<gtk::SearchEntry>()
         || widget.is::<gtk::ListBoxRow>()
         || widget.has_css_class("message")
+        // A switcher's item and an input method's candidate: boxes that
+        // are clicked or that screen readers follow.
+        || widget.has_css_class("item-box")
+        || widget.has_css_class("candidate-box")
 }
 
 #[test]
@@ -1167,6 +1176,344 @@ fn previews(app: &adw::Application) -> Surface {
     }
 }
 
+/// The app switcher over two apps, one with two windows, long enough for
+/// its thumbnails to pop up. `all_windows` is the window switcher.
+fn switcher_ui(
+    app: &adw::Application,
+    all_windows: bool,
+) -> (Rc<switcher::SwitcherUi>, tuna_shell_host::model::ShellModel) {
+    use tuna_shell_host::model::{ShellModel, WindowEntry};
+    let mut model = ShellModel::new();
+    let windows = [(1, "bounds.one"), (2, "bounds.one"), (3, "bounds.two")]
+        .map(|(id, app_id)| {
+            WindowEntry::new(id, format!("Window {id}"), id == 1)
+                .with_app_id(Some(app_id.to_owned()))
+        })
+        .to_vec();
+    model.apply_window_list(windows, vec![1]);
+    model.apply_switcher_state(true, Some(1), all_windows);
+    let ui = switcher::SwitcherUi::new(app.upcast_ref(), live_apps::LiveApps::new());
+    ui.sync(&model);
+    pump(Duration::from_millis(700));
+    ui.sync(&model);
+    pump(Duration::from_millis(400));
+    (ui, model)
+}
+
+/// The switcher's window holding a list with `class`.
+fn switcher_list(name: &'static str, class: &str, keep: Vec<Box<dyn std::any::Any>>) -> Surface {
+    let root = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter(|w| w.is_mapped())
+        .filter_map(|w| w.downcast::<gtk::Window>().ok())
+        .find(|w| {
+            w.child().is_some_and(|c| {
+                c.has_css_class(class)
+                    && !c.has_css_class("switcher-icons")
+                    && (class == "thumbnail-switcher" || !c.has_css_class("thumbnail-switcher"))
+            })
+        })
+        .unwrap_or_else(|| panic!("{name}: the popup did not open"));
+    Surface {
+        name,
+        root: root.upcast(),
+        keep,
+    }
+}
+
+fn app_switcher(app: &adw::Application) -> Surface {
+    let (ui, _) = switcher_ui(app, false);
+    switcher_list("app switcher", "switcher-list", vec![Box::new(ui)])
+}
+
+fn thumbnail_switcher(app: &adw::Application) -> Surface {
+    let (ui, _) = switcher_ui(app, false);
+    switcher_list(
+        "thumbnail switcher",
+        "thumbnail-switcher",
+        vec![Box::new(ui)],
+    )
+}
+
+fn window_switcher(app: &adw::Application) -> Surface {
+    let (ui, _) = switcher_ui(app, true);
+    switcher_list("window switcher", "window-switcher", vec![Box::new(ui)])
+}
+
+fn ctrl_alt_tab_popup(app: &adw::Application) -> Surface {
+    use ctrl_alt_tab::Group;
+    let ui = ctrl_alt_tab::CtrlAltTab::new(app.upcast_ref());
+    // No modifier to wait for the release of.
+    ui.popup(vec![Group::TopBar, Group::Dash], false, "Tab");
+    pump(Duration::from_millis(400));
+    switcher_list(
+        "ctrl-alt-tab switcher",
+        "ctrl-alt-tab-switcher",
+        vec![Box::new(ui)],
+    )
+}
+
+fn monitor_switcher(app: &adw::Application) -> Surface {
+    let ui = monitor_switch::MonitorSwitchPopup::new(app.upcast_ref(), Rc::new(|_| {}));
+    ui.set_monitors(true, true, None);
+    ui.binding("XF86Display");
+    pump(Duration::from_millis(400));
+    switcher_list("monitor switcher", "switcher-list", vec![Box::new(ui)])
+}
+
+fn input_source_switcher(app: &adw::Application) -> Surface {
+    let ui = input_sources::bounds_preview(app.upcast_ref());
+    pump(Duration::from_millis(400));
+    switcher_list(
+        "input source switcher",
+        "input-source-switcher",
+        vec![Box::new(ui)],
+    )
+}
+
+/// The overview with its dash and, `apps` given, the app grid.
+fn overview_ui(app: &adw::Application, apps: bool) -> Rc<RefCell<overview::OverviewUi>> {
+    struct Actions;
+    impl overview::OverviewActions for Actions {
+        fn close_overview(&self) {}
+        fn activate_window(&self, _: u64) {}
+        fn running(&self) -> Vec<(u64, Option<String>)> {
+            vec![(1, Some("bounds.One".to_owned()))]
+        }
+        fn set_search(&self, _: bool) {}
+        fn set_app_grid(&self, _: bool) {}
+        fn open_overview(&self) {}
+        fn window_title(&self, _: u64) -> String {
+            String::new()
+        }
+        fn close_window(&self, _: u64) {}
+    }
+    // Apps of the test's own, so that there are tiles whatever is
+    // installed. This test runs alone in its process.
+    let data = tempfile::tempdir().expect("a data directory");
+    let applications = data.path().join("applications");
+    std::fs::create_dir(&applications).expect("applications");
+    for name in ["One", "Two"] {
+        std::fs::write(
+            applications.join(format!("bounds.{name}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n"),
+        )
+        .expect("a desktop entry");
+    }
+    let before = std::env::var_os("XDG_DATA_HOME");
+    std::env::set_var("XDG_DATA_HOME", data.path());
+    let live = live_apps::LiveApps::new();
+    match before {
+        Some(before) => std::env::set_var("XDG_DATA_HOME", before),
+        None => std::env::remove_var("XDG_DATA_HOME"),
+    }
+    let favorites = app_favorites::AppFavorites::new(live.clone());
+    let ui = overview::OverviewUi::new(
+        app.upcast_ref(),
+        live,
+        favorites,
+        switcheroo::Switcheroo::new(),
+        Rc::new(Actions),
+    );
+    overview::OverviewUi::set_open(&ui, true);
+    pump(Duration::from_millis(400));
+    if apps {
+        overview::OverviewUi::show_apps(&ui);
+        pump(Duration::from_millis(800));
+    }
+    ui
+}
+
+fn dash(app: &adw::Application) -> Surface {
+    let ui = overview_ui(app, false);
+    window("dash", "tuna-overview-dash", vec![Box::new(ui)])
+}
+
+/// The dash as a dock on the left edge, classed and turned as
+/// `dock.rs` and `OverviewUi` do it: its own padding rule.
+fn side_dock(app: &adw::Application) -> Surface {
+    let mut surface = dash(app);
+    surface.name = "side dock";
+    surface.root.add_css_class("tuna-dock");
+    surface.root.add_css_class("dock-left");
+    for part in all::<gtk::Box>(&surface.root) {
+        if part.has_css_class("overview-dash") || part.has_css_class("dash-content") {
+            part.set_orientation(gtk::Orientation::Vertical);
+        }
+    }
+    pump(Duration::from_millis(400));
+    surface
+}
+
+fn app_grid(app: &adw::Application) -> Surface {
+    let ui = overview_ui(app, true);
+    let surface = window("app grid", "tuna-overview-grid", vec![Box::new(ui)]);
+    assert!(
+        all::<gtk::Button>(&surface.root)
+            .iter()
+            .any(|b| b.has_css_class("grid-tile") && b.is_mapped()),
+        "the grid shows no app"
+    );
+    surface
+}
+
+fn folder(app: &adw::Application) -> Surface {
+    let ui = folder_dialog::FolderDialog::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    let source = gtk::Button::new();
+    let tiles = (0..4)
+        .map(|i| {
+            let tile = gtk::Button::with_label(&format!("App {i}"));
+            tile.add_css_class("folder-tile");
+            tile.upcast()
+        })
+        .collect();
+    ui.open("bounds", "Utilities", tiles, source.upcast_ref());
+    // The rename entry too.
+    let surface = window("folder dialog", "tuna-folder-dialog", vec![Box::new(ui)]);
+    for edit in all::<gtk::ToggleButton>(&surface.root) {
+        edit.set_active(true);
+    }
+    pump(Duration::from_millis(300));
+    surface
+}
+
+fn candidates(app: &adw::Application, vertical: bool) -> Surface {
+    let (root, keep) = ibus_panel::bounds_preview(app.upcast_ref(), vertical);
+    pump(Duration::from_millis(400));
+    Surface {
+        name: if vertical {
+            "vertical candidates"
+        } else {
+            "horizontal candidates"
+        },
+        root: root.upcast(),
+        keep: vec![keep],
+    }
+}
+
+/// The keyboard as the lock screen embeds it.
+fn keyboard(name: &'static str) -> (Surface, Rc<tuna_osk::prompt::PromptKeyboard>, gtk::Window) {
+    struct Sources;
+    impl tuna_osk::view::Languages for Sources {
+        fn menu(&self) -> (Vec<String>, Option<usize>) {
+            (vec!["English".to_owned(), "German".to_owned()], Some(0))
+        }
+        fn choose(&self, _: usize) {}
+        fn settings(&self) -> Option<Rc<dyn Fn()>> {
+            Some(Rc::new(|| {}))
+        }
+    }
+    tuna_osk::register_layouts();
+    tuna_osk::view::set_popover_factory(transient::MenuPopover::new_popover);
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(tuna_osk::STYLE);
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let entry = gtk::Entry::new();
+    let prompt = entry.clone().upcast::<gtk::Editable>();
+    let osk = tuna_osk::prompt::PromptKeyboard::new(
+        "us",
+        Some(Rc::new(Sources)),
+        Rc::new(move || Some(prompt.clone())),
+        true,
+    );
+    let window = gtk::Window::new();
+    window.add_css_class("tuna-lock");
+    window.set_default_size(1280, 800);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.append(&entry);
+    let widget = osk.widget();
+    widget.set_vexpand(true);
+    widget.set_valign(gtk::Align::End);
+    column.append(widget);
+    window.set_child(Some(&column));
+    window.present();
+    osk.prompt_focus(true);
+    pump(Duration::from_millis(1000));
+    (
+        Surface {
+            name,
+            root: osk.keys().clone().upcast(),
+            keep: Vec::new(),
+        },
+        osk,
+        window,
+    )
+}
+
+/// The keyboard's keys, or one of its popups: the extended keys a long
+/// press brings, and the language menu.
+fn keyboard_keys(popup: Option<&str>) -> Surface {
+    let name = "keyboard";
+    let (mut surface, osk, window) = keyboard(name);
+    let buttons = all::<gtk::Button>(&surface.root);
+    if let Some(class) = popup {
+        let key = |label: &str| {
+            buttons
+                .iter()
+                .find(|b| b.is_mapped() && b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("no {label} key"))
+                .clone()
+        };
+        if class == "emoji-panel" {
+            buttons
+                .iter()
+                .find(|b| {
+                    b.is_mapped()
+                        && b.first_child()
+                            .and_downcast::<gtk::Image>()
+                            .is_some_and(|i| {
+                                i.icon_name().as_deref() == Some("osk-emoji-picker-symbolic")
+                            })
+                })
+                .expect("an emoji key")
+                .emit_clicked();
+        } else if class == "keyboard-subkeys" {
+            let e = key("e");
+            let controllers = e.observe_controllers();
+            let long_press = (0..controllers.n_items())
+                .filter_map(|i| controllers.item(i).and_downcast::<gtk::GestureLongPress>())
+                .next()
+                .expect("a long press");
+            long_press.emit_by_name::<()>("pressed", &[&1.0f64, &1.0f64]);
+        } else {
+            buttons
+                .iter()
+                .find(|b| {
+                    b.is_mapped()
+                        && b.first_child()
+                            .and_downcast::<gtk::Image>()
+                            .is_some_and(|i| {
+                                i.icon_name().as_deref() == Some("osk-layout-symbolic")
+                            })
+                })
+                .expect("a language key")
+                .emit_clicked();
+        }
+        pump(Duration::from_millis(600));
+        if class == "emoji-panel" {
+            surface.name = "emoji panel";
+            surface.keep = vec![Box::new(osk), Box::new(window)];
+            return surface;
+        }
+        surface.root = all::<gtk::Popover>(&surface.root)
+            .into_iter()
+            .find(|p| p.has_css_class(class) && p.is_mapped())
+            .unwrap_or_else(|| panic!("no {class} popup"))
+            .upcast();
+        surface.name = if class == "keyboard-subkeys" {
+            "keyboard subkeys popup"
+        } else {
+            "keyboard language popup"
+        };
+    }
+    surface.keep = vec![Box::new(osk), Box::new(window)];
+    surface
+}
+
 /// The photo and video switch keeps 3px around and between its two buttons:
 /// in a right-to-left locale the first child is the one on the right.
 fn shot_cast_switch_is_inset(app: &adw::Application, direction: gtk::TextDirection) {
@@ -1202,7 +1549,7 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
         return;
     }
     let app = app("org.tuna.MenuBoundsProof");
-    let builders: [&dyn Fn() -> Surface; 18] = [
+    let builders: [&dyn Fn() -> Surface; 34] = [
         &|| busy_date_menu(&app),
         &|| banner(&app),
         &tray_menu,
@@ -1221,6 +1568,22 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
         &|| lock("lock parental shield", Preview::Shield),
         &|| screenshot(&app),
         &|| previews(&app),
+        &|| app_switcher(&app),
+        &|| thumbnail_switcher(&app),
+        &|| window_switcher(&app),
+        &|| ctrl_alt_tab_popup(&app),
+        &|| monitor_switcher(&app),
+        &|| input_source_switcher(&app),
+        &|| dash(&app),
+        &|| side_dock(&app),
+        &|| app_grid(&app),
+        &|| folder(&app),
+        &|| candidates(&app, true),
+        &|| candidates(&app, false),
+        &|| keyboard_keys(None),
+        &|| keyboard_keys(Some("keyboard-subkeys")),
+        &|| keyboard_keys(Some("osk-language-popup")),
+        &|| keyboard_keys(Some("emoji-panel")),
     ];
     let mut off = Vec::new();
     for build in builders {
@@ -1233,6 +1596,21 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
             controls += 1;
             off.extend(off_by(surface.name, &widget, &surface.root));
         }
+        eprintln!("menu bounds {}: {controls} controls", surface.name);
+        for widget in all::<gtk::Widget>(&surface.root) {
+            if widget.is_mapped() && is_control(&widget) {
+                let b = widget.compute_bounds(&surface.root).unwrap();
+                eprintln!(
+                    "DRAWN {} {:?} {} {} {} {}",
+                    surface.name,
+                    widget.css_classes(),
+                    b.x(),
+                    b.y(),
+                    b.width(),
+                    b.height()
+                );
+            }
+        }
         assert!(controls > 0, "{}: no controls", surface.name);
         close(surface);
     }
@@ -1240,7 +1618,7 @@ fn actual_gtk_menu_controls_are_reported_where_they_are_drawn() {
     for direction in [gtk::TextDirection::Ltr, gtk::TextDirection::Rtl] {
         shot_cast_switch_is_inset(&app, direction);
     }
-    println!("MENU-BOUNDS pass every button, entry, search entry, list row and message card of the date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI and dock previews is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
+    println!("MENU-BOUNDS pass every button, entry, search entry, list row and message card of the date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI and dock previews, and every item of the app, window, thumbnail, Ctrl+Alt+Tab, monitor and input source switchers, control of the dash, app grid and folder dialog, input method candidate and page button, and on-screen keyboard key and popup button, is reported, as GTK 4.22 sums accessible bounds, where it is drawn");
 }
 
 #[test]
