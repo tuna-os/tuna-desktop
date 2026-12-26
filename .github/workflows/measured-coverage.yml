@@ -43,7 +43,7 @@ jobs:
           # virtual display and runtime deps for auth_owner_runtime,
           # session_lock_runtime, extension_settings, and shell_fonts.
           # python3-gi: tuna-clouddrive's contract test runs the Files plugin.
-          scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev meson ninja-build libwayland-dev wayland-protocols xwayland xvfb xdotool dbus python3-gi fonts-cantarell
+          scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev meson ninja-build libwayland-dev wayland-protocols xwayland xvfb xdotool dbus python3-gi fonts-cantarell libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with:
