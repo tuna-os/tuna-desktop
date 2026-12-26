@@ -742,11 +742,7 @@ class Desktop(NativeDesktop):
             pane = max(panes, key=lambda other: len(other['path']))
             middle = node['bounds'][1] + node['bounds'][3] / 2
             button = 'wheel-up' if middle < pane['bounds'][1] else 'wheel-down'
-            self.rest_pointer(actor, tree, pane)
-            for _ in range(3):
-                time.sleep(0.08)
-                self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': button}}])
-                self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': button}}])
+            self.wheel(actor, tree, pane, button)
             return False
         self.await_state('control-revealed', lambda: self.tree(actor), revealed, timeout=30)
         return self.click(actor, name, role)
@@ -804,6 +800,14 @@ class Desktop(NativeDesktop):
         """Move the real pointer onto an observed widget's center, unpressed."""
         x, y, selected = self._move_to(actor, tree, node, 0.5, 0.5)
         return {'actor': actor, 'node': node, 'point': [x, y], 'mouse': selected}
+
+    def wheel(self, actor, tree, node, button):
+        """Turn the wheel three notches with the pointer resting on `node`."""
+        self.rest_pointer(actor, tree, node)
+        for _ in range(3):
+            time.sleep(0.08)
+            self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': button}}])
+            self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': button}}])
 
     def cross_into(self, actor, tree, outside, inside):
         """Move the real pointer onto `outside`, then into `inside`.
