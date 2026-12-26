@@ -352,7 +352,7 @@ class ColourLegTest(unittest.TestCase):
     def helper():
         return runpy.run_path(str(ROOT / "packaging/marlin/vm-lane/tuna-vm-colour"), run_name="helper")
 
-    def probe(self, environ, threads, journal):
+    def probe(self, environ, threads, journal, returncode=None):
         namespace = self.helper()
         with tempfile.TemporaryDirectory() as proc:
             task = Path(proc, "7")
@@ -362,7 +362,10 @@ class ColourLegTest(unittest.TestCase):
                 task.joinpath("task", str(number)).mkdir()
                 task.joinpath("task", str(number), "comm").write_text(name + "\n")
             real_path = namespace["Path"]
-            run = types.SimpleNamespace(stdout=journal)
+            # journalctl --grep exits 1 when nothing matches.
+            matched = "cursor plane " in journal
+            run = types.SimpleNamespace(stdout=journal if matched else "", stderr="boom",
+                                        returncode=(0 if matched else 1) if returncode is None else returncode)
             with mock.patch.dict(namespace["hw_cursor"].__globals__, {
                     "Path": lambda *parts: real_path(proc, *parts[1:]) if parts[:1] == ("/proc",) else real_path(*parts)}), \
                     mock.patch.object(namespace["subprocess"], "run", return_value=run):
@@ -385,15 +388,33 @@ class ColourLegTest(unittest.TestCase):
         got = self.probe(b"TUNA_HW_CURSOR=1\0", THREADS, "noise\n")
         self.assertEqual(hw.guest_receipt(got, "native-colour")["problems"], [])
 
+    def test_an_empty_grep_is_a_healthy_boot_and_a_failed_journalctl_is_not(self):
+        got = self.probe(b"TUNA_HW_CURSOR=1\0", THREADS, "noise\n")
+        self.assertEqual(got["log"], "")
+        with self.assertRaisesRegex(RuntimeError, "journalctl failed: boom"):
+            self.probe(b"TUNA_HW_CURSOR=1\0", THREADS, "noise\n", returncode=2)
+
+    def test_the_payload_carries_the_module_the_capture_proof_imports(self):
+        import colour_vm
+        self.assertIn("scripts/lib/drm_hw_cursor.py", colour_vm.source_files(ROOT))
+        self.assertIn("import drm_hw_cursor", (ROOT / "scripts/tuna-color-capture-proof").read_text())
+
+    def test_the_host_budget_outlasts_the_guest_journal_read_and_the_grace(self):
+        import colour_vm
+        import vm_guest_agent
+        helper = (ROOT / "packaging/marlin/vm-lane/tuna-vm-colour").read_text()
+        guest = int(re.search(r"errors='replace', timeout=(\d+)\)", helper).group(1))
+        self.assertGreater(colour_vm.HW_CURSOR_BUDGET, guest + vm_guest_agent.GuestAgent.RETIREMENT_GRACE)
+        self.assertIn("timeout=HW_CURSOR_BUDGET", (ROOT / "scripts/lib/colour_vm.py").read_text())
+
     def test_the_layer_the_action_and_the_host_check_agree(self):
         lane = ROOT / "packaging/marlin/vm-lane"
         helper = (lane / "tuna-vm-colour").read_text()
         self.assertIn("'hw-cursor': {'nonce'}", helper)
         host = (ROOT / "scripts/lib/colour_vm.py").read_text()
-        self.assertIn("drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False), 'native-colour')", host)
+        self.assertIn("drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False, timeout=HW_CURSOR_BUDGET), 'native-colour')", host)
         self.assertIn("'hw-cursor.json'", host)
         self.assertIn("'--grep', 'cursor plane '", helper)
-        self.assertNotIn("timeout=5,", helper.split("def hw_cursor")[1].split("def parse")[0])
         self.assertIn("TUNA_HW_CURSOR=1 did not reach the compositor", host)
         self.assertNotIn("D-CURSOR", host)
 

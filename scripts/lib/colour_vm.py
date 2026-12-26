@@ -20,6 +20,9 @@ import time
 import drm_hw_cursor  # scripts/lib, on the router's sys.path
 
 CASES = ('unit', 'pixel')
+# The guest's journal read (JOURNAL_TIMEOUT in tuna-vm-colour) plus the
+# agent's retirement grace has to fit, or a slow journal poisons the transport.
+HW_CURSOR_BUDGET = 30
 
 def source_files(root):
     """One exact source inventory shared by native staging and host admission."""
@@ -27,7 +30,7 @@ def source_files(root):
         ['git', '-C', str(root), 'ls-files', '-z', 'Cargo.toml', 'Cargo.lock', '.cargo',
          'crates', 'third-party', 'packaging/arch/PKGBUILD'], text=True, timeout=5).split('\0')
     names += ['scripts/tuna-color-capture-proof', 'scripts/lib/tuna-color-capture-shell.py',
-              'packaging/marlin/vm-lane/tuna-vm-colour', 'scripts/lib/colour_vm.py',
+              'scripts/lib/drm_hw_cursor.py', 'packaging/marlin/vm-lane/tuna-vm-colour', 'scripts/lib/colour_vm.py',
               'scripts/tuna-colour-build']
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
             for name in sorted(set(filter(None, names)))}
@@ -78,11 +81,11 @@ def run(qmp, agent_factory, out, image, inventory, vm):
     transport_safe = True
     deadline = time.monotonic() + 330
 
-    def invoke(operation, *, bounded=True, **arguments):
+    def invoke(operation, *, bounded=True, timeout=7, **arguments):
         nonlocal transport_safe
         if vm.poll() is not None:
             raise RuntimeError('original owned native VM exited')
-        end = time.monotonic() + 7
+        end = time.monotonic() + timeout
         if bounded:
             end = min(end, deadline)
         if end <= time.monotonic():
@@ -219,7 +222,7 @@ def run(qmp, agent_factory, out, image, inventory, vm):
         if not latest['complete'] or set(latest['cases']) != set(CASES):
             raise RuntimeError('all original positive cases are mandatory')
         # Without the flag the guest answers with it alone and nothing is checked.
-        flag_receipt = drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False), 'native-colour')
+        flag_receipt = drm_hw_cursor.guest_receipt(invoke('hw-cursor', bounded=False, timeout=HW_CURSOR_BUDGET), 'native-colour')
         if flag_receipt is not None:
             (destination / 'hw-cursor.json').write_text(json.dumps(flag_receipt, indent=2) + '\n')
             if flag_receipt['problems']:
