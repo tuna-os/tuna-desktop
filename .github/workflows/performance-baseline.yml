@@ -50,6 +50,11 @@ on:
         required: false
         type: boolean
         default: false
+      hw_cursor:
+        description: Measure the Tuna sessions with TUNA_HW_CURSOR=1 (ADR 0015; #1931)
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -299,11 +304,14 @@ jobs:
         if: ${{ !inputs.export_only }}
         env:
           PERF_THREAD_DIAGNOSTICS: ${{ inputs.thread_diagnostics && 'true' || 'false' }}
+          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
         run: scripts/tuna-perf-profile-pairs diagnostic
       - name: Measure three alternating stock pairs
         # A rejected diagnostic capture stays a failed step. Stock still runs
         # from its separately guarded immutable image on this original host.
         if: ${{ !cancelled() && !inputs.export_only && steps.shared_payload.outcome == 'success' }}
+        env:
+          PERF_HW_CURSOR: ${{ inputs.hw_cursor && 'true' || 'false' }}
         run: scripts/tuna-perf-profile-pairs stock
       - name: Check budgets against the paired GNOME 51 run
         # Scheduled and dispatched runs enforce; a pull request changing the

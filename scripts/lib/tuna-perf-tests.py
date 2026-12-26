@@ -1475,5 +1475,51 @@ class KernelTraceDispatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "observer offline"):
                 phase.main()
 
+class HardwareCursorTookEffect(unittest.TestCase):
+    def probe(self, names):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for tid, name in enumerate(names, 700):
+                (root / "700/task" / str(tid)).mkdir(parents=True)
+                (root / "700/task" / str(tid) / "comm").write_text(name + "\n")
+            output = io.StringIO()
+            real_path = phase.Path
+            with patch.object(sys, "argv", ["tuna-perf-phase", "tuna-input-thread"]), \
+                 patch.object(phase, "tuna_process", return_value={"pid": 700}), \
+                 patch.object(phase, "Path", side_effect=lambda path: root if path == "/proc" else real_path(path)), \
+                 redirect_stdout(output):
+                phase.main()
+            return json.loads(output.getvalue())
+
+    def test_probe_reports_the_compositors_input_thread(self):
+        result = self.probe(["tuna-compositor", "tuna-input"])
+        self.assertIs(result["input_thread"], True)
+        self.assertIn("boottime_s", result)
+
+    def test_probe_fails_without_the_input_thread(self):
+        with self.assertRaisesRegex(RuntimeError, "no tuna-input thread"):
+            self.probe(["tuna-compositor", "tuna-inputs"])
+
+    def test_only_a_flag_on_tuna_run_is_probed(self):
+        on, off = ["observer_hw_cursor=true"], ["observer_hw_cursor=false"]
+        for desktop, meta, probed in (("tuna", on, True), ("tuna", off, False),
+                                      ("tuna", [], False), ("gnome", on, False)):
+            with self.subTest(desktop=desktop, meta=meta), \
+                 patch.object(host, "guest_probe", return_value={"input_thread": True}) as probe:
+                host.require_input_thread("agent", desktop, meta)
+                self.assertEqual([call.args for call in probe.call_args_list],
+                                 [("agent", "tuna-input-thread")] if probed else [])
+
+    def test_flag_on_run_fails_when_the_thread_is_not_confirmed(self):
+        meta = ["observer_hw_cursor=true"]
+        with patch.object(host, "guest_probe", side_effect=RuntimeError("no tuna-input thread")):
+            with self.assertRaisesRegex(RuntimeError, "no tuna-input thread"):
+                host.require_input_thread("agent", "tuna", meta)
+        with patch.object(host, "guest_probe", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                host.require_input_thread("agent", "tuna", meta)
+        source = (ROOT / "scripts/tuna-vm-perf").read_text()
+        self.assertEqual(source.count("require_input_thread(agent, args.desktop, args.meta)"), 1)
+
 if __name__ == "__main__":
     unittest.main()

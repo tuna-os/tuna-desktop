@@ -253,15 +253,24 @@ Which lanes build a DRM backend, and so can read the flag at all:
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
 - Without it: the rest of `scripts/tuna-drm-smoke`, the colour and
   installed-VM lanes (`colour-native`, `marlin-vm`), and the performance samples
-  (`.github/workflows/performance-baseline.yml`).
+  (`.github/workflows/performance-baseline.yml`) unless dispatched with
+  `hw_cursor`.
 - The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on
   the winit backend) build no DRM backend and never read the flag. They say
   nothing about it.
 
-So no performance result is claimed with the flag on: the performance samples
-never set it, and `D-CURSOR-COST` records software-rendering figures from vkms
-without a threshold. (ii) stays open for that and for the DRM lanes listed
-without the flag.
+The performance samples can now be taken with the flag on: dispatch
+`performance-baseline.yml` with `hw_cursor`. It is off by default, so nightly
+and pull request runs still do not set it. With it, both profiles build the
+Tuna session with `TUNA_HW_CURSOR=1`, label their reports
+`observer_hw_cursor=true`, and fail a Tuna run whose `tuna-compositor` has no
+`tuna-input` thread. A cursor plane in use is not required. Sampled metrics and
+budgets are unchanged.
+
+No performance result is claimed with the flag on until such a run has been
+read, and `D-CURSOR-COST` records software-rendering figures from vkms without a
+threshold. (ii) stays open for that and for the DRM lanes listed without the
+flag.
 
 ## Alternatives
 
