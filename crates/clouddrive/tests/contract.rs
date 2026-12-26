@@ -19,12 +19,14 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
+use support::shell::{Answer, Shell, Values};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
 use support::webdav::{ocs, status as dav_status, DavServer, DAV_ROOT, SHAREES, SHARES};
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
@@ -32,7 +34,7 @@ use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::engine::{Access, Engine, ShareKind};
 use tuna_clouddrive::schedule::Schedule;
-use tuna_clouddrive::service::{self, Folder, Following, Syncing};
+use tuna_clouddrive::service::{self, Confirmation, Folder, Following, Role, Syncing};
 use zbus::Connection;
 
 struct Session<E = MockRemote> {
@@ -2658,5 +2660,471 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
     server.set_folder("docs/a.txt");
     refused_as(share(&path, "public-link", "", "view"), "NotFound");
     refused_as(change("7"), "NotFound");
+    only_reads(&server);
+}
+
+/// The time that the pauses go by, moved only by hand.
+#[derive(Clone)]
+struct Clock {
+    now: Arc<Mutex<Instant>>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            now: Arc::new(Mutex::new(Instant::now())),
+            reads: Arc::default(),
+        }
+    }
+
+    /// How often the service has asked for the time: when a request begins
+    /// and when a dialog has closed.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.now.lock().unwrap() += by;
+    }
+
+    /// Checks that take the stand-ins for genuine, but for one `refused`.
+    fn confirmation(&self, refused: Option<Role>, answer_time: Duration) -> Confirmation {
+        let clock = self.clone();
+        Confirmation {
+            genuine: Arc::new(move |role, _| Some(role) != refused),
+            now: Arc::new(move || {
+                clock.reads.fetch_add(1, Ordering::SeqCst);
+                *clock.now.lock().unwrap()
+            }),
+            answer_time,
+        }
+    }
+}
+
+/// The wait after every dialog, and the pause after three without a yes.
+const QUIET: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+
+type Sharing = Session<tuna_clouddrive::webdav::WebDav>;
+
+impl Sharing {
+    /// Serves the drive again, with these checks.
+    fn confirm_with(&mut self, confirmation: Confirmation) {
+        self.stop();
+        let drive = self.open_drive();
+        drive.refresh(&|_| {}).unwrap();
+        let folder = Folder::new("Mock Drive", drive);
+        let builder = connect(&self.bus.address);
+        let builder = service::serve_with_confirmation(builder, vec![folder], confirmation);
+        self.server = Some(zbus::block_on(builder.build()).unwrap());
+    }
+
+    fn ask(&self) -> Result<(), String> {
+        let body = (self.path("docs/a.txt"), "person", "bob", "view");
+        self.call("RequestShare", &body)
+    }
+
+    /// Asks from a connection of its own, without waiting for the answer.
+    fn ask_from_another(&self) -> Connection {
+        let other = zbus::block_on(connect(&self.bus.address).build()).unwrap();
+        let body = (self.path("docs/a.txt"), "person", "bob", "view");
+        send_request(&other, &body);
+        other
+    }
+}
+
+/// Closes a connection, and waits until the bus has told of it.
+fn leave(client: Connection, bus: &Connection) {
+    let name = client.unique_name().unwrap().to_string();
+    zbus::block_on(client.close()).unwrap();
+    let bus = zbus::block_on(zbus::fdo::DBusProxy::new(bus)).unwrap();
+    wait_until("the caller to be gone", || {
+        let name = name.as_str().try_into().unwrap();
+        !zbus::block_on(bus.name_has_owner(name)).unwrap()
+    });
+}
+
+fn send_request(client: &Connection, body: &(String, &str, &str, &str)) {
+    let call = zbus::Message::method_call("/org/tuna/CloudDrive", "RequestShare")
+        .destination("org.tuna.CloudDrive")
+        .interface("org.tuna.CloudDrive1")
+        .build(body)
+        .unwrap();
+    zbus::block_on(client.send(&call)).unwrap();
+}
+
+const NO_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A drive as [`sharing_session`]'s, with a compositor and a prompter.
+fn asking_session(refused: Option<Role>) -> (DavServer, Sharing, Shell, Clock) {
+    let (server, mut session) = sharing_session();
+    let clock = Clock::new();
+    // Longer than any wait here, so that no timeout passes for another end.
+    session.confirm_with(clock.confirmation(refused, NO_TIMEOUT));
+    let shell = Shell::start(&session.bus.address);
+    (server, session, shell, clock)
+}
+
+/// The keys and values of a dialog, with the type of what is not a string.
+fn dialog(values: &Values) -> Vec<(String, String)> {
+    use zbus::Variant as Value;
+    let mut all: Vec<_> = values
+        .iter()
+        .map(|(key, value)| {
+            let text = match &**value {
+                Value::Str(text) => text.to_string(),
+                Value::Bool(value) => format!("b {value}"),
+                Value::I64(value) => format!("x {value}"),
+                other => panic!("{key}: {other:?}"),
+            };
+            (key.clone(), text)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut all: Vec<_> = pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_checked_prompter_is_shown_what_the_server_says_and_nothing_is_sent_over_the_bus() {
+    let (server, session, shell, clock) = asking_session(None);
+    server.set_sharees(&[(0, "bob", "B\u{200b}ob", true), (1, "staff", "Staff", true)]);
+    let path = session.path("docs/a.txt");
+    let address = server.account_url();
+    let host = address.split('/').nth(2).unwrap();
+    let common = [
+        ("file-name", "a.txt"),
+        ("path", "docs/a.txt"),
+        ("drive", "Mock Drive"),
+        ("host", host),
+    ];
+    let shown = |request: &dyn Fn() -> Result<(), String>, rest: &[(&str, &str)]| {
+        clock.advance(QUIET);
+        shell.answer(Answer::Yes);
+        // Also a yes changes nothing yet.
+        refused_as(request(), "NoConfirmation");
+        let confirms = shell.confirms();
+        let last = dialog(confirms.last().expect("a dialog"));
+        assert_eq!(last, pairs(&[&common[..], rest].concat()));
+    };
+    let share = |kind: &'static str, id: &'static str| {
+        let path = &path;
+        let session = &session;
+        move || session.call::<_, ()>("RequestShare", &(path, kind, id, "view"))
+    };
+    shown(
+        &share("person", "bob"),
+        &[
+            ("operation", "share"),
+            ("recipient-kind", "person"),
+            ("recipient-name", "B\u{fffd}ob"),
+            ("recipient-id", "bob"),
+            ("new-access", "view"),
+        ],
+    );
+    shown(
+        &share("group", "staff"),
+        &[
+            ("operation", "share"),
+            ("recipient-kind", "group"),
+            ("recipient-name", "Staff"),
+            ("recipient-id", "staff"),
+            ("new-access", "view"),
+        ],
+    );
+    shown(
+        &share("public-link", ""),
+        &[
+            ("operation", "share"),
+            ("recipient-kind", "public-link"),
+            ("new-access", "view"),
+        ],
+    );
+
+    let existing = [
+        ("creator-name", "Alice"),
+        ("creator-id", "alice-id"),
+        ("access", "view"),
+    ];
+    // Read and the right to share on.
+    server.set_shares("docs/a.txt", &[(0, 17, "Bob")]);
+    let change = || session.call::<_, ()>("RequestShareChange", &(&path, "7", "edit"));
+    let rest = [
+        ("operation", "change"),
+        ("recipient-kind", "person"),
+        ("recipient-name", "Bob"),
+        ("recipient-id", "s3cret-id"),
+        ("new-access", "edit"),
+        ("can-share-on", "b true"),
+    ];
+    shown(&change, &[&existing[..], &rest].concat());
+
+    let removal = || session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    let rest = [
+        ("operation", "remove"),
+        ("recipient-kind", "group"),
+        ("recipient-name", "Staff"),
+        ("recipient-id", "s3cret-id"),
+        ("can-share-on", "b false"),
+    ];
+    shown(&removal, &[&existing[..], &rest].concat());
+
+    server.set_shares("docs/a.txt", &[(3, 1, "")]);
+    server.edit_shares("docs/a.txt", "for 7", "a\u{202e}b");
+    let rest = [
+        ("operation", "remove"),
+        ("recipient-kind", "public-link"),
+        ("link-label", "a\u{fffd}b"),
+        ("created", "x 784111777"),
+    ];
+    shown(&removal, &[&existing[..], &rest].concat());
+    assert_eq!(shell.cancels(), 0);
+    only_reads(&server);
+}
+
+#[test]
+fn only_a_checked_and_declared_prompter_is_asked_over_the_bus() {
+    // What fails the check, and how often the compositor is asked for names.
+    for (refused, listings) in [(Some(Role::Compositor), 0), (Some(Role::Prompter), 1)] {
+        let (server, session, shell, _) = asking_session(refused);
+        refused_as(session.ask(), "NoConfirmation");
+        assert_eq!(
+            (shell.listings(), shell.shown()),
+            (listings, 0),
+            "{refused:?}"
+        );
+        only_reads(&server);
+    }
+
+    let (server, session, shell, clock) = asking_session(None);
+    shell.declare(false);
+    refused_as(session.ask(), "NoConfirmation");
+    assert_eq!(shell.shown(), 0);
+    // No dialog, so no wait.
+    shell.declare(true);
+    refused_as(session.ask(), "Declined");
+    assert_eq!(shell.shown(), 1);
+    clock.advance(QUIET);
+    shell.stop_compositor();
+    refused_as(session.ask(), "NoConfirmation");
+    only_reads(&server);
+
+    // The checks of the service that is installed: the stand-ins are neither
+    // the compositor nor the shell.
+    let (server, session) = sharing_session();
+    let shell = Shell::start(&session.bus.address);
+    refused_as(session.ask(), "NoConfirmation");
+    assert_eq!((shell.listings(), shell.shown()), (0, 0));
+    only_reads(&server);
+}
+
+#[test]
+fn every_way_a_dialog_closes_is_followed_by_busy_over_the_bus() {
+    let (server, mut session, shell, clock) = asking_session(None);
+    let just_closed = |session: &Sharing, shell: &Shell| {
+        let shown = shell.shown();
+        refused_as(session.ask(), "Busy");
+        clock.advance(QUIET - Duration::from_millis(1));
+        refused_as(session.ask(), "Busy");
+        assert_eq!(shell.shown(), shown);
+        clock.advance(Duration::from_millis(1));
+    };
+    // A yes, so that the dialogs before are not three without one.
+    let confirmed = |session: &Sharing, shell: &Shell| {
+        shell.answer(Answer::Yes);
+        refused_as(session.ask(), "NoConfirmation");
+        clock.advance(QUIET);
+    };
+    for (answer, error) in [
+        (Answer::No, "Declined"),
+        (Answer::Yes, "NoConfirmation"),
+        (Answer::Fail, "NoConfirmation"),
+        (Answer::Text, "NoConfirmation"),
+        // From another connection, which changes nothing.
+        (Answer::Forged, "Declined"),
+    ] {
+        shell.answer(answer);
+        refused_as(session.ask(), error);
+        just_closed(&session, &shell);
+        confirmed(&session, &shell);
+    }
+
+    // The caller leaves the bus.
+    shell.answer(Answer::Never);
+    let shown = shell.shown();
+    let other = session.ask_from_another();
+    wait_until("the dialog", || shell.shown() > shown);
+    refused_as(session.ask(), "Busy");
+    let reads = clock.reads();
+    zbus::block_on(other.close()).unwrap();
+    // The dialog's end is recorded, so the wait after it has begun.
+    wait_until("the dialog to close", || clock.reads() > reads);
+    assert_eq!(shell.cancels(), 1);
+    just_closed(&session, &shell);
+    confirmed(&session, &shell);
+
+    // No answer in time.
+    session.confirm_with(clock.confirmation(None, Duration::from_millis(300)));
+    shell.answer(Answer::Never);
+    refused_as(session.ask(), "Declined");
+    assert_eq!(shell.cancels(), 2);
+    just_closed(&session, &shell);
+    confirmed(&session, &shell);
+
+    // The prompter says that it cannot: no dialog, so no wait.
+    shell.answer(Answer::Busy);
+    refused_as(session.ask(), "Busy");
+    confirmed(&session, &shell);
+
+    // The prompter leaves the bus.
+    shell.answer(Answer::Leave);
+    refused_as(session.ask(), "NoConfirmation");
+    refused_as(session.ask(), "Busy");
+    clock.advance(QUIET);
+    refused_as(session.ask(), "NoConfirmation");
+    only_reads(&server);
+}
+
+#[test]
+fn a_caller_that_leaves_before_the_dialog_gets_none_over_the_bus() {
+    // The clock stands still, so the next request may ask only if the one
+    // before showed no dialog, and then its dialog is the only one.
+    let next_is_the_first_dialog = |session: &Sharing, shell: &Shell| {
+        wait_until("the request to end", || session.ask() != Err(busy()));
+        assert_eq!(shell.shown(), 1);
+    };
+    let (server, session, shell, _) = asking_session(None);
+
+    // While the server is asked, before the service watches the caller.
+    let (arrived, arrival) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut held = false;
+    server.answer(move |request| {
+        if request.target.starts_with(SHARES) && !std::mem::replace(&mut held, true) {
+            arrived.send(()).unwrap();
+            released.recv().unwrap();
+        }
+        None
+    });
+    let other = session.ask_from_another();
+    arrival.recv_timeout(Duration::from_secs(20)).unwrap();
+    leave(other, &session.client);
+    release.send(()).unwrap();
+    next_is_the_first_dialog(&session, &shell);
+    only_reads(&server);
+
+    // While the compositor is asked.
+    let (server, session, shell, _) = asking_session(None);
+    shell.hold_listing();
+    let other = session.ask_from_another();
+    wait_until("the question", || shell.listings() == 1);
+    leave(other, &session.client);
+    shell.release();
+    next_is_the_first_dialog(&session, &shell);
+    only_reads(&server);
+}
+
+/// The whole error that a request gets while it may not ask.
+fn busy() -> String {
+    let text = "another share change is being confirmed, or one was asked just now";
+    format!("org.tuna.CloudDrive.Error.Busy: {text}")
+}
+
+#[test]
+fn three_dialogs_without_a_yes_pause_share_changes_for_ten_minutes_over_the_bus() {
+    let (server, session, shell, clock) = asking_session(None);
+    let no = || {
+        refused_as(session.ask(), "Declined");
+        clock.advance(QUIET);
+    };
+    let paused = || {
+        let shown = shell.shown();
+        clock.advance(PAUSE - QUIET - Duration::from_millis(1));
+        refused_as(session.ask(), "Busy");
+        assert_eq!(shell.shown(), shown);
+        clock.advance(Duration::from_millis(1));
+    };
+    no();
+    no();
+    no();
+    refused_as(session.ask(), "Busy");
+    paused();
+    // The count starts again, and a yes ends it.
+    no();
+    no();
+    shell.answer(Answer::Yes);
+    refused_as(session.ask(), "NoConfirmation");
+    clock.advance(QUIET);
+    no();
+    no();
+    no();
+    paused();
+    no();
+    only_reads(&server);
+}
+
+#[test]
+fn closing_the_drive_closes_the_dialog_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    server.set_shares("docs/a.txt", &[]);
+    server.set_sharees(&[(0, "bob", "Bob", true)]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let clock = Clock::new();
+    let confirmation = clock.confirmation(None, NO_TIMEOUT);
+    let builder = connect(&bus.address);
+    let builder = service::serve_with_confirmation(builder, Vec::new(), confirmation);
+    let service = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+    let following = accounts::follow(&service, &home, &state, Duration::from_millis(20));
+    let _following = zbus::block_on(following).unwrap();
+    let shell = Shell::start(&bus.address);
+
+    let file = home.canonicalize().unwrap().join("Nextcloud/docs/a.txt");
+    let file = file.to_str().unwrap().to_owned();
+    let served = || call::<_, String>(&client, "GetState", &(&file,)).is_ok();
+    let body = (file.clone(), "person", "bob", "view");
+    let ask = || call::<_, ()>(&client, "RequestShare", &body);
+    wait_until("the file", served);
+
+    // Before the dialog, while the compositor does not answer.
+    shell.hold_listing();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(ask);
+        wait_until("the question", || shell.listings() == 1);
+        goa.switch_files("account_1", false);
+        refused_as(asked.join().unwrap(), "Declined");
+    });
+    assert_eq!(shell.shown(), 0);
+
+    goa.switch_files("account_1", true);
+    wait_until("the file again", served);
+    shell.answer(Answer::Never);
+    send_request(&client, &body);
+    wait_until("the dialog", || shell.shown() == 1);
+    let reads = clock.reads();
+    goa.switch_files("account_1", false);
+    wait_until("the dialog to close", || clock.reads() > reads);
+    assert_eq!(shell.cancels(), 1);
+    clock.advance(QUIET - Duration::from_millis(1));
+    refused_as(ask(), "Busy");
+    clock.advance(Duration::from_millis(1));
+    refused_as(ask(), "InvalidPath");
     only_reads(&server);
 }

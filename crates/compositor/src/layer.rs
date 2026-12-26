@@ -859,14 +859,52 @@ impl State {
     /// bar leaves [`layer_layout`], so it is neither drawn nor hit over
     /// the fullscreen window, as GNOME Shell hides the panel on a monitor
     /// in fullscreen (layout.js `trackFullscreen`, #1894). Its exclusive
-    /// zone is unchanged, so nothing re-arranges. Returns whether the set
-    /// changed.
+    /// zone is unchanged, so nothing re-arranges. Menus open on a bar that
+    /// goes close, as GNOME's do when their button is unmapped
+    /// (popupMenu.js). Returns whether the set changed.
     pub fn set_fullscreen_outputs(&mut self, outputs: Vec<String>) -> bool {
         if self.fullscreen_outputs == outputs {
             return false;
         }
         self.fullscreen_outputs = outputs;
+        let popups: Vec<_> = self
+            .panel_surfaces
+            .iter()
+            .filter(|record| self.bar_covered(&record.surface))
+            .flat_map(|record| smithay::desktop::PopupManager::popups_for_surface(&record.surface))
+            .collect();
+        for (popup, _) in popups {
+            if self.popup_grabbed(popup.wl_surface()) {
+                self.dismiss_popup_grab();
+            } else if let smithay::desktop::PopupKind::Xdg(popup) = popup {
+                popup.send_popup_done();
+            }
+        }
         true
+    }
+
+    /// Whether `popup` is of a top bar that a fullscreen window covers:
+    /// it would open unseen and take the keys. GNOME opens no menu while
+    /// the panel is unmapped (panel.js `_toggleMenu`).
+    pub(crate) fn popup_unseen(&self, popup: &smithay::wayland::shell::xdg::PopupSurface) -> bool {
+        smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
+            .is_ok_and(|root| self.bar_covered(&root))
+    }
+
+    /// Whether `surface` is a top bar on an output that a fullscreen
+    /// window covers.
+    fn bar_covered(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)
+            .filter(|record| is_top_bar_namespace(&record.namespace))
+            .and_then(|record| {
+                record
+                    .output_name
+                    .clone()
+                    .or_else(|| self.primary_output_name())
+            })
+            .is_some_and(|name| self.fullscreen_outputs.contains(&name))
     }
 
     /// Hide the top bar on every output, or show it again

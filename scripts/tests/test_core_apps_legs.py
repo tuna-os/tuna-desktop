@@ -1095,8 +1095,8 @@ class Workflow(unittest.TestCase):
         rows = job['strategy']['matrix']['include']
         # A promoted gate writes no result file: its row would report MISSING.
         self.assertEqual([row['gate'] for row in rows],
-                         ['V-SOUND-PROFILE', 'V-SETTINGS-USERS', 'V-SETTINGS-REGION', 'V-SETTINGS-PRINTER-ADD',
-                          'V-SETTINGS-NETWORK', 'V-SOUND-PROFILE-RESTART'])
+                         ['V-SETTINGS-USERS', 'V-SETTINGS-REGION', 'V-SETTINGS-PRINTER-ADD',
+                          'V-SETTINGS-NETWORK'])
         self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
                                 for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
@@ -1127,7 +1127,7 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+        report, gate = 'settings-users', 'V-SETTINGS-USERS'
 
         def run_step(root):
             summary = root / 'summary.md'
@@ -1221,7 +1221,7 @@ class Workflow(unittest.TestCase):
 
     def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
         step = self.jobs['sound-feedback-report']['steps'][-1]
-        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+        report, gate = 'settings-users', 'V-SETTINGS-USERS'
 
         def run_step(files):
             with tempfile.TemporaryDirectory() as tmp:
@@ -1240,11 +1240,11 @@ class Workflow(unittest.TestCase):
             self.assertEqual(lines[-2], f'::{stop[1]}::')
             return stop[1], lines[1:-2], lines[-1]
 
-        verdict = f'{gate} (report-only): FAIL no profile row'
+        verdict = f'{gate} (report-only): FAIL no name row'
         token, body, last = run_step({
             'verdict.txt': verdict + '\n',
             # Neither file ends in a newline: the resume line stays its own.
-            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no profile row"}',
+            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no name row"}',
             f'{report}.json': 'EARLY' + 'x' * 20000 + 'LATE'})
         self.assertEqual((body[0], last), (verdict, verdict))
         text = '\n'.join(body)

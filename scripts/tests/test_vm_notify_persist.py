@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts/lib"))
 sys.path.insert(0, str(ROOT / "scripts/tests"))
 import test_vm_notify_app as app_tests
 import vm_notify_app as app
+import vm_notify_lock as lock
 import vm_notify_persist as gate
 
 
@@ -30,7 +31,49 @@ class Session(app_tests.Session):
             self.boot += 1
         self.queue, self.menu = [], False
 
+    def keys(self, *keys):
+        if keys == ("meta_l", "l"):
+            self.inputs.append(keys)
+            self.locked = self.fault != "never-locks"
+        else:
+            super().keys(*keys)
+
+    def lock_tree(self, whole):
+        def node(name, showing=True, toplevel="Lock Screen"):
+            return {"role": "label", "name": name, "toplevel": toplevel, "depth": 3, "description": "",
+                    "extents": [10, 10, 100, 8], **({"showing": showing} if whole else {})}
+
+        def notes(role):
+            return [(title, body) for r, title, body in self.sent.values() if r == role]
+        plain, quiet, forced = notes("plain"), notes("quiet"), notes("forced")
+        nodes = []
+        if plain:
+            nodes += [node(self.name("plain")), node(str(len(plain)))]
+        if quiet:
+            nodes.append(node(self.name("quiet")))
+            if self.fault != "lock-no-details":
+                nodes += [node(f"{title} {body}") for title, body in quiet]
+        if self.fault == "lock-leaked-body" and plain:
+            nodes.append(node(plain[0][1], showing=False))
+        if self.fault == "lock-excluded-listed" and forced:
+            nodes.append(node(self.name("forced")))
+        if self.fault == "lock-excluded-hidden-text" and forced:
+            nodes.append(node(forced[0][0], showing=False, toplevel="Date Menu"))
+        lost = [{"error": "GLib.Error"}] if self.fault == "lock-partial-tree" else []
+        return {"nodes": nodes, "scene": {"locked": self.locked, "layers": []},
+                **({"lost": lost} if whole else {})}
+
     def run(self, action, *args, timeout=30):
+        if action == "inventory":
+            return {"state": {"locked": self.locked, "power_save_mode": self.mode, "idle_blank_alpha": 0.0}}
+        if action == "unlock-session":
+            self.inputs.append(("unlock-session",))
+            self.locked = self.fault == "stays-locked"
+            return {}
+        if action.startswith("gates-a11y") and self.locked:
+            if self.fault == "lock-unreadable":
+                return {"gates_error": "RuntimeError: no accessibility bus"}
+            return self.lock_tree(action == "gates-a11y-whole")
         if action != "gates-notify-persist":
             assert not action.startswith("gates-notify"), action
             return super().run(action, *args, timeout=timeout)
@@ -40,7 +83,18 @@ class Session(app_tests.Session):
             settings = copy.deepcopy(gate.WANTED)
             if self.fault == "never-stored" or (self.fault == "key-reset" and self.boot > 1):
                 settings["off"]["enable"] = "true"
+            if self.boot > 1 and (self.fault or "").startswith("reset:"):
+                _, role, name = self.fault.split(":")
+                settings[role][name] = gate.DEFAULTS[name]
             return {"boot_id": f"boot-{self.boot}", "settings": settings}
+        if operation == "clear":
+            count, self.sent, self.queue = len(self.sent), {}, []
+            return {"closed": count}
+        if operation == "send" and self.locked:
+            role, title, body, _urgency = args[2:]
+            self.sent[self.next_id] = (role, title, body)
+            self.next_id += 1
+            return {"id": self.next_id - 1}
         if operation == "start":
             self.started = True
         result = super().run("gates-notify-app", *args, timeout=timeout)
@@ -49,9 +103,13 @@ class Session(app_tests.Session):
         return result
 
 
+LOCK_FAST = {"POLL": 0, "LOCK_TIMEOUT": 0.05, "SHOW_TIMEOUT": 0.05, "WAKE_TIMEOUT": 0.05}
+
+
 def drive(session):
     records = []
-    with patch.multiple(app, **app_tests.FAST), tempfile.TemporaryDirectory() as evidence:
+    with patch.multiple(app, **app_tests.FAST), patch.multiple(lock, **LOCK_FAST), \
+            tempfile.TemporaryDirectory() as evidence:
         persist = gate.NotifyPersist(evidence, lambda *args: records.append(args), session)
         persist.before(session)
         session.reboot()
@@ -81,7 +139,9 @@ class Drive(unittest.TestCase):
         self.assertEqual(gate.problems(written), [])
         self.assertEqual((session.started, session.stopped, session.sent), (False, 1, {}))
         # Nothing is written after the reboot: no second start, no enable.
-        self.assertEqual({op for boot, op in session.operations if boot == 2}, {"observe", "send", "stop"})
+        self.assertEqual({op for boot, op in session.operations if boot == 2}, {"observe", "send", "clear", "stop"})
+        self.assertEqual(session.inputs[-2:], [("meta_l", "l"), ("unlock-session",)])
+        self.assertFalse(session.locked)
         self.assertEqual([op for boot, op in session.operations if boot == 1], ["start", "observe"])
 
     def test_the_same_boot_proves_nothing(self):
@@ -89,6 +149,52 @@ class Drive(unittest.TestCase):
 
     def test_a_key_reset_by_the_reboot_fails(self):
         self.fails("key-reset", "after the restart", "'enable': 'true'")
+
+    def test_each_lock_screen_key_reset_by_the_reboot_fails(self):
+        for role, name in (("forced", "show-in-lock-screen"), ("quiet", "details-in-lock-screen"),
+                           ("quiet", "enable-sound-alerts")):
+            with self.subTest(name):
+                self.fails(f"reset:{role}:{name}", "after the restart")
+
+    def test_each_lock_screen_leak_or_loss_fails_and_unlocks(self):
+        for fault, messages in (("lock-leaked-body", ("Pnormal body", "accessible tree", "not showing")),
+                                ("lock-excluded-listed", ("App forced", "accessible tree")),
+                                ("lock-excluded-hidden-text", ("Hidden title", "not showing")),
+                                ("lock-no-details", ("of the app allowed details",)),
+                                ("lock-partial-tree", ("could not be read",)),
+                                ("lock-unreadable", ("no accessibility bus", "never read")),
+                                ("never-locks", ("did not lock",))):
+            with self.subTest(fault):
+                session = self.fails(fault, *messages)
+                self.assertFalse(session.locked)
+                self.assertFalse(session.started)
+
+    def test_a_session_that_stays_locked_fails(self):
+        with patch.object(app, "RECOVER_TIMEOUT", 0.05):
+            self.fails("stays-locked", "did not come back unlocked")
+
+    def test_a_connection_lost_while_locked_is_unlocked_on_the_next(self):
+        session, records = Session(), []
+        real = session.run
+
+        def poisons(action, *args, **options):
+            if action.startswith("gates-a11y") and session.locked and not getattr(session, "replaced", False):
+                session.poisoned = True
+                raise OSError("timed out")
+            return real(action, *args, **options)
+        session.run = poisons
+        with patch.multiple(app, **app_tests.FAST), patch.multiple(lock, **LOCK_FAST), \
+                tempfile.TemporaryDirectory() as evidence:
+            persist = gate.NotifyPersist(evidence, lambda *args: records.append(args), session)
+            persist.before(session)
+            session.reboot()
+            persist.after(session)
+            self.assertTrue(session.locked)
+            session.poisoned, session.replaced = False, True
+            persist.recover(session)
+            persist.finish()
+        self.assertEqual((session.locked, session.started), (False, False))
+        self.assertFalse(records[0][1])
 
     def test_keys_never_stored_fail_and_are_undone_before_the_reboot(self):
         session = self.fails("never-stored", "before the restart")
@@ -151,7 +257,7 @@ class Guest(app_tests.Guest):
     def call_user(self, *command, timeout=15):
         if command[:2] == ("gsettings", "get") and (command[2], command[3]) not in self.settings:
             self.calls.append(command)
-            return {"enable": "true", "show-banners": "true", "force-expanded": "false"}.get(command[3], "''")
+            return gate.DEFAULTS.get(command[3], "''")
         return super().call_user(*command, timeout=timeout)
 
     def test_the_four_apps_get_their_policy_and_everything_goes_back(self):
@@ -162,9 +268,15 @@ class Guest(app_tests.Guest):
                          [f"tuna-vm-notify-persist-{key}.json"])
         observed = self.guest.notify_persist("observe", key)
         self.assertEqual(observed["settings"], gate.WANTED)
+        # Kept off the lock screen, so its name must not label the app grid.
+        entry = self.guest.APPS_DIR / f"tuna-vm-gates-{key}-persist-forced.desktop"
+        self.assertIn("NoDisplay=true", entry.read_text())
         self.assertTrue(re.fullmatch(r"[0-9a-f-]{36}", observed["boot_id"]))
         for title, body in app.texts(key[:8]).values():
             self.guest.notify_persist("send", key, "off", title, body, "critical")
+        for title, body in lock.texts(key[:8]).values():
+            self.guest.notify_persist("send", key, "plain", title, body, "normal")
+        self.assertGreater(self.guest.notify_persist("clear", key)["closed"], 0)
         self.assertEqual(self.guest.notify_persist("stop", key), {"restored": True, "errors": []})
         self.assertEqual(self.settings, self.original)
         self.assertEqual([p for p in self.root.rglob("*") if p.is_file()], [])
