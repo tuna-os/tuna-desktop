@@ -41,6 +41,7 @@
 - cargo:shrunk_pictures_keep_their_intrinsic_placement
 - cargo:formats_no_in_process_codec_reads_go_to_the_native_loader
 - cargo:actual_svg_beyond_the_retained_budget_renders_at_the_retained_size
+- cargo:a_helper_that_fails_once_is_run_again
 
 **Evidence:**
 
@@ -66,6 +67,7 @@ V-BACKGROUND-SUSPEND (`scripts/lib/vm_background_suspend.py`) shows an XML slide
 CI run 51898602068 (`workflow_dispatch` on main, source `1a5828f81555f8f160c62065e54f5d0135c17202`, which contains c7e43dd63) passed its `marlin-vm` (id 160461037032) and `marlin-vm-integration` (id 160461036990) jobs, with their boot and app-integration steps executed. The run failed overall (gtk-shell, journey and native-core-apps legs), so its `parity-ledger` job was skipped.
 CI run 51888758936 (source `22d6e1e1d8056efe05088d9414177b963f338e6c`) also passed the same two jobs (`marlin-vm` id 160430192232, `marlin-vm-integration` id 160430192274).
 `scripts/tuna-vm-lane` exits non-zero on any failed assertion, so these results for V-BACKGROUND-CLOCK-STEP, V-BACKGROUND-SUSPEND and V-BACKGROUND-OUTPUTS (with its two-output XML slideshow check) rest on the job conclusions; the job logs were not read.
+V-BACKGROUND-OUTPUTS failed once on main (run 51942162437, #3433): the second head showed `primary-color` for the whole `night-zoom` stage. The compositor keeps the first result of a picture's decode, and an SVG whose Glycin helper failed or overran its 5 s wall time renders as the background colour, which is the most likely cause (the job log was not read); the helper now runs up to three times before the decode is given up (`crates/wallpaper/src/svg.rs`). CI must confirm the gate on main.
 Open ([#360](https://github.com/tuna-os/tuna-desktop/issues/360), [#452](https://github.com/tuna-os/tuna-desktop/issues/452)):
 these gates run on the source-built test image, so qualification on a published image carrying the XML/SVG code and #1502 is open.
 Unmeasured: physical multi-output and scale (every gate's heads are virtual), and paired GNOME 51 captures.

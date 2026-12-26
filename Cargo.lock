@@ -8048,6 +8048,7 @@ dependencies = [
  "jxl-oxide",
  "libc",
  "rustix 1.1.7",
+ "tempfile",
  "tuna-background",
 ]
 
