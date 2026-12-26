@@ -238,6 +238,42 @@ class CiWiringTest(unittest.TestCase):
         self.assertNotIn("--assertions ledger-in/drm-smoke/dual-hw-cursor", ci)
 
 
+class HotplugStormTest(unittest.TestCase):
+    """The hotplug storm's second run, with the flag."""
+
+    CI = (ROOT / ".github/workflows/ci.yml").read_text()
+    STRESS = (ROOT / "scripts/tuna-hotplug-stress").read_text()
+
+    def test_the_gate_needs_a_plane_in_use_and_a_live_session(self):
+        self.assertEqual(dict(hw.PASSES)["tuna-hotplug-stress"], (hw.GATE, "H-LIVE"))
+
+    def test_the_hotplug_job_runs_the_storm_again_with_the_flag(self):
+        job = self.CI[self.CI.index("\n  hotplug:\n"):self.CI.index("\n  desktop-proofs:\n")]
+        self.assertRegex(job, r'if: \$\{\{ !cancelled\(\) \}\}\n        env:\n          TUNA_HW_CURSOR: "1"\n'
+                              r"        run: scripts/tuna-hotplug-stress --rounds 4 "
+                              r"--out hotplug-artifacts/stress-hw-cursor\n")
+
+    def test_combine_takes_the_passes_in_order_and_the_ledger_only_the_one_gate(self):
+        call = self.CI[self.CI.index("drm_hw_cursor.py combine "):]
+        paths = call[:call.index("- env:")].split()[3:]
+        self.assertEqual(len(paths), len(hw.PASSES))
+        self.assertEqual(paths[2], "ledger-in/hotplug/stress-hw-cursor/assertions.txt")
+        self.assertEqual([name for name, _ in hw.PASSES][2], "tuna-hotplug-stress")
+        self.assertNotIn("--assertions ledger-in/hotplug/stress-hw-cursor", self.CI)
+
+    def test_only_the_flag_on_storm_has_cursor_planes_and_the_gate(self):
+        self.assertIn("hw_cursor = drm_hw_cursor.flag_on(os.environ)\n", self.STRESS)
+        self.assertIn("Vkms(cursor_planes=hw_cursor)", self.STRESS)
+        # The plane is checked once every output has been unplugged and
+        # replugged, and before the tablet proof's pointer is placed.
+        gate = self.STRESS.index("        if hw_cursor:\n            try:\n                "
+                                 "assertions[drm_hw_cursor.GATE]")
+        self.assertLess(self.STRESS.index('check(f"{label}: replugged"'), gate)
+        self.assertLess(gate, self.STRESS.index('counts["all_unplugs"] += 1'))
+        self.assertIn("drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(),", self.STRESS)
+        self.assertIn("drm_hw_cursor.refusals(text)", self.STRESS)
+
+
 class SmokeWiringTest(unittest.TestCase):
     """tuna-drm-smoke's two passes of the pointer and hot-corner sessions."""
 

@@ -4,6 +4,10 @@
 Usage:
   scripts/tuna-hotplug-stress [--rounds N] [--out DIR]
 
+With TUNA_HW_CURSOR=1 (#1931) each pipe has a cursor plane too, and after
+the replug D-HW-CURSOR-PLANE requires a tuna-input thread, over the desktop
+of each output that output's cursor plane in use, and no refused plane call.
+
 A vkms configfs instance (Linux 6.19+) with three CRTC/connector pipes is
 the hardware: connector 0 (A) starts connected, B and C are plugged and
 unplugged by writing their configfs `status`, which emits a real udev
@@ -100,6 +104,7 @@ os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_hw_cursor  # noqa: E402
 from drm_hw_cursor import cursor_plane_lines  # noqa: E402
 from tuna_process_metrics import largest_rises, metrics, save_smaps, tree_rollup  # noqa: E402
 from tuna_tablet_cycle import check_cycle, landing  # noqa: E402
@@ -380,7 +385,8 @@ def run(args):
     assertions = {}
     counts = {"hotplugs": 0, "scale_changes": 0, "stored_replugs": 0, "primary_unplugs": 0,
               "overview_toggles": 0, "all_unplugs": 0, "lock_hotplugs": 0}
-    vkms = Vkms()
+    hw_cursor = drm_hw_cursor.flag_on(os.environ)
+    vkms = Vkms(cursor_planes=hw_cursor)
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
     seatd = dbus_pid = system_bus_pid = seat = tablet = compositor = None
     start = time.monotonic()
@@ -594,6 +600,35 @@ def run(args):
                 send(f"move {max(-60, min(60, int((cx - pos[0]) / 3)))} {max(-60, min(60, int((cy - pos[1]) / 3)))}")
                 return False
             wait_for(f"the pointer on {name}", inside, 30)
+
+        def cursor_plane_gate():
+            """TUNA_HW_CURSOR=1: the replugged outputs' planes show the pointer."""
+            found = []
+            for name in (A, B, C):
+                rect = outputs()[name]["rect"]
+                # Bare desktop, clear of the windows and their own cursors.
+                x, y = rect[0] + rect[2] * 0.1, rect[1] + rect[3] * 0.85
+
+                def shown():
+                    nonlocal found
+                    pos = state().get("pointer_position") or [0, 0]
+                    dx, dy = x - pos[0], y - pos[1]
+                    if abs(dx) > 40 or abs(dy) > 40:
+                        send(f"move {max(-40, min(40, round(dx / 2)))} {max(-40, min(40, round(dy / 2)))}")
+                        return False
+                    found = drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(),
+                                                   connector=name)
+                    if found:
+                        # A plane is shown by a frame: motion asks for one.
+                        send("move 1 0")
+                        send("move -1 0")
+                    return not found
+                try:
+                    wait_for(f"the cursor plane of {name}", shown, 60)
+                except RuntimeError as error:
+                    raise RuntimeError("; ".join(found) or str(error)) from None
+            return (f"a tuna-input thread reads libinput, and after the storm's unplugs and replugs the cursor "
+                    f"plane of each of {A}, {B}, {C} showed the pointer over its desktop")
 
         def open_client(name, on, pointer=None):
             point_into(pointer or on)
@@ -1799,6 +1834,11 @@ def run(args):
                lambda: {n: o["rect"] for n, o in outputs().items()} == layout
                and all((window(n) or {}).get("rect") == before[n] for n in clients)))
         overview()
+        if hw_cursor:
+            try:
+                assertions[drm_hw_cursor.GATE] = [True, cursor_plane_gate()]
+            except RuntimeError as error:
+                assertions[drm_hw_cursor.GATE] = [False, str(error)]
         point_into(B)
         counts["all_unplugs"] += 1
 
@@ -1833,6 +1873,10 @@ def run(args):
         assertions["H-LIVE"] = [compositor.poll() is None and "panicked" not in text
                                 and "ShellExited" not in text,
                                 "compositor alive without panic; the shell never exited"]
+        if hw_cursor:
+            refused = drm_hw_cursor.refusals(text)
+            if refused:
+                assertions[drm_hw_cursor.GATE] = [False, refused[0]]
         assertions["H-COLORD"] = [colord_steps[0] == len(steps),
                                   f"{colord_steps[0]} steps: colord listed exactly one display device per connected "
                                   f"output; replugs kept the device ids {dict(sorted(colord_ids.items()))}"]
