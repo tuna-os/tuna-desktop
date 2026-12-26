@@ -263,7 +263,8 @@ window, title and close button the same way.
 It does this for a 640x480 window (`hover-enter`, `hover-leave`) and then, with
 that window replaced, for a 360x560 one (`hover-enter-portrait`,
 `hover-leave-portrait`) and for a 480x480 one (`hover-enter-square`,
-`hover-leave-square`; implemented, not yet run), and records each preview's resting size.
+`hover-leave-square`; run 51979835509), and records each preview's resting size
+(608x456, 342x532 and 456x456).
 `scripts/tuna-overview-hover-panel-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
 The panel background is not captured: St runs that CSS transition on a timeline
@@ -276,7 +277,10 @@ first run (51712503001) timed out before any transition. Run 51723243515
 `the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
 committed. Run 51956783548 added the portrait (342x532) directions,
 `hover-enter-portrait` and `hover-leave-portrait`, which the same tests and
-`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew` hold.
+`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew` hold. Run
+51979835509 (image `277c3fc17fec0dbdd0f1b362983652e61c00c44ee30c4e17c589c0393c9ab572`)
+added the square (456x456) directions, `hover-enter-square` and
+`hover-leave-square`, held by the same three tests.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307

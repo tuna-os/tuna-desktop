@@ -71,6 +71,7 @@
 - cargo:preview_chrome::tests::the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down
 - cargo:preview_chrome::tests::the_hover_chrome_travels_with_the_window_as_gnome_51
 - cargo:preview_chrome::tests::the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew
+- cargo:hover_travel_settles_as_gnome_51_measured
 - cargo:preview_chrome::tests::a_reversed_hover_travel_continues_from_the_drawn_place
 - cargo:preview_chrome::tests::the_hover_travel_keeps_reduced_motion_off_and_slow_down
 - cargo:preview_chrome::tests::the_published_close_button_is_where_it_settles
@@ -209,13 +210,18 @@ Neighbouring cards keep their windows in place on them, and pixels are not compa
 Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
 the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, and the title and close button fade in and out, all 200 ms ease-out-quad with no delay.
 A portrait preview (342x532, `hover-enter-portrait` and `hover-leave-portrait`, `input` pointer) was captured in run 51956783548 (`gnome-reference-capture` on main, image `1f1ce12b9341c5d2c6ca80f3be5cdcdba4311885f75c58144352275109176c16`, gnome-shell 51.2-1.fc45): the window scales from 1 to 1.0188 (10 px on the 532 px side, so 3.21 px a side across and 5 px a side up) with the same 200 ms ease-out-quad, and the title and close button fade through the same bytes as the landscape's.
-`hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways, for both previews;
-`the_hover_overlay_matches_the_gnome_51_capture` holds the GTK shell's overlay opacity (`crates/shell-gtk/src/preview_chrome.rs`) within one byte level, for both previews.
-`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew` holds `HoverTravel::offsets` to the offsets measured from the captured title and close button rectangles, both previews, both ways (settled, the portrait's close button is 3 px out and 5 px up and its title 5 px down, against 5 px, 3 px and 3 px for the landscape).
+A square preview (456x456, `hover-enter-square` and `hover-leave-square`, `input` pointer) was captured in run 51979835509 (`gnome-reference-capture` on main, image `277c3fc17fec0dbdd0f1b362983652e61c00c44ee30c4e17c589c0393c9ab572`, gnome-shell 51.2-1.fc45): the window scales from 1 to 1.0219 (10 px on each side of 456 px, so 5 px a side both ways) with the same 200 ms ease-out-quad, and the title and close button fade through the same bytes again (0, 111, 191, 239, 255 in, 255, 143, 63, 15, 0 out).
+`hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways, for all three previews;
+`the_hover_overlay_matches_the_gnome_51_capture` holds the GTK shell's overlay opacity (`crates/shell-gtk/src/preview_chrome.rs`) within one byte level, for all three previews.
+`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew` holds `HoverTravel::offsets` to the offsets measured from the captured title and close button rectangles, all three previews, both ways (settled, the portrait's close button is 3 px out and 5 px up and its title 5 px down, against 5 px, 3 px and 3 px for the landscape; the square's are 4 px, 4 px and 4 px).
 The capture's values are written into those tests; no reference file is committed.
 Tuna matches the portrait window to 0.0034 px at most and its scale to 3e-5, but not to the 1e-3 px the landscape test holds: every captured portrait rectangle lies on a 1/256 px grid (the landscape's fall on whole 1/128ths by chance), which is where the up-to-0.0034 px difference comes from (width 348.0268 against GNOME's 348.0234 at 150 ms), and Tuna draws unsnapped.
-The portrait case's rectangle tolerance is therefore one grid step (1/256 px plus the 1e-4 rounding of the samples), set per case in the test; the landscape's is unchanged, and so is the scale's 1e-4 for both.
-Production code is unchanged: no difference was found beyond that grid.
+The portrait case's rectangle tolerance is therefore one grid step (1/256 px plus the 1e-4 rounding of the samples), set per case in the test; the landscape's is unchanged, and so is the scale's 1e-4 for all three.
+Every captured square rectangle falls on whole 1/128ths like the landscape's, so the square case holds the same 1e-3 px and Tuna's drawn rectangles match them to that, with the scale within 1e-4.
+The square capture found one real difference: GNOME's chrome travel is `floor(side * (scale - 1) / 2)` in doubles, and for a 456 px side that comes to 4.99999999999999, so the settled title and close button move 4 px, not 5 (the 608 and 532 px sides come to 5.000000000000007 and settle at 5).
+Tuna floored the exact 5, so it was one pixel out on a square preview; `preview_hover_travel` (`crates/shell-control-schema/src/lib.rs`) now does GNOME's arithmetic, and the close button's published hold region (`PreviewInfo::close_button`) follows.
+`hover_travel_settles_as_gnome_51_measured` holds the three settled pairs.
+Beyond that and the grid, no difference was found.
 Neither compares pixels.
 The fades keep under Reduced Motion, land at once with animations off, scale with the slow-down factor and reverse from the drawn opacity;
 G-OVERVIEW-HOVER-FADE traces both, and where the close button's travel ends, on real time with a real pointer.
@@ -227,7 +233,7 @@ A reversal continues from the drawn place, and the slow-down factor stretches th
 Under Reduced Motion nothing travels: the title and close button fade at their hovered places (a preview shown only for keyboard focus does not grow, so they stay at rest), and the icon steps between its two places with the hover.
 The close button's input region and the compositor's hold region (`PreviewInfo::close_button`) are at its settled place.
 The compositor grows the window as GNOME does, so that its longer side gains 5 px a side (windowPreview.js `showOverlay`, `WINDOW_ACTIVE_SIZE_INC`); the published rectangle grows each side by its share, rounded to whole pixels (`preview_hover_growth`, which the shell inverts to find the resting preview), and the close button's hold region follows.
-The captures sampled a 608x456 and a 342x532 preview; a square preview was not captured and still rests on the windowPreview.js formula, not on a measured frame.
+The captures sampled a 608x456, a 342x532 and a 456x456 preview, so the three shapes the formula meets rest on measured frames.
 
 The thumbnails strip's add and collapse are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-thumbnails`, run 51787792910, image `068dd500ee1916fe27b7d8b64952049b40e9c00cf03773176c8f6a15bb6e15e8`):
 two chained 200 ms ease-out-quad steps.
@@ -256,7 +262,6 @@ The panel cannot be sampled this way: GNOME fades its background with a CSS tran
 
 Remaining GNOME 51 comparisons and captures, dash first:
 
-- hover growth of a square preview (`overview-hover-panel` now records `hover-enter-square` and `hover-leave-square`, but the capture has not been run; the landscape and portrait are captured);
 - a held swipe between the window picker and app grid (card corner radius and shadow);
 - the app grid's fade back in as a search is cleared from Show Apps;
 - the revert of an accepted drop that changes nothing (750 ms).
