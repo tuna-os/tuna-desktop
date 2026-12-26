@@ -91,8 +91,9 @@
 # recording cannot show (its GDM is a stub, no unlock). The Log Out dialog
 # speech was compared with run 51836873284 (gnome-shell 51.2, Orca 51.2),
 # opened over D-Bus, so not the power-menu row; P-A11Y-06 lists what differs.
-# The recorder also records GNOME's keyring prompt, but the keyring gate here
-# (G-ORCA-SPEECH-DIALOG-SECRET) has not been compared with that speech yet.
+# The keyring prompt speech was compared with run 51852432160 (gnome-shell
+# 51.2, Orca 51.2), which typed nothing and did not unlock; P-A11Y-06 lists
+# what differs.
 # Writes assertions.txt for the parity ledger.
 set -eu
 

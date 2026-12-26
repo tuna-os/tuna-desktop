@@ -52,7 +52,7 @@ async fn follow_conditions(connection: &Connection) -> Option<service::Following
 
 /// Returns when the session bus goes away, which is the normal end of a
 /// session. An error is the text to show.
-async fn serve() -> Result<(), &'static str> {
+async fn serve(placeholders: bool) -> Result<(), &'static str> {
     let folders = Folders::from_environment(|name| std::env::var_os(name))
         .ok_or("HOME is not an absolute path")?;
     // First of all: two processes must never share a drive or its records, and
@@ -67,9 +67,13 @@ async fn serve() -> Result<(), &'static str> {
         .await
         .map_err(|_| "cannot start syncing")?;
     let (home, state) = (&folders.home, &folders.state);
-    let _accounts = accounts::follow(&connection, home, state, accounts::SETTLE)
-        .await
-        .map_err(|_| "cannot follow the accounts")?;
+    let _accounts = if placeholders {
+        let data = &folders.data;
+        accounts::follow_with_placeholders(&connection, home, state, accounts::SETTLE, data).await
+    } else {
+        accounts::follow(&connection, home, state, accounts::SETTLE).await
+    }
+    .map_err(|_| "cannot follow the accounts")?;
     connection.closed().await;
     Ok(())
 }
@@ -77,15 +81,17 @@ async fn serve() -> Result<(), &'static str> {
 fn main() -> ExitCode {
     // `args` would panic, and repeat an argument that is not UTF-8.
     let argument = std::env::args_os().nth(1);
+    let mut placeholders = false;
     match argument.as_ref().map(|argument| argument.to_str()) {
         None => {}
+        Some(Some("--placeholders")) if std::env::args_os().len() == 2 => placeholders = true,
         Some(Some("--version")) => {
             println!("{NAME} {}", release_version());
             return ExitCode::SUCCESS;
         }
         Some(Some("--help" | "-h")) => {
             println!(
-                "Usage: {NAME} [--version]\n       {NAME} open FILE\n\n\
+                "Usage: {NAME} [--placeholders | --version]\n       {NAME} open FILE\n\n\
                  Serves {} on the session bus, or opens the page of a web-only item.",
                 service::NAME
             );
@@ -106,7 +112,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    match futures_lite::future::block_on(serve()) {
+    match futures_lite::future::block_on(serve(placeholders)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(text) => {
             eprintln!("{NAME}: {text}");

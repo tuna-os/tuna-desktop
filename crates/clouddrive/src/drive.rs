@@ -338,6 +338,18 @@ pub struct Drive {
     /// The last sync that got to it failed a file whose own state does not
     /// tell, such as a new one that has no record.
     untold_failure: AtomicBool,
+    /// The last field, so that the drive is gone before it tells.
+    released: Mutex<Option<Released>>,
+}
+
+/// Calls its function when dropped.
+struct Released(Box<dyn FnOnce() + Send>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        let released = std::mem::replace(&mut self.0, Box::new(|| {}));
+        released();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -404,6 +416,7 @@ impl Drive {
             offline: AtomicBool::default(),
             listing_failed: AtomicBool::default(),
             untold_failure: AtomicBool::default(),
+            released: Mutex::default(),
         })
     }
 
@@ -512,6 +525,12 @@ impl Drive {
             self.held.store(before, Ordering::Relaxed);
         }
         result
+    }
+
+    /// Has `released` called once the drive is gone: a mount may keep it
+    /// after whoever opened it let go.
+    pub(crate) fn when_gone(&self, released: impl FnOnce() + Send + 'static) {
+        *lock(&self.released) = Some(Released(Box::new(released)));
     }
 
     pub fn root(&self) -> &Path {
