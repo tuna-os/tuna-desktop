@@ -841,6 +841,9 @@ impl XdgShellHandler for State {
         // grab keeps menus behind the lock closed); unlocked, the
         // requesting client must hold input focus or present the
         // serial of a press delivered to it.
+        if self.popup_unseen(&surface) {
+            return; // its first commit dismisses it
+        }
         let client = surface.wl_surface().client().map(|c| c.id());
         let admitted = if self.protocols.shortcut_locked {
             client.is_some() && client == self.lock_protocol.owner
@@ -1083,6 +1086,11 @@ impl CompositorHandler for State {
             if !popup.is_initial_configure_sent() {
                 self.unconstrain_popup(&popup);
                 let _ = popup.send_configure();
+                // Only now: GTK keeps a popover open that is dismissed
+                // before it has its place.
+                if self.popup_unseen(&popup) {
+                    popup.send_popup_done();
+                }
             }
         }
         crate::layer::arrange_after_commit(self);
