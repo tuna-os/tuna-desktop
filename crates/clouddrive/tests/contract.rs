@@ -2405,7 +2405,16 @@ fn a_recipient_search_counts_only_what_is_searched_for_over_the_bus() {
 
 #[test]
 fn a_valid_share_request_ends_in_no_confirmation_over_the_bus() {
-    let (server, session) = sharing_session();
+    // Without a checked compositor and prompter, as the installed service
+    // checks them, nothing is asked. Sending is turned off so that the change
+    // of a public link to edit, which the sending service refuses as
+    // unsupported before it asks (`a_public_link_is_never_changed_to_edit_over_the_bus`),
+    // reaches the same end as the other requests.
+    let (server, mut session) = sharing_session();
+    session.confirm_with(Confirmation {
+        send_share_changes: false,
+        ..Confirmation::default()
+    });
     server.set_shares("docs/a.txt", &[(0, 1, "Bob"), (1, 1, "Staff"), (3, 1, "")]);
     let path = session.path("docs/a.txt");
     let share = |kind: &str, id: &str, access: &str| {

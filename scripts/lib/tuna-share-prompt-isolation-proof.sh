@@ -486,5 +486,5 @@ This share ends.' \
     SP_IDENTITY_PID=""
     SP_SERVER_PID=""
     SP_XEV_PID=""
-    pass "$gate" "(nested session, stand-in compositor and server) the built tuna-clouddrive beside a copy of the shell, both passing the unchanged executable checks, opens the real dialog for RequestShare for a person and for a public link, RequestShareChange and RequestShareRemoval, showing the file and the recipient or 'Anyone with the link' from the server; Escape and Cancel give the caller Declined, XTEST Return, space and a click on the confirming button leave the request unanswered, and the server receives no POST, PUT or DELETE. Not shown: that any input confirms here (G-CLOUDDRIVE-SHARE-PROMPT-DRM does)"
+    pass "$gate" "(nested session, stand-in compositor and server) the built tuna-clouddrive beside a copy of the shell, both passing the unchanged executable checks, opens the real dialog for RequestShare for a person and for a public link, RequestShareChange and RequestShareRemoval, showing the file and the recipient or 'Anyone with the link' from the server; Escape and Cancel give the caller Declined, XTEST Return, space and a click on the confirming button leave the request unanswered, and the server receives no POST, PUT or DELETE. Not shown: that any input confirms here (the gate in a DRM session does)"
 }

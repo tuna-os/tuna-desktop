@@ -751,7 +751,7 @@ impl CloudDrive {
         if !confirmations.sends() {
             // Only a test turns sending off.
             return Err(Error::NoConfirmation(
-                "share changes cannot be sent yet".to_owned(),
+                "sending share changes is turned off".to_owned(),
             ));
         }
         let shown = asked.clone();

@@ -2171,7 +2171,7 @@ jobs:
             a_file_replaced_after_the_last_read_gets_its_new_share_removed_over_the_bus \
             a_restarted_service_does_not_send_a_request_again_over_the_bus \
             no_link_or_name_is_returned_stored_or_written_with_sending_on_over_the_bus \
-            the_service_process_sends_no_share_change_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
+            the_service_process_asks_no_program_that_is_not_genuine_over_the_bus > "$RUNNER_TEMP/clouddrive/share-send.log" 2>&1 \
             && grep -q '^test result: ok. 19 passed' "$RUNNER_TEMP/clouddrive/share-send.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" "$RUNNER_TEMP/clouddrive/confirm.log" "$RUNNER_TEMP/clouddrive/outcome.log" "$RUNNER_TEMP/clouddrive/share-read.log" "$RUNNER_TEMP/clouddrive/share-send.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2186,10 +2186,10 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-IDS pass ListShareIds returns the id, label, creator and creation time of each share of a file on a WebDAV test server shaped like Nextcloud, with only reading requests and without a link or token' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RECIPIENTS pass FindRecipients returns the people and groups of a WebDAV test server shaped like Nextcloud with one GET, and refuses a query of one character, padded with a space or not, without a request' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-REQUESTS pass On a WebDAV test server shaped like Nextcloud, every request to create, change or remove a share is refused, at the latest with NoConfirmation, with only reading requests, so nothing is changed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-CONFIRM pass With a stand-in compositor and prompter, the service asks only a checked prompter that the shell declared, shows it what its records and a WebDAV test server say, answers Busy while waiting and after dialogs, and with sending turned off by the test changes nothing even after a yes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-RECHECK pass After a yes from a stand-in prompter, the service reads a WebDAV test server again and answers Changed for what differs, Offline or Failed for what it cannot read, and NoConfirmation otherwise, with only reading requests' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARE-OUTCOMES pass The decision logic for what follows a sent share change and the read of one share by its id from a WebDAV test server shaped like Nextcloud only: nothing is sent, and no call creates, changes or removes a share' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-SHARE-SEND pass Sending a share change works only when a test enables it, and the shipped service sends nothing: enabled, with a stand-in compositor and prompter, one confirmed request goes to a WebDAV test server, is checked, a new share that grants more or a link that is not offered is removed, and Warn is called where the share is to be checked' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARE-SEND pass The shipped service sends a share change that a yes has confirmed, and sends nothing when a test turns sending off: with a stand-in compositor and prompter, one confirmed request goes to a WebDAV test server, is checked, a new share that grants more or a link that is not offered is removed, and Warn is called where the share is to be checked' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2371,7 +2371,7 @@ jobs:
           fi
       # The service's share changes against a fresh server of the same image
       # (ADR 0020 condition 4), so that the probe's policies do not leak into
-      # it. Only the test turns sending on; the shipped service has no switch.
+      # it. The shipped service sends; the test sets the same default.
       - name: Verify share changes against Nextcloud
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -4496,7 +4496,8 @@ jobs:
       # it. In this job, not gtk-shell: the caller check needs the bus's
       # ProcessFD, which Ubuntu 24.04's dbus-daemon 1.14 does not report.
       # Then the built cloud drive service with that dialog
-      # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088); sending stays off.
+      # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088); the service sends, but
+      # nothing confirms in this nested session, so the server gets no change.
       - name: Prove the share confirmation dialog's isolation and service
         if: ${{ !cancelled() }}
         timeout-minutes: 20
