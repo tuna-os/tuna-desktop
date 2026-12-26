@@ -805,8 +805,11 @@ under *After sending* says, calls `ShowLink` and `Warn`, and refuses to change a
 public link to edit (`UnsupportedShare`), as
 [measured](#measured-against-nextcloud-3504) Nextcloud would widen an older link
 without the password or expiry that it enforces. `Warn` goes only to the
-prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming is tested only with
-stand-ins, not in a nested shell; a press is dated by its event's time on
+prompter that confirmed, not to a restarted shell. Limits of the dialog as it is: confirming
+from keyboard input (Tab and Return from a uinput keyboard) is tested with the real
+compositor, shell and service in a DRM session on vkms, with a stand-in logind
+and server (`G-CLOUDDRIVE-SHARE-PROMPT-DRM`), but confirming by pointer or touch
+and confirming in a nested shell are not tested; a press is dated by its event's time on
 `CLOCK_MONOTONIC`, which the compositor also gives the on-screen keyboard's keys
 since [#3248](https://github.com/tuna-os/tuna-desktop/pull/3248), and input
 stamped otherwise confirms nothing;
