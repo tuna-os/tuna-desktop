@@ -15,8 +15,8 @@ exclude = [
   "third-party/**", "**/vendor/**", ".spektacular/**", "**/fixtures/**", "**/corpus/**",
   "**/tests/**", "**/test/**", "**/benches/**", "**/examples/**", "**/testdata/**",
   "**/e2e/**", "**/fuzz/**", "**/*_test.rs", "**/*_tests.rs", "**/tests.rs", "**/test_*",
-  # Runa is an experiment on this branch only (ADR 0029, #2569), and the
-  # budgets were seeded from main. Reconsider this if Runa ever goes to main.
+  # Runa is not the default shell yet (ADR 0027, #2569), and the
+  # budgets were seeded before it came to main. Seed them anew with it at the switch.
   "runa/**",
 ]
 exclude-rust-tests = true

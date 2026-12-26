@@ -1,8 +1,8 @@
 # ADR 0029: Build the shell on Rune as a proof of concept, on a branch
 
-- Status: Accepted by the owner for a proof of concept only; continues as an experiment on this
-  branch ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569)). [0018](0018-rune-ui-framework-evaluation.md) and
-  [0006](0006-gtk4-libadwaita-shell.md) still hold for `main`
+- Status: Done. Accepted by the owner for a proof of concept only; [0027](0027-rune-shell.md) made it the
+  shell to come and brought it to `main` ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569)). [0018](0018-rune-ui-framework-evaluation.md) and
+  [0006](0006-gtk4-libadwaita-shell.md) held for `main` until then
 - Date: 2026-12-23
 - Owner: project
 - Related: [RFC 0001](../rfc/0001-runa-tuna.md), [specs](../spec/runa/README.md),

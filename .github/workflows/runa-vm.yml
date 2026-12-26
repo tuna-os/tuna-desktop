@@ -1,10 +1,10 @@
 name: Runa in a VM
 # Runa on an installed system, with the real login screen, lock, polkit and the rest (#3197):
 # runa/vm/drive says what it does. It takes the VM lane's image (docs/vm-lifecycle.md) and puts Runa
-# on it. Only on Runa's branch, and only when what it tests has changed.
+# on it. On main and Runa's branch, and only when what it tests has changed.
 on:
   push:
-    branches: [claude/upbeat-dirac-m6jn8d]
+    branches: [main, claude/upbeat-dirac-m6jn8d]
     paths:
       - 'runa/vm/**'
       - 'runa/src/lock*.rs'

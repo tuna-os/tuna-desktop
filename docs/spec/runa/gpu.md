@@ -125,10 +125,10 @@ display.
 `tuna-iso-gpu`:
 
 ```sh
-gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
+gh workflow run runa-gpu.yml --ref main
 ```
 
 A script on that machine refuses every job it doesn't know, whatever the workflow says. It admits
-this workflow for a dispatch from `main` or this branch and nothing else
+this workflow for a dispatch from `main` or Runa's branch `claude/upbeat-dirac-m6jn8d` and nothing else
 ([tuna-os/cluster#122](https://github.com/tuna-os/cluster/pull/122)). A pull request's code never
 runs there.

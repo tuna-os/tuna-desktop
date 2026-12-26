@@ -115,16 +115,16 @@ measured beside an equivalent GTK applet.
 
 ## The Runa Tuna branch
 
-A proof of concept of the shell on Rune exists on the branch
-`claude/upbeat-dirac-m6jn8d`. It is not part of `main`. Its design is in the
-branch's
+A proof of concept of the shell on Rune was made on the branch
+`claude/upbeat-dirac-m6jn8d`. It is on `main` since [ADR 0027](0027-rune-shell.md),
+in `runa/`. Its design is in its
 [RFC 0001](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/rfc/0001-runa-tuna.md)
 and its
 [own ADR 0023](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/adr/0023-runa-tuna-proof-of-concept.md).
 That record is not ADR 0023 of this repository, which is about remote
 assistance: it is [ADR 0029](0029-runa-tuna-proof-of-concept.md) now.
 
-Work on it continues on that branch only, as an experiment (#2569). Two issues
+At the time of this record it was to stay on that branch, as an experiment (#2569). Two issues
 come first, because they could rule Rune out:
 
 - [#2562](https://github.com/tuna-os/tuna-desktop/issues/2562): Orca reads open

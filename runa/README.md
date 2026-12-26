@@ -1,8 +1,9 @@
 # Runa Tuna
 
 Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
-[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It is a proof of concept
-on its own branch: nothing on `main` uses it, and the GTK shell looks and works as before.
+[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It will replace
+the GTK shell ([ADR 0027](../docs/adr/0027-rune-shell.md)). Until then it is an experiment to opt in to: no package
+installs it, and the GTK shell looks and works as before.
 
 > **An agent has reviewed its lock screen and password dialogs for security, in nested and headless
 > sessions only** ([what it found](../docs/adr/0025-runa-lock-screen.md#what-the-review-found); what

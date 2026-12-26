@@ -74,6 +74,9 @@ it.
 
 ## Where Runa stands
 
+It is on `main`, in `runa/`. No package or image installs it, and the GTK shell is the default. Its
+[proof lanes](../testing/parity-and-performance.md#runa-against-the-gtk-shell) run there.
+
 On a Radeon 8060S on 2026-12-24, over ten openings of the overview
 ([run](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627)): 109 to
 118 MiB of memory against 186 MiB for the GTK shell, and 0.47 to 0.51 s of CPU

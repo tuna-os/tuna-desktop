@@ -9,10 +9,9 @@ name: Runa on a GPU
 # And runa/speech, with Orca itself.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
-# dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
-# too for that, and runs the branch's:
+# dispatch of this file from main or Runa's branch, so a pull request's code never gets there:
 #
-#   gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
+#   gh workflow run runa-gpu.yml --ref main
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
@@ -47,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - run: test -x runa/gpu || { echo "::error::This branch has no runa/gpu. Start this with --ref claude/upbeat-dirac-m6jn8d"; exit 1; }
+      - run: test -x runa/gpu || { echo "::error::This branch has no runa/gpu. Start this with --ref main"; exit 1; }
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev meson ninja-build libwayland-dev wayland-protocols
       - if: matrix.shell == 'gtk'
         uses: $/.github/actions/ci-tool
