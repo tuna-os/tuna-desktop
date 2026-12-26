@@ -260,6 +260,17 @@ impl App {
         assert!(matches!(self.screen().await, Screen::Prompt(_)));
     }
 
+    /// Waits until the stand-in has been asked for `method`. A call that the
+    /// app has sent is not yet one that the stand-in has taken in.
+    async fn asked_for(&self, method: &'static str) {
+        within(async {
+            while !self.stand.methods().contains(&method) {
+                async_io::Timer::after(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
     async fn over(&self, why: &'static str) {
         while self.screen().await != Screen::Over(why) {}
     }
@@ -303,6 +314,9 @@ fn refuse_and_cancel_call_their_methods() {
         app.invite().await;
         app.press(Press::Cancel).await;
         assert_eq!(app.screen().await, Screen::Cancelling);
+        // The call and the signal travel on different connections: the
+        // signal must not be sent before the stand-in has the call.
+        app.asked_for("CancelInvitation").await;
         let body = ("cancelled", "", "");
         signal(&app.service, &app.name, "StateChanged", &body).await;
         app.over(model::CANCELLED).await;
@@ -563,6 +577,7 @@ fn a_session_that_ended_before_pair_returned_is_never_shown() {
                 _ => {}
             }
         }
+        app.asked_for("StopBrowsing").await;
         assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
         assert!(app.pictures.is_empty());
     });
@@ -601,6 +616,7 @@ fn a_frame_that_is_refused_clears_the_picture_and_says_so() {
         app.write(&0u32.to_be_bytes());
         app.over(model::VIDEO_FAILED).await;
         app.cleared().await;
+        app.asked_for("StopBrowsing").await;
         assert_eq!(app.stand.methods().last(), Some(&"StopBrowsing"));
     });
 }
