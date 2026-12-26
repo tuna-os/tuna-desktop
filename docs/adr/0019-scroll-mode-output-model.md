@@ -461,7 +461,7 @@ Slice 2 is implemented:
   `a_strip_size_change_snapshot_is_cut_to_the_strips_output` in
   `crates/compositor/src/runtime_surface_order_tests.rs`, and
   `an_x11_strip_windows_menu_stays_off_the_neighbouring_output`,
-  `an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped`
+  `an_x11_strip_windows_drag_icon_notification_and_tooltip_are_not_clipped`,
   `an_x11_menu_owned_only_by_process_is_not_clipped_to_a_strip`,
   `a_grabbed_menu_gets_a_press_on_its_cut_off_part_as_one_outside`,
   `a_drag_released_on_a_menus_cut_off_part_does_not_release_inside_it`,
@@ -473,9 +473,11 @@ Slice 2 is implemented:
   `a_button_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
   `a_finger_held_while_a_menu_opens_under_it_is_not_released_inside_it`,
   `a_pen_held_still_while_a_menu_opens_under_it_does_not_tip_inside_it`,
-  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner`
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere`,
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output`
   and
-  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere`
+  `a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_on_outputs_of_unequal_height`
   in `crates/compositor/src/runtime_x11_menu_clip_tests.rs`.
 
 Slice 3 is implemented (the view per strip, stored column ownership, a strip

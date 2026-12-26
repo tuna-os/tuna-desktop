@@ -95,7 +95,12 @@ fn set(x: &RustConnection, window: u32, property: &str, kind: AtomEnum, value: u
 
 /// The two outputs side by side, the second advertised to Xwayland as the
 /// session's own is: the X screen covers both.
-fn two_outputs(session: &mut Session, manager: &mut WindowManager, x: &RustConnection) {
+fn two_outputs(
+    session: &mut Session,
+    manager: &mut WindowManager,
+    x: &RustConnection,
+    height: i32,
+) {
     let output = Output::new(
         "secondary".to_owned(),
         PhysicalProperties {
@@ -106,7 +111,7 @@ fn two_outputs(session: &mut Session, manager: &mut WindowManager, x: &RustConne
         },
     );
     let mode = Mode {
-        size: (800, 600).into(),
+        size: (800, height).into(),
         refresh: 60_000,
     };
     output.change_current_state(Some(mode), None, None, Some((800, 0).into()));
@@ -115,7 +120,7 @@ fn two_outputs(session: &mut Session, manager: &mut WindowManager, x: &RustConne
     session.state.add_output("tuna-0", None, 800, 600);
     session
         .state
-        .add_output("secondary", Some(output), 800, 600);
+        .add_output("secondary", Some(output), 800, height);
     session.state.set_output_location("secondary", (800, 0));
     let root = x.setup().roots[0].root;
     until(session, manager, "an X screen of both", |_, _| {
@@ -139,7 +144,7 @@ fn check_override_redirect(kind: Option<&str>, tie: Tie, cut: bool) {
     let mut session = Session::start();
     let mut manager = WindowManager::new(&mut session.state);
     let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
-    two_outputs(&mut session, &mut manager, &x);
+    two_outputs(&mut session, &mut manager, &x, 600);
     manager.set_scroll(&mut session.state, true);
 
     let editor = create(&x, false, (0, 0));
@@ -280,6 +285,8 @@ struct Menu {
     menu: u32,
     /// The managed windows: the menu's owner, then the secondary's.
     columns: Vec<u32>,
+    /// The secondary output's height.
+    height: i32,
 }
 
 /// Where the menu is on the X screen.
@@ -290,11 +297,16 @@ const CUT: (f64, f64) = (850.0, 150.0);
 
 impl Menu {
     fn open(beneath: Beneath, submenu: bool) -> Self {
+        Self::open_on(beneath, submenu, 600)
+    }
+
+    /// As [`Self::open`], the secondary output `height` px high.
+    fn open_on(beneath: Beneath, submenu: bool, height: i32) -> Self {
         let mut session = Session::start();
         let mut manager = WindowManager::new(&mut session.state);
         manager.set_touch_capability(&mut session.state, true);
         let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
-        two_outputs(&mut session, &mut manager, &x);
+        two_outputs(&mut session, &mut manager, &x, height);
         manager.set_scroll(&mut session.state, true);
         let listen = |window| {
             let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
@@ -365,6 +377,7 @@ impl Menu {
             x,
             menu,
             columns,
+            height,
         }
     }
 
@@ -452,7 +465,12 @@ impl Menu {
         self.x.flush().unwrap();
         self.settle();
         let size = self.x.get_geometry(window).unwrap().reply().unwrap();
-        assert_eq!((size.width, size.height), (800, 600), "fullscreen");
+        let height = if column == 0 { 600 } else { self.height };
+        assert_eq!(
+            (size.width, size.height),
+            (800, height as u16),
+            "fullscreen"
+        );
     }
 
     fn pen(&mut self) -> Pen {
@@ -691,6 +709,29 @@ fn a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner() 
 #[test]
 fn a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_everywhere() {
     let mut menu = Menu::open(Beneath::Window, false);
+    menu.fullscreen(1);
+    menu.fullscreen(0);
+    menu.motion(CUT);
+    menu.button(true);
+    menu.button(false);
+    assert_eq!(menu.heard(), []);
+}
+
+#[test]
+fn a_press_on_a_menus_cut_off_part_reaches_no_window_under_a_fullscreen_owner_on_a_shorter_output()
+{
+    let mut menu = Menu::open_on(Beneath::Window, false, 900);
+    menu.fullscreen(0);
+    menu.motion(CUT);
+    menu.button(true);
+    menu.button(false);
+    assert_eq!(menu.heard(), []);
+}
+
+#[test]
+fn a_press_on_a_menus_cut_off_part_reaches_no_window_with_x11_windows_on_outputs_of_unequal_height()
+{
+    let mut menu = Menu::open_on(Beneath::Window, false, 900);
     menu.fullscreen(1);
     menu.fullscreen(0);
     menu.motion(CUT);

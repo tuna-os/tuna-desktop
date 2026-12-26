@@ -68,7 +68,7 @@ use smithay::backend::input::ButtonState;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point, Rectangle, Size, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::xwayland::{xwm::WmWindowType, X11Surface, XWaylandClientData};
 
 /// Whether an unmanaged window of this type is a menu, which is cut to
@@ -116,22 +116,24 @@ fn takes_input(
         && crate::layer::accepts_input(surface, (local.x, local.y))
 }
 
-/// A point of `screen`, from the origin, outside every rectangle of
-/// `taken`. The leftmost, topmost free point of an area has its `x` at the
-/// origin or at a rectangle's right edge, and its `y` likewise, so those
-/// are all there is to try.
+/// A point of one of the `outputs`, outside every rectangle of `taken`.
+/// The leftmost, topmost free point of an output has its `x` at the
+/// output's left edge or at a rectangle's right edge, and its `y` likewise,
+/// so those are all there is to try. Space no output covers is never
+/// offered: Xwayland moves a pointer there back to a monitor's edge.
 fn free_point(
-    screen: Size<i32, Logical>,
+    outputs: &[Rectangle<i32, Logical>],
     taken: &[Rectangle<i32, Logical>],
 ) -> Option<Point<i32, Logical>> {
-    let screen = Rectangle::from_size(screen);
-    let xs = std::iter::once(0).chain(taken.iter().map(|rect| rect.loc.x + rect.size.w));
-    xs.flat_map(|x| {
-        std::iter::once(0)
-            .chain(taken.iter().map(|rect| rect.loc.y + rect.size.h))
-            .map(move |y| Point::from((x, y)))
+    outputs.iter().find_map(|output| {
+        let xs = std::iter::once(output.loc.x).chain(taken.iter().map(|r| r.loc.x + r.size.w));
+        xs.flat_map(|x| {
+            std::iter::once(output.loc.y)
+                .chain(taken.iter().map(|r| r.loc.y + r.size.h))
+                .map(move |y| Point::from((x, y)))
+        })
+        .find(|at| output.contains(*at) && !taken.iter().any(|rect| rect.contains(*at)))
     })
-    .find(|at| screen.contains(*at) && !taken.iter().any(|rect| rect.contains(*at)))
 }
 
 /// How many `WM_TRANSIENT_FOR` links are followed to find an owner: a
@@ -444,13 +446,11 @@ impl WindowManager {
         if !cut_off {
             return Some(pos);
         }
-        // The X screen reaches from the origin over every output.
-        let screen = state.outputs.iter().fold((0, 0), |(w, h), output| {
-            (
-                w.max(output.loc.0 + output.size.w),
-                h.max(output.loc.1 + output.size.h),
-            )
-        });
+        let outputs: Vec<_> = state
+            .outputs
+            .iter()
+            .map(|output| Rectangle::new(output.loc.into(), output.size))
+            .collect();
         let taken: Vec<_> = self
             .x11_unmanaged
             .iter()
@@ -463,7 +463,7 @@ impl WindowManager {
                     .map(X11Surface::geometry),
             )
             .collect();
-        free_point(screen.into(), &taken).map(Point::to_f64)
+        free_point(&outputs, &taken).map(Point::to_f64)
     }
 
     /// Whether no X11 surface may take what happens at `pos`: it is on the
@@ -703,7 +703,25 @@ impl WindowManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{client_owner, restack, transient_owner};
+    use super::{client_owner, free_point, restack, transient_owner};
+    use smithay::utils::{Logical, Point, Rectangle};
+
+    #[test]
+    fn a_free_point_is_never_in_space_no_output_covers() {
+        let rect = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        // 800x600 beside 800x900: the bounding box has dead space below
+        // the first output.
+        let outputs = [rect(0, 0, 800, 600), rect(800, 0, 800, 900)];
+        // Fullscreen on the shorter output: the free point is on the other.
+        let taken = [rect(0, 0, 800, 600)];
+        assert_eq!(free_point(&outputs, &taken), Some(Point::from((800, 0))));
+        // Fullscreen on both: only dead space is left.
+        let taken = [rect(0, 0, 800, 600), rect(800, 0, 800, 900)];
+        assert_eq!(free_point(&outputs, &taken), None);
+        // The taller output is covered, the shorter one is not.
+        let taken = [rect(800, 0, 800, 900)];
+        assert_eq!(free_point(&outputs, &taken), Some(Point::from((0, 0))));
+    }
 
     #[test]
     fn a_menu_belongs_to_the_window_it_is_transient_for() {
