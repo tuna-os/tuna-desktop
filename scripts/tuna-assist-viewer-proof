@@ -180,6 +180,15 @@ class App:
 
         return until(find, f"one showing {name!r}")
 
+    def host(self, label):
+        # The check button's own GtkLabel child has the same name and role "label".
+        def find():
+            nodes = [n for n in self.showing().get(label, [])
+                     if n.get_role_name() != "label"]
+            return nodes[0] if len(nodes) == 1 else None
+
+        return until(find, f"one showing host {label!r}")
+
     def gone(self, name):
         until(lambda: name not in self.showing(), f"{name!r} to go")
         check(True, f"{name!r} is not shown")
@@ -201,7 +210,7 @@ class App:
 
     def type_code(self, text):
         editable = until(self.code_field, "one editable Code field")
-        check(editable[0].get_editable_text_iface().set_text_contents(text),
+        check(editable.get_editable_text_iface().set_text_contents(text),
               "typed the code")
 
     def code_field(self):
@@ -235,7 +244,7 @@ def called(service, calls):
 
 
 def chosen(app, label):
-    node = app.one(label)
+    node = app.host(label)
     return node.get_state_set().contains(Atspi.StateType.CHECKED)
 
 
@@ -243,7 +252,7 @@ def viewer(service, app, made):
     app.press("Help someone")
     called(service, ["StartBrowsing", "OpenFrames", "ListHosts"])
     for _id, label, _contested in HOSTS:
-        app.one(label)
+        app.host(label)
     check(not any(chosen(app, label) for _id, label, _contested in HOSTS),
           "no host is chosen by itself")
     node = app.one("Contested warning")
@@ -252,7 +261,7 @@ def viewer(service, app, made):
           "Connect cannot be pressed with no host and no code")
 
     # The contested host, chosen on purpose, and a code.
-    check(app.one("calm-heron").get_action_iface().do_action(0), "chose calm-heron")
+    check(app.host("calm-heron").get_action_iface().do_action(0), "chose calm-heron")
     until(lambda: chosen(app, "calm-heron"), "calm-heron to be chosen")
     app.type_code(CODE)
     app.press("Connect")

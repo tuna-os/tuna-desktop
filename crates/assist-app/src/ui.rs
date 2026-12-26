@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use async_channel::Sender;
 use gtk4::prelude::*;
-use gtk4::{accessible, gdk, glib};
+use gtk4::{accessible, gdk, gio, glib};
 use libadwaita as adw;
 
 use crate::decoder::Picture;
@@ -111,6 +111,7 @@ impl Browse {
                 .name("Host")
                 .build();
             choice.update_property(&[accessible::Property::Label(&host.label)]);
+            expose_toggle_action(&choice);
             choice.set_group(first.as_ref());
             let id = host.id.clone();
             let chosen = self.chosen.clone();
@@ -139,6 +140,22 @@ impl Browse {
         }
         self.update();
     }
+}
+
+/// GTK's AT-SPI bridge gives a GtkCheckButton no Action, so assistive
+/// technology could read a host but not choose it. A widget-local action
+/// group is exported for any widget; its one action clicks the button.
+fn expose_toggle_action(button: &gtk4::CheckButton) {
+    let toggle = gio::SimpleAction::new("toggle", None);
+    let weak = button.downgrade();
+    toggle.connect_activate(move |_, _| {
+        if let Some(button) = weak.upgrade() {
+            button.activate();
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&toggle);
+    button.insert_action_group("property", Some(&actions));
 }
 
 #[derive(Clone)]
