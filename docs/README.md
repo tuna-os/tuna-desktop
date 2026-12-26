@@ -361,8 +361,11 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
-  behalf; steps 1 to 3, 4a, 4b-i and 4b-ii are built. The granted
-  screen is sent to the paired helper; there is no viewer yet.
+  behalf; steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a, 6b and 6c are built.
+  The granted screen is sent to the paired helper, whose app shows it.
+- [0030](adr/0030-remote-assistance-control.md) — remote help control: a
+  second consent, then keys and pointer through the RemoteDesktop portal.
+  Proposed; nothing is built.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

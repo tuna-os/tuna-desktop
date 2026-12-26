@@ -296,9 +296,10 @@ requires.
    (`G-ASSIST-VIEW`).
    Of its step 5, 5a is built: the host app with the consent prompt, in `crates/assist-app`
    (`G-ASSIST-HOST-APP-LOGIC`). So is 5b: the packages install it, hidden from the app grid, and a
-   journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`).
-   This slice is partial: there is no viewer, so nobody can see that picture.
-3. **Control.** The helper gets RemoteDesktop input after the second
+   journey drives its prompt against a stand-in service (`G-ASSIST-HOST-APP`). So are 6a to 6c: the
+   frame handoff, a bounded decoder and the helper's viewer (`G-ASSIST-FRAMES-HANDOFF`,
+   `G-ASSIST-DECODE`, `G-ASSIST-VIEWER`).
+3. **Control.** Proposed, not built: [ADR 0030](../adr/0030-remote-assistance-control.md). The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
 4. **Internet use.** The relay setting, which has no default, and a two-VM
