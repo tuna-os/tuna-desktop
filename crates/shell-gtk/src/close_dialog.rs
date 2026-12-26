@@ -69,6 +69,8 @@ const LEAVE_SPARE_MS: f64 = 1000.0;
 
 /// Width of the card's content, 28em at GNOME's font size.
 const CONTENT_WIDTH: i32 = 411;
+/// The card's padding, the margins around its content (style.css).
+const CARD_PADDING: i32 = 24;
 /// Between the title and the description.
 const CONTENT_SPACING: i32 = 18;
 /// Between the labels and the buttons, before the button box's padding.
@@ -340,7 +342,8 @@ impl CloseDialogs {
         content.add_css_class("message-dialog-content");
         content.add_css_class("modal-dialog-content-box");
         // The labels fill this width and wrap in it, whatever the font.
-        content.set_size_request(CONTENT_WIDTH, -1);
+        // GTK counts CSS margins inside a size request.
+        content.set_size_request(CONTENT_WIDTH + 2 * CARD_PADDING, -1);
         let title = gtk::Label::new(None);
         title.add_css_class("message-dialog-title");
         title.set_wrap(true);
@@ -816,6 +819,23 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// The card's padding, held as its children's margins, then the gaps
+    /// over its content and its buttons.
+    pub(crate) fn card_spacing_px() -> [i64; 3] {
+        let child = ".tuna-close-dialog .modal-dialog > *";
+        let padding = px(child, "margin-left")[0];
+        assert_eq!(px(child, "margin-right")[0], padding);
+        let first = ".tuna-close-dialog .modal-dialog > :first-child";
+        assert_eq!(px(first, "margin-top")[0], padding);
+        let last = ".tuna-close-dialog .modal-dialog > :last-child";
+        assert_eq!(px(last, "margin-bottom")[0], padding);
+        let top = px(".tuna-close-dialog .modal-dialog-content-box", "margin-top")[0];
+        let leading = ".tuna-close-dialog .modal-dialog > .modal-dialog-content-box:first-child";
+        assert_eq!(px(leading, "margin-top")[0], padding + top);
+        let button_top = px(".tuna-close-dialog .modal-dialog-button-box", "margin-top")[0];
+        [padding, top, button_top]
+    }
+
     #[test]
     fn card_layout_adds_up_to_gnomes() {
         let gnome: serde_json::Value = serde_json::from_str(include_str!(
@@ -832,12 +852,8 @@ pub(crate) mod tests {
 
         let [content_width, content_spacing, card_spacing, button_spacing] =
             [CONTENT_WIDTH, CONTENT_SPACING, CARD_SPACING, BUTTON_SPACING].map(i64::from);
-        let padding = px(".tuna-close-dialog .modal-dialog", "padding")[0];
-        let top = px(
-            ".tuna-close-dialog .modal-dialog-content-box",
-            "padding-top",
-        )[0];
-        let button_top = px(".tuna-close-dialog .modal-dialog-button-box", "padding-top")[0];
+        let [padding, top, button_top] = card_spacing_px();
+        assert_eq!(padding, i64::from(CARD_PADDING));
         let button = ".tuna-close-dialog .modal-dialog-button";
         let button_height = px(button, "min-height")[0] + 2 * px(button, "padding")[0];
 

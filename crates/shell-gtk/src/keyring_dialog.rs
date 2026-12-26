@@ -422,7 +422,7 @@ impl KeyringDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::close_dialog::tests::{css, px};
+    use crate::close_dialog::tests::{card_spacing_px, css, px};
 
     #[test]
     fn a_new_password_must_be_typed_twice_the_same() {
@@ -492,12 +492,7 @@ mod tests {
     fn the_layout_adds_up_to_gnomes_keyring_dialog() {
         let [card_width, spacing, field_spacing, button_spacing] =
             [CARD_WIDTH, SPACING, FIELD_SPACING, BUTTON_SPACING].map(i64::from);
-        let padding = px(".tuna-close-dialog .modal-dialog", "padding")[0];
-        let top = px(
-            ".tuna-close-dialog .modal-dialog-content-box",
-            "padding-top",
-        )[0];
-        let button_top = px(".tuna-close-dialog .modal-dialog-button-box", "padding-top")[0];
+        let [padding, top, button_top] = card_spacing_px();
         let button = ".tuna-close-dialog .modal-dialog-button";
         let button_height = px(button, "min-height")[0] + 2 * px(button, "padding")[0];
         let entry_padding = px(".tuna-polkit entry.prompt-dialog-password-entry", "padding");
