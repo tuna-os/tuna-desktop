@@ -12,6 +12,9 @@
 
 Exercised by the six `native-core-apps` legs ([testing.md](../testing.md#gnome-core-applications-installed-image-evidence), [vm-lifecycle.md](../vm-lifecycle.md#required-native-core-applications));
 no complete `V-CORE-APPS` matrix yet.
+In dispatched full CI [run 52011199767](https://github.com/tuna-os/tuna-desktop/actions/runs/52011199767) on `main` (commit `e9ac7f958efa3ca3b2012ff0e1266b076c765cc4`, after PR #3414's `3883e22c5c6a64314a5c24597ea429e1ac5e19a6`), `native-core-apps-system` passed (`V-CORE-APPS-LEG` true) with all six system applications completed (`org.gnome.Connections`, `org.gnome.Software`, `org.gnome.DiskUtility`, `org.gnome.SystemMonitor`, `org.gnome.Logs`, `org.gnome.baobab`).
+In the same run's `native-core-apps` join, `V-CORE-APPS` failed (`core-apps-leg` overall result `failure`, `installed_signed_release_qualified` false): `basic`, `data`, `calendar`, and `system` passed, while `media` (`org.gnome.Showtime`, `org.gnome.SimpleScan`, and `org.gnome.Snapshot` not completed) and `web` (automatic timezone not qualified) failed.
+Run 52011199767 also failed overall on unrelated jobs (including `journey-package`, `clouddrive-mount`, `gtk-shell-shard (4)`, and `journey`), so `parity-ledger` did not pass.
 Upstream gap: Connections 51 does not copy remote text to the local clipboard.
 gtk-vnc 1.6.0 negotiates the extended clipboard and, with clipboard sync off by default, drops inbound text (`vncdisplay.c` `on_clipboard_text_received`), while Connections listens only to `vnc-server-cut-text` (`vnc-connection.vala`).
 The system leg checks local → remote copy only and asserts nothing about the local clipboard afterwards.
