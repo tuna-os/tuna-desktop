@@ -263,6 +263,7 @@ mod sound_feedback;
 mod startup_animation;
 mod status_shapes;
 mod store;
+mod strip_choices;
 mod strip_focus_mode;
 mod strip_minimap;
 mod strip_minimap_layout;
@@ -2097,9 +2098,9 @@ struct PanelIcons {
     airplane: gtk::Image,
     caffeine: gtk::Image,
     /// Scroll mode's open-window-position (strip_position.rs).
-    strip_position: gtk::Image,
+    strip_position: gtk::MenuButton,
     /// Scroll mode's center-focused-column (strip_focus_mode.rs).
-    strip_focus_mode: gtk::Image,
+    strip_focus_mode: gtk::MenuButton,
     /// The update indicator (updates.rs).
     updates: gtk::Image,
     volume: gtk::Image,
@@ -3572,10 +3573,8 @@ fn build(app: &adw::Application) {
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
     let panel_caffeine = status_icon(caffeine::ICON_ON, false);
-    // Tuna's scroll-mode open-window-position indicator (#2008).
-    let panel_strip_position = status_icon(strip_position::icon("right"), false);
-    // Tuna's scroll-mode focused-column indicator (#2009).
-    let panel_strip_focus_mode = status_icon(strip_focus_mode::icon("never"), false);
+    let panel_strip_position = layout_widgets::position_button();
+    let panel_strip_focus_mode = layout_widgets::focus_mode_button();
     // Tuna's update indicator (#1713): shown while updates wait.
     let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
@@ -3858,8 +3857,8 @@ fn build(app: &adw::Application) {
             dnd: panel_dnd,
             airplane: panel_airplane,
             caffeine: panel_caffeine,
-            strip_position: panel_strip_position,
-            strip_focus_mode: panel_strip_focus_mode,
+            strip_position: panel_strip_position.clone(),
+            strip_focus_mode: panel_strip_focus_mode.clone(),
             updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
@@ -4100,6 +4099,8 @@ fn build(app: &adw::Application) {
     // function's frame.
     std::mem::forget(extension_host.clone());
     end.append(&remote_access.sharing);
+    end.append(&panel_strip_position);
+    end.append(&panel_strip_focus_mode);
     end.append(&dwell_chooser.button);
     end.append(&input);
     end.append(&a11y);
@@ -4849,7 +4850,13 @@ fn build(app: &adw::Application) {
     });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
-        shortcuts_overlay.set_tour(move |layout| layout_tour.start(layout));
+        shortcuts_overlay.set_tour({
+            let layout_tour = layout_tour.clone();
+            move |layout| layout_tour.start(layout)
+        });
+        overview_ui
+            .borrow()
+            .attach_tours(move |layout| layout_tour.start(layout));
     }
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,

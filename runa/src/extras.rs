@@ -3,6 +3,7 @@
 //! drives, updates and printers. What each means is the GTK shell's own code.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ use crate::services::{Ask, Props, set, watch};
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow, QuickSlide, Slides};
 use crate::updates::{self, Source, Summary};
 use crate::words::{tr, trs};
-use crate::{store, strip_focus_mode, strip_position};
+use crate::{store, strip_choices, strip_focus_mode, strip_position};
 
 /// How often printers are asked for while quick settings are open.
 const PRINTERS: Duration = Duration::from_secs(5);
@@ -112,6 +113,7 @@ impl Extras {
             [
                 strip_position::KEY_POSITION,
                 strip_focus_mode::KEY_FOCUS_MODE,
+                strip_choices::KEY_SHOW,
             ]
             .iter()
             .all(|key| crate::core::has(s, key))
@@ -489,6 +491,25 @@ impl Extras {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    pub fn strip_choices(&self) -> BTreeMap<&'static str, String> {
+        let Some(strip) = &self.strip else {
+            return BTreeMap::new();
+        };
+        [&strip_position::CHOICES, &strip_focus_mode::CHOICES]
+            .into_iter()
+            .map(|choices| (choices.key, strip_choices::current(strip, choices)))
+            .collect()
+    }
+
+    pub fn choose_strip(&self, key: &str, nick: &str) {
+        let choices = [&strip_position::CHOICES, &strip_focus_mode::CHOICES]
+            .into_iter()
+            .find(|choices| choices.key == key);
+        if let (Some(strip), Some(choices)) = (&self.strip, choices) {
+            strip_choices::choose(strip, choices, nick);
+        }
     }
 
     pub fn status(&self) -> Vec<Status> {

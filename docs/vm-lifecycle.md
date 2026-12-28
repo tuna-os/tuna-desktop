@@ -31,14 +31,16 @@ which gdm-wayland-session imports from the user manager; the per-login Orca
 test secret comes from a user environment generator.
 The ordinary CLI profile is `--profile lifecycle` (the default); its matrix
 member is the `marlin-vm` artifact.
-On that leg alone the fixture image gets one more layer,
-`packaging/marlin/vm-lane/Containerfile.lifecycle`, which writes
-`TUNA_HW_CURSOR=1` (#1931, ADR 0015) to the session's `environment.d`, so the
-compositor moves the hardware cursor on its `tuna-input` thread. Each of the
-leg's own boots (not the integration leg's `--app-integration` boot, which
-gates its flag through `app-hw-cursor`) then fails V-DISPLAY-MANAGER unless
-that thread exists and no cursor-plane call was refused (`hw-cursor.json`). No
-cursor plane has to be in use.
+On the lifecycle leg the fixture image gets one more layer,
+`packaging/marlin/vm-lane/Containerfile.lifecycle`, which appends
+`TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`
+(the integration, autotz, colour, explicit-sync, and `tuna-reference` legs add
+the same flag in their own layers), so the compositor moves the hardware cursor
+on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
+integration leg's `--app-integration` boot, which gates its flag through
+`app-hw-cursor`) then fails V-DISPLAY-MANAGER unless that thread exists and no
+cursor-plane call was refused (`hw-cursor.json`). No cursor plane has to be in
+use.
 
 The lifecycle leg drives the image's own Arch Orca 51 through every
 V-ORCA-* gate the parity ledger cites. The fixture layer refuses to build
@@ -490,6 +492,15 @@ There is no dispatch, secret or repository-variable waiver.
 The leg never reuses a retained native product: that capsule's receipt binds
 only the lifecycle members, so this image is always built fresh from the
 same run's package and checkout.
+
+On the current-build leg, `packaging/marlin/vm-lane/Containerfile.autotz`
+appends `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to
+`/usr/share/tuna-vm/environment.conf` for `matrix.profile == autotz`, so the
+compositor moves the hardware cursor on its `tuna-input` thread. After the
+session ownership probe on `--profile autotz` (not `--published` and not the
+non-gating `--settings-probe` boot), `scripts/tuna-vm-lane` requires the flag,
+that thread, and no refused cursor-plane call (`hw-cursor.json`), failing
+`V-DISPLAY-MANAGER` otherwise. No cursor plane has to be in use.
 
 The final immutable image receipt binds the exact executing source commit,
 original package hash and original installed ELF hashes, lifecycle helper,
@@ -1539,12 +1550,24 @@ is recorded and does not fail its boot. `native-reference-context` runs
 
 The step is report-only: its `P-A11Y-05 accessibility preferences pair`
 annotation carries the verdict and each difference, and the job does not fail on
-it. No main run has recorded a comparison yet. Run 51774460971 reported FAIL
-because the GNOME member was incomplete: `the top bar kept the keyboard after
-the overview` stopped the focus and motion parts and the restore. The sequence
-then used the overview to leave the bar. Its Tuna leg also stopped earlier, in
-the switcher step (`overview did not dismiss before prepare`), so there was no
-Tuna member.
+it. Run 51774460971 reported FAIL because the GNOME member was incomplete (`the
+top bar kept the keyboard after the overview` stopped the focus and motion parts
+and the restore; the sequence then used the overview to leave the bar) and its
+Tuna leg stopped earlier in the switcher step (`overview did not dismiss before
+prepare`). On commit `c966be17eea9a9ecfae0e31052965ea8052ef526`, main run
+[52311596546](https://github.com/tuna-os/tuna-desktop/actions/runs/52311596546)
+completed both members: menu and focus passed with only the two documented
+deviations (Color Filter row; GNOME's St panel keeping focus lit while Tuna
+clears it at 2 s), and GNOME's motion was unmeasured under software rendering.
+The pair still reported FAIL on `Tuna: motion reduce open is intermediate` and
+`Tuna: motion reduce close is intermediate` because 7–8 ms QMP grabs caught the
+29–36 ms two-process Wayland surface commit skew (`0.036` s open, `0.029` s
+close) where `tuna-compositor` had already snapped the overview (`0.481–0.511`
+of `0.5116` total pixel change) while `tuna-shell-gtk`'s `search` and `dash`
+surfaces (`1.65%` / `3.06%` of sampled pixels) were still mapping or unmapping.
+`motion_result` in `scripts/lib/vm_a11y_prefs.py` now distinguishes that
+sub-`RESOLVED_SECONDS` surface-sync skew from a multi-frame overview animation
+or slow fade; a post-merge `main` run is still required to confirm.
 
 The fixed route
 `GuestAgent.run("gnome-reference", OP, JSON)` executes only
@@ -1635,6 +1658,8 @@ feature tour:
 | V-SETTINGS-USERS | Blocking. It was promoted after passing report-only in the `marlin-vm` job of run [51649809034](https://github.com/tuna-os/tuna-desktop/actions/runs/51649809034): a failure fails the lane, also when the gate cannot run or is never reached, and it has no report job and writes no `settings-users-result.json`. It runs before V-SETTINGS-REGION, and V-SETTINGS-NETWORK stays the last of these gates. The guest saves tuna-test's AccountsService `RealName`, and stock Settings opens on `system users`, started with `systemd-run --user` in the session user's own manager. The panel stays locked: a QMP pointer click on the Name row's entry (role `text`, name `Name`, as the settings probe recorded it) must give it the keyboard focus, then Ctrl+A, the new name `Tuna Renamed` and Return are typed. Nothing else sets that name: AccountsService must report it, and the shell's Log Out dialog, opened from quick settings' Power Off Menu by keys, must be titled `Log Out Tuna Renamed` (`settings-users-log-out.png`). The dialog is cancelled with Escape, after a failure too, so the session is never logged out. A polkit prompt or refusal fails the gate, which says that the row could not be edited without authentication, or was refused; it does not unlock the panel. Cleanup cancels any polkit prompt and quick settings, closes Settings, and writes the saved name back through AccountsService if it differs; the gate fails if it does not read back. `diagnosis` in the evidence has the AccountsService reading and the ends of the accounts-daemon and polkit journal and of Settings' output. Evidence: `shell-gates/settings-users.json` and the gate's line in `assertions.txt` |
 | V-SETTINGS-REGION | Blocking. It was promoted after passing with the retry in place in main ci runs [51846680659](https://github.com/tuna-os/tuna-desktop/actions/runs/51846680659), [51859607353](https://github.com/tuna-os/tuna-desktop/actions/runs/51859607353), [51888758936](https://github.com/tuna-os/tuna-desktop/actions/runs/51888758936), [51898602068](https://github.com/tuna-os/tuna-desktop/actions/runs/51898602068), [51909605761](https://github.com/tuna-os/tuna-desktop/actions/runs/51909605761), [51919576076](https://github.com/tuna-os/tuna-desktop/actions/runs/51919576076) and [51920681093](https://github.com/tuna-os/tuna-desktop/actions/runs/51920681093). The guest saves tuna-test's `org.gnome.system.locale region`, and stock Settings opens on `system region`. Reads of Settings' accessibility tree are retried while it has no unique application root, as just after it starts. A pointer click on the Formats row (retried up to three times until the Formats dialog shows), then on Germany (German) and Select, must set the key to `de_DE.UTF-8`. The evidence records locale1's `Locale`, AccountsService's `FormatsLocale` and the page's row. The format applies at the next login and the repo's crates do not read it, so this is app-owned and claims no shell reaction. Cleanup closes Settings and restores (or resets) the key, which the gate checks. On a failure `settings-region-tree.json` has Settings' and the shell's accessibility trees. Evidence: `shell-gates/settings-region.json` and the gate's line in `assertions.txt` |
 | V-SETTINGS-PRINTER-ADD | **Report-only**, published as `settings-printer-add-report (report-only)`. The guest starts a print server on its own loopback (`127.0.0.1:8631`: one queue over IPP, and its PPD), and stock Settings opens on `printers`. A pointer click on Unlock… must raise the shell's polkit dialog; typing tuna-test's password must dismiss it and unlock the panel. Add Printer… must open the Add Printer window, whose entry is clicked and given that address. That window has app_id `gnome-control-center`, not Settings' `org.gnome.Settings`; the gate clicks in it only while it is focused and belongs to Settings' window. Its device list is not in the accessibility tree, so once the No Printers Found and Searching for Printers pages are gone the gate clicks where the first row is, then Add (answering polkit again if it asks). CUPS (`lpstat -v`) must then have a queue on that server, and the shell's Printers tile must name it. Cleanup cancels any polkit prompt, closes Settings, removes the queue (`lpadmin -x`), which the gate checks, and stops the server. On a failure `settings-printer-add-tree.json` has both accessibility trees. Evidence: `shell-gates/settings-printer-add.json` and `settings-printer-add-result.json` |
+| V-SETTINGS-UPDATES | **Report-only**, published as `settings-updates-report (report-only)`. Stock Settings opens on `system` in the session user's own manager (`systemd-run --user`). Once the System panel settles, the gate asserts there is no Software Updates row, reads `ListActivatableNames` and the bus owners for `org.freedesktop.PackageKit` and `org.gnome.Software` on the session and system buses, and asserts both are absent. App-owned disposition with no setting to change on this image. Cleanup closes Settings and unloads its transient unit. On a failure `settings-updates-tree.json` has both accessibility trees. Evidence: `shell-gates/settings-updates.json` and `settings-updates-result.json` |
+| V-SETTINGS-SHARING | **Report-only**, published as `settings-sharing-report (report-only)`. The guest checks that `gsettings list-schemas` has no `org.gnome.desktop.file-sharing` and that `command -v rygel` fails, then opens stock Settings on `sharing` in the session user's own manager (`systemd-run --user`). Once the window settles, the gate asserts no Sharing panel or Sharing sidebar row appears (and no File Sharing or Media Sharing controls) and records which panel Settings showed. App-owned disposition with no setting to change on this image. Cleanup closes Settings and unloads its transient unit. On a failure `settings-sharing-tree.json` has both accessibility trees. Evidence: `shell-gates/settings-sharing.json` and `settings-sharing-result.json` |
 | V-SETTINGS-NETWORK | Blocking. It was promoted after passing in the `marlin-vm` job of runs [51614584111](https://github.com/tuna-os/tuna-desktop/actions/runs/51614584111) (main, 2026-12-24) and [51614747092](https://github.com/tuna-os/tuna-desktop/actions/runs/51614747092), both report-only passes. An earlier run, 51555050830, had failed with the device still activated after the first Space, on a build from before Settings opened in the user's session. It is the last of these gates, because it takes the guest's network down (the guest agent uses virtio-serial, not the network). NetworkManager's one wired device must be the lane's `virtio_net` card, activated, and quick settings' Wired tile on; the active connection is saved. Stock Settings opens on its Network panel, started with `systemd-run --user` as a transient unit of the session user's own manager, so that polkit judges it by the user's display session as it would a Settings opened from the shell (the sound panel still starts through `runuser`). A QMP pointer click on the switch in its Wired group (role and group as recorded by the settings probe), at its AT-SPI extents from Settings' window origin, once two reads in a row have it at the same place, turns the device off (keys are not used: in ci run 51577526825 AT-SPI had the switch focused, yet Space left it on and Settings' search took the focus; why is not known): NetworkManager must report it disconnected (30) with no active connection, and the shell's Wired tile must be off (`settings-network-off.png`). A second click on the same switch then turns it on: the device must be activated (100) on the saved connection and the tile on again (`settings-network-on.png`). The evidence names the last `step` reached, and `presses` has the switch's name, state and focus before each Space and right after it. When NetworkManager does not follow a click, the failure starts with the decisive fact (a refusal, the switch still in its old state, the switch moved and then back, or the switch moved but not the device). After a failure at any step from the first NetworkManager reading on, `diagnosis` in the evidence, gathered before `release` closes Settings, has the switch's state, name and focus, the focused node, a last NetworkManager reading with its state reason, for a device that did not follow the NetworkManager states polled, the ends of Settings' output and of the NetworkManager and polkit journal since the gate started, and Settings' cgroup and logind session, with `settings-network-failed.png`; the logs lose their oldest lines to keep the file under 6 KB. The guest probe's `gates-network` only reads NetworkManager, the journal and logind, and opens Settings; after a pass or a failure its `release` closes Settings, checks that its unit is gone and activates the saved connection if it is not up, and the gate checks that it is. Evidence: `shell-gates/settings-network.json` and the gate's line in `assertions.txt` |
 | V-TILING-KEYS | Super+Up fills the work area below the top bar (GTK reports maximized), Super+Left tiles the left half, Super+Left again restores the original rectangle, Super+Right tiles the right half, Super+Down restores; GTK's size follows each, and the fixture counts no arrow press (shell-gates/tiling.json) |
 | V-WORKSPACE-KEYS | Super+Page Down switches to a new empty workspace with no focus, the `tuna-workspace-popup` layer appearing and going (a guest watcher polls the state file), Super+Page Up returns focus to the window; Super+Shift+Page Down/Up move it and follow; each switch records one slide of 250 ms times the session's slow-down factor over more than one frame; the workspace list ends as it began and no Page key reaches the client (shell-gates/workspaces.json) |

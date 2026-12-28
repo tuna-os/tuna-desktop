@@ -4,75 +4,173 @@
 //! GTK in them.
 
 use gio::prelude::*;
-use gtk::prelude::{ButtonExt, WidgetExt};
+use gtk::prelude::{BoxExt, ButtonExt, CheckButtonExt, PopoverExt, WidgetExt};
 use gtk4 as gtk;
 use gtk4::prelude::AccessibleExtManual;
 
 use crate::layout_mode::{self, after_press, current, remember, set, Layout};
 use crate::services::Tile;
+use crate::strip_choices::{self, Choices};
 use crate::{strip_focus_mode, strip_position};
+
+/// Counts with the item before it for the places extensions ask for.
+pub const INDICATOR_CLASS: &str = "strip-indicator";
 
 /// What a panel icon shows: (visible, icon, tooltip).
 type Indicator = fn(&gio::Settings, &gio::Settings) -> (bool, &'static str, &'static str);
 
+pub fn position_button() -> gtk::MenuButton {
+    indicator_button(&strip_position::CHOICES)
+}
+
+pub fn focus_mode_button() -> gtk::MenuButton {
+    indicator_button(&strip_focus_mode::CHOICES)
+}
+
 pub fn wire_position(
-    image: &gtk::Image,
+    button: &gtk::MenuButton,
     strip: Option<&gio::Settings>,
     layout: Option<&gio::Settings>,
 ) {
-    let key = strip_position::KEY_POSITION;
-    wire_icon(image, strip, layout, key, strip_position::indicator);
+    let choices = &strip_position::CHOICES;
+    wire_icon(button, strip, layout, choices, strip_position::indicator);
 }
 
 pub fn wire_focus_mode(
-    image: &gtk::Image,
+    button: &gtk::MenuButton,
     strip: Option<&gio::Settings>,
     layout: Option<&gio::Settings>,
 ) {
-    let key = strip_focus_mode::KEY_FOCUS_MODE;
-    wire_icon(image, strip, layout, key, strip_focus_mode::indicator);
+    let choices = &strip_focus_mode::CHOICES;
+    wire_icon(button, strip, layout, choices, strip_focus_mode::indicator);
 }
 
-/// Drive `image` from `strip` and `layout`. Without their keys (an older
-/// installed schema) the indicator stays hidden.
+fn indicator_button(choices: &Choices) -> gtk::MenuButton {
+    let image = gtk::Image::new();
+    image.add_css_class("system-status-icon");
+    let popover = crate::transient::MenuPopover::new_popover();
+    popover.add_css_class("panel-menu");
+    popover.add_css_class("tuna-shell-popover");
+    popover.set_has_arrow(false);
+    popover.set_child(Some(&choices_list(choices, &popover)));
+    let button = crate::panel_menu_button(&image, choices.title, &popover);
+    button.add_css_class(INDICATOR_CLASS);
+    button.set_visible(false);
+    button
+}
+
+fn choices_list(choices: &Choices, popover: &gtk::Popover) -> gtk::Box {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    list.add_css_class("popup-menu-content");
+    list.set_widget_name(choices.key);
+    let title = gtk::Label::new(Some(choices.title));
+    title.add_css_class("heading");
+    title.set_halign(gtk::Align::Start);
+    list.append(&title);
+    let mut group: Option<gtk::CheckButton> = None;
+    for (nick, label) in choices.options {
+        let item = gtk::CheckButton::with_label(label);
+        item.add_css_class("popup-menu-item");
+        item.set_widget_name(nick);
+        item.set_group(group.as_ref());
+        group.get_or_insert_with(|| item.clone());
+        let popover = popover.downgrade();
+        item.connect_toggled(move |item| {
+            if item.is_active() {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+            }
+        });
+        list.append(&item);
+    }
+    let hint = gtk::Label::new(Some(choices.shortcut_hint));
+    hint.add_css_class("dim-label");
+    hint.set_halign(gtk::Align::Start);
+    list.append(&hint);
+    list
+}
+
+fn radio_items(button: &gtk::MenuButton) -> Vec<gtk::CheckButton> {
+    let list = button
+        .popover()
+        .and_then(|popover| popover.child())
+        .and_then(|child| child.downcast::<gtk::Box>().ok());
+    let mut items = Vec::new();
+    let mut child = list.and_then(|list| list.first_child());
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(item) = widget.downcast::<gtk::CheckButton>() {
+            items.push(item);
+        }
+    }
+    items
+}
+
+/// Drive `button` from `strip` and `layout`, and the key from its menu. Without their keys (an
+/// older installed schema) the indicator stays hidden.
 fn wire_icon(
-    image: &gtk::Image,
+    button: &gtk::MenuButton,
     strip: Option<&gio::Settings>,
     layout: Option<&gio::Settings>,
-    key: &'static str,
+    choices: &'static Choices,
     indicator: Indicator,
 ) {
-    image.set_visible(false);
+    button.set_visible(false);
     let (Some(strip), Some(layout)) = (strip, layout) else {
         return;
     };
+    let key = choices.key;
     if !strip
         .settings_schema()
-        .is_some_and(|schema| schema.has_key(key))
+        .is_some_and(|schema| schema.has_key(key) && schema.has_key(strip_choices::KEY_SHOW))
     {
         return;
     }
-    let refresh = move |image: &gtk::Image, strip: &gio::Settings, layout: &gio::Settings| {
+    let image = button.child().and_downcast::<gtk::Image>();
+    let refresh = move |button: &gtk::MenuButton, strip: &gio::Settings, layout: &gio::Settings| {
         let (shown, name, tip) = indicator(strip, layout);
-        image.set_icon_name(Some(name));
-        image.set_tooltip_text(Some(tip));
-        image.update_property(&[gtk::accessible::Property::Label(tip)]);
-        image.set_visible(shown);
+        if let Some(image) = &image {
+            image.set_icon_name(Some(name));
+        }
+        button.set_tooltip_text(Some(tip));
+        button.update_property(&[gtk::accessible::Property::Label(tip)]);
+        let nick = strip_choices::current(strip, choices);
+        for item in radio_items(button) {
+            item.set_active(item.widget_name() == nick);
+        }
+        button.set_visible(shown);
     };
-    refresh(image, strip, layout);
+    for item in radio_items(button) {
+        let strip = strip.clone();
+        item.connect_toggled(move |item| {
+            if item.is_active() {
+                strip_choices::choose(&strip, choices, &item.widget_name());
+            }
+        });
+    }
+    refresh(button, strip, layout);
     {
-        let (image, layout) = (image.downgrade(), layout.clone());
+        let (button, layout, refresh) = (button.downgrade(), layout.clone(), refresh.clone());
         strip.connect_changed(Some(key), move |strip, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, strip, &layout);
+            if let Some(button) = button.upgrade() {
+                refresh(&button, strip, &layout);
             }
         });
     }
     {
-        let (image, strip) = (image.downgrade(), strip.clone());
+        let (button, layout, refresh) = (button.downgrade(), layout.clone(), refresh.clone());
+        strip.connect_changed(Some(strip_choices::KEY_SHOW), move |strip, _| {
+            if let Some(button) = button.upgrade() {
+                refresh(&button, strip, &layout);
+            }
+        });
+    }
+    {
+        let (button, strip) = (button.downgrade(), strip.clone());
         layout.connect_changed(Some(layout_mode::KEY), move |layout, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, &strip, layout);
+            if let Some(button) = button.upgrade() {
+                refresh(&button, &strip, layout);
             }
         });
     }

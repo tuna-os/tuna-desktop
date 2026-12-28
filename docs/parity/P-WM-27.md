@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty.
+**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, starts it from the Window Layout menu or the keyboard shortcuts overlay, or finds it by typing tour, scrolling, mosaic or tiling in the overview. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty.
 
 **Tests:**
 
@@ -22,6 +22,8 @@
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
 - proof:G-SCROLL-TOUR-POINTER
+- proof:G-TOUR-SEARCH
+- cargo:the_search_finds_tours_by_their_words
 - cargo:a_drag_or_resize_is_reported_once_when_it_ends
 - proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-OFFER
@@ -137,6 +139,7 @@ Finishing a tour's last step turns the layout from before the tour back on, also
 G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
 G-MOSAIC-TOUR-POINTER starts it from the Window Layout menu and takes all 5 steps with the pointer alone, sending no key: it opens apps from the overview's dash, closes a practice window with its title bar's button, drags a tiled window's title bar to another tile and chooses Windowed in Quick Settings; the end is checked as above.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+G-TOUR-SEARCH types `scrolling tour` in the overview, sees the Scrolling Tour result without the Mosaic one, presses Return and sees the tour's card with Scrolling on; Skip puts the layout back. The overview's search also finds the Mosaic and Desktop tours by tour, scrolling, mosaic, tiling, layout, paperwm, niri, help, tutorial and desktop.
 G-SCROLL-TOUR-POINTER starts the Scrolling tour from the Window Layout menu and takes all 12 steps with the pointer alone, sending no key, then checks the end as above.
 A view slid by holding a dragged title bar at the screen's edge is reported while it is held, since the drop can put the view back or move the column.
 A held window leaves the strip, so the view slides only if the other columns overflow; two half-width columns do not, and the card therefore says to widen one window by its edge first, with another still showing (`strip_move_edge_scroll_needs_the_other_columns_to_overflow`).

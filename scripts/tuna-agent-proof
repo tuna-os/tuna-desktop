@@ -277,6 +277,25 @@ class Proof:
         desktop.fixture("network", "reset")
         if desktop.session.run(["sh", "-c", "echo $HTTP_PROXY"]).stdout.strip():
             raise AgentError("network reset left the proxy variables set")
+    def strip_indicators(self):
+        desktop = self.desktop
+        session = desktop.session
+        strip = "org.tuna.shell.strip"
+        session.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
+        session.run(["gsettings", "set", strip, "show-bar-indicators", "true"])
+        position = "New windows open to the right"
+        self.expect("the position indicator", lambda: bool(
+            desktop.get_by_role("button", position, app="tuna-shell")))
+        desktop.click(f"button:{position}", app="tuna-shell", pointer=True)
+        desktop.click("Left", app="tuna-shell", pointer=True)
+        self.expect("open-window-position left",
+                    lambda: self.setting(strip, "open-window-position") == "'left'")
+        desktop.screenshot(self.artifacts / "05-strip-position-left.png")
+        desktop.click("Focused column: scroll only as needed", app="tuna-shell",
+                      pointer=True)
+        desktop.click("Centered", app="tuna-shell", pointer=True)
+        self.expect("center-focused-column always",
+                    lambda: self.setting(strip, "center-focused-column") == "'always'")
 
     def clean(self):
         session = self.desktop.session
@@ -309,6 +328,8 @@ STEPS = (
      "state, and a trace keeps a step per action"),
     ("G-AGENT-FIXTURE", Proof.fixtures, "Fixtures seed notifications, windows, launchers, "
      "accounts and a dropping network"),
+    ("G-STRIP-INDICATORS", Proof.strip_indicators, "The scrolling layout's top-bar indicators open "
+     "menus, and choosing Left and Centered writes open-window-position and center-focused-column"),
     ("G-AGENT-CLEAN", Proof.clean, "No crash or critical was logged and stopping leaves no process"),
 )
 

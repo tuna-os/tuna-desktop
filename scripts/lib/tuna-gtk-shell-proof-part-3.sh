@@ -2922,6 +2922,36 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each, the selection sliding with its workspace; four fingers open the overview"
+# Vertical workspace swipe release on workspace-switch-animation (#3540):
+# with 'spring', the release runs on the spring at the finger velocity
+# rather than GNOME's 100-400 ms ease; 'easing' keeps GNOME's release.
+cstate ".focused == $full_column and .workspace_slide.in_flight == null" "ready for vertical swipe spring check" ||
+    fail G-SCROLL-SWIPE-SPRING "session did not settle before checking vertical swipe spring"
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'spring damping-ratio=1.0 stiffness=500 epsilon=0.0001'
+cstate '.workspace_slide.switch_animation == "spring"' "compositor applied spring switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation spring"
+spring_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+strip_swipe begin 0 0 43700
+strip_swipe update 0 -150 43710
+strip_swipe update 0 -90 43730
+strip_swipe end 0 0 43730
+cstate ".active_workspace != $swipe_ws and .workspace_slide.in_flight == null and .workspace_slide.history != $spring_history" "vertical swipe spring settled" ||
+    fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle under spring: $(jq -c '.workspace_slide' "$CSTATE")"
+jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to != $swipe_ws and .velocity == 12 and .duration_ms == 516" "$CSTATE" >/dev/null ||
+    fail G-SCROLL-SWIPE-SPRING "vertical swipe under spring did not release with spring settle time 516 ms (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
+tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
+cstate '.workspace_slide.switch_animation == "easing"' "compositor restored easing switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation reset"
+easing_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+strip_swipe begin 0 0 43800
+strip_swipe update 0 150 43810
+strip_swipe update 0 90 43830
+strip_swipe end 0 0 43830
+cstate ".active_workspace == $swipe_ws and .workspace_slide.in_flight == null and .workspace_slide.history != $easing_history" "vertical swipe easing settled" ||
+    fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle back under easing: $(jq -c '.workspace_slide' "$CSTATE")"
+jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to == $swipe_ws and .velocity == -12 and .duration_ms == 100" "$CSTATE" >/dev/null ||
+    fail G-SCROLL-SWIPE-SPRING "vertical swipe under easing did not keep GNOME's 100 ms release (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
+pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500) and keeps GNOME's 100 ms release under easing"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
 # With any other count, or 'disabled', the swipe moves nothing: workspaces
 # are stacked vertically in scroll mode, so no sideways swipe slides them.
@@ -3489,6 +3519,89 @@ restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
+# The overview of scroll mode keeps the strip's order: its previews read
+# left to right, top to bottom, as the columns do, and a wheel over the
+# empty card steps the workspace column one workspace without moving a
+# window (#3513).
+cstate '.active_workspace != null and (.overview_open | not) and .session_mode == "scroll"' "scroll overview order start" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview was open before the order check"
+scroll_order_ws="$(jq .active_workspace "$CSTATE")"
+scroll_order_next=$((scroll_order_ws + 1))
+scroll_order_count="$(jq '.windows | length' "$CSTATE")"
+scroll_order_cols_before="$(column_order)"
+# Open two temporary columns so the spread must wrap into at least two
+# rows, and move the newest one to the front so strip order differs from
+# window-id order.
+SCROLL_ORDER_PIDS=""
+for order_n in 1 2; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_APP_ID="tuna-test-overview-order-$order_n" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Overview Order $order_n" '#2ec27e' >"$ARTIFACTS/scroll-overview-order-$order_n.log" 2>&1 &
+    SCROLL_ORDER_PIDS="$SCROLL_ORDER_PIDS $!"
+    cstate "(.windows | length) == $((scroll_order_count + order_n)) and .focused_app_id == \"tuna-test-overview-order-$order_n\"" "overview order column $order_n" ||
+        fail G-SCROLL-OVERVIEW-ORDER "column $order_n for the overview order check did not map"
+done
+order_moved="$(jq .focused "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $order_moved and ${COLUMN_ORDER}[0] == $order_moved and (.strip_animating | not)" "overview order column moved first" ||
+    fail G-SCROLL-OVERVIEW-ORDER "Super+Ctrl+Home did not move column $order_moved to the first place"
+# The strip's order on the active workspace, and the previews' reading
+# order (rows by their bottom edge, which GNOME's spread aligns across
+# two or more rows).
+scroll_order_strip='[.windows[] | select(.workspace == '"$scroll_order_ws"')] | sort_by(.rect[0], .rect[1]) | map(.id)'
+scroll_order_rows='.previews | map({id, b: (.rect[1] + .rect[3]), x: .rect[0]}) | sort_by(.b)
+    | reduce .[] as $p ([]; if length > 0 and ($p.b - .[-1][-1].b) <= 2 then .[-1] += [$p] else . + [[$p]] end)'
+scroll_order_previews="$scroll_order_rows | map(sort_by(.x)) | flatten | map(.id)"
+scroll_order_windows='[.windows[] | [.id, .workspace, .rect]] | sort'
+scroll_order_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and .session_mode == \"scroll\" and .active_workspace == $scroll_order_ws and
+    (.previews | length) >= 2 and $scroll_order_settled and .overview_motion.morph == null" "scroll overview order" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the scroll-mode overview did not open with two or more previews"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread did not wrap into two or more preview rows: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order.json")"
+jq -e "($scroll_order_strip) != ($scroll_order_strip | sort)" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the strip order already matched window-id order: $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews do not follow the strip's order: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")"
+scroll_order_before="$(jq -c "$scroll_order_windows" "$ARTIFACTS/scroll-overview-order.json")"
+# A point on the active card that no preview covers.
+scroll_order_point="$(jq -r '(.workspace_cards[] | select(.active) | .rect) as $c | .previews as $p
+    | [range(0; 9) as $i | range(0; 9) as $j | [($c[0] + 8 + ($c[2] - 16) * $i / 8 | floor), ($c[1] + 8 + ($c[3] - 16) * $j / 8 | floor)]]
+    | map(select(. as $pt | $p | all(.rect as $r | ($pt[0] >= $r[0] and $pt[0] < $r[0] + $r[2] and $pt[1] >= $r[1] and $pt[1] < $r[1] + $r[3]) | not)))
+    | (.[0] // empty) | "\(.[0]) \(.[1])"' "$ARTIFACTS/scroll-overview-order.json")"
+[ -n "$scroll_order_point" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "no empty spot on the active card to scroll over"
+scroll_order_x=${scroll_order_point%% *}
+scroll_order_y=${scroll_order_point##* }
+xdotool mousemove --window "$WID" "$scroll_order_x" "$scroll_order_y"
+sleep 0.3
+xdotool click 5
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_next and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel down" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step down did not move the column one workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+# Clear WheelSteps::COOLDOWN_MS (150 ms) and any duplicate X11 detent before stepping back up.
+sleep 0.5
+xdotool click 4
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel up" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step up did not return the column to the workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-after.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order-after.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread no longer had two or more preview rows after the wheel steps: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order-after.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews lost the strip's order after the wheel steps: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")"
+xdotool key Escape
+cstate '.overview_open == false' "scroll overview order closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview did not close after the order check"
+for order_pid in $SCROLL_ORDER_PIDS; do kill "$order_pid" 2>/dev/null || true; done
+SCROLL_ORDER_PIDS=""
+cstate "(.windows | length) == $scroll_order_count and .active_workspace == $scroll_order_ws and .focused != null and
+    $COLUMN_ORDER == $scroll_order_cols_before and (.strip_animating | not)" "overview order columns closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "closing the gate's columns did not restore $scroll_order_cols_before"
+pass G-SCROLL-OVERVIEW-ORDER "in scroll mode's overview the previews keep the strip's left-to-right order, and a wheel step moves the workspace column one workspace down or up without moving any window"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1
@@ -3832,6 +3945,21 @@ tour_start
 tour_step 1 "Open a window"
 xdotool key super+shift+t
 tour_gone "Super+Shift+T" "$tour_count"
+xdotool key Super_L
+cstate '.overview_open' "overview for the tour search" ||
+    fail G-TOUR-SEARCH "the overview did not open"
+xdotool type --delay 40 "scrolling tour"
+a11y_until "$ARTIFACTS/a11y-tour-search.json" \
+    'any(.[]; .showing and .name == "Scrolling Tour") and all(.[]; (.showing and .name == "Mosaic Tour") | not)' ||
+    fail G-TOUR-SEARCH "typing scrolling tour in the overview did not list the Scrolling Tour alone"
+scrot -o "$ARTIFACTS/24o-tour-search.png" >/dev/null
+xdotool key Return
+tour_started "the overview search"
+tour_step 1 "Open a window"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-TOUR-SEARCH "could not press Skip"
+tour_gone "Skip after the overview search" "$tour_count"
+pass G-TOUR-SEARCH "typing scrolling tour in the overview lists the Scrolling Tour, and Return on it turns Scrolling on and shows the tour's card; Skip puts the layout back"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
 tour_from_overlay() {

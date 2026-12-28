@@ -1146,6 +1146,14 @@ window.tuna-banners {
   padding: 6px;
 }
 
+/* GNOME's banner .message-content sits 6px inside .message-box's left
+   edge and 12px inside its right edge (396,83,481 in 390,77,499;
+   _message-list.scss), leaving 481px rather than 487px so a collapsed
+   body breaks where GNOME's does (P-NT-03). */
+.message.banner .message-content {
+  padding-right: 12px;
+}
+
 .message-title {
   font-weight: bold;
 }

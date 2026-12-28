@@ -440,6 +440,25 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
 
+#[test]
+fn searching_for_a_tour_offers_it() {
+    use crate::layout_guide::Answer;
+    use crate::layout_mode::Layout;
+    let mut search = search();
+    for key in "scrolling tour".chars() {
+        search.press(Key::Text(key.to_string()));
+    }
+    assert!(search.runtime.find("tour-Scrolling Tour").is_some());
+    assert!(search.runtime.find("tour-Mosaic Tour").is_none());
+    search.commands();
+    let started = [
+        Cmd::CloseOverview,
+        Cmd::LayoutTour(Answer::Take(Layout::Scrolling)),
+    ];
+    assert_eq!(search.press(Key::Enter), started);
+    assert_eq!(search.click("tour-Scrolling Tour"), started);
+}
+
 /// What an input method composes is searched for when it is committed, not before.
 #[test]
 fn composed_text_searches() {

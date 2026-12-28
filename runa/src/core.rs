@@ -1032,6 +1032,7 @@ fn refresh(core: &Shared) {
         let status = status.chain(recording);
         let status = status.chain(c.extensions.iter().flat_map(|e| e.status()));
         c.session.status = indicators::arranged(status);
+        c.session.strip_choices = extras.map(|e| e.strip_choices()).unwrap_or_default();
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
         c.session.microphone = services.microphone();
@@ -2687,6 +2688,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ClickType(click), Some(control)) => {
             c.next_click = click;
             control.set_dwell_click_type(click).map(drop)
+        }
+        (Cmd::StripChoice(key, nick), _) => {
+            c.extras.iter().for_each(|e| e.choose_strip(key, &nick));
+            Ok(())
         }
         (Cmd::LeaveBanner, _) => {
             // The banner lets go of itself, unless the pointer is on it.

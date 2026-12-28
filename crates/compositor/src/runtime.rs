@@ -1494,6 +1494,9 @@ pub struct Runtime {
     /// Overview search is showing results: the workspace card and
     /// previews hide (GNOME). Reset whenever the overview closes.
     overview_search: bool,
+    /// A scroll over the overview's scroll-mode workspace column, on its
+    /// way to a step. Reset whenever the overview closes.
+    overview_wheel: crate::overview::WheelSteps,
     /// The overview shows the app grid: workspaces become thumbnails
     /// along the top (GNOME's app grid state). Reset on close.
     overview_app_grid: bool,
@@ -2541,6 +2544,7 @@ impl Runtime {
             #[cfg(feature = "xwayland")]
             x11_frames: crate::x11_frames::X11Frames::new(),
             overview_search: false,
+            overview_wheel: crate::overview::WheelSteps::default(),
             overview_app_grid: false,
             overview_drag: None,
             overview_close_requests: Vec::new(),
@@ -3750,6 +3754,9 @@ impl Runtime {
                         }
                     }
                 }
+            }
+            if self.overview_wheel_input(&input) {
+                return;
             }
             if self.types_ahead(&input) {
                 return;
@@ -5081,6 +5088,24 @@ impl Runtime {
         }
     }
 
+    /// [`overview_wheel_step`] for the state the runtime holds. Whether the
+    /// scroll was consumed.
+    fn overview_wheel_input(&mut self, input: &ManagerInput) -> bool {
+        let gate = OverviewWheelGate {
+            overview_open: self.control.overview_open(),
+            app_grid: self.overview_app_grid,
+            search: self.overview_search,
+            secondary: self.swipe_over_secondary(),
+        };
+        overview_wheel_step(
+            &mut self.overview_wheel,
+            &mut self.manager,
+            &mut self.state,
+            gate,
+            input,
+        )
+    }
+
     /// Whether a key waits for the search entry of an overview that opens
     /// ([`crate::typed_ahead`]).
     fn types_ahead(&mut self, input: &ManagerInput) -> bool {
@@ -5722,10 +5747,12 @@ impl Runtime {
             output: (size.w, size.h),
             axis,
         };
+        let settings = self.manager.mode_animation_settings();
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
         slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
@@ -5739,10 +5766,10 @@ impl Runtime {
     /// switches now so focus and input never wait for it.
     fn workspace_swipe_end(&mut self, time: u32, cancelled: bool) {
         let now = self.animation_clock.now();
-        let target = self
-            .manager
-            .workspace_slide_mut()
-            .end_swipe(cancelled, time, now);
+        let settings = self.manager.mode_animation_settings();
+        let slide = self.manager.workspace_slide_mut();
+        slide.set_switch_animation(settings.workspace_switch, settings.time);
+        let target = slide.end_swipe(cancelled, time, now);
         if let Some(target) = target {
             // The strip's snap points include GNOME's trailing empty
             // workspace, so the target always exists (#596).
@@ -9230,6 +9257,7 @@ impl Runtime {
         if !self.control.overview_open() {
             self.overview_search = false;
             self.overview_app_grid = false;
+            self.overview_wheel.reset();
         }
         // Administrative lockdown (#357): the live key arrives from its
         // settings watch, which wakes the loop when it changes; the shell
@@ -10224,7 +10252,12 @@ impl Runtime {
                         );
                     }
                     self.manager.set_animation_settings(settings);
+                    let mode_settings = self.manager.mode_animation_settings();
+                    self.manager
+                        .workspace_slide_mut()
+                        .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
                     self.animation_keys = Some(keys);
+                    self.publish_state();
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
@@ -10363,6 +10396,10 @@ impl Runtime {
                 self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
             }
             self.manager.set_layout_mode(&mut self.state, raw.mode);
+            let mode_settings = self.manager.mode_animation_settings();
+            self.manager
+                .workspace_slide_mut()
+                .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
             self.active_at = now;
             self.publish_state();
         }
@@ -16318,6 +16355,62 @@ fn input_time(input: &ManagerInput) -> u64 {
         | ManagerInput::TouchCancel { time } => u64::from(time),
         ManagerInput::RelativeMotion { utime, .. } => utime / 1000,
     }
+}
+
+/// What the runtime knows of the overview when a scroll arrives
+/// ([`overview_wheel_step`]).
+#[derive(Debug, Clone, Copy)]
+struct OverviewWheelGate {
+    overview_open: bool,
+    /// The overview shows the app grid.
+    app_grid: bool,
+    /// The overview shows search results.
+    search: bool,
+    /// The pointer is over a secondary monitor the workspaces leave alone.
+    secondary: bool,
+}
+
+/// A vertical scroll over the window picker of scroll mode moves its
+/// column of workspaces one at a time, the windows staying where they
+/// are in each card. Not over the dash, a menu or other shell surface
+/// (they scroll themselves), the app grid or the search results.
+/// Whether the scroll was consumed.
+fn overview_wheel_step(
+    wheel: &mut crate::overview::WheelSteps,
+    manager: &mut WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+    input: &ManagerInput,
+) -> bool {
+    let ManagerInput::Axis {
+        vertical,
+        source,
+        stop,
+        time,
+        ..
+    } = *input
+    else {
+        return false;
+    };
+    if !gate.overview_open
+        || manager.session_mode() != crate::windows::SessionMode::Scroll
+        || gate.app_grid
+        || gate.search
+        || gate.secondary
+    {
+        return false;
+    }
+    let pos = manager.pointer_pos();
+    if crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_some()
+        || manager.popup_at(state, pos).is_some()
+    {
+        return false;
+    }
+    let step = wheel.feed(vertical, source, stop.vertical, time);
+    if step != 0 {
+        manager.switch_relative(state, step);
+    }
+    true
 }
 
 #[cfg(test)]

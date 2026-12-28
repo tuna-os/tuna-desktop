@@ -1349,21 +1349,21 @@ def record_wayland_info(agent, out, record):
     record("V-WAYLAND-INFO", compared.returncode == 0, f"installed session on {socket_name}: {detail}")
 
 
-def hw_cursor_problems(agent, out):
-    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): where the lifecycle leg's image
-    sets it for the Tuna session, the compositor must have run on the input
-    thread and the boot journal must show no refused plane call. Returns the
-    problems, which fail V-DISPLAY-MANAGER. No plane need be in use: the
-    guest's virtual GPU may offer none. Without the flag nothing is checked or
-    written."""
+def hw_cursor_problems(agent, out, label="lifecycle", require_flag=False):
+    """TUNA_HW_CURSOR=1 (#1931, ADR 0015): where the leg's image sets it for
+    the Tuna session, the compositor must have run on the input thread and the
+    boot journal must show no refused plane call. Returns the problems, which
+    fail V-DISPLAY-MANAGER. No plane need be in use: the guest's virtual GPU
+    may offer none. Without the flag nothing is checked or written unless
+    require_flag is set."""
     import drm_hw_cursor
     try:
         sample = agent.run("hw-cursor", timeout=30)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         return [f"TUNA_HW_CURSOR=1 could not be read from the compositor: {error}"]
-    receipt = drm_hw_cursor.guest_receipt(sample, "lifecycle")
+    receipt = drm_hw_cursor.guest_receipt(sample, label)
     if receipt is None:
-        return []
+        return ["TUNA_HW_CURSOR=1 did not reach the compositor"] if require_flag else []
     with open(os.path.join(out, "hw-cursor.json"), "w") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")
@@ -6768,6 +6768,8 @@ def main():
                     # The lifecycle leg's own boots only: the integration leg's
                     # app-integration boot gates its flag in app_integration.run.
                     hw_cursor_failures = hw_cursor_problems(agent, out)
+                if not a.published and a.profile == "autotz":
+                    hw_cursor_failures = hw_cursor_problems(agent, out, label="autotz", require_flag=True)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:

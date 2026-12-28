@@ -5832,6 +5832,11 @@ jobs:
               -t localhost/marlin-tuna-vm-lifecycle:ci .
             sudo podman tag localhost/marlin-tuna-vm-lifecycle:ci localhost/marlin-tuna-vm:ci
           fi
+          if [[ "$MATRIX_PROFILE" == autotz ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.autotz \
+              -t localhost/marlin-tuna-vm-autotz:ci .
+            sudo podman tag localhost/marlin-tuna-vm-autotz:ci localhost/marlin-tuna-vm:ci
+          fi
           if [[ "$MATRIX_PROFILE" == colour ]]; then
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.colour \
               -t localhost/marlin-tuna-vm-colour:ci .
@@ -6102,6 +6107,8 @@ jobs:
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
+      # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
+      # apps and toggling Run in Background and Notifications in PermissionStore,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
@@ -6204,6 +6211,10 @@ jobs:
         include:
           - report: settings-printer-add
             gate: V-SETTINGS-PRINTER-ADD
+          - report: settings-updates
+            gate: V-SETTINGS-UPDATES
+          - report: settings-sharing
+            gate: V-SETTINGS-SHARING
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.

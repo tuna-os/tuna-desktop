@@ -39,7 +39,8 @@ V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
 (`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
-report-only gate, `settings-printer-add-report`. V-SETTINGS-USERS, which changes
+report-only gates (`settings-printer-add-report`, `settings-updates-report` and
+`settings-sharing-report`). V-SETTINGS-USERS, which changes
 the user's Full Name in GNOME Settings, and V-SETTINGS-NETWORK, which switches
 the wired connection there, are blocking gates with no report job: they run in
 the `marlin-vm` leg, and a failure there fails the leg.

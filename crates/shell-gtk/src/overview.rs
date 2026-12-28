@@ -30,6 +30,8 @@ pub use tuna_shell_control::OVERVIEW_NAMESPACE;
 /// App results shown under the search entry (GNOME shows one row).
 pub const MAX_RESULTS: usize = 6;
 
+type StartTour = Rc<dyn Fn(crate::layout_mode::Layout)>;
+
 /// What the overview asks the rest of the shell to do.
 pub trait OverviewActions {
     /// CI diagnostic admission only; absent original control always withholds.
@@ -931,6 +933,27 @@ fn app_button(entry: &AppEntry, icon_size: i32, with_label: bool) -> gtk::Button
     button
 }
 
+fn tour_button(layout: crate::layout_mode::Layout) -> gtk::Button {
+    let name = layout.tour_name();
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let icon = gtk::Image::from_icon_name(layout.icon());
+    icon.set_pixel_size(96);
+    column.append(&icon);
+    let label = gtk::Label::new(Some(name));
+    label.set_max_width_chars(12);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    column.append(&label);
+    let button = gtk::Button::builder().child(&column).build();
+    button.add_css_class("flat");
+    button.add_css_class("overview-app");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button.set_tooltip_text(Some(name));
+    fit_tile_label(&button);
+    button.set_size_request(145, 145);
+    button.set_widget_name(&format!("tour-{}", layout.tour_name()));
+    button
+}
+
 /// Keep a grid tile at GNOME's 113px: its label ellipsizes inside the
 /// 89px icon box instead of widening the tile.
 fn fit_tile_label(button: &gtk::Button) {
@@ -1014,6 +1037,7 @@ pub struct OverviewUi {
     _provider_settings: Option<gio::Settings>,
     /// Extensions' results, once their host exists.
     extension_search: RefCell<Option<Rc<crate::extension_search::ExtensionSearch>>>,
+    start_tour: RefCell<Option<StartTour>>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -1376,6 +1400,7 @@ impl OverviewUi {
             remotes,
             _provider_settings: provider_settings,
             extension_search: RefCell::new(None),
+            start_tour: RefCell::new(None),
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -2178,7 +2203,8 @@ impl OverviewUi {
                 });
             self.results.append(&button);
         }
-        self.results.set_visible(!hits.is_empty());
+        let tours = self.append_tour_tiles(query);
+        self.results.set_visible(!hits.is_empty() || tours > 0);
         if let Some(diagnostic) = self.public_diagnostic.borrow_mut().as_mut() {
             diagnostic.sample(
                 query,
@@ -2194,6 +2220,27 @@ impl OverviewUi {
         if grid_action == GridSearchAction::Restore {
             self.restore_grid_after_search();
         }
+    }
+
+    pub fn attach_tours(&self, start: impl Fn(crate::layout_mode::Layout) + 'static) {
+        *self.start_tour.borrow_mut() = Some(Rc::new(start));
+    }
+
+    fn append_tour_tiles(&self, query: &str) -> usize {
+        let Some(start) = self.start_tour.borrow().clone() else {
+            return 0;
+        };
+        let tours = crate::layout_mode::tours_found(query);
+        for layout in &tours {
+            let button = tour_button(*layout);
+            let (start, actions, layout) = (start.clone(), self.actions.clone(), *layout);
+            button.connect_clicked(move |_| {
+                actions.close_overview();
+                start(layout);
+            });
+            self.results.append(&button);
+        }
+        tours.len()
     }
 
     /// List the results of `host`'s extensions beside the providers'.

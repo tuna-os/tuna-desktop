@@ -57,9 +57,9 @@ class Session:
     inhibits animations and Tuna's are forced on."""
     BAR = {"start": (0, 0, 62, 32), "centre": (570, 0, 140, 32), "a11y": (1150, 0, 40, 32), "end": (1190, 0, 90, 32)}
 
-    def __init__(self, profile="gnome", broken=None, capture=0.03, software=False):
+    def __init__(self, profile="gnome", broken=None, capture=0.03, software=False, skew=0.0):
         self.tuna, self.broken, self.capture = profile == "tuna", broken, capture
-        self.software = software
+        self.software, self.skew = software, skew
         self.now, self.keys_sent, self.held = 50.0, [], set()
         self.settings = {name: "false" for name in prefs.BASELINE}
         self.settings.update({"text-scaling-factor": "1.25", "keyboard-focus-visible-timeout": "7",
@@ -149,14 +149,23 @@ class Session:
             return ()
         return (self.focus, "end") if self.broken == "two lit" else (self.focus,)
 
+    def chrome_lag(self):
+        """Whether the separate shell-gtk process still holds the prior
+        visibility of its small search/dash chrome briefly after the switch."""
+        return self.tuna and self.skew > 0 and self.now - self.moved_at < self.skew
+
     def read_ppm(self, _path):
-        return self.screen(90 + int(100 * self.progress()), self.lit())
+        chrome = (not self.overview) if self.chrome_lag() else self.overview
+        return self.screen(90 + int(100 * self.progress()), self.lit(), chrome)
 
     @classmethod
     @functools.lru_cache(maxsize=64)
-    def screen(cls, body, lit):
+    def screen(cls, body, lit, chrome=False):
         pixels = bytearray(bytes((body,)) * (WIDTH * HEIGHT * 3))
         pixels[:WIDTH * 32 * 3] = bytes(WIDTH * 32 * 3)
+        if chrome:
+            # ~3% of sampled pixels below the bar, matching search + dash.
+            pixels[WIDTH * 72 * 3:WIDTH * 96 * 3] = bytes((230,)) * (WIDTH * 24 * 3)
         for name in lit:
             x, _, w, _ = cls.BAR[name]
             for row in range(3, 29):
@@ -426,6 +435,20 @@ class Pair(unittest.TestCase):
                 self.assertIn("motion", result["inconclusive"])
                 self.assertIn(f"::warning {TITLE}::INCONCLUSIVE", prefs.annotation(result, True))
 
+    def test_two_process_surface_sync_skew_within_resolved_window_passes_while_slow_skew_fails(self):
+        result = self.compare(tuna={"capture": 0.008, "skew": 0.035})
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["observed"]["tuna"]["motion"]["reduce"],
+                         {"animations": True, "open": "none", "close": "none"})
+        for direction in prefs.DIRECTIONS:
+            measured = result["measured"]["tuna"]["motion"]["reduce"][direction]
+            self.assertTrue(measured["surface_sync_only"], measured)
+            self.assertTrue(measured["between"], measured)
+        slow = self.compare(tuna={"capture": 0.008, "skew": 0.20})
+        self.assertEqual(slow["verdict"], "FAIL", slow)
+        self.assertIn("motion reduce open is intermediate", slow["error"])
+        self.assertIn("motion reduce close is intermediate", slow["error"])
+
     def test_inconclusive_motion_hides_no_other_failure(self):
         result = self.compare(gnome={"capture": 0.4}, tuna={"broken": "row missing"})
         self.assertEqual(result["verdict"], "FAIL")
@@ -682,6 +705,138 @@ class Wiring(unittest.TestCase):
         row = (ROOT / "docs" / "parity" / "P-A11Y-05.md").read_text()
         self.assertIn("**Status:** partial", row)
         self.assertIn("a11y-prefs-pair.json", row)
+
+
+class MotionResultTests(unittest.TestCase):
+    @staticmethod
+    def _samples(body, chrome=False, extra_rows=0):
+        width, height = WIDTH, HEIGHT
+        pixels = bytearray(bytes((body,)) * (width * height * 3))
+        if chrome:
+            pixels[width * 72 * 3:width * 96 * 3] = bytes((230,)) * (width * 24 * 3)
+        if extra_rows:
+            pixels[width * 120 * 3:width * (120 + extra_rows) * 3] = bytes((230,)) * (width * extra_rows * 3)
+        return prefs.sampled((width, height, bytes(pixels)))
+
+    def test_sub_frame_surface_sync_skew_is_none(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        frames = [
+            (0.008, 0.014, snapped_no_chrome),
+            (0.014, 0.020, snapped_no_chrome),
+            (0.020, 0.026, snapped_no_chrome),
+            (0.028, 0.036, end),
+            (0.036, 0.042, end),
+        ]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "none")
+        self.assertIsNone(intermediate)
+        self.assertTrue(measured["surface_sync_only"])
+        self.assertEqual(len(measured["between"]), 3)
+        self.assertEqual(measured["change_seconds"], 0.036)
+
+    def test_start_before_surface_sync_skew_is_none(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        frames = [
+            (0.004, 0.010, start),
+            (0.010, 0.018, snapped_no_chrome),
+            (0.022, 0.030, end),
+        ]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "none")
+        self.assertIsNone(intermediate)
+        self.assertTrue(measured["surface_sync_only"])
+        self.assertEqual(len(measured["between"]), 1)
+        self.assertEqual(measured["change_seconds"], 0.026)
+
+    def test_slow_surface_fade_past_resolved_seconds_is_intermediate(self):
+        start = self._samples(190, chrome=True)
+        end = self._samples(90, chrome=False)
+        snapped_with_chrome = self._samples(90, chrome=True)
+        frames = [
+            (0.01, 0.02, snapped_with_chrome),
+            (0.18, 0.19, snapped_with_chrome),
+            (0.20, 0.21, end),
+        ]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
+
+    def test_short_real_animation_within_resolved_seconds_is_intermediate(self):
+        start = self._samples(90)
+        end = self._samples(190)
+        mid = self._samples(140)
+        frames = [(0.02, 0.03, mid), (0.08, 0.09, end)]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
+
+    def test_large_partial_area_within_resolved_seconds_is_intermediate(self):
+        start = self._samples(90)
+        end = self._samples(190, chrome=True)
+        # 12% of sampled rows differ from end: exceeds chrome surface-sync share.
+        partial = self._samples(190, chrome=False, extra_rows=90)
+        frames = [(0.01, 0.02, partial), (0.03, 0.04, end)]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
+
+    def test_flicker_back_to_start_is_intermediate(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        frames = [(0.01, 0.02, snapped_no_chrome), (0.02, 0.03, start), (0.03, 0.04, end)]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
+
+    def test_end_before_between_is_intermediate(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        cases = (
+            ("end_first", [(0.01, 0.02, end), (0.02, 0.03, snapped_no_chrome), (0.03, 0.04, end)], 1),
+            ("start_then_end",
+             [(0.01, 0.02, start), (0.02, 0.03, end), (0.03, 0.04, snapped_no_chrome), (0.04, 0.05, end)], 2),
+        )
+        for name, frames, expected_index in cases:
+            with self.subTest(name):
+                result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+                self.assertEqual(result, "intermediate")
+                self.assertEqual(intermediate, expected_index)
+                self.assertFalse(measured["surface_sync_only"])
+
+    def test_flicker_through_end_between_skew_frames_is_intermediate(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        frames = [
+            (0.01, 0.02, snapped_no_chrome),
+            (0.02, 0.03, end),
+            (0.03, 0.04, snapped_no_chrome),
+            (0.04, 0.05, end),
+        ]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
+
+    def test_stuck_between_is_intermediate(self):
+        start = self._samples(90, chrome=False)
+        end = self._samples(190, chrome=True)
+        snapped_no_chrome = self._samples(190, chrome=False)
+        frames = [(0.01, 0.02, snapped_no_chrome), (0.02, 0.03, snapped_no_chrome)]
+        result, intermediate, measured = prefs.motion_result(frames, start, end, 0.0)
+        self.assertEqual(result, "intermediate")
+        self.assertEqual(intermediate, 0)
+        self.assertFalse(measured["surface_sync_only"])
 
 
 if __name__ == "__main__":
