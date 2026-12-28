@@ -401,7 +401,7 @@ mod tests {
     }
 
     fn greeter() -> Rc<Greeter> {
-        Greeter::new("Welcome".into(), None, true, Rc::new(|| {}))
+        Greeter::new("Welcome".into(), None, true)
     }
 
     fn now(g: &Greeter) -> Option<(u64, bool, Vec<Offer>)> {

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""How evenly a shell draws the date menu while the wheel scrolls its list of messages.
+
+Usage: runa/menu-frames BIN_DIR [--rounds N] [--shot PNG] [--software]
+
+BIN_DIR holds tuna-compositor and tuna-shell-gtk (Runa under that name, as for tuna-agent). Twenty
+messages of fourteen apps, some with a picture, fill the list; the wheel then turns it twelve
+notches down and up, 40 ms apart, ROUNDS times. Prints JSON: the menu's frames, how far apart they
+are (median, 95th percentile, and how many are later than 25 ms), the frames of all the shell's
+surfaces, and the CPU and GPU time of the shell. Runs on the GPU as runa/gpu does, unless
+--software.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from tuna_agent.session import Session  # noqa: E402
+
+loader = importlib.machinery.SourceFileLoader("runa_gpu", str(ROOT / "runa" / "gpu"))
+GPU = importlib.util.module_from_spec(importlib.util.spec_from_loader("runa_gpu", loader))
+loader.exec_module(GPU)
+
+FRAME = re.compile(r"^\[ *([\d:.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
+POPUP = re.compile(r"get_xdg_surface\(new id xdg_surface[#@]\d+, wl_surface[#@](\d+)\)")
+SIZE = (1280, 800)
+CLOCK = (SIZE[0] // 2, 16)
+LIST = (430, 300)
+LATE = 25
+REST = 250
+
+
+def ms(stamp):
+    parts = stamp.replace(",", ".").split(":")
+    if len(parts) == 1:
+        return float(parts[0])
+    hours, minutes, seconds = parts
+    return 1000 * (3600 * int(hours) + 60 * int(minutes) + float(seconds))
+
+
+def apart(log, spans, only=None):
+    """Milliseconds from one drawn frame of a surface to its next, within the spans."""
+    last, drawn, found = {}, set(), []
+    for stamp, surface, what in FRAME.findall(log):
+        if only is not None and surface not in only:
+            continue
+        now = ms(stamp)
+        if what == "attach":
+            drawn.add(surface)
+        elif surface in drawn:
+            drawn.discard(surface)
+            inside = any(since <= now <= until for since, until in spans)
+            if inside and surface in last and now - last[surface] < REST:
+                found.append(now - last[surface])
+            last[surface] = now
+    return sorted(found)
+
+
+def last_frame(log):
+    stamps = FRAME.findall(log.read_text(errors="replace"))
+    return ms(stamps[-1][0]) if stamps else 0.0
+
+
+def programs(bins, real, log, gpu):
+    unset = "" if not gpu else "unset LIBGL_ALWAYS_SOFTWARE\n"
+    (bins / "tuna-compositor").write_text(f"#!/bin/bash\n{unset}exec {real / 'tuna-compositor'} \"$@\"\n")
+    (bins / "tuna-shell-gtk").write_text(
+        f"#!/bin/bash\n{unset}export WAYLAND_DEBUG=client\nexec 2>{log}\n"
+        f"exec {real / 'tuna-shell-gtk'} \"$@\"\n")
+    if gpu:
+        (bins / "Xvfb").write_text(GPU.XSERVER)
+    for program in bins.iterdir():
+        program.chmod(0o755)
+
+
+def messages(run, picture):
+    for i in range(20):
+        app = f"App {i % 14}"
+        hints = f"{{'image-path': <'{picture}'>}}" if i % 3 == 0 else "{}"
+        run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+            "--object-path", "/org/freedesktop/Notifications", "--method",
+            "org.freedesktop.Notifications.Notify", "--", app, "0", "cog-wheel-symbolic",
+            f"{app} message {i}", "A body long enough to wrap onto a second line in the list of messages",
+            "[]", hints, "1")
+        time.sleep(0.15)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("bins")
+    parser.add_argument("--rounds", type=int, default=4)
+    parser.add_argument("--shot", help="a screenshot of the open menu, and one with -scrolled after scrolling")
+    parser.add_argument("--software", action="store_true")
+    a = parser.parse_args()
+    real = Path(a.bins).resolve()
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        log, bins = folder / "frames", folder / "bin"
+        bins.mkdir()
+        programs(bins, real, log, not a.software)
+        session = Session.start(name=f"menu-frames-{folder.name[-6:]}", size=SIZE, bin_dir=str(bins))
+        try:
+            run = lambda *argv: session.run(list(argv), check=True, timeout=20)
+            time.sleep(4)
+            picture = folder / "picture.png"
+            subprocess.run([sys.executable, "-c", "import sys; from PIL import Image; "
+                            "Image.new('RGB', (96, 96), '#c061cb').save(sys.argv[1])", str(picture)], check=True)
+            messages(run, picture)
+            time.sleep(3)
+            run("xdotool", "mousemove", *map(str, CLOCK), "click", "1")
+            time.sleep(1.5)
+            run("xdotool", "mousemove", *map(str, LIST))
+            time.sleep(0.5)
+            if a.shot:
+                run("scrot", "-o", a.shot)
+            shell = GPU.Process(session, (real / "tuna-shell-gtk").resolve())
+            gpu_before, spans, cpu = shell.gpu(), [], 0.0
+            for _ in range(a.rounds):
+                for button in ("5", "4"):
+                    time.sleep(0.6)
+                    since, cpu_before = last_frame(log), shell.cpu()
+                    run("xdotool", "click", "--repeat", "12", "--delay", "40", button)
+                    time.sleep(0.5)
+                    cpu += shell.cpu() - cpu_before
+                    spans.append((since + 1, last_frame(log)))
+            gpu = None if gpu_before is None else round(shell.gpu() - gpu_before, 3)
+            if a.shot:
+                run("xdotool", "click", "--repeat", "4", "--delay", "40", "5")
+                time.sleep(0.6)
+                run("scrot", "-o", a.shot.replace(".png", "-scrolled.png"))
+        finally:
+            session.stop()
+        text = log.read_text(errors="replace")
+    menu = apart(text, spans, set(POPUP.findall(text)))
+    n = len(menu)
+    print(json.dumps({
+        "frames": n,
+        "median_ms": round(menu[n // 2], 1) if n else None,
+        "p95_ms": round(menu[n * 95 // 100], 1) if n else None,
+        "late_percent": round(100 * sum(x > LATE for x in menu) / n, 1) if n else None,
+        "all_surfaces_frames": len(apart(text, spans)),
+        "shell_cpu_s": round(cpu, 2),
+        "shell_gpu_s": gpu,
+    }))
+
+
+main()

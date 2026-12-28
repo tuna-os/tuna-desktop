@@ -903,6 +903,8 @@ pub enum Cmd {
     DoNotDisturb(bool),
     /// Does what a notification offers.
     Invoke(u64, String),
+    /// Uses a notification without a default action.
+    Activate(u64),
     /// Of the clipboard history. Prints without texts.
     Clip(crate::clipboard::Request),
     /// Answers the question of [`crate::removal`].

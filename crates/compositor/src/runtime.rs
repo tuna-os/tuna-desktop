@@ -8335,36 +8335,66 @@ impl Runtime {
     /// waking 60 times a second (#1122). The tick that shows or hides it
     /// draws.
     fn in_motion(&self, now: Instant, clock: Duration) -> bool {
-        now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER
-            || self.overview_motion.animating()
-            || self.manager.workspace_slide().running()
-            || self.manager.strip_animating()
-            || self.manager.mosaic_animating()
-            || self.manager.size_changes().in_flight()
-            || self.manager.osk_slide_running()
-            || self.manager.window_lifecycle().running()
-            || self.manager.modal_dim().running()
-            || self.cursor.animating(clock)
-            || self.magnifier.animating(clock)
-            || self.wellbeing_effects.animating(clock)
-            || self.screenshot_flashes.running()
-            || self.menu_close.running()
-            || self.transitions.running()
-            || self.wallpaper.fade_stats().active
-            || !self.screenshot_replies.is_empty()
-            || self.tile_animation.as_ref().is_some_and(|(_, _, start)| {
+        self.first_motion_term(now, clock).is_some()
+    }
+
+    fn first_motion_term(&self, now: Instant, clock: Duration) -> Option<&'static str> {
+        macro_rules! first_true {
+            ($($name:literal => $cond:expr),+ $(,)?) => {
+                $(if $cond {
+                    return Some($name);
+                })+
+            };
+        }
+        first_true! {
+            "active_linger" => now.saturating_duration_since(self.active_at) < ACTIVITY_LINGER,
+            "overview_motion" => self.overview_motion.animating(),
+            "workspace_slide" => self.manager.workspace_slide().running(),
+            "strip" => self.manager.strip_animating(),
+            "mosaic" => self.manager.mosaic_animating(),
+            "size_changes" => self.manager.size_changes().in_flight(),
+            "osk_slide" => self.manager.osk_slide_running(),
+            "window_lifecycle" => self.manager.window_lifecycle().running(),
+            "modal_dim" => self.manager.modal_dim().running(),
+            "cursor" => self.cursor.animating(clock),
+            "magnifier" => self.magnifier.animating(clock),
+            "wellbeing_effects" => self.wellbeing_effects.animating(clock),
+            "screenshot_flashes" => self.screenshot_flashes.running(),
+            "menu_close" => self.menu_close.running(),
+            "transitions" => self.transitions.running(),
+            "wallpaper_fade" => self.wallpaper.fade_stats().active,
+            "screenshot_replies" => !self.screenshot_replies.is_empty(),
+            "tile_animation" => self.tile_animation.as_ref().is_some_and(|(_, _, start)| {
                 clock.saturating_sub(*start).as_secs_f64()
                     < 0.2 * self.input_settings.motion.slowdown()
-            })
-            || self.state.protocols.bell.visual_active()
-            || self.shell_swipe.active()
-            || !self.casts.is_empty()
+            }),
+            "bell" => self.state.protocols.bell.visual_active(),
+            "shell_swipe" => self.shell_swipe.active(),
+            "casts" => !self.casts.is_empty(),
             // A running PAM worker publishes its terminal phase before
             // its wake; anything else is collected on the frame pace.
-            || self
+            "unlock_worker" => self
                 .unlock_worker
                 .as_ref()
-                .is_some_and(|worker| worker.phase.load(std::sync::atomic::Ordering::Acquire) != 1)
+                .is_some_and(|worker| worker.phase.load(std::sync::atomic::Ordering::Acquire) != 1),
+        }
+        None
+    }
+
+    fn trace_tick_holds(&self, idle: bool, arrived: bool) {
+        if !crate::grid_trace::enabled() {
+            return;
+        }
+        let motion = self.first_motion_term(Instant::now(), self.animation_clock.now());
+        let owed = self.control.first_owed(self.manager.model());
+        crate::grid_trace::event(
+            &self.state,
+            "tick_holds",
+            format_args!(
+                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={:?}",
+                self.producer_wake()
+            ),
+        );
     }
 
     /// The timed producers' earliest wake.
@@ -9585,6 +9615,7 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
+        self.trace_tick_holds(idle, arrived);
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown

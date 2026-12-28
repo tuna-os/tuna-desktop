@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -948,6 +948,51 @@ def window_screenshot_problems(answer, picture, size):
     points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
     return [problem for point, colour in zip(points, SHOT_HALVES)
             if (problem := colour_problem(image, point, colour))]
+
+
+def screenshot_selectors(nodes, scene):
+    """Window-selector toggle buttons in `nodes`, translated from each
+    top-level Screenshot window's local coordinates to stage coordinates."""
+    outputs = scene.get("outputs") or []
+    by_name = {row["name"]: row["rect"] for row in outputs}
+    primary = next((row["rect"] for row in outputs if row.get("primary")), [0, 0, *TOPLEVEL])
+    if any("depth" in node for node in nodes):
+        frames = []
+        for node in nodes:
+            if node.get("depth") == 1 or not frames:
+                frames.append([node])
+            else:
+                frames[-1].append(node)
+    else:
+        frames = [nodes] if nodes else []
+    found = {}
+    titles = set(SHOT_TITLES.values())
+    for group in frames:
+        screen = next((n["name"][7:] for n in group
+                       if n.get("name", "").startswith("Screen ") and n["name"][7:] in by_name), None)
+        if screen is not None:
+            origin = by_name[screen][:2]
+        elif any(n.get("name") in ("Selection", "Screen", "Window") for n in group):
+            origin = primary[:2]
+        elif group[0].get("depth") == 1 and group[0].get("extents"):
+            matched = [row["rect"] for row in outputs if row["rect"][2:] == group[0]["extents"][2:]]
+            origin = matched[0][:2] if len(matched) == 1 else primary[:2]
+        else:
+            origin = [0, 0]
+        for node in group:
+            name = node.get("name")
+            if name not in titles or node.get("role", "toggle button") != "toggle button":
+                continue
+            extents = node.get("extents")
+            if not (isinstance(extents, list) and len(extents) == 4):
+                continue
+            found[name] = {
+                "name": name,
+                "checked": bool(node.get("checked")),
+                "extents": list(extents),
+                "rect": [origin[0] + extents[0], origin[1] + extents[1], extents[2], extents[3]],
+            }
+    return found
 
 
 def cast_frame_problems(picture, size, steps=24, image=None, record=None):
@@ -2998,6 +3043,93 @@ class Lane:
         if any(shown):
             problems.append("a locked session showed the screenshot UI")
         return problems
+
+    # ---- V-CAPTURE-SCREENSHOT-MULTI -------------------------------------
+    def run_capture_screenshot_multi(self):
+        """Per-monitor window selectors on a 125% second output beside the
+        100% primary one: arrows move the check between outputs and Return
+        captures the second output's window at its 125%-scaled size."""
+        failures = []
+        evidence = {}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        try:
+            scene, second = self.plug_second(evidence)
+            evidence["outputs"] = output_rects(scene)
+            primary = next((row["rect"] for row in scene["outputs"] if row.get("primary")), [0, 0, *TOPLEVEL])
+            stage = stage_extents(scene)
+            self.tablet_move(*center(second), stage)
+            target = evidence["target"] = self.shot_window_start("target", shared)
+            self.tablet_move(*center(primary), stage)
+            front = evidence["front"] = self.shot_window_start("front", shared)
+            if not contains(second, target["rect"]):
+                failures.append(f"target window {target['rect']} is not on the second output {second}")
+            if not contains(primary, front["rect"]):
+                failures.append(f"front window {front['rect']} is not on the primary output {primary}")
+            focused = self.app("app-scene").get("focused")
+            if focused != front["id"]:
+                failures.append(f"front window {front['id']} is not focused ({focused} has the focus)")
+            if not failures:
+                key = self.screenshot_open(shared, evidence)
+                self.screenshot_mode("w", "Window")
+
+                def both_selectors():
+                    selectors = screenshot_selectors(self.screenshot_nodes(), scene)
+                    return selectors if set(SHOT_TITLES.values()) <= set(selectors) else None
+
+                initial = evidence["initial"] = wait_for(
+                    both_selectors, 10, "both window selectors never appeared in Window mode")
+                front_sel = initial[SHOT_TITLES["front"]]
+                target_sel = initial[SHOT_TITLES["target"]]
+                if front_sel["rect"][2] <= 0 or front_sel["rect"][3] <= 0 or not contains(primary, front_sel["rect"]):
+                    failures.append(f"front selector {front_sel['rect']} is not within the primary output {primary}")
+                if not front_sel["checked"]:
+                    failures.append("front selector did not start checked")
+                if target_sel["rect"][2] <= 0 or target_sel["rect"][3] <= 0 or not contains(second, target_sel["rect"]):
+                    failures.append(f"target selector {target_sel['rect']} is not within the second output {second}")
+                if target_sel["checked"]:
+                    failures.append("target selector started checked instead of unchecked")
+            if not failures:
+                def checked_is(wanted, other):
+                    selectors = screenshot_selectors(self.screenshot_nodes(), scene)
+                    wanted_sel = selectors.get(SHOT_TITLES[wanted])
+                    other_sel = selectors.get(SHOT_TITLES[other])
+                    if wanted_sel and other_sel and wanted_sel["checked"] and not other_sel["checked"]:
+                        return selectors
+                    return None
+
+                self.qmp.keys("right")
+                evidence["after_right"] = wait_for(
+                    lambda: checked_is("target", "front"), 10,
+                    "Right arrow did not move the check from front to target")
+                self.qmp.keys("left")
+                evidence["after_left"] = wait_for(
+                    lambda: checked_is("front", "target"), 10,
+                    "Left arrow did not move the check back from target to front")
+                self.qmp.keys("right")
+                evidence["selected_target"] = wait_for(
+                    lambda: checked_is("target", "front"), 10,
+                    "second Right arrow did not move the check back to target")
+                size = evidence["window_size"] = [round(value * PICKER_SCALE) for value in target["rect"][2:]]
+                answer, picture = self.screenshot_captured(shared, key, evidence)
+                failures.extend(window_screenshot_problems(answer, picture, size))
+        except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+        finally:
+            if failures:
+                try:
+                    self.frame("capture-screenshot-multi-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+            evidence["cleanup"] = cleanup = self.screenshot_cleanup(shared)
+            failures.extend(cleanup)
+            try:
+                self.set_head(1, 0, 0)
+                wait_for(lambda: len(self.app("app-display")["monitors"]) == 1, 20,
+                         "cleanup: the second head did not unplug", interval=1)
+            except (RuntimeError, OSError) as error:
+                failures.append(str(error))
+            self.save("capture-screenshot-multi.json", evidence)
+        return failures
 
     # ---- V-CAPTURE-PICK-COLOR -------------------------------------------
     def run_capture_pick_color(self):
@@ -5348,7 +5480,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
-         "V-CAPTURE-SCREENSHOT",
+         "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI",
          "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
@@ -5583,6 +5715,13 @@ def run(qmp, connect, out, record, display_bus):
                "window and Return give that window's picture at its own size; loginctl lock-session closes the open "
                "UI without a picture, and a request while locked shows no UI and returns nothing "
                "(app-integration/capture-screenshot.json)")
+        screenshot_multi = lane.run_capture_screenshot_multi()
+        record("V-CAPTURE-SCREENSHOT-MULTI", not screenshot_multi,
+               "; ".join(screenshot_multi)[:900] if screenshot_multi else
+               "with a hotplugged 125% second output beside the 100% primary one, Window mode shows each window's "
+               "selector on its own output with the focused primary window checked first; real Right and Left arrows "
+               "move the check across outputs and Return captures the second output's window at its 125% pixel size "
+               "with both its colours (app-integration/capture-screenshot-multi.json)")
         pick_color = lane.run_capture_pick_color()
         record("V-CAPTURE-PICK-COLOR", not pick_color,
                "; ".join(pick_color)[:900] if pick_color else

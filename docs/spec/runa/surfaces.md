@@ -222,6 +222,8 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - A window that is dragged in the overview dims the dash, which comes back slowly at first.
 - A part of quick settings opens on GNOME's cubic curve, and the rest of the menu gets darker
   meanwhile. Pressed again on the way, it turns round where it is.
+- A notification without a default action is used all the same: its app opens and the others that
+  app sent go, or those of the same sending process and name when no app owns it (`messages::used`).
 - A notification in the date menu shows one line. Its button uncovers the rest and what it offers to
   do; that of a closed group opens the group and its first notification. What is uncovered isn't
   stretched meanwhile, as it is in GNOME: Rune can't animate one axis of a scale.

@@ -43,6 +43,33 @@ fn date_menu(s: Session) -> Surface<MenuState> {
 }
 
 #[test]
+fn scrolling_the_messages_does_not_build_the_list_again() {
+    let notice = |id| Notice {
+        id,
+        app: format!("App {id}"),
+        source: format!("app-{id}"),
+        body: Styled::read("A body long enough to wrap onto a second line in the list of messages"),
+        ..notice()
+    };
+    let mut menu = date_menu(Session {
+        notices: (0..20).map(notice).collect(),
+        ..session()
+    });
+    menu.runtime.check_live_only(false);
+    let rebuilds = menu.runtime.stats.rebuilds;
+    for _ in 0..5 {
+        let mut wheel = rune::WheelEvent::default();
+        (wheel.x, wheel.y, wheel.dy) = (200.0, 200.0, -40.0);
+        (wheel.precise, wheel.phase) = (true, rune::GesturePhase::Moved);
+        menu.runtime.wheel_event(wheel);
+        menu.settle();
+    }
+    let (_, scrolled) = menu.runtime.scroll_offset_f64("notices").expect("the list");
+    assert!(scrolled > 100.0, "scrolled {scrolled}");
+    assert_eq!(menu.runtime.stats.rebuilds, rebuilds);
+}
+
+#[test]
 fn three_notifications_of_an_app_are_one_group_that_opens() {
     let mut menu = date_menu(Session {
         notices: vec![mail(9, "Third"), mail(8, "Second"), mail(7, "First")],

@@ -364,12 +364,17 @@ format. Architecture decisions are recorded there, not in other documents.
   portal, and frames over the paired connection. Accepted on the maintainer's
   behalf; steps 1 to 3, 4a, 4b-i, 4b-ii, 5, 6a, 6b and 6c are built.
   The granted screen is sent to the paired helper, whose app shows it.
+- [0032](adr/0032-live-compositor-replacement.md) — live `tuna-compositor`
+  replacement without dropping clients: compares `exec` fd handoff + state
+  serialisation, `tuna-session` socket holding, and no live replacement
+  (recommended). Proposed; no code changes.
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.
 - [0030](adr/0030-remote-assistance-control.md) — remote help control: a
   second consent, then keys and pointer through the RemoteDesktop portal.
-  Proposed; nothing is built.
+  Accepted on the maintainer's behalf, not an independent audit; only step 1
+  (the control and input messages in `crates/assisted`) is built.
 - [0029](adr/0029-runa-tuna-proof-of-concept.md) — a proof of concept of the
   shell on Rune, in a workspace of its own. Done: 0027 follows from it.
 

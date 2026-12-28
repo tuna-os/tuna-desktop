@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** On the installed image lock-screen privacy and wake on arrival (V-NOTIFY-LOCK) and unlocked per-app banners, disabling and `force-expanded` (V-NOTIFY-APP) are gated, as is restart persistence of the per-app `enable`, `show-banners` and `force-expanded` keys (V-NOTIFY-PERSIST; its restart persistence also covers the per-app `show-in-lock-screen`, `details-in-lock-screen` and `enable-sound-alerts` keys, with the locked session's accessible tree checked after the reboot), in marlin-vm's emulated GPU, and notification sounds by `enable-sound-alerts`, `event-sounds` and `enable` on its emulated HDA sink (V-NOTIFY-SOUND). GNOME Settings' own per-app Notifications, Sound, Show Banners, Show Content, lock-screen Show Banners and lock-screen Show Content switches and its Do Not Disturb and global Lock Screen Notifications switches are gated there too (V-NOTIFY-SETTINGS). A paired GNOME 51 capture on a CI runner (2026-12-26, below; not a VM) confirms the lock-screen box width and placement, critical fill, banner header, banner actions and "Reply" fill, and still shows differences, none of them accepted: the collapsed body's cut-off point and the card's shadow ("Just now" 1 px higher is fixed in source and awaits the next capture); the clock and wallpaper differences and a prompt missing from one lock-screen frame belong to P-LK-01. Unmeasured: audible hardware output. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves; owner #348
+**Owner:** On the installed image lock-screen privacy and wake on arrival (V-NOTIFY-LOCK) and unlocked per-app banners, disabling and `force-expanded` (V-NOTIFY-APP) are gated, as is restart persistence of the per-app `enable`, `show-banners` and `force-expanded` keys (V-NOTIFY-PERSIST; its restart persistence also covers the per-app `show-in-lock-screen`, `details-in-lock-screen` and `enable-sound-alerts` keys, with the locked session's accessible tree checked after the reboot), in marlin-vm's emulated GPU, and notification sounds by `enable-sound-alerts`, `event-sounds` and `enable` on its emulated HDA sink (V-NOTIFY-SOUND). GNOME Settings' own per-app Notifications, Sound, Show Banners, Show Content, lock-screen Show Banners and lock-screen Show Content switches and its Do Not Disturb and global Lock Screen Notifications switches are gated there too (V-NOTIFY-SETTINGS). A paired GNOME 51 capture on a CI runner (2026-12-28, below; not a VM) confirms the lock-screen box width and placement, critical fill, banner header (the app name and "Just now" on one baseline), banner actions and "Reply" fill, and still shows differences, none of them accepted: the collapsed body's cut-off point and the card's shadow; the clock and wallpaper differences and a prompt missing from one lock-screen frame belong to P-LK-01. Unmeasured: audible hardware output. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves; owner #348
 
 **Tests:**
 
@@ -105,14 +105,14 @@ Every notification listed in the open date menu is marked seen and dropped from 
 A click on a body link opens only the link, a collapsed group's click expands it, and nothing activates while locked.
 Global show-banners and Do Not Disturb stay live (P-NT-02) ([#348](https://github.com/tuna-os/tuna-desktop/issues/348))
 
-**Paired GNOME 51 capture, 2026-12-26:** `gnome-reference-capture.yml` run [52010980870](https://github.com/tuna-os/tuna-desktop/actions/runs/52010980870), mode `notifications`, artifact `gnome51-notifications`, taken after #3441 (lock-screen box placement and the banner action fill) was on main. It replaces run 51930145907, whose other measurements it repeats.
-Both sides ran on one CI runner at 1280x800, neither in a VM of its own: GNOME Shell headless in a podman container (`scripts/tuna-gnome-reference --notifications`), local image ID `6abf1861e0597e5758b34afbf0861757933392a1ef611234c89ce5f6e7d00094` (`image.txt`: gnome-shell 51.2-1.fc45, mutter 51.2-1.fc45, gtk4 4.24.2-2.fc45, mesa-dri-drivers 26.3.3-1.fc45);
+**Paired GNOME 51 capture, 2026-12-28:** `gnome-reference-capture.yml` run [52353143441](https://github.com/tuna-os/tuna-desktop/actions/runs/52353143441), mode `notifications`, artifact `gnome51-notifications`, taken on main after 18de5895a (#3492, the banner time's baseline) and after #3441 (lock-screen box placement and the banner action fill). It replaces run 52010980870, whose other measurements it repeats.
+Both sides ran on one CI runner at 1280x800, neither in a VM of its own: GNOME Shell headless in a podman container (`scripts/tuna-gnome-reference --notifications`), local image ID `c78b72379700d9dbc6bda877eee190a16350a5e6b6f2fa0ae36edc2e41d8ee31` (`image.txt`: gnome-shell 51.2-1.fc45, mutter 51.2-1.fc45, gtk4 4.24.2-2.fc45, mesa-dri-drivers 26.3.3-1.fc45, the same packages as run 52010980870);
 Tuna Desktop's debug build, its compositor nested in a private Xvfb, drawing with llvmpipe and cairo (`scripts/tuna-parity-capture --notifications-only`).
 Two apps, Mail and Chat, sent the notifications, in six states: collapsed (26), `force-expanded` (26b) and critical (26c) banners, and the lock screen with details off (27), on (27b) and with Chat excluded (27c).
 
-Matches: every banner card's rectangle, including the expanded height of 160 px; which banners are expanded; which of the two app names, summaries, bodies, unseen count and "Reply" show in every state; Chat's absence in 27c; the banner card fill; no expand button on any banner, with no pointer on it; "Reply" spanning the card (drawn from x 394 to 885, 31 px high, on both sides); "Reply" filled the same (RGB 109,109,115 on both sides at x=500, y=170, in 26b and 26c); lock-screen source boxes 433 px wide, at the same top edges and heights and now at the same x (423–855, the first and last filled columns are 423 and 855 on both sides, in 27, 27b and 27c); each detail line cut off at the same place ("… body: a lon…"); and, in 27, the Mail box, which holds the critical notification, filled as faintly as the Chat box, with Mail's lighter in 27b on both sides.
+Matches: every banner card's rectangle, including the expanded height of 160 px; which banners are expanded; which of the two app names, summaries, bodies, unseen count and "Reply" show in every state; Chat's absence in 27c; the banner card fill; the banner header's "Just now" (in 26, 26b and 26c its frame pixels are identical on both sides: below); no expand button on any banner, with no pointer on it; "Reply" spanning the card (drawn from x 394 to 885, 31 px high, on both sides); "Reply" filled the same (RGB 109,109,115 on both sides at x=500, y=170, in 26b and 26c); lock-screen source boxes 433 px wide, at the same top edges and heights and now at the same x (423–855, the first and last filled columns are 423 and 855 on both sides, in 27, 27b and 27c); each detail line cut off at the same place ("… body: a lon…"); and, in 27, the Mail box, which holds the critical notification, filled as faintly as the Chat box, with Mail's lighter in 27b on both sides.
 
-Every `DIFFERS` line of `comparison.txt`, as `x,y,w,h`, GNOME → Tuna:
+Every `DIFFERS` line of `comparison.txt`, as `x,y,w,h`, GNOME → Tuna (the same rectangles as in run 52010980870):
 
 | State | Item: GNOME → Tuna |
 | --- | --- |
@@ -128,23 +128,33 @@ Image comparison (mean channel difference, percentage of pixels off by more than
 
 | State | Whole | GNOME crop | Tuna crop |
 | --- | --- | --- | --- |
-| 26 | 2.34, 0.0 | 0.31, 0.3 | same rectangle |
-| 26b | 2.29, 0.0 | 0.23, 0.2 | same rectangle |
-| 26c | 2.29, 0.0 | 0.23, 0.2 | same rectangle |
-| 27 | 4.18, 1.3 | 1.06, 0.0 | 1.88, 0.0 |
-| 27b | 4.27, 1.4 | 1.70, 0.0 | 1.59, 0.0 |
+| 26 | 2.33, 0.0 | 0.16, 0.0 | same rectangle |
+| 26b | 2.28, 0.0 | 0.13, 0.0 | same rectangle |
+| 26c | 2.28, 0.0 | 0.13, 0.0 | same rectangle |
+| 27 | 4.27, 1.4 | 1.06, 0.0 | 1.88, 0.0 |
+| 27b | 4.26, 1.4 | 1.70, 0.0 | 1.59, 0.0 |
 | 27c | 4.27, 1.4 | 1.60, 0.0 | 1.59, 0.0 |
+
+The banner crops fell from 0.31, 0.3 (26) and 0.23, 0.2 (26b, 26c) in run 52010980870, and the lock-screen rows barely moved (27's whole frame 4.18, 1.3 before).
+
+Measured ink rows of the banner header in the frames (a pixel counts when its channels sum more than 120 away from the card fill at x=500, y=45, and `Tuna` is the app name's first word, whose capitals end on the baseline), GNOME → Tuna:
+
+| State | `Tuna` (x 418–449) | "Just now" |
+| --- | --- | --- |
+| 26 | rows 54–64 → 54–64 | rows 56–64, x 557–605 → rows 56–64, x 557–605 |
+| 26b | rows 54–64 → 54–64 | rows 56–64, x 559–607 → rows 56–64, x 559–607 |
+| 26c | rows 54–64 → 54–64 | rows 56–64, x 557–605 → rows 56–64, x 557–605 |
+
+Both labels end on row 64, so one baseline at y=65 on both sides, 29 px under the card's top; in run 52010980870 Tuna's time ended on row 63. Cropped to x 550–750, y 45–75 the time's pixels are identical on both sides in all three states (zero pixels more than 2% apart). The header's only differing pixels are in rows 36–49, the card's top edge and corners.
 
 Deviations seen in the frames, open and none accepted:
 
 - 26: the collapsed body is still cut off at a slightly different point ("line ..." against "line...").
-- All banners: the card's shadow differs faintly. "Just now" sat 1 px higher in Tuna (fixed in source, pending the next paired capture: below).
+- All banners: the card's shadow differs faintly.
 - 27, 27b, 27c: Tuna's clock and date (and, in 27b and 27c, "Click or press a key") sit 10 px lower, and its blurred wallpaper shows the hexagon shapes more distinctly.
 - 27: Tuna's frame has no "Click or press a key" line, which GNOME's has, although Tuna's accessible tree lists it as showing.
 
-Run 52010980870 shows two deviations of run 51930145907 gone, both fixed by #3441 and now dropped: Tuna's "Reply" fill is RGB 109,109,115 at x=500, y=170 in 26b and 26c, as GNOME's is (it was 101,101,106), and Tuna's lock-screen source boxes span x 423–855 in 27, 27b and 27c, as GNOME's do (they were 424–856). The collapsed body's cut-off ("line ..." against "line..."), "Just now" 1 px higher (rows 55–63 against 56–64) and the card's shadow (below the card at x=640, y=138–160, e.g. RGB 0,59,204 against 0,63,205) remain as measured in the run before.
-
-"Just now" is fixed in source and not yet re-captured. In run 52010980870 the app name and "Just now" of banner 26 both end on the row above their baseline in GNOME (ink rows 54–64 for the name, 56–64 for the time, so one baseline at y=65, 29 px under the card's top), while Tuna's time ends one row sooner (55–63). GNOME's header content bottom-aligns both labels (messageList.js `MessageHeader`, `_message-list.scss` `.message-header-content`, gnome-shell 51.0); Tuna centred the time label, whose smaller text then sat 1.6 px above the name's baseline. The banner's time now takes `margin-top: 2px`, which puts its baseline 0.6 px from the name's (`crates/shell-gtk/src/style.css`). The actual-GTK `CARD-EXPAND` proof measures that on every banner it draws, and `notify::group_tests::a_banners_time_is_pushed_down_to_the_app_names_baseline` pins the rule; it failed before the change (baselines 1.6 px apart) and passes after. The authoritative check is the next paired capture, which should show rows 56–64; until then the row stays open. Date-menu cards and the lock screen are not changed.
+Run 52353143441 shows a third deviation of run 52010980870 gone, "Just now" 1 px higher (rows 55–63 against 56–64): Tuna's banner time now takes `margin-top: 2px` (`crates/shell-gtk/src/style.css`), which puts its baseline on the app name's as GNOME's `MessageHeader` bottom-aligns both labels (messageList.js, `_message-list.scss` `.message-header-content`, gnome-shell 51.0), and its frames match in 26, 26b and 26c as measured above. `notify::group_tests::a_banners_time_is_pushed_down_to_the_app_names_baseline` pins the rule and the actual-GTK `CARD-EXPAND` proof measures it on every banner it draws. Earlier runs fixed two more: Tuna's "Reply" fill is RGB 109,109,115 at x=500, y=170 in 26b and 26c, as GNOME's is (it was 101,101,106), and Tuna's lock-screen source boxes span x 423–855 in 27, 27b and 27c, as GNOME's do (they were 424–856), both by #3441. The collapsed body's cut-off ("line ..." against "line...") and the card's shadow (below the card at x=640, y=138–160, e.g. RGB 0,59,204 against 0,63,205 at y=138 in 26) remain as measured in the runs before. Date-menu cards and the lock screen are not changed by the time's fix.
 
 The clock, date, prompt and wallpaper belong to the lock screen itself, so P-LK-01 records them.
 

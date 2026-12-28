@@ -190,6 +190,7 @@ class Run(unittest.TestCase):
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
                     run_capture_cast_pixels=lambda lane: ['frame: failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
+                    run_capture_screenshot_multi=lambda lane: ['right: failed'],
                     run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
@@ -208,11 +209,12 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-23], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-22], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-20], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-19], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-24], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-23], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-21], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-20], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
         self.assertEqual(recorded[-18], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
         self.assertEqual(recorded[-17], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-16][0:2], ('V-GLOBAL-SHORTCUTS', True))
@@ -4885,6 +4887,256 @@ class CaptureScreenshot(unittest.TestCase):
             probe['screenshot_request']('pixels', '0' * 16)
             self.assertIn('--screenshot-pixels', probe['as_user'].call_args.args)
             self.assertFalse(shot.exists())
+
+
+class ScreenshotMultiGuest(ScreenshotGuest):
+    """Two-output screenshot guest (100% primary beside 125% second) with
+    real per-monitor Screenshot frames in AT-SPI."""
+    SECOND_RECT = [1280, 0, 1536, 864]
+    LOCAL_SELECTORS = {'front': [100, 200, 480, 320], 'target': [100, 200, 360, 240]}
+
+    MODES = [{'id': f'{w}x{h}', 'width': w, 'height': h, 'supported_scales': [1.0, 1.25]}
+             for w, h in ((1280, 800), (1920, 1080), (1024, 768))]
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.second_plugged = False
+        self.second_scale = 1.0
+        self.display = {'serial': 1, 'monitors': [dict(FIRST, mode_details=list(self.MODES))],
+                        'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        self.keys_seen = []
+        self.head_ops = []
+        self.window_outputs = {}
+
+    def stage(self):
+        if self.second_plugged and self.second_scale == app.PICKER_SCALE:
+            return [1280 + self.SECOND_RECT[2], self.SECOND_RECT[3]]
+        return list(self.OUTPUT)
+
+    def plug(self, head, width, height):
+        self.head_ops.append((head, width, height))
+        if head != 1:
+            return
+        if width and height:
+            self.second_plugged = True
+            self.second_scale = 1.0
+            first = dict(FIRST, mode_details=list(self.MODES))
+            other = dict(SECOND, current=[width, height], mode_details=list(self.MODES))
+            self.display = {'serial': 2, 'monitors': [first, other],
+                            'logical': [logical(0, 0, ['Virtual-1'], True),
+                                        logical(1280, 0, ['Virtual-2'], False, 1.0)]}
+        else:
+            self.second_plugged = False
+            self.second_scale = 1.0
+            self.display = {'serial': 3, 'monitors': [dict(FIRST, mode_details=list(self.MODES))],
+                            'logical': [logical(0, 0, ['Virtual-1'], True)]}
+
+    def pointer_event(self, events):
+        stage = self.stage()
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                axis = 0 if data['axis'] == 'x' else 1
+                at = list(self.pointer)
+                at[axis] = round(data['value'] * stage[axis] / 32767)
+                self.pointer = tuple(at)
+            elif data['down'] and self.mapped and self.mode == 'Window' and self.fault != 'window click ignored':
+                # Allow clicking target selector in second output if used.
+                sx, sy, sw, sh = self.SECOND_RECT
+                lx, ly, lw, lh = self.LOCAL_SELECTORS['target']
+                if sx + lx <= self.pointer[0] < sx + lx + lw and sy + ly <= self.pointer[1] < sy + ly + lh:
+                    self.checked = 'target'
+
+    def keys(self, *codes):
+        self.keys_seen.extend(codes)
+        if not self.mapped:
+            return
+        (key,) = codes
+        if self.mode == 'Window' and key == 'right':
+            if self.fault not in ('right ignored', 'ignores escape'):
+                self.checked = 'target'
+            return
+        if self.mode == 'Window' and key == 'left':
+            if self.fault != 'left ignored':
+                self.checked = 'front'
+            return
+        if key == 'ret' and self.checked == 'target':
+            self.mapped = False
+            if self.fault == 'wrong scale':
+                w, h = self.PLACES['target'][2:]
+            elif self.fault == 'window fallback':
+                w, h = self.PLACES['front'][2:]
+            else:
+                w = round(self.PLACES['target'][2] * self.second_scale)
+                h = round(self.PLACES['target'][3] * self.second_scale)
+            if self.fault == 'wrong pixels':
+                self.picture = paint(w, h, lambda x, y: (9, 9, 9))
+            elif self.fault == 'window fallback':
+                self.picture = self.window_picture('front')
+            else:
+                self.picture = paint(w, h, lambda x, y: self.colour('target', x * 360 // w))
+            self.answer(2 if self.fault == 'capture fails' else 0, save=self.fault != 'capture fails')
+            return
+        super().keys(*codes)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-display':
+            return copy.deepcopy(self.display)
+        if action == 'app-apply-monitors':
+            if self.fault == 'plug refused':
+                return {'ok': False, 'error': 'refused'}
+            configs = json.loads(args[2])
+            self.second_scale = configs[1][2]
+            self.display['logical'] = [
+                logical(0, 0, ['Virtual-1'], True, 1.0),
+                logical(1280, 0, ['Virtual-2'], False, self.second_scale),
+            ]
+            return {'ok': True}
+        if action == 'app-scene':
+            outputs = [{'name': 'Virtual-1', 'rect': [0, 0, *self.OUTPUT], 'primary': True}]
+            if self.second_plugged and self.second_scale == app.PICKER_SCALE:
+                outputs.append({'name': 'Virtual-2', 'rect': list(self.SECOND_RECT), 'primary': False})
+            layers = [{'namespace': app.SCREENSHOT_UI, 'rect': [0, 0, *self.OUTPUT]}] if self.mapped else []
+            if self.mapped and len(outputs) == 2:
+                layers.append({'namespace': app.SCREENSHOT_UI, 'rect': list(self.SECOND_RECT)})
+            focused = 'target' if self.fault == 'target focused' else (list(self.windows)[-1] if self.windows else None)
+            return {'layers': layers, 'locked': self.locked, 'focused': focused, 'outputs': outputs}
+        if action == 'app-shot-window-start':
+            kind, key = args
+            self.windows[kind] = key
+            on_second = self.pointer[0] >= 1280
+            if kind == 'target' and self.fault == 'wrong target output':
+                on_second = False
+            if kind == 'front' and self.fault == 'wrong front output':
+                on_second = True
+            self.window_outputs[kind] = 'second' if on_second else 'primary'
+            ox = self.SECOND_RECT[0] if on_second else 0
+            x, y, w, h = self.PLACES[kind]
+            return {'window': {'id': kind, 'rect': [ox + (x % 600), y, w, h]}}
+        if action == 'app-shot-window-stop':
+            self.window_outputs.pop(args[0], None)
+            return super().run(action, *args, timeout=timeout)
+        if action == 'app-screenshot-request-start':
+            resp = super().run(action, *args, timeout=timeout)
+            if self.fault == 'target starts checked':
+                self.checked = 'target'
+            else:
+                self.checked = 'front' if 'front' in self.windows else self.checked
+            return resp
+        if action == 'app-screenshot-request-tree':
+            nodes = [
+                {'role': 'frame', 'name': 'Screenshot', 'toplevel': 'Screenshot', 'depth': 1,
+                 'checked': False, 'focused': False, 'extents': [0, 0, *self.OUTPUT]},
+                *[{'role': 'toggle button', 'name': name, 'toplevel': 'Screenshot', 'depth': 2,
+                   'checked': name == self.mode, 'focused': False, 'extents': [500, 700, 80, 40]}
+                  for name in ('Selection', 'Screen', 'Window')],
+            ]
+            if self.mode == 'Window':
+                if 'front' in self.windows:
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['front'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'front', 'focused': self.checked == 'front',
+                                  'extents': list(self.LOCAL_SELECTORS['front'])})
+                if 'target' in self.windows and self.fault == 'target selector on primary':
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['target'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'target', 'focused': False,
+                                  'extents': list(self.LOCAL_SELECTORS['target'])})
+            if self.second_plugged:
+                nodes.extend([
+                    {'role': 'frame', 'name': 'Screenshot', 'toplevel': 'Screenshot', 'depth': 1,
+                     'checked': False, 'focused': False, 'extents': list(self.SECOND_RECT[2:])},
+                    {'role': 'image', 'name': 'Screen Virtual-2', 'toplevel': 'Screenshot', 'depth': 2,
+                     'checked': False, 'focused': False, 'extents': [0, 0, *self.SECOND_RECT[2:]]},
+                ])
+                if self.mode == 'Window' and 'target' in self.windows and self.fault not in (
+                        'target selector on primary', 'target selector missing'):
+                    extents = ([1400, 200, 360, 240] if self.fault == 'target selector outside second'
+                               else list(self.LOCAL_SELECTORS['target']))
+                    nodes.append({'role': 'toggle button', 'name': app.SHOT_TITLES['target'],
+                                  'toplevel': 'Screenshot', 'depth': 3,
+                                  'checked': self.checked == 'target', 'focused': False,
+                                  'extents': extents})
+            return {'nodes': nodes}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CaptureScreenshotMulti(unittest.TestCase):
+    """V-CAPTURE-SCREENSHOT-MULTI: per-monitor window selectors on two outputs."""
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreenshotMultiGuest(fault)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(head, width, height)):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screenshot_multi()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screenshot-multi.json').read_text())
+        return failures, evidence, guest
+
+    def assert_clean(self, guest):
+        self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
+        self.assertEqual(guest.files, {'Screenshot From old.png'})
+        self.assertEqual(guest.windows, {})
+        self.assertFalse(guest.second_plugged)
+        self.assertEqual(len(guest.display['monitors']), 1)
+        self.assertEqual(guest.head_ops[-1], (1, 0, 0))
+
+    def test_cross_monitor_arrows_and_scaled_window_capture_pass(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['cleanup'], [])
+        self.assertTrue(evidence['initial'][app.SHOT_TITLES['front']]['checked'])
+        self.assertFalse(evidence['initial'][app.SHOT_TITLES['target']]['checked'])
+        self.assertTrue(app.contains([0, 0, 1280, 800], evidence['initial'][app.SHOT_TITLES['front']]['rect']))
+        self.assertTrue(app.contains([1280, 0, 1536, 864], evidence['initial'][app.SHOT_TITLES['target']]['rect']))
+        self.assertTrue(evidence['after_right'][app.SHOT_TITLES['target']]['checked'])
+        self.assertFalse(evidence['after_right'][app.SHOT_TITLES['front']]['checked'])
+        self.assertTrue(evidence['after_left'][app.SHOT_TITLES['front']]['checked'])
+        self.assertFalse(evidence['after_left'][app.SHOT_TITLES['target']]['checked'])
+        self.assertTrue(evidence['selected_target'][app.SHOT_TITLES['target']]['checked'])
+        self.assertEqual(evidence['window_size'], [450, 300])
+        self.assertEqual(evidence['picture']['size'], [450, 300])
+        self.assertIn('right', guest.keys_seen)
+        self.assertIn('left', guest.keys_seen)
+        self.assertEqual(guest.frames, [])
+        self.assert_clean(guest)
+
+    def test_wrong_output_or_scale_and_arrow_faults_fail_and_clean_up(self):
+        for fault, message in (
+                ('wrong target output', 'not on the second output'),
+                ('wrong front output', 'not on the primary output'),
+                ('target focused', 'is not focused'),
+                ('target starts checked', 'started checked'),
+                ('target selector on primary', 'not within the second output'),
+                ('target selector outside second', 'not within the second output'),
+                ('target selector missing', 'never appeared'),
+                ('right ignored', 'Right arrow'),
+                ('left ignored', 'Left arrow'),
+                ('wrong scale', 'the picture is [360, 240], the window [450, 300]'),
+                ('window fallback', 'the picture is [480, 320], the window [450, 300]'),
+                ('wrong pixels', 'the window has'),
+                ('plug refused', 'was refused')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertTrue(failures)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('capture-screenshot-multi-failure.png', guest.frames)
+                self.assertEqual(evidence['cleanup'], [])
+                self.assert_clean(guest)
+
+    def test_cleanup_on_failure_reports_leftover_ui_and_still_unplugs(self):
+        failures, evidence, guest = self.play('ignores escape')
+        self.assertTrue(failures)
+        self.assertIn('never closed on Escape', '; '.join(evidence['cleanup']))
+        self.assertIn('never closed on Escape', '; '.join(failures))
+        self.assertEqual(guest.windows, {})
+        self.assertEqual(guest.clients, {})
+        self.assertFalse(guest.second_plugged)
+        self.assertEqual(guest.head_ops[-1], (1, 0, 0))
 
 
 class ColorPickGuest(ScreenshotGuest):

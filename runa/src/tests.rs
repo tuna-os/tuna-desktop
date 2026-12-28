@@ -363,6 +363,21 @@ fn notifications_can_be_opened_closed_and_cleared() {
 }
 
 #[test]
+fn a_notification_without_a_default_action_is_used_all_the_same() {
+    let mut menu = menu(
+        panel::date_menu,
+        Session {
+            notices: vec![Notice {
+                has_default: false,
+                ..notice()
+            }],
+            ..session()
+        },
+    );
+    assert_eq!(menu.click("notice-7"), [Cmd::Activate(7)]);
+}
+
+#[test]
 fn nothing_to_clear_without_notifications() {
     let mut menu = menu(panel::date_menu, session());
     assert_eq!(menu.click("clear"), []);
