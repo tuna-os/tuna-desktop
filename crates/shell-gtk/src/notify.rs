@@ -1052,6 +1052,19 @@ pub fn announcement(source: &str, summary: &str, body: &str) -> String {
     text
 }
 
+fn read_aloud_text(source: &str, summary: &str, body: &str) -> String {
+    [source, summary, body]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
+fn reads_notifications_aloud() -> bool {
+    tuna_read_aloud::settings::open()
+        .is_some_and(|s| s.boolean(tuna_read_aloud::settings::READ_NOTIFICATIONS))
+}
+
 /// messageList.js's Message key bindings: BackSpace and Delete, without
 /// modifiers, close the focused message.
 pub fn closes_message(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
@@ -2427,10 +2440,12 @@ impl NotifyUi {
             let step = tray_step(self.tray.get(), self.showing.get(), &queue);
             let card = match step {
                 TrayStep::Show(id) => center.banners().into_iter().find(|n| n.id == id).map(|n| {
-                    let spoken = announcement(&source_of(n).0, n.summary(), &n.body_text());
+                    let source = source_of(n).0;
+                    let spoken = announcement(&source, n.summary(), &n.body_text());
+                    let read_aloud = read_aloud_text(&source, n.summary(), &n.body_text());
                     let expanded =
                         center.banner_opens_expanded(id) || self.banner_expanded.get() == Some(id);
-                    (self.banner_card(n, expanded), spoken)
+                    (self.banner_card(n, expanded), spoken, read_aloud)
                 }),
                 _ => None,
             };
@@ -2446,7 +2461,7 @@ impl NotifyUi {
             (step, card, sound)
         };
         match (step, card) {
-            (TrayStep::Show(id), Some((card, spoken))) => {
+            (TrayStep::Show(id), Some((card, spoken, read_aloud))) => {
                 while let Some(child) = self.banner_box.first_child() {
                     self.banner_box.remove(&child);
                 }
@@ -2471,6 +2486,9 @@ impl NotifyUi {
                 self.enter_banner(again);
                 if !again {
                     crate::accessibility::announce(&self.banner_window, &spoken);
+                    if reads_notifications_aloud() {
+                        tuna_read_aloud::client::speak(&read_aloud);
+                    }
                 }
                 if let Some(sound) = sound {
                     crate::sound_feedback::notification(&sound);
@@ -3578,6 +3596,15 @@ mod group_tests {
                 .unwrap_or_else(|e| panic!("{body:?} gave {pango:?}: {e}"));
             assert_eq!(text, n.body_text(), "{body:?}");
         }
+    }
+
+    #[test]
+    fn read_aloud_text_joins_the_non_empty_parts_with_full_stops() {
+        assert_eq!(
+            read_aloud_text("Mail", "New message", "Hi"),
+            "Mail. New message. Hi"
+        );
+        assert_eq!(read_aloud_text("Mail", "New message", ""), "Mail. New message");
     }
 
     #[test]

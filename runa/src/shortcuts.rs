@@ -2,6 +2,7 @@
 //! shell's [`keybindings`]; here is what each does.
 
 use gio::prelude::*;
+use tuna_read_aloud::command::Command;
 use tuna_shell_control::{MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count};
 use tuna_shell_host::control::{ControlClient, ControlError};
 
@@ -63,6 +64,7 @@ pub enum Does {
     },
     /// The coding agent the user chose.
     Agent,
+    ReadAloud(tuna_read_aloud::command::Command),
     /// GNOME takes the key and does nothing with it.
     Nothing,
 }
@@ -135,6 +137,8 @@ fn does(action: Action) -> Does {
         Action::NextInputSource => source(false),
         Action::PreviousInputSource => source(true),
         Action::OpenAgent => Does::Agent,
+        Action::SpeakSelection => Does::ReadAloud(Command::SpeakSelection),
+        Action::ReadWindow => Does::ReadAloud(Command::ReadWindow),
         // `resolve_layout_actions` leaves no InColumn action.
         Action::Swallow | Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_) => {
             Does::Nothing
@@ -306,6 +310,18 @@ mod tests {
             flags: 0,
         };
         assert_eq!(agent(&[own]).as_deref(), Some("<Super>c"));
+    }
+
+    #[test]
+    fn the_default_chords_read_aloud() {
+        let own = crate::shortcuts_overlay::own_bindings(None);
+        let (keys, does) = keys(true, &own, false);
+        let chord = |command| {
+            let at = does.iter().position(|d| *d == Does::ReadAloud(command));
+            at.map(|i| keys[i].0.clone())
+        };
+        assert_eq!(chord(Command::SpeakSelection).as_deref(), Some("<Super><Alt>v"));
+        assert_eq!(chord(Command::ReadWindow).as_deref(), Some("<Super><Alt>w"));
     }
 
     /// Without any settings the layout is not the scrolling one.

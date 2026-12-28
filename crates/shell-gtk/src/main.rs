@@ -173,6 +173,8 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod kbd_backlight_tile;
+mod read_aloud_tile;
+mod speech_search;
 mod keybindings;
 mod keyring_dialog;
 mod keyring_prompter;
@@ -3010,6 +3012,18 @@ fn quick_settings_popover(
         icons.caffeine,
         caffeine_menu_ui.section.clone(),
     );
+    let read_aloud_menu_ui = QsMenu::new(read_aloud_tile::ICON, read_aloud_tile::TITLE);
+    let read_aloud_tile = qs_menu_tile(
+        read_aloud_tile::ICON,
+        read_aloud_tile::TITLE,
+        None,
+        &read_aloud_menu_ui,
+    );
+    let (read_slower, _) = read_aloud_menu_ui.item(None, "Slower");
+    let (read_faster, _) = read_aloud_menu_ui.item(None, "Faster");
+    let (read_settings, _) = read_aloud_menu_ui.item(None, "Speech Settings");
+    read_settings.connect_clicked(|_| accessibility::open_settings());
+    read_aloud_tile::wire(read_aloud_tile.clone(), &read_slower, &read_faster);
     // Cloud Drives follows the cloud drive service, and stays hidden
     // without one (cloud_drives.rs).
     let cloud_menu_ui = QsMenu::new(cloud_drives::ICON, cloud_drives::TITLE);
@@ -3107,6 +3121,13 @@ fn quick_settings_popover(
         Some(&caffeine_menu_ui),
     );
     grid.add(
+        "read-aloud",
+        "Device",
+        read_aloud_tile::TITLE,
+        &read_aloud_tile,
+        Some(&read_aloud_menu_ui),
+    );
+    grid.add(
         "cloud-drives",
         cloud_drives::TITLE,
         &cloud_tile,
@@ -3163,6 +3184,7 @@ fn quick_settings_popover(
         &wwan_settings,
         &sound_settings,
         &layout_settings,
+        &read_settings,
     ] {
         let popover = popover.clone();
         settings.connect_clicked(move |_| popover.popdown());
@@ -5429,6 +5451,12 @@ fn build(app: &adw::Application) {
                     }
                     Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
                     Action::OpenAgent => default_agent::open(&notify),
+                    Action::SpeakSelection => {
+                        tuna_read_aloud::client::send(tuna_read_aloud::command::Command::SpeakSelection)
+                    }
+                    Action::ReadWindow => {
+                        tuna_read_aloud::client::send(tuna_read_aloud::command::Command::ReadWindow)
+                    }
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);

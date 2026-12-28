@@ -5,6 +5,8 @@
 <KeyListEntries group="system" schema="org.tuna.shell.keybindings" name="System" package="tuna-desktop">
   <KeyListEntry name="show-keyboard-shortcuts" description="Show keyboard shortcuts"/>
   <KeyListEntry name="open-agent" description="Open the default coding agent"/>
+  <KeyListEntry name="speak-selection" description="Speak the selection (Read Aloud)"/>
+  <KeyListEntry name="read-window" description="Read the window aloud (Read Aloud)"/>
   <KeyListEntry name="power-off-monitors" description="Turn off the displays"/>
   <KeyListEntry name="toggle-tiled-top-left" description="Tile window to top left"/>
   <KeyListEntry name="toggle-tiled-top-right" description="Tile window to top right"/>

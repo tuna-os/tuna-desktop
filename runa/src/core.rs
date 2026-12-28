@@ -1561,6 +1561,7 @@ fn read_messages(core: &Shared, c: &mut Core) {
             crate::sound_feedback::notification(&sound);
         }
         center.acknowledge(&[id]);
+        c.session.banner.iter().for_each(crate::a11y::read_aloud_banner);
         // GNOME leaves critical banners up until they are dealt with.
         if !stays {
             time_banner(core, c.banners);
@@ -3423,6 +3424,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
         Does::Agent => default_agent::open(&c.own),
+        Does::ReadAloud(command) => tuna_read_aloud::client::send(command),
         Does::Accessibility(key) => shortcuts::flip(key),
         Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {

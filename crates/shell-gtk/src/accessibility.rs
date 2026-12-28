@@ -109,6 +109,15 @@ fn reaches_screen_reader() -> bool {
     glib::Type::from_name("GtkTestATContext").is_none_or(|test| !context.type_().is_a(test))
 }
 
+pub fn open_settings() {
+    if let Err(error) = tuna_shell_host::apps::application_command("gnome-control-center")
+        .arg("universal-access")
+        .spawn()
+    {
+        eprintln!("tuna-shell-gtk: accessibility settings: {error}");
+    }
+}
+
 pub fn menu() -> gtk::MenuButton {
     let popover = crate::transient::MenuPopover::new_popover();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -161,16 +170,22 @@ pub fn menu() -> gtk::MenuButton {
         large.set_sensitive(false);
     }
     items.push(large);
+    let read_aloud = gtk::CheckButton::with_label("Read Aloud");
+    match crate::settings(tuna_read_aloud::settings::SCHEMA)
+        .filter(|s| has_key(s, tuna_read_aloud::settings::SHORTCUTS_ENABLED))
+    {
+        Some(settings) => {
+            settings
+                .bind(tuna_read_aloud::settings::SHORTCUTS_ENABLED, &read_aloud, "active")
+                .build();
+            retained.push(settings);
+        }
+        None => read_aloud.set_sensitive(false),
+    }
+    column.insert_child_after(&read_aloud, Some(&items[2]));
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let settings_button = gtk::Button::with_label("Accessibility Settings");
-    settings_button.connect_clicked(|_| {
-        if let Err(error) = tuna_shell_host::apps::application_command("gnome-control-center")
-            .arg("universal-access")
-            .spawn()
-        {
-            eprintln!("tuna-shell-gtk: accessibility settings: {error}");
-        }
-    });
+    settings_button.connect_clicked(|_| open_settings());
     column.append(&settings_button);
     popover.set_child(Some(&column));
     let icon = gtk::Image::from_icon_name("accessibility-menu-symbolic");
@@ -388,6 +403,12 @@ mod tests {
         }
     }
     #[test]
+    fn read_aloud_never_counts_toward_the_indicator() {
+        assert!(BOOLEAN_ITEMS
+            .iter()
+            .all(|(_, schema, _)| *schema != tuna_read_aloud::settings::SCHEMA));
+    }
+    #[test]
     fn focus_timeout_preserves_forever_and_toolkit_default() {
         assert_eq!(duration_seconds(0), None);
         assert_eq!(duration_seconds(-1), Some(3));
@@ -490,7 +511,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 11);
+        assert_eq!(count, 12);
         iface.set_double("text-scaling-factor", 1.0).unwrap();
         drain(0.1);
         for (label, schema, key) in BOOLEAN_ITEMS {

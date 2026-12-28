@@ -348,6 +348,8 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::FocusPanel { backward: true } => s(C::Overview, "Switch system controls backward"),
         Action::ShowKeyboardShortcuts => p(C::Overview, OWN_TITLE),
         Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
+        Action::SpeakSelection => s(C::System, "Speak the selection (Read Aloud)"),
+        Action::ReadWindow => s(C::System, "Read the window aloud (Read Aloud)"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
         Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
@@ -848,6 +850,11 @@ pub fn empty_state(query: &str, tours: bool) -> (&'static str, String) {
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+pub const SPEAK_SELECTION_KEY: &str = "speak-selection";
+pub const SPEAK_SELECTION_ACCELERATOR: &str = "<Super><Alt>v";
+pub const READ_WINDOW_KEY: &str = "read-window";
+pub const READ_WINDOW_ACCELERATOR: &str = "<Super><Alt>w";
+
 /// [`SCHEMA`]'s key that turns the displays off until the next input
 /// (#2031); unbound by default.
 pub const POWER_OFF_MONITORS_KEY: &str = "power-off-monitors";
@@ -887,6 +894,14 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             read(KEY, &[DEFAULT_ACCELERATOR]),
         ),
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
+        (
+            Action::SpeakSelection,
+            read(SPEAK_SELECTION_KEY, &[SPEAK_SELECTION_ACCELERATOR]),
+        ),
+        (
+            Action::ReadWindow,
+            read(READ_WINDOW_KEY, &[READ_WINDOW_ACCELERATOR]),
+        ),
         (Action::PowerOffMonitors, read(POWER_OFF_MONITORS_KEY, &[])),
     ]
     .into_iter()
@@ -1141,10 +1156,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_overlay_key_defaults_to_super_question_and_follows_the_schema() {
-        let own = own_bindings(None);
+        let own: Vec<Binding> = own_bindings(None)
+            .into_iter()
+            .filter(|b| b.action == Action::ShowKeyboardShortcuts)
+            .collect();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0].accelerator, "<Super>question");
-        assert_eq!(own[0].action, Action::ShowKeyboardShortcuts);
         assert_eq!(own[0].modes, MODE_NORMAL | MODE_OVERVIEW);
         // The shipped schema carries the same default.
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -1153,6 +1170,26 @@ pub(crate) mod tests {
         ));
         assert!(xml.contains(r#"<key name="show-keyboard-shortcuts" type="as">"#));
         assert!(xml.contains("<default>['&lt;Super&gt;question']</default>"));
+    }
+
+    #[test]
+    fn the_read_aloud_keys_default_to_free_chords_and_follow_the_schema() {
+        let chord = |action| {
+            own_bindings(None)
+                .into_iter()
+                .find(|b| b.action == action)
+                .map(|b| b.accelerator)
+        };
+        assert_eq!(chord(Action::SpeakSelection).as_deref(), Some("<Super><Alt>v"));
+        assert_eq!(chord(Action::ReadWindow).as_deref(), Some("<Super><Alt>w"));
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        for (key, accelerator) in [
+            (SPEAK_SELECTION_KEY, "&lt;Super&gt;&lt;Alt&gt;v"),
+            (READ_WINDOW_KEY, "&lt;Super&gt;&lt;Alt&gt;w"),
+        ] {
+            let schema_key = xml.split(&format!(r#"<key name="{key}" type="as">"#)).nth(1).unwrap();
+            assert!(schema_key.contains(&format!("<default>['{accelerator}']</default>")));
+        }
     }
 
     #[test]

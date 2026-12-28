@@ -325,6 +325,7 @@ mod sharing;
 mod sheet;
 mod shield;
 mod shortcuts;
+mod speech_search;
 mod spot;
 mod strip;
 mod strip_menu;

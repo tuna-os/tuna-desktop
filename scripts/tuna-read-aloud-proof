@@ -1,0 +1,73 @@
+#!/bin/bash
+# Select text in a GTK 4 app, send Speak Selection to tuna-read-aloud, and check the utterance
+# a recording speaker (TUNA_READ_ALOUD_RECORD) took in place of Spiel.
+#
+# Usage: scripts/tuna-read-aloud-proof TUNA_READ_ALOUD_BINARY [ARTIFACTS]
+# Needs Xvfb, xdotool, at-spi2-core, python3-gobject with GTK 4 and glib-compile-schemas.
+set -euo pipefail
+
+binary=$(realpath "$1")
+artifacts=${2:-$(mktemp -d)}
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$artifacts"
+export TUNA_READ_ALOUD_BINARY=$binary TUNA_READ_ALOUD_ARTIFACTS=$artifacts TUNA_ROOT=$root
+
+# shellcheck disable=SC2016
+exec dbus-run-session -- bash -c '
+set -euo pipefail
+cd "$TUNA_ROOT"
+art=$TUNA_READ_ALOUD_ARTIFACTS
+schemas=$art/schemas
+mkdir -p "$schemas"
+cp share/glib-2.0/schemas/org.tuna.speech.gschema.xml "$schemas/"
+glib-compile-schemas "$schemas"
+export GSETTINGS_SCHEMA_DIR=$schemas GSETTINGS_BACKEND=memory
+export GDK_BACKEND=x11 GTK_A11Y=atspi NO_AT_BRIDGE=0
+export TUNA_READ_ALOUD_RECORD=$art/utterances.tsv
+: > "$TUNA_READ_ALOUD_RECORD"
+
+Xvfb :77 -screen 0 800x600x24 &
+xvfb=$!
+export DISPLAY=:77
+trap "kill $xvfb ${daemon:-} ${app:-} 2>/dev/null || true" EXIT
+sleep 1
+/usr/libexec/at-spi-bus-launcher --launch-immediately &
+sleep 1
+gsettings set org.a11y.Status screen-reader-enabled false 2>/dev/null || true
+
+"$TUNA_READ_ALOUD_BINARY" daemon > "$art/daemon.log" 2>&1 &
+daemon=$!
+
+python3 - <<PY > "$art/app.log" 2>&1 &
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+def activate(app):
+    window = Gtk.ApplicationWindow(application=app, title="Read Aloud proof")
+    entry = Gtk.Entry(text="Pick this sentence. Leave the rest.")
+    window.set_child(entry)
+    window.present()
+    entry.grab_focus()
+    entry.select_region(0, 19)
+app = Gtk.Application(application_id="org.tuna.ReadAloudProof")
+app.connect("activate", activate)
+app.run()
+PY
+app=$!
+sleep 3
+xdotool search --name "Read Aloud proof" windowfocus 2>/dev/null || true
+sleep 1
+
+"$TUNA_READ_ALOUD_BINARY" speak-selection
+sleep 2
+
+echo "--- utterances"; cat "$TUNA_READ_ALOUD_RECORD"
+if cut -f4 "$TUNA_READ_ALOUD_RECORD" | grep -qx "Pick this sentence."; then
+    echo "G-READ-ALOUD-SPEAK-SELECTION pass Text selected in a GTK 4 app is what tuna-read-aloud speaks when it is sent Speak Selection, one sentence as one utterance" > "$art/assertions.txt"
+    echo "G-READ-ALOUD-SPEAK-SELECTION pass"
+else
+    echo "read-aloud-proof speak-selection FAIL" >&2
+    cat "$art/daemon.log" >&2
+    exit 1
+fi
+'
