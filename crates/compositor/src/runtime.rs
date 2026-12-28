@@ -1513,6 +1513,7 @@ pub struct Runtime {
     /// means unknown: the next frame paints complete (first frame,
     /// resize, or any global drawing change), like the native path.
     winit_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    winit_beneath: crate::blur_beneath::BeneathDamage,
     /// Signature of the last presented nested frame; unchanged means
     /// no client, cursor, or effect moved, so the tick submits nothing.
     winit_signature: Option<crate::native_repaint::FrameSignature>,
@@ -2505,6 +2506,7 @@ impl Runtime {
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
+            winit_beneath: Default::default(),
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
@@ -10981,18 +10983,25 @@ impl Runtime {
                                 Transform::Normal,
                             )
                         });
-                        let damage = crate::native_repaint::damage_region(
-                            tracker,
-                            if reset { 0 } else { age },
+                        let frame_age = if reset { 0 } else { age };
+                        let damage =
+                            crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let beneath = elements.beneath_blurs(
+                            &mut self.winit_beneath,
                             &passes,
-                        )
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            frame_age,
+                            (size, Transform::Normal),
+                            renderer,
+                        );
                         // A magnified frame repaints whole: any change
                         // moves under the zoom.
                         let damage = if zoom_plan.is_some() {
+                            elements.retain_blurs(&[]);
                             vec![Rectangle::from_size(size)]
                         } else {
-                            elements.blur_damage(damage, Rectangle::from_size(size))
+                            elements.retain_blurs(&beneath);
+                            elements.blur_damage(damage, Rectangle::from_size(size), &beneath)
                         };
                         self.winit_signature = Some(signature);
                         let zoom_program = zoom_plan
@@ -11710,17 +11719,23 @@ impl Runtime {
                             output_transform,
                         )
                     });
-                    let damage = crate::native_repaint::damage_region(
-                        tracker,
-                        if reset { 0 } else { usize::from(age) },
+                    let frame_age = if reset { 0 } else { usize::from(age) };
+                    let damage = crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let beneath = elements.beneath_blurs(
+                        &mut out.beneath,
                         &passes,
-                    )
-                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        frame_age,
+                        (size, output_transform),
+                        renderer,
+                    );
                     // A magnified frame repaints whole.
                     let damage = if zoom_plan.is_some() || hdr {
+                        elements.retain_blurs(&[]);
                         vec![Rectangle::from_size(logical)]
                     } else {
-                        elements.blur_damage(damage, Rectangle::from_size(logical))
+                        elements.retain_blurs(&beneath);
+                        elements.blur_damage(damage, Rectangle::from_size(logical), &beneath)
                     };
                     let zoom_program = zoom_plan
                         .as_ref()
@@ -12684,6 +12699,8 @@ struct Scene {
     owners: Vec<Option<u64>>,
     /// Surfaces with an ext-background-effect blur region, by element.
     blur: Vec<crate::background_blur::Behind>,
+    /// The elements of each blurred window, parallel to `blur`.
+    blur_own: Vec<Vec<smithay::backend::renderer::element::Id>>,
     /// The same for the window clones drawn with this scene, by element:
     /// the overview's previews and `top` (the switcher's thumbnails).
     preview_blur: Vec<crate::background_blur::Behind>,
@@ -12767,6 +12784,7 @@ fn blur_behind(
         still: None,
         marker: surface.marker.clone(),
         commit: surface.commit,
+        retain: None,
     }
 }
 
@@ -12817,6 +12835,7 @@ impl Scene {
             dim_program: None,
             owners: vec![None; above],
             blur: Vec::new(),
+            blur_own: Vec::new(),
             preview_blur: Vec::new(),
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
@@ -12857,6 +12876,8 @@ impl Scene {
             };
             self.blur_markers.push(mark);
             self.blur.push(behind);
+            self.blur_own
+                .push(surface.tree.iter().chain([element.id()]).cloned().collect());
         }
         self
     }
@@ -12886,6 +12907,7 @@ impl Scene {
     /// Draw no blur: the renderer cannot.
     fn clear_blur(&mut self) {
         self.blur.clear();
+        self.blur_own.clear();
         self.preview_blur.clear();
         self.top_blur.clear();
     }
@@ -12962,18 +12984,60 @@ impl Scene {
             .collect()
     }
 
-    /// The frame's damage with every blur sample area it touches.
+    /// What lies beneath each live window blur, from the frame's `passes`.
+    fn beneath_blurs(
+        &self,
+        beneath: &mut crate::blur_beneath::BeneathDamage,
+        passes: &[Vec<crate::native_repaint::Tracked<'_>>],
+        age: usize,
+        geometry: (
+            smithay::utils::Size<i32, smithay::utils::Physical>,
+            Transform,
+        ),
+        renderer: &GlesRenderer,
+    ) -> Vec<crate::blur_beneath::Beneath> {
+        let watched: Vec<_> = self
+            .blur
+            .iter()
+            .zip(&self.blur_own)
+            .filter(|(blur, _)| blur.still.is_none())
+            .map(|(blur, own)| crate::blur_beneath::Watched { blur, own })
+            .collect();
+        let without_cursor = &passes[..passes.len() - 2];
+        beneath.settle(&watched, without_cursor, age, geometry, |marker, epoch| {
+            crate::background_blur::holds(renderer.egl_context(), marker, epoch)
+        })
+    }
+
+    /// Keep the blurred results of the windows whose beneath is `beneath`.
+    fn retain_blurs(&mut self, beneath: &[crate::blur_beneath::Beneath]) {
+        for blur in &mut self.blur {
+            blur.retain = beneath
+                .iter()
+                .find(|known| known.marker == blur.marker)
+                .map(|known| known.epoch);
+        }
+    }
+
+    /// The frame's damage with every blur sample area it touches, except
+    /// where only the blurred window itself changed.
     fn blur_damage(
         &self,
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
+        beneath: &[crate::blur_beneath::Beneath],
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
         if !self.blurs_live() {
             return damage;
         }
+        let unchanged = |blur: &&crate::background_blur::Behind| {
+            !beneath
+                .iter()
+                .any(|known| known.unchanged && known.marker == blur.marker)
+        };
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
             damage,
-            self.all_blurs(),
+            self.all_blurs().filter(unchanged),
             output,
         ))
     }
@@ -14843,6 +14907,7 @@ fn scene_elements(
         snapshot_corners,
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
+        blur_own: Vec::new(),
         preview_blur: Vec::new(),
         top_blur: Vec::new(),
         blur_markers: Vec::new(),

@@ -2050,8 +2050,11 @@ fn window_clones_blur_what_is_behind_their_blur_region() {
                 .unwrap();
             let pixels = renderer.map_texture(&mapping).unwrap().to_vec();
             // What a change under one pixel of the clone repaints.
-            let damage =
-                scene.blur_damage(vec![Rectangle::new((40, 40).into(), (1, 1).into())], output);
+            let damage = scene.blur_damage(
+                vec![Rectangle::new((40, 40).into(), (1, 1).into())],
+                output,
+                &[],
+            );
             (pixels, scene.blurs_live(), damage)
         };
     let commit_region = |s: &mut Session, rect: Option<(i32, i32, i32, i32)>| {

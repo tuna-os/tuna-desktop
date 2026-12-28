@@ -25,6 +25,9 @@
 //!   pixels, and the scene redraws beneath the surface inside it
 //!   (`Occlusion::uncover`; Mutter likewise drops the sample area from the
 //!   surface's opaque region).
+//! - Beyond Mutter, a blur whose beneath did not change keeps its
+//!   blurred result ([`Behind::retain`], [`crate::blur_beneath`]): damage
+//!   of the blurred window alone repaints only itself.
 //!
 //! - Beyond Mutter too, Blur my Shell's static blur (`static-blur`): the
 //!   top bar and the dock draw a copy of the wallpaper blurred once
@@ -462,6 +465,9 @@ pub(crate) struct Behind {
     /// Damage-tracking id of the blur, and its region's and style's state.
     pub marker: Id,
     pub commit: usize,
+    /// The identity of what lies beneath: while it stays, the blurred
+    /// result is kept and drawn again instead of blurring anew.
+    pub retain: Option<u64>,
 }
 
 impl Behind {
@@ -841,6 +847,40 @@ struct Cache {
     targets: [Target; 3],
     support: Option<GlSupport>,
     admitted: Option<(TargetFormat, bool)>,
+    retained: Vec<Retained>,
+}
+
+const MAX_RETAINED: usize = 4;
+
+/// The blurred result of one blur, for as long as what lies beneath it
+/// keeps its `epoch`.
+struct Retained {
+    marker: Id,
+    epoch: u64,
+    target: Target,
+    source: PhysicalRect,
+    scaled: (i32, i32),
+}
+
+/// Whether the blur `marker` still holds its result for `epoch`.
+pub(crate) fn holds(context: &smithay::backend::egl::EGLContext, marker: &Id, epoch: u64) -> bool {
+    context.user_data().get::<CacheData>().is_some_and(|data| {
+        let cache = data
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .retained
+            .iter()
+            .any(|kept| kept.marker == *marker && kept.epoch == epoch)
+    })
+}
+
+unsafe fn release(gl: &ffi::Gles2, target: Target) {
+    if target.texture != 0 {
+        gl.DeleteFramebuffers(1, &target.framebuffer);
+        gl.DeleteTextures(1, &target.texture);
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1565,7 +1605,8 @@ pub(crate) fn draw_behind(
     // they need all of the region in the copy; so does the lighting, whose
     // glow reads the content further in.
     let glass = glass(&blur.rects).filter(|_| effects.refraction.shaped());
-    let sampled = if glass.is_some() {
+    let retain = blur.retain.filter(|_| glass.is_none());
+    let sampled = if glass.is_some() || retain.is_some() {
         &blur.rects
     } else {
         visible
@@ -1624,12 +1665,20 @@ pub(crate) fn draw_behind(
             return Err(GlesError::FramebufferBindingError);
         }
         let (copy, vertical, horizontal) = (*copy, *vertical, *horizontal);
+        let kept = retain.and_then(|epoch| {
+            cache.retained.iter().position(|kept| {
+                kept.marker == blur.marker
+                    && kept.epoch == epoch
+                    && kept.source == source
+                    && kept.scaled == scaled
+            })
+        });
 
         gl.Disable(ffi::SCISSOR_TEST);
         gl.Disable(ffi::BLEND);
         gl.ActiveTexture(ffi::TEXTURE0);
         // What the frame holds beneath the surface.
-        if blit {
+        if kept.is_none() && blit {
             gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, framebuffer as u32);
             gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, copy.framebuffer);
             gl.BlitFramebuffer(
@@ -1644,7 +1693,7 @@ pub(crate) fn draw_behind(
                 ffi::COLOR_BUFFER_BIT,
                 ffi::NEAREST,
             );
-        } else {
+        } else if kept.is_none() {
             gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffer as u32);
             gl.BindTexture(ffi::TEXTURE_2D, copy.texture);
             gl.CopyTexSubImage2D(
@@ -1683,7 +1732,7 @@ pub(crate) fn draw_behind(
             .map(|rect| to_window(&projection, viewport, rect))
             .reduce(Rectangle::merge);
         let areas = drawn
-            .filter(|_| glass.is_none())
+            .filter(|_| glass.is_none() && retain.is_none())
             .map(|drawn| pass_areas(source, scaled, drawn, sigma));
         #[cfg(test)]
         let areas = areas.filter(|_| !FULL_PASSES.get());
@@ -1700,6 +1749,7 @@ pub(crate) fn draw_behind(
         ]
         .into_iter()
         .zip(areas)
+        .filter(|_| kept.is_none())
         {
             // A scissor, not a smaller quad: each pixel computes as before.
             gl.Scissor(area.loc.x, area.loc.y, area.size.w, area.size.h);
@@ -1807,7 +1857,8 @@ pub(crate) fn draw_behind(
                 effects.refraction.band(half.0.min(half.1)),
             );
         }
-        gl.BindTexture(ffi::TEXTURE_2D, horizontal.texture);
+        let blurred = kept.map_or(horizontal, |at| cache.retained[at].target);
+        gl.BindTexture(ffi::TEXTURE_2D, blurred.texture);
         for rect in visible {
             let Some(rect) = rect.intersection(sample) else {
                 continue;
@@ -1827,6 +1878,30 @@ pub(crate) fn draw_behind(
                     v(dest.loc.y + dest.size.h),
                 ],
             );
+        }
+
+        if let (Some(epoch), None) = (retain, kept) {
+            let result = Retained {
+                marker: blur.marker.clone(),
+                epoch,
+                target: horizontal,
+                source,
+                scaled,
+            };
+            let replaced = cache
+                .retained
+                .iter()
+                .position(|kept| kept.marker == blur.marker);
+            cache.targets[2] = match replaced {
+                Some(at) => std::mem::replace(&mut cache.retained[at], result).target,
+                None => {
+                    cache.retained.push(result);
+                    Target::default()
+                }
+            };
+            if cache.retained.len() > MAX_RETAINED {
+                release(gl, cache.retained.remove(0).target);
+            }
         }
 
         // Smithay's frame state as it was.
@@ -2077,6 +2152,7 @@ mod tests {
             still: None,
             marker: Id::new(),
             commit: 1,
+            retain: None,
         }
     }
 
@@ -2600,6 +2676,94 @@ mod tests {
             .filter(|(_, (a, b))| a != b)
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// A frame of 4 px stripes (or black) with `blur` drawn over `visible`.
+    #[cfg(feature = "drm")]
+    fn draw_kept(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        striped: bool,
+        blur: &Behind,
+        visible: PhysicalRect,
+    ) -> Vec<u8> {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size, Transform};
+        let size = (320, 200);
+        let buffer: Size<i32, Buffer> = size.into();
+        let mut target: smithay::backend::renderer::gles::GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap();
+        let mut bound = renderer.bind(&mut target).unwrap();
+        {
+            let mut frame = renderer
+                .render(&mut bound, size.into(), Transform::Normal)
+                .unwrap();
+            let full = Rectangle::from_size(Size::from(size));
+            frame.clear(Color32F::BLACK, &[full]).unwrap();
+            if striped {
+                let stripes: Vec<PhysicalRect> = (0..size.0)
+                    .step_by(8)
+                    .map(|x| rect(x, 0, 4, size.1))
+                    .collect();
+                frame
+                    .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &stripes)
+                    .unwrap();
+            }
+            draw_behind(&mut frame, blur, &[visible], full).unwrap();
+            let _ = frame.finish().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(&bound, Rectangle::from_size(buffer), Fourcc::Abgr8888)
+            .unwrap();
+        renderer.map_texture(&mapping).unwrap().to_vec()
+    }
+
+    /// A kept blur draws the pixels it drew, though the frame beneath it
+    /// is stale; a new epoch blurs what the frame holds then.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_kept_blur_draws_its_result_until_what_lies_beneath_changes() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let region = rect(60, 40, 200, 120);
+        let label = rect(80, 60, 40, 12);
+        let blur = Behind {
+            retain: Some(1),
+            ..behind(vec![region], 8.0)
+        };
+        let at = |pixels: &[u8], area: PhysicalRect| -> Vec<u8> {
+            (area.loc.y..area.loc.y + area.size.h)
+                .flat_map(|y| {
+                    let row = (y * 320 + area.loc.x) as usize * 4;
+                    pixels[row..row + area.size.w as usize * 4].to_vec()
+                })
+                .collect()
+        };
+        let unkept = Behind {
+            retain: None,
+            ..blur.clone()
+        };
+        let fresh = draw_kept(&mut renderer, true, &blur, region);
+        let black = draw_kept(&mut renderer, false, &unkept, label);
+        let stale = draw_kept(&mut renderer, false, &blur, label);
+        assert_eq!(at(&stale, label), at(&fresh, label));
+        assert_ne!(at(&stale, label), at(&black, label));
+        let new_beneath = draw_kept(
+            &mut renderer,
+            false,
+            &Behind {
+                retain: Some(2),
+                ..blur.clone()
+            },
+            label,
+        );
+        let grain = 3;
+        let close = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= grain);
+        assert!(close(&at(&new_beneath, label), &at(&black, label)));
+        let blurred_anew = draw_kept(&mut renderer, true, &unkept, label);
+        assert!(close(&at(&blurred_anew, label), &at(&fresh, label)));
     }
 
     /// #1542: the passes compute only what the composite reads. A 32 px

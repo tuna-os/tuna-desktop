@@ -92,6 +92,7 @@ mod background_blur;
 pub mod background_effect;
 pub mod background_menu;
 mod bell;
+mod blur_beneath;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
