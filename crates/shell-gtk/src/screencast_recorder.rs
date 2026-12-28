@@ -6,20 +6,23 @@
 //! As GNOME's screencast service (screencastService.js) does, a
 //! recording asks Mutter's ScreenCast for the area (`RecordArea`, which
 //! Tuna Desktop's compositor serves), and GStreamer encodes the PipeWire stream
-//! to VP8 in WebM under `~/Videos/Screencasts`. GNOME runs the pipeline
-//! in-process; Tuna Desktop runs the same software pipeline through
-//! `gst-launch-1.0`, ending it with an EOS (SIGINT under `-e`) so the
-//! file is finalized.
+//! under `~/Videos/Screencasts`: H.264 in MP4 on the GPU where there is a
+//! VA-API encoder, else VP8 in WebM in software. GNOME runs the pipeline
+//! in-process; Tuna Desktop runs it through `gst-launch-1.0`, ending it with
+//! an EOS (SIGINT under `-e`) so the file is finalized.
 //!
 //! The pointer is in the recording when the UI's Show Pointer is on
 //! (GNOME's `draw-cursor` option), drawn into the frames by the compositor.
 //!
-//! Not yet: GNOME's hardware-encoder pipelines and their crash
-//! blocklist, and the `framerate` option.
+//! A hardware pipeline that stops on its own is not used again until the
+//! shell restarts, as GNOME's blocklist does. Not yet: the `framerate`
+//! option.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use gio::prelude::*;
@@ -113,15 +116,41 @@ pub fn videos_dir() -> PathBuf {
         .unwrap_or_else(glib::home_dir)
 }
 
-/// GNOME's software VP8 pipeline (`swenc-memfd-vp8-vp8enc`) for
-/// `threads` encoder threads, or the caller's own encoder, as
-/// gst-launch arguments from the PipeWire node to the file.
+/// Set once the hardware pipeline has stopped on its own.
+static HARDWARE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether recordings can be encoded on the GPU. Asked of GStreamer once.
+fn hardware() -> bool {
+    static PRESENT: OnceLock<bool> = OnceLock::new();
+    let present = *PRESENT.get_or_init(|| {
+        ["vah264enc", "h264parse", "mp4mux"].iter().all(|element| {
+            std::process::Command::new("gst-inspect-1.0")
+                .args(["--exists", element])
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+    });
+    present && !HARDWARE_FAILED.load(Ordering::Relaxed)
+}
+
+/// The pipeline as gst-launch arguments from the PipeWire node to the file:
+/// the caller's own encoder, H.264 on the GPU if `hardware`, else GNOME's
+/// software VP8 (`swenc-memfd-vp8-vp8enc`) with `threads` encoder threads.
+///
+/// The GPU pipeline converts colours on the CPU: uploading BGRx through
+/// `vapostproc` costs more than encoding in software.
 ///
 /// pipewiresrc's `keepalive-time` and `resend-last`, which GNOME sets,
 /// are left out: with them the EOS that gst-launch forces on SIGINT
 /// never reaches the end of the pipeline against Tuna Desktop's streams, so
 /// the file is never finished.
-pub fn pipeline(node: u32, encoder: Option<&str>, threads: u32, path: &Path) -> Vec<String> {
+pub fn pipeline(
+    node: u32,
+    encoder: Option<&str>,
+    hardware: bool,
+    threads: u32,
+    path: &Path,
+) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "pipewiresrc".into(),
         format!("path={node}"),
@@ -130,6 +159,36 @@ pub fn pipeline(node: u32, encoder: Option<&str>, threads: u32, path: &Path) -> 
     ];
     match encoder {
         Some(custom) => args.extend(custom.split_whitespace().map(str::to_owned)),
+        None if hardware => {
+            let t = threads.clamp(1, 4);
+            args.extend(
+                [
+                    "videoconvert",
+                    "chroma-mode=none",
+                    "dither=none",
+                    "matrix-mode=output-only",
+                    &format!("n-threads={t}"),
+                    "!",
+                    "video/x-raw,format=NV12",
+                    "!",
+                    "queue",
+                    "!",
+                    "vah264enc",
+                    "rate-control=cqp",
+                    "qpi=26",
+                    "qpp=28",
+                    "!",
+                    "h264parse",
+                    "!",
+                    // Playable up to the last second should the shell die.
+                    "mp4mux",
+                    "fragment-duration=1000",
+                    "fragment-mode=first-moov-then-finalise",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned()),
+            );
+        }
         None => {
             let t = threads.clamp(1, 64);
             args.extend(
@@ -269,11 +328,15 @@ impl Recorder {
             done(Err("no area to record".into()));
             return;
         }
-        let path = file_path(
+        let mut path = file_path(
             template,
             &crate::wall_clock::now().datetime(),
             &videos_dir(),
         );
+        let hardware = encoder.is_none() && hardware();
+        if hardware {
+            path.set_extension("mp4");
+        }
         *self.phase.borrow_mut() = Phase::Starting;
         // As GNOME, the indicator shows from the start.
         self.changed(true);
@@ -282,7 +345,14 @@ impl Recorder {
         let this = self.clone();
         glib::MainContext::default().spawn_local(async move {
             match this
-                .begin(area, draw_cursor, &path, encoder.as_deref(), generation)
+                .begin(
+                    area,
+                    draw_cursor,
+                    &path,
+                    encoder.as_deref(),
+                    hardware,
+                    generation,
+                )
                 .await
             {
                 Ok(()) => done(Ok(path)),
@@ -303,6 +373,7 @@ impl Recorder {
         draw_cursor: bool,
         path: &Path,
         encoder: Option<&str>,
+        hardware: bool,
         generation: u64,
     ) -> Result<(), String> {
         let err = |e: glib::Error| e.to_string();
@@ -419,7 +490,7 @@ impl Recorder {
             .unwrap_or(1);
         let mut argv: Vec<std::ffi::OsString> = vec!["gst-launch-1.0".into(), "-e".into()];
         argv.extend(
-            pipeline(node, encoder, threads, path)
+            pipeline(node, encoder, hardware, threads, path)
                 .into_iter()
                 .map(Into::into),
         );
@@ -472,6 +543,9 @@ impl Recorder {
                     stop_session(&conn, &session);
                 }
                 eprintln!("tuna-shell-gtk: the screencast pipeline stopped on its own");
+                if hardware {
+                    HARDWARE_FAILED.store(true, Ordering::Relaxed);
+                }
                 this.emit_error(
                     "org.gnome.Shell.Screencast.Error.PipelineFailed",
                     "recording failed",
@@ -647,7 +721,7 @@ mod tests {
 
     #[test]
     fn the_pipeline_is_gnomes_software_vp8() {
-        let args = pipeline(42, None, 2, Path::new("/v/Screencast From x.webm"));
+        let args = pipeline(42, None, false, 2, Path::new("/v/Screencast From x.webm"));
         let line = args.join(" ");
         assert!(
             line.starts_with("pipewiresrc path=42 do-timestamp=true"),
@@ -664,8 +738,21 @@ mod tests {
         );
         // The file name stays one argument.
         assert_eq!(args.last().unwrap(), "location=/v/Screencast From x.webm");
-        let custom = pipeline(1, Some("x264enc ! mp4mux"), 2, Path::new("/v/a.mp4")).join(" ");
+        let custom =
+            pipeline(1, Some("x264enc ! mp4mux"), true, 2, Path::new("/v/a.mp4")).join(" ");
         assert!(custom.contains("! x264enc ! mp4mux ! filesink"), "{custom}");
+    }
+
+    #[test]
+    fn a_gpu_encoder_makes_mp4_without_vapostproc() {
+        let line = pipeline(7, None, true, 16, Path::new("/v/a.mp4")).join(" ");
+        assert!(
+            line.contains("n-threads=4 ! video/x-raw,format=NV12"),
+            "{line}"
+        );
+        assert!(line.contains("! vah264enc rate-control=cqp"), "{line}");
+        assert!(line.contains("! h264parse ! mp4mux "), "{line}");
+        assert!(!line.contains("vapostproc"), "{line}");
     }
 
     #[test]
