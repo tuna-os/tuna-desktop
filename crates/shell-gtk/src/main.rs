@@ -243,6 +243,7 @@ mod run_completion;
 mod run_dialog;
 mod screencast;
 mod screencast_recorder;
+mod screencast_sources;
 mod screensaver;
 mod screenshot_request;
 mod screenshot_rules;

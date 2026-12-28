@@ -255,6 +255,10 @@ pub struct ScreenshotUi {
     webcam: gtk::ToggleButton,
     /// The webcam picture of the recording in progress.
     bubble: RefCell<Option<crate::webcam_bubble::Bubble>>,
+    /// The card choosing the camera and the microphone.
+    sources: crate::screencast_sources::Sources,
+    /// Where the panel was placed, which the card sits above.
+    panel_at: Cell<(i32, i32)>,
     /// Every monitor, frozen on open, in the compositor's order.
     screens: RefCell<Vec<Screen>>,
     /// The screen the main overlay (panel, area and window selectors)
@@ -473,6 +477,8 @@ impl ScreenshotUi {
         bottom.set_end_widget(Some(&end));
         panel.append(&bottom);
         fixed.put(&panel, 0.0, 0.0);
+        let sources = crate::screencast_sources::Sources::new(PANEL_W);
+        fixed.put(&sources.root, 0.0, 0.0);
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("screenshot-ui-close-button");
@@ -494,6 +500,8 @@ impl ScreenshotUi {
             microphone,
             webcam,
             bubble: RefCell::default(),
+            sources,
+            panel_at: Cell::default(),
             screens: RefCell::new(Vec::new()),
             primary: Cell::new(0),
             selected_screen: Cell::new(0),
@@ -547,6 +555,14 @@ impl ScreenshotUi {
                     }
                 }
             }));
+        }
+        for toggle in [&ui.webcam, &ui.microphone] {
+            let weak = Rc::downgrade(&ui);
+            toggle.connect_toggled(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.sync_sources();
+                }
+            });
         }
         {
             let weak = Rc::downgrade(&ui);
@@ -913,6 +929,7 @@ impl ScreenshotUi {
         let cast = self.cast.is_active();
         self.microphone.set_visible(cast);
         self.webcam.set_visible(cast);
+        self.sync_sources();
         if cast {
             self.capture.add_css_class("cast");
             if self.mode.get() == Mode::Window {
@@ -927,6 +944,19 @@ impl ScreenshotUi {
             }
         }
         self.queue_draw_screens();
+    }
+
+    /// The card for what is turned on, just above the panel.
+    fn sync_sources(&self) {
+        let cast = self.cast.is_active();
+        let webcam = cast && self.webcam.is_active();
+        let microphone = cast && self.microphone.is_active();
+        let height = self.sources.show(webcam, microphone);
+        let (x, y) = self.panel_at.get();
+        // Clear of the close button, which overlaps the panel's corner.
+        let above = (y - height - 26).max(0);
+        self.fixed
+            .move_(&self.sources.root, f64::from(x), f64::from(above));
     }
 
     /// Freeze the screen and show the UI.
@@ -1218,6 +1248,9 @@ impl ScreenshotUi {
         self.check_focused_window();
         // The panel and the close button stay above the windows.
         self.panel.insert_before(&self.fixed, None::<&gtk::Widget>);
+        self.sources
+            .root
+            .insert_before(&self.fixed, None::<&gtk::Widget>);
         self.close.insert_before(&self.fixed, None::<&gtk::Widget>);
     }
 
@@ -1292,6 +1325,9 @@ impl ScreenshotUi {
         let px = (monitor.0 - PANEL_W) / 2;
         let py = monitor.1 - PANEL_BOTTOM - PANEL_H;
         self.fixed.move_(&self.panel, f64::from(px), f64::from(py));
+        self.panel_at.set((px, py));
+        self.sources.refresh();
+        self.sync_sources();
         self.fixed.move_(
             &self.close,
             f64::from(px + PANEL_W - 30),
@@ -1618,12 +1654,14 @@ impl ScreenshotUi {
             let selected = rect_of(self.selected_screen.get()).unwrap_or(primary);
             let area = recording_area(selection, primary, selected);
             let draw_cursor = self.pointer.is_active();
-            self.recorder.set_microphone(self.microphone.is_active());
+            let microphone = self.microphone.is_active();
+            self.recorder
+                .set_microphone(microphone.then(|| self.sources.microphone()));
             // Opened first, to be in the recording from its start.
             let bubble = self
                 .webcam
                 .is_active()
-                .then(|| crate::webcam_bubble::open(&self.app, area))
+                .then(|| crate::webcam_bubble::open(&self.app, area, &self.sources.camera()))
                 .flatten();
             self.bubble.replace(bubble);
             // Close first, so the UI is not recorded.

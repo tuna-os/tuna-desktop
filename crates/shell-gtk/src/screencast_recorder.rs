@@ -148,7 +148,7 @@ pub fn pipeline(
     node: u32,
     encoder: Option<&str>,
     hardware: bool,
-    microphone: bool,
+    microphone: Option<&str>,
     threads: u32,
     path: &Path,
 ) -> Vec<String> {
@@ -225,14 +225,16 @@ pub fn pipeline(
     // gst-launch escapes each argument, so spaces in the name are fine.
     args.push(format!("location={}", path.display()));
     // Sound joins the muxer by name. A caller's own encoder stays as given.
-    if microphone && encoder.is_none() {
+    if let (Some(source), None) = (microphone, encoder) {
         if let Some(muxer) = args.iter().position(|a| a == "mp4mux" || a == "webmmux") {
             args.insert(muxer + 1, "name=mux".into());
+            args.extend(["pulsesrc".into(), "do-timestamp=true".into()]);
+            if !source.is_empty() {
+                args.push(format!("device={source}"));
+            }
             let audio_encoder = if hardware { "avenc_aac" } else { "opusenc" };
             args.extend(
                 [
-                    "pulsesrc",
-                    "do-timestamp=true",
                     "!",
                     "queue",
                     "!",
@@ -298,8 +300,8 @@ pub struct Recorder {
     bus: RefCell<Option<gio::DBusConnection>>,
     /// Bumped per recording, so a stale exit is not taken for a crash.
     generation: Cell<u64>,
-    /// Whether the next recording takes the default microphone too.
-    microphone: Cell<bool>,
+    /// The microphone the next recording takes too, empty for the default.
+    microphone: RefCell<Option<String>>,
 }
 
 /// Whether recordings can be made: GStreamer's launcher is installed.
@@ -315,7 +317,7 @@ impl Recorder {
             notify,
             bus: RefCell::new(None),
             generation: Cell::new(0),
-            microphone: Cell::new(false),
+            microphone: RefCell::new(None),
         })
     }
 
@@ -324,20 +326,22 @@ impl Recorder {
         self.watchers.borrow_mut().push(watcher);
     }
 
-    /// Record the default microphone from the next recording on. Off
-    /// unless asked, and always off while privacy settings disable it.
+    /// Record a microphone from the next recording on: a source's name,
+    /// empty for the default one. None unless asked, and never while privacy
+    /// settings disable it.
     // Runa has this file and no microphone toggle yet.
     #[allow(dead_code)]
-    pub fn set_microphone(&self, on: bool) {
-        self.microphone.set(on);
+    pub fn set_microphone(&self, source: Option<String>) {
+        self.microphone.replace(source);
     }
 
     pub fn in_progress(&self) -> bool {
         !matches!(*self.phase.borrow(), Phase::Idle)
     }
 
-    fn microphone(&self) -> bool {
-        self.microphone.get() && !microphone_disabled()
+    fn microphone(&self) -> Option<String> {
+        let source = self.microphone.borrow().clone();
+        source.filter(|_| !microphone_disabled())
     }
 
     fn changed(&self, recording: bool) {
@@ -541,9 +545,16 @@ impl Recorder {
             .unwrap_or(1);
         let mut argv: Vec<std::ffi::OsString> = vec!["gst-launch-1.0".into(), "-e".into()];
         argv.extend(
-            pipeline(node, encoder, hardware, self.microphone(), threads, path)
-                .into_iter()
-                .map(Into::into),
+            pipeline(
+                node,
+                encoder,
+                hardware,
+                self.microphone().as_deref(),
+                threads,
+                path,
+            )
+            .into_iter()
+            .map(Into::into),
         );
         let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
         let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
@@ -776,7 +787,7 @@ mod tests {
             42,
             None,
             false,
-            false,
+            None,
             2,
             Path::new("/v/Screencast From x.webm"),
         );
@@ -800,7 +811,7 @@ mod tests {
             1,
             Some("x264enc ! mp4mux"),
             true,
-            true,
+            Some(""),
             2,
             Path::new("/v/a.mp4"),
         )
@@ -810,7 +821,7 @@ mod tests {
 
     #[test]
     fn a_gpu_encoder_makes_mp4_without_vapostproc() {
-        let line = pipeline(7, None, true, false, 16, Path::new("/v/a.mp4")).join(" ");
+        let line = pipeline(7, None, true, None, 16, Path::new("/v/a.mp4")).join(" ");
         assert!(
             line.contains("n-threads=4 ! video/x-raw,format=NV12"),
             "{line}"
@@ -823,14 +834,18 @@ mod tests {
     #[test]
     fn the_microphone_joins_the_muxer_only_when_asked() {
         let path = Path::new("/v/a.mp4");
-        assert!(!pipeline(7, None, true, false, 4, path)
+        assert!(!pipeline(7, None, true, None, 4, path)
             .join(" ")
             .contains("pulsesrc"));
-        let line = pipeline(7, None, true, true, 4, path).join(" ");
+        let line = pipeline(7, None, true, Some(""), 4, path).join(" ");
         assert!(line.contains("! mp4mux name=mux "), "{line}");
         assert!(line.ends_with("! avenc_aac ! queue ! mux."), "{line}");
-        let software = pipeline(7, None, false, true, 4, path).join(" ");
+        let software = pipeline(7, None, false, Some("usb"), 4, path).join(" ");
         assert!(software.contains("! webmmux name=mux "), "{software}");
+        assert!(
+            software.contains("pulsesrc do-timestamp=true device=usb !"),
+            "{software}"
+        );
         assert!(software.ends_with("! opusenc ! queue ! mux."), "{software}");
     }
 
