@@ -120,6 +120,9 @@ const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
 /// Tuna Desktop's bump at the first and last workspace (#1726).
 pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
 const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
+/// Tuna Desktop's scratch overlay windows (`share/glib-2.0/schemas`).
+pub(crate) const SCRATCH_SCHEMA: &str = "org.tuna.shell.scratch";
+const KEY_OVERLAY_WINDOWS: &str = "overlay-windows";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -172,6 +175,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) edge_feedback: Option<bool>,
     /// `workspace-names`; `None` when the schema lacks it.
     pub(crate) workspace_names: Option<Vec<String>>,
+    /// `org.tuna.shell.scratch overlay-windows`; `None` when not installed.
+    pub(crate) scratch_overlay_windows: Option<Vec<String>>,
 }
 
 impl RawWmPreferences {
@@ -878,6 +883,8 @@ struct GioReader {
     launcher: Option<gio::Settings>,
     /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
     workspaces: Option<gio::Settings>,
+    /// `org.tuna.shell.scratch`, when installed with `overlay-windows`.
+    scratch: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
     /// Whether these settings are on the process's default backend, whose
     /// writes belong on its own thread.
@@ -926,8 +933,9 @@ impl GioReader {
         reader.add_workspaces_schema(
             source.lookup(WORKSPACES_SCHEMA, true).as_ref(),
             None,
-            shared,
+            shared.clone(),
         );
+        reader.add_scratch_schema(source.lookup(SCRATCH_SCHEMA, true).as_ref(), None, shared);
         Ok(reader)
     }
     /// Watch the optional scroll-mode shortcuts too.
@@ -975,6 +983,21 @@ impl GioReader {
             .filter(|schema| schema_matches(schema, &[(KEY_LAUNCHER_APP_IDS, "as")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         if let Some(settings) = &self.launcher {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
+    }
+    /// Watch the optional scratch overlay-windows key too.
+    fn add_scratch_schema(
+        &mut self,
+        scratch: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.scratch = scratch
+            .filter(|schema| schema_matches(schema, &[(KEY_OVERLAY_WINDOWS, "as")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.scratch {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
         }
@@ -1273,6 +1296,7 @@ impl GioReader {
             mosaic: None,
             launcher: None,
             workspaces: None,
+            scratch: None,
             handlers,
             default_backend: false,
         })
@@ -1783,6 +1807,15 @@ impl NativeReader for GioReader {
         } else {
             None
         };
+        let scratch_overlay_windows = match &self.scratch {
+            Some(scratch) => Some(
+                scratch
+                    .value(KEY_OVERLAY_WINDOWS)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
@@ -1795,6 +1828,7 @@ impl NativeReader for GioReader {
             launcher_app_ids,
             edge_feedback,
             workspace_names,
+            scratch_overlay_windows,
         })
     }
     fn write_layout_mode(&mut self, mode: LayoutMode) {
@@ -1973,6 +2007,10 @@ mod tests {
     const WORKSPACES_XML: &str =
         "<schema id='org.tuna.shell.workspaces' path='/tuna/workspaces-proof/'>\
         <key name='edge-feedback' type='b'><default>false</default></key>\
+        </schema>";
+    const SCRATCH_XML: &str =
+        "<schema id='org.tuna.shell.scratch' path='/tuna/scratch-proof/'>\
+        <key name='overlay-windows' type='as'><default>['org.tunaos.Quickcast:Quickcast Webcam']</default></key>\
         </schema>";
 
     fn gio_reader(
@@ -3361,5 +3399,36 @@ mod tests {
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
         assert!(settings.strv(KEY_LAUNCHER_APP_IDS).is_empty());
+    }
+
+    #[test]
+    fn scratch_overlay_windows_schema_reads_and_watches_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{SCRATCH_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let dir_path = dir.path().to_path_buf();
+        let reader = Reader::with_factory(
+            &wake,
+            Box::new(move |shared| {
+                let schemas =
+                    gio::SettingsSchemaSource::from_directory(&dir_path, None, false).unwrap();
+                let wm = schemas.lookup(WM_SCHEMA, false).unwrap();
+                let scratch = schemas.lookup(SCRATCH_SCHEMA, false);
+                let backend = gio::memory_settings_backend_new();
+                let mut r =
+                    GioReader::from_schemas(&wm, None, None, Some(&backend), shared.clone())?;
+                r.add_scratch_schema(scratch.as_ref(), Some(&backend), shared);
+                Ok(Box::new(r))
+            }),
+            HARNESS_LIMIT,
+        );
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        assert_eq!(
+            raw.scratch_overlay_windows,
+            Some(vec!["org.tunaos.Quickcast:Quickcast Webcam".to_owned()])
+        );
     }
 }

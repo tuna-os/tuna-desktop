@@ -1444,6 +1444,7 @@ impl WindowManager {
             && window.layout == WindowLayout::Floating
             && !window.unplaced
             && !window.minimized
+            && !window.scratch_overlay
             && window.surface.alive()
             && !self.mosaic.floated.contains(&id)
             && !self.is_launcher(id)

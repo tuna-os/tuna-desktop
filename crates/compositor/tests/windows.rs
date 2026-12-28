@@ -31593,3 +31593,95 @@ mod toplevel_drag_outputs {
         assert_eq!(output_offset(&f, "tuna-0"), primary);
     }
 }
+
+fn map_client_a_window(
+    f: &mut ThreeFixture,
+    app_id: &str,
+    title: &str,
+) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_app_id(app_id.into());
+    top.set_title(title.into());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == title && window.app_id.as_deref() == Some(app_id))
+        .unwrap()
+        .id;
+    (id, surface, xdg, top)
+}
+
+#[test]
+fn scratch_overlay_handles_quickcast_webcam_across_modes_and_setting_updates() {
+    let mut f = three_windows();
+    let (bubble, _s1, _x1, _t1) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast Webcam");
+    let (main_win, _s2, _x2, _t2) =
+        map_client_a_window(&mut f, "org.tunaos.Quickcast", "Quickcast");
+
+    assert!(f.manager.is_scratch_overlay(bubble));
+    assert!(f.manager.is_above(bubble));
+    assert!(f.manager.is_sticky(bubble));
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+
+    assert!(!f.manager.is_scratch_overlay(main_win));
+    assert!(!f.manager.is_above(main_win));
+    assert!(!f.manager.is_sticky(main_win));
+
+    // Scroll mode keeps the webcam overlay floating while tiling the main window.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(
+        f.manager.window_layout(bubble),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.window_layout(main_win), Some(WindowLayout::Strip));
+
+    // Mosaic mode excludes the webcam overlay from the tiled arrangement.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(f.manager.resize_window(bubble, 240, 240));
+    assert!(f.manager.resize_window(main_win, 400, 300));
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .collect::<Vec<_>>();
+    assert!(!tiled.contains(&bubble));
+    assert!(tiled.contains(&main_win));
+
+    // Clearing the setting unmarks the overlay; re-enabling in scroll mode restores it.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.set_scratch_overlay_windows(
+        &mut f.comp.state,
+        tuna_compositor::scratch::OverlayRules::from_settings(Some(&[])),
+    ));
+    assert!(!f.manager.is_scratch_overlay(bubble));
+    assert!(!f.manager.is_above(bubble));
+    assert!(!f.manager.is_sticky(bubble));
+    assert_eq!(f.manager.window_layout(bubble), Some(WindowLayout::Strip));
+}

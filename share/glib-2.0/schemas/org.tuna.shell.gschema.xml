@@ -2424,6 +2424,19 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.scratch" path="/org/tuna/shell/scratch/">
+    <key name="overlay-windows" type="as">
+      <default>['org.tunaos.Quickcast:Quickcast Webcam']</default>
+      <summary>Scratch overlay windows</summary>
+      <description>
+        Windows matched as scratch overlays stay floating above other
+        windows and on every workspace, and are kept out of the
+        scrolling strip and Mosaic layouts. Each entry matches an app ID
+        and optional title as "app-id" or "app-id:title" (exact match,
+        or glob pattern with * and ?).
+      </description>
+    </key>
+  </schema>
   <!-- Compass and other launchers (#1686, #1687, docs/design/compass-integration.md).
        Tuna ships the grant empty; an image pre-grants its launcher. -->
   <schema id="org.tuna.shell.launcher" path="/org/tuna/shell/launcher/">

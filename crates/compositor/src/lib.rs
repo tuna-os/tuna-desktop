@@ -199,6 +199,7 @@ pub mod runtime;
 mod runtime_signal;
 mod sandbox_identity;
 mod scaled_surface;
+pub mod scratch;
 pub mod screencast;
 pub mod screenshot;
 pub mod screenshot_flash;
