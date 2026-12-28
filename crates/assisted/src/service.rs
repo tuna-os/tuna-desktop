@@ -20,7 +20,7 @@
 //!   `paired`, `ended` (the session is over), `cancelled`, `expired`,
 //!   `too-many-attempts` or `failed`. When paired or ended, `peer_key` is the
 //!   helper's identity key in hex and `user_id` its Matrix ID, only if
-//!   `ResolveKey` verifies it.
+//!   `ResolveIdentityKey` verifies it.
 //! - `StateChanged(s state, s peer_key, s user_id)`: sent to the caller that
 //!   started the invitation, and to nobody else.
 //! - `Allow()`: the person's yes to the paired helper. The service then asks
@@ -1499,7 +1499,9 @@ async fn who_am_i(connection: &zbus::Connection) -> Result<VerifyingKey, Error> 
 /// The Matrix ID of `peer`, or nothing when it cannot be verified.
 async fn verified_user(connection: &zbus::Connection, peer: &str) -> String {
     let resolve = async {
-        let reply = identity(connection, "ResolveKey", &(peer,)).await.ok()?;
+        let reply = identity(connection, "ResolveIdentityKey", &(peer,))
+            .await
+            .ok()?;
         let (user_id, verified): (String, bool) = reply.body().deserialize().ok()?;
         verified.then_some(user_id)
     };
