@@ -876,13 +876,6 @@ pub(crate) fn holds(context: &smithay::backend::egl::EGLContext, marker: &Id, ep
     })
 }
 
-unsafe fn release(gl: &ffi::Gles2, target: Target) {
-    if target.texture != 0 {
-        gl.DeleteFramebuffers(1, &target.framebuffer);
-        gl.DeleteTextures(1, &target.texture);
-    }
-}
-
 #[derive(Default, Clone, Copy)]
 struct Target {
     texture: ffi::types::GLuint,
@@ -1900,7 +1893,9 @@ pub(crate) fn draw_behind(
                 }
             };
             if cache.retained.len() > MAX_RETAINED {
-                release(gl, cache.retained.remove(0).target);
+                let evicted = cache.retained.remove(0).target;
+                gl.DeleteFramebuffers(1, &evicted.framebuffer);
+                gl.DeleteTextures(1, &evicted.texture);
             }
         }
 
