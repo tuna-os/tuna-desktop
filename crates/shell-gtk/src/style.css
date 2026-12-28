@@ -3312,3 +3312,13 @@ popover.tuna-clipboard textview.clipboard-edit-view {
 .tuna-extension-progress {
   padding: 9px 12px;
 }
+
+window.tuna-webcam {
+  background: none;
+  box-shadow: none;
+}
+
+window.tuna-webcam .tuna-webcam-bubble {
+  border-radius: 9999px;
+  background: black;
+}

@@ -117,6 +117,7 @@ enum Binding {
     /// `pointer` (P).
     TogglePointer,
     ToggleMicrophone,
+    ToggleWebcam,
     /// `reset` (R).
     Reset,
     /// `move-*` (plain), `resize-selection-*-control/-shift` and
@@ -180,6 +181,7 @@ fn binding(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Binding> {
         gdk::Key::v if plain => Binding::ToggleCast,
         gdk::Key::p if plain => Binding::TogglePointer,
         gdk::Key::m if plain => Binding::ToggleMicrophone,
+        gdk::Key::b if plain => Binding::ToggleWebcam,
         gdk::Key::r if plain => Binding::Reset,
         _ => return None,
     })
@@ -250,6 +252,9 @@ pub struct ScreenshotUi {
     capture: gtk::Button,
     pointer: gtk::ToggleButton,
     microphone: gtk::ToggleButton,
+    webcam: gtk::ToggleButton,
+    /// The webcam picture of the recording in progress.
+    bubble: RefCell<Option<crate::webcam_bubble::Bubble>>,
     /// Every monitor, frozen on open, in the compositor's order.
     screens: RefCell<Vec<Screen>>,
     /// The screen the main overlay (panel, area and window selectors)
@@ -453,7 +458,16 @@ impl ScreenshotUi {
         microphone.add_css_class("screenshot-ui-show-pointer-button");
         microphone.set_valign(gtk::Align::Center);
         microphone.update_property(&[gtk::accessible::Property::Label("Record Microphone")]);
+        let webcam = gtk::ToggleButton::builder()
+            .child(&gtk::Image::from_icon_name("camera-web-symbolic"))
+            .tooltip_text("Show Webcam (B)")
+            .visible(false)
+            .build();
+        webcam.add_css_class("screenshot-ui-show-pointer-button");
+        webcam.set_valign(gtk::Align::Center);
+        webcam.update_property(&[gtk::accessible::Property::Label("Show Webcam")]);
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        end.append(&webcam);
         end.append(&microphone);
         end.append(&pointer);
         bottom.set_end_widget(Some(&end));
@@ -478,6 +492,8 @@ impl ScreenshotUi {
             capture: capture.clone(),
             pointer,
             microphone,
+            webcam,
+            bubble: RefCell::default(),
             screens: RefCell::new(Vec::new()),
             primary: Cell::new(0),
             selected_screen: Cell::new(0),
@@ -525,6 +541,7 @@ impl ScreenshotUi {
             ui.recorder.watch(Rc::new(move |recording| {
                 let Some(ui) = weak.upgrade() else { return };
                 if !recording {
+                    ui.bubble.take();
                     if let Some(path) = ui.recording.take() {
                         copy_recording(&ui.app, &path);
                     }
@@ -650,6 +667,11 @@ impl ScreenshotUi {
                     Binding::ToggleMicrophone => {
                         if ui.cast.is_active() {
                             ui.microphone.set_active(!ui.microphone.is_active());
+                        }
+                    }
+                    Binding::ToggleWebcam => {
+                        if ui.cast.is_active() {
+                            ui.webcam.set_active(!ui.webcam.is_active());
                         }
                     }
                     Binding::Reset => {
@@ -890,6 +912,7 @@ impl ScreenshotUi {
     fn sync_cast(&self) {
         let cast = self.cast.is_active();
         self.microphone.set_visible(cast);
+        self.webcam.set_visible(cast);
         if cast {
             self.capture.add_css_class("cast");
             if self.mode.get() == Mode::Window {
@@ -1596,6 +1619,13 @@ impl ScreenshotUi {
             let area = recording_area(selection, primary, selected);
             let draw_cursor = self.pointer.is_active();
             self.recorder.set_microphone(self.microphone.is_active());
+            // Opened first, to be in the recording from its start.
+            let bubble = self
+                .webcam
+                .is_active()
+                .then(|| crate::webcam_bubble::open(&self.app, area))
+                .flatten();
+            self.bubble.replace(bubble);
             // Close first, so the UI is not recorded.
             self.close();
             let recorder = self.recorder.clone();

@@ -286,6 +286,7 @@ mod user_switch;
 mod wall_clock;
 mod weather;
 mod weather_section;
+mod webcam_bubble;
 mod welcome;
 mod welcome_offers;
 mod welcome_rules;
