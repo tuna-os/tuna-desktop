@@ -119,7 +119,6 @@ class Session:
     def __init__(self, directory, record):
         self.dir = Path(directory)
         self.record = record
-        self.env = dict(record["env"])
         self.size = tuple(record["size"])
 
     # -- finding and starting -------------------------------------------------
@@ -197,6 +196,8 @@ class Session:
         return cls(directory, record)
 
     def stop(self, timeout=25):
+        from .fixture import stop_proxy
+        stop_proxy(self)
         pid = self.record["pid"]
         try:
             os.kill(pid, signal.SIGTERM)
@@ -215,6 +216,10 @@ class Session:
         if doc is None:
             raise AgentError("the compositor has not published its state yet")
         return doc
+
+    @property
+    def env(self):
+        return {**self.record["env"], **(read_json(self.dir / "fixture-env.json") or {})}
 
     @property
     def shell(self):

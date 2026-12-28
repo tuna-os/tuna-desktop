@@ -23,6 +23,10 @@ assertions.txt ("<ID> pass|fail <description>"), screenshots and logs:
   G-AGENT-WATCH     snapshot --diff and --depth stay small, settings lists what
                     differs from the defaults, dbus watch sees a call, and
                     logs --since returns the recent tail
+  G-AGENT-EXPECT    expect passes on a true state and fails with a snapshot
+                    excerpt; a trace keeps a screenshot and diff per action
+  G-AGENT-FIXTURE   fixtures post notifications, open windows, add launchers
+                    and accounts, and point apps at a dropping proxy
   G-AGENT-CLEAN     nothing crashed or logged a critical, and stopping the
                     session leaves none of its processes
 
@@ -228,6 +232,52 @@ class Proof:
         if len(recent) > len(desktop.logs(lines=100000)):
             raise AgentError("logs --since returned more than the log")
 
+    def expecting(self):
+        desktop = self.desktop
+        desktop.open_surface("quick-settings")
+        desktop.expect("toggle button:Dark Style", state="!checked", app="shell")
+        try:
+            desktop.expect("toggle button:Dark Style", state="checked", app="shell", timeout=1)
+        except AgentError as error:
+            if "snapshot excerpt" not in str(error) or "Dark Style" not in str(error):
+                raise
+        else:
+            raise AgentError("expect passed on a false state")
+        folder = self.artifacts / "trace"
+        desktop.trace("start", str(folder))
+        desktop.click("toggle button:Dark Style", app="shell", pointer=True)
+        desktop.click("toggle button:Dark Style", app="shell", pointer=True)
+        desktop.trace("stop")
+        desktop.close_surface()
+        steps = (folder / "actions.jsonl").read_text().splitlines()
+        if len(steps) != 3 or not (folder / "index.html").exists() or not (folder / "002.png").exists():
+            raise AgentError(f"the trace has {len(steps)} steps: {sorted(p.name for p in folder.iterdir())}")
+
+    def fixtures(self):
+        desktop = self.desktop
+        desktop.fixture("notifications", "3")
+        desktop.open_surface("notifications")
+        self.expect("seeded notifications listed",
+                    lambda: "Fixture notification 3" in desktop.snapshot(app="shell"))
+        desktop.close_surface()
+        before = len(desktop.windows())
+        desktop.fixture("windows", "3")
+        self.expect("three more windows", lambda: len(desktop.windows()) == before + 3, 20)
+        desktop.fixture("apps", "60")
+        desktop.fixture("accounts", "5")
+        launchers = list((Path(desktop.session.env["XDG_DATA_HOME"]) / "applications").glob("*.desktop"))
+        if len(launchers) != 60:
+            raise AgentError(f"{len(launchers)} launchers")
+        desktop.fixture("network", "drop")
+        proxy = desktop.session.run(["sh", "-c", "echo $HTTP_PROXY"]).stdout.strip()
+        refused = desktop.session.run(["curl", "-sS", "--max-time", "5", "-x", proxy,
+                                       "http://127.0.0.1:9/"])
+        if not proxy.startswith("http://127.0.0.1:") or refused.returncode == 0:
+            raise AgentError(f"the dropping proxy let a request through: {proxy!r} {refused}")
+        desktop.fixture("network", "reset")
+        if desktop.session.run(["sh", "-c", "echo $HTTP_PROXY"]).stdout.strip():
+            raise AgentError("network reset left the proxy variables set")
+
     def clean(self):
         session = self.desktop.session
         problems = self.desktop.logs(problems=True)
@@ -255,6 +305,10 @@ STEPS = (
      "move between them, and a lock screen reports locked"),
     ("G-AGENT-WATCH", Proof.watching, "snapshot --diff and --depth stay short, settings lists "
      "non-default values, dbus watch sees a call and logs --since answers"),
+    ("G-AGENT-EXPECT", Proof.expecting, "expect fails with a snapshot excerpt and passes on a true "
+     "state, and a trace keeps a step per action"),
+    ("G-AGENT-FIXTURE", Proof.fixtures, "Fixtures seed notifications, windows, launchers, "
+     "accounts and a dropping network"),
     ("G-AGENT-CLEAN", Proof.clean, "No crash or critical was logged and stopping leaves no process"),
 )
 

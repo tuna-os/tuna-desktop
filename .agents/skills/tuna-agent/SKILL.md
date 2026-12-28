@@ -28,6 +28,11 @@ To see why something happened: `state` (windows, focus, open surfaces),
 `open-surface quick-settings|calendar|overview|app-grid|lock` and
 `close-surface` reach shell surfaces without hunting for their buttons.
 
+Check with `expect button:Save --state checked` (failure shows a snapshot
+excerpt). `trace start DIR` / `trace stop` keeps a replayable record.
+`fixture notifications 50`, `windows 20`, `apps 500`, `accounts 30`,
+`cpu 25`, `network slow` reproduce a crowded or slow machine.
+
 Use `--name` (or `TUNA_AGENT_SESSION`) when others may be running a session.
 
 Before calling something a bug: repeat it on a release build (a debug build is

@@ -22,6 +22,8 @@
 - proof:G-AGENT-REACH
 - proof:G-AGENT-STATE
 - proof:G-AGENT-WATCH
+- proof:G-AGENT-EXPECT
+- proof:G-AGENT-FIXTURE
 - proof:G-AGENT-CLEAN
 
 **Evidence:**

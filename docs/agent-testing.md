@@ -65,6 +65,23 @@ Key-based ssh login must work without a prompt.
 
 Each is an MCP tool of the same name (`desktop_state`, `desktop_dbus_watch`, ...).
 
+## Steer and verify
+
+- `expect TARGET [--state checked] [--text ...]` asserts. On failure it exits 1 and prints what it saw
+  plus a fresh snapshot excerpt. `--state !checked` means not checked.
+- `trace start PATH` ... `trace stop` records every action into PATH: `actions.jsonl`, a screenshot and a
+  UI diff per step, and `index.html` to replay it.
+- `fixture KIND [VALUE]` seeds a bad condition (the 10WH hunt uses these):
+
+| Fixture | Does |
+|---|---|
+| `notifications N`, `windows N` | Post N notifications, open N windows |
+| `apps N`, `accounts N` | Add N launchers, N fake mail accounts (seed before opening the page) |
+| `cpu PERCENT` / `cpu off` | Caps the session's processes with a systemd transient scope (`CPUQuota`); needs a reachable systemd user manager |
+| `network slow\|drop\|offline\|reset [--latency MS] [--rate KIB]` | Starts a local throttling proxy and sets `HTTP_PROXY` and friends for apps started afterwards |
+
+Each is an MCP tool (`desktop_expect`, `desktop_trace`, `desktop_fixture`).
+
 ## Targets
 
 | Target | Means |

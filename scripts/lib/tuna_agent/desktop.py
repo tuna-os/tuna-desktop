@@ -13,6 +13,8 @@ from pathlib import Path
 from .a11y import MAX_PADDING, Tree
 from .errors import AgentError
 from . import watch
+from .fixture import seed
+from .trace import Trace
 from .session import Session, tail_lines, wait_for
 
 TIMEOUT = 10.0
@@ -432,6 +434,7 @@ class Desktop:
         entry = {"time": round(time.time(), 3), "action": what, "log_offsets": offsets, **more}
         with open(self.session.dir / "actions.jsonl", "a") as log:
             log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        Trace(self.session).record(self, what)
         return what
 
     def _aim(self, target, app, timeout):
@@ -615,6 +618,46 @@ class Desktop:
 
     def follow_logs(self, lines=60, source="session", since=None, seconds=3600):
         return watch.log_stream(self.session.dir, source, lines, since, seconds)
+
+    def expect(self, target, state=None, text=None, app=None, timeout=3.0):
+        """Assert on a target; the failure carries a fresh snapshot excerpt."""
+        problems = []
+
+        def check():
+            problems.clear()
+            try:
+                node = self.resolve(target, app, 0.2)
+            except AgentError as error:
+                problems.append(str(error))
+                return False
+            wanted = state and state.lstrip("!")
+            have = {"checked", "pressed"} if wanted in ("checked", "pressed") else {wanted}
+            if state and bool(have & set(node.states)) == state.startswith("!"):
+                problems.append(f"{self.describe(node)} is {sorted(node.states & set(SHOWN_STATES))}, "
+                                f"expected {'not ' if state.startswith('!') else ''}{wanted}")
+            if text is not None:
+                shown = self.tree.text(node) if "Text" in node.interfaces else node.name
+                if text not in shown:
+                    problems.append(f"{self.describe(node)} shows {shown!r}, expected {text!r}")
+            return not problems
+
+        if wait_for(check, timeout, 0.2):
+            return f"ok: {target}" + (f" is {state}" if state else "") + (f" shows {text!r}" if text else "")
+        excerpt = [l for l in self.snapshot(app).splitlines() if target.split(":")[-1].lower() in l.lower()]
+        raise AgentError("expectation failed: " + "; ".join(problems) + "\nsnapshot excerpt:\n"
+                         + "\n".join((excerpt or self.snapshot(app).splitlines())[:25]))
+
+    def trace(self, action, path=None):
+        trace = Trace(self.session)
+        if action == "start":
+            return trace.start(self, path)
+        if action == "stop":
+            return trace.stop()
+        raise AgentError("trace takes start PATH or stop")
+
+    def fixture(self, kind, value=None, latency=None, rate=None):
+        extra = {"latency": latency, "rate": rate} if kind == "network" else {}
+        return seed(self.session, kind, value, **extra)
 
     # -- introspecting --------------------------------------------------------
 

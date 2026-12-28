@@ -11,6 +11,7 @@ import sys
 
 from . import AgentError, Desktop, Session
 from .desktop import SURFACES
+from .fixture import KINDS as FIXTURES
 
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 INSTRUCTIONS = (
@@ -114,6 +115,16 @@ TOOLS = [
     tool("dbus_watch", "Session bus messages for up to 60 s. filter is a match rule such as "
          "interface=org.freedesktop.Notifications, or text a message must hold.", dbus_watch, (), True,
          seconds=NUM, filter=STR),
+    tool("expect", "Assert that a target exists, has a state (checked, focused, expanded; ! prefix "
+         "for not) and shows text. A failure includes a fresh snapshot excerpt.", act("expect"),
+         ["target"], True, target=TARGET, state=STR, text=STR, app=APP, timeout=NUM),
+    tool("trace", "trace start PATH records each later action with a screenshot and UI changes; "
+         "trace stop writes PATH/index.html to replay it.", act("trace"), ["action"],
+         action={"type": "string", "enum": ["start", "stop"]}, path=STR),
+    tool("fixture", "Seed a bad condition: notifications N, windows N, accounts N, apps N (a huge "
+         "launcher list), cpu PERCENT|off, network slow|drop|offline|reset (apps started later use "
+         "a throttling proxy).", act("fixture"), ["kind"],
+         kind={"type": "string", "enum": list(FIXTURES)}, value=STR, latency=NUM, rate=NUM),
     tool("open_surface", "Open overview, app-grid, quick-settings, calendar, notifications or lock.",
          act("open_surface"), ["surface"], surface={"type": "string", "enum": list(SURFACES)}),
     tool("close_surface", "Close the open overview, menu or app grid (a lock screen stays).",

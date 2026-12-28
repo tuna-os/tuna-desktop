@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from tuna_agent import AgentError, Desktop, Session  # noqa: E402
 from tuna_agent import remote  # noqa: E402
 from tuna_agent.desktop import SURFACES  # noqa: E402
+from tuna_agent.fixture import KINDS as FIXTURES  # noqa: E402
 from tuna_agent.session import SHELLS, serve  # noqa: E402
 
 
@@ -96,6 +97,19 @@ def parser():
     p.add_argument("action", choices=("watch",))
     p.add_argument("filter", nargs="?", help="a match rule (interface=...) or text a message holds")
     p.add_argument("--for", dest="seconds", type=float, default=5, help="seconds to watch")
+    p = add("expect", "assert on a target; fails with a snapshot excerpt", aim)
+    p.add_argument("target")
+    p.add_argument("--state", help="e.g. checked, focused, expanded; prefix ! for not")
+    p.add_argument("--text", help="the text it must contain")
+    p = add("trace", "record every action with a screenshot and UI changes, and a replay page")
+    p.add_argument("action", choices=("start", "stop"))
+    p.add_argument("path", nargs="?", help="folder for start")
+    p = add("fixture", "seed a bad condition: notifications, windows, accounts, apps, cpu, network")
+    p.add_argument("kind", choices=FIXTURES)
+    p.add_argument("value", nargs="?", help="a count; for cpu a percent or off; for network "
+                   "slow, drop, offline or reset")
+    p.add_argument("--latency", type=float, help="network: ms added to every chunk")
+    p.add_argument("--rate", type=float, help="network: KiB/s")
     p = add("open-surface", "open a shell surface by its shortcut or button")
     p.add_argument("surface", choices=tuple(SURFACES))
     add("close-surface", "close whatever overview, menu or grid is open")
@@ -224,6 +238,12 @@ def run(a, argv=None):
     elif a.command == "dbus":
         for message in desktop.dbus_watch(a.seconds, a.filter):
             print(message, flush=True)
+    elif a.command == "expect":
+        print(desktop.expect(a.target, a.state, a.text, a.app, a.timeout))
+    elif a.command == "trace":
+        print(desktop.trace(a.action, a.path))
+    elif a.command == "fixture":
+        print(desktop.fixture(a.kind, a.value, a.latency, a.rate))
     elif a.command == "open-surface":
         print(desktop.open_surface(a.surface))
     elif a.command == "close-surface":
