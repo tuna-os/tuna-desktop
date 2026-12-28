@@ -1971,6 +1971,15 @@
         fail without showing anything.
       </description>
     </key>
+    <key name="recording-indicator" type="b">
+      <default>true</default>
+      <summary>Show the recording timer in the top bar</summary>
+      <description>
+        The red timer and stop button shown while the screen is recorded,
+        which also appear in the recording. Off: the recording is stopped
+        with the screen recording shortcut.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.clipboard" path="/org/tuna/shell/clipboard/">
     <!-- docs/design/clipboard-history.md (#1556), after GNOME's
