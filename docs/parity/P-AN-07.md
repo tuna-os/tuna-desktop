@@ -109,6 +109,7 @@
 - cargo:dash_motion::tests::labels_match_the_gnome_51_capture
 - cargo:the_window_drag_matches_the_gnome_51_capture
 - cargo:the_window_drag_revert_matches_the_gnome_51_capture
+- cargo:the_window_drag_revert_hover_matches_the_gnome_51_capture
 - cargo:the_window_drag_lasts_through_a_revert_and_every_other_drop_ends_it
 - cargo:overview_window_drag_follows_window_attention_and_round_trips
 - cargo:overview_window_drag_reaches_the_shell_without_moving_the_revision
@@ -269,11 +270,14 @@ GNOME sets the actor back in its slot at once (`[195, 256.3984, 428.5, 299.9492]
 The compositor used to end the window drag when the button was released, so after a revert the dash faded back at once, 750 ms before GNOME's. `OverviewMotion::window_drag` now keeps it on while a preview is held or a revert runs, and `runtime.rs` publishes that to the shell. `the_window_drag_lasts_through_a_revert_and_every_other_drop_ends_it` pins it: on to 750 ms and no longer; a new drag, a drop onto nothing, a drop that moves the window, animations off and closing the overview all end it at once, with no stale revert left from an earlier drop.
 G-DASH-DRAG-FADE drives the real path: it drags Zeta's preview onto its own workspace's thumbnail (a drop that changes nothing) on the frozen proof clock, asserts the dash is still dimmed at 749 ms with the revert running, that its 125 ms ease-in-quad restore starts at 750 ms (opacity 0.6245 at 62 ms, 1.0000 at 125 ms), and that the compositor's revert state has ended.
 The capture's values are written into the compositor tests; no reference file is committed. No test compares pixels.
-Not compared: the overview's window labels and buttons, whose 200 ms opacity and scale tweens start at 750 ms in the capture (`StLabel`, `StButton`, `ClutterActor`), which Tuna does not replay after a revert.
+In the same capture, the drop-target preview under the pointer stays unhovered while the 750 ms revert runs and starts four 200 ms `EASE_OUT_QUAD` transitions at `since_ms: 750` (when `window-drag-end` fires, finishing at 950 ms): `StLabel` (`opacity`), `StButton` (`opacity`), and `ClutterActor` (`scale-x`, `scale-y`).
+`OverviewMotion::step_scene` and `OverviewMotion::grow_published` (`crates/compositor/src/overview.rs`) now suppress hover while `self.reverting()` is true, and `crates/compositor/src/runtime.rs` republishes `publish_overview_previews` and `publish_state` on the tick `self.reverting()` ends; once `hovered` enables at 750 ms, `crates/shell-gtk/src/preview_chrome.rs` (`OverlayFades`, `HoverTravel`) fades the caption (`StLabel`) and close button (`StButton`) in and travels the chrome over 200 ms `EASE_OUT_QUAD` (`the_hover_overlay_matches_the_gnome_51_capture`, `the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew`).
+`the_window_drag_revert_hover_matches_the_gnome_51_capture` verifies that hover and `grow_published` stay off through 749 ms, enable at 750 ms, and ease the preview's scale over 200 ms `EASE_OUT_QUAD` at 750, 813, 875, 900 and 950 ms (including frame overshoot past 750 ms, pointer-away cancellation, Reduced Motion and animations off).
+Not compared: pixels, and per-preview app-icon opacity during the 750 ms revert (GNOME fades the reverting preview's icon 0 to 255 with the preview; `PreviewInfo` in `crates/shell-control-schema/src/lib.rs` carries no per-preview opacity, so `PreviewChrome` draws the resting icon opaque once released, as during `drag_snap_back`).
 The dash's item and label transitions are compared too (below); paired GNOME 51 captures of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
 
-Remaining GNOME 51 comparisons and captures, dash first:
+Remaining GNOME 51 comparisons and captures:
 
 - the panel, which cannot be sampled this way (above).
 

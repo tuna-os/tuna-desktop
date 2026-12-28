@@ -9592,10 +9592,18 @@ impl Runtime {
         {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
+            let overview_was_reverting = self.overview_motion.reverting();
             self.render()?;
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
             if std::mem::take(&mut self.blur_sources.changed) {
+                self.publish_state();
+            }
+            // Rendering steps `overview_motion`: once a 750 ms drag revert
+            // lands, publish the restored window-drag state and re-enabled
+            // hover to the shell before flushing this tick (#499).
+            if overview_was_reverting && !self.overview_motion.reverting() {
+                self.publish_overview_previews();
                 self.publish_state();
             }
             // Rendering stepped Mosaic's springs: the state file says where

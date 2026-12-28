@@ -1843,8 +1843,12 @@ impl OverviewMotion {
 
     /// Hover `scene`'s preview for the shell's chrome, fully grown: the
     /// one under `pointer`, else the one still hovered while its leave
-    /// delay runs.
+    /// delay runs. While a drag revert fades back in (`reverting()`),
+    /// GNOME keeps overlays off until `window-drag-end` fires.
     pub fn grow_published(&self, scene: &mut OverviewLayout, pointer: Point<f64, Logical>) {
+        if self.reverting() {
+            return;
+        }
         let id = hovered_holding(scene, pointer, self.hovered).or_else(|| {
             self.hovered
                 .filter(|id| scene.previews.iter().any(|p| p.active && p.id == *id))
@@ -2373,9 +2377,26 @@ impl OverviewMotion {
             Curve::EaseOutQuad,
             motion.allows_fades(),
         );
+        // Advance any running revert first: GNOME suppresses preview
+        // hover until the 750 ms revert completes (`window-drag-end`),
+        // then starts the 200 ms hover/overlay return at that instant.
+        let revert_left = self
+            .revert
+            .as_ref()
+            .map(|(_, t)| (t.duration_ms - t.elapsed_ms).max(0.0));
+        if let Some((_, tween)) = self.revert.as_mut() {
+            tween.step(dt_ms);
+        }
+        if self.revert.as_ref().is_some_and(|(_, t)| t.done()) {
+            self.revert = None;
+        }
+        let revert_overshoot = revert_left
+            .filter(|_| self.revert.is_none())
+            .map(|left| (dt_ms - left).max(0.0));
         // GNOME grows the preview under the pointer once settled, and
         // waits out an idle timeout before it lets the last one go.
-        let settled = self.progress.value() >= 1.0 && drag.is_none();
+        let settled = self.progress.value() >= 1.0 && drag.is_none() && !self.reverting();
+        let prev_hovered = self.hovered;
         let under = settled
             .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
@@ -2405,8 +2426,16 @@ impl OverviewMotion {
                 Curve::EaseOutQuad,
                 animate,
             );
-            // A delayed leave starts on this frame, from full size.
-            tween.step(if expired == Some(*id) { 0.0 } else { dt_ms });
+            // A delayed leave starts on this frame, from full size; a
+            // post-revert hover starts when the revert finished.
+            let step = if expired == Some(*id) {
+                0.0
+            } else if Some(*id) == self.hovered && prev_hovered != self.hovered {
+                revert_overshoot.unwrap_or(dt_ms)
+            } else {
+                dt_ms
+            };
+            tween.step(step);
         }
         self.hover
             .retain(|(id, t)| Some(*id) == self.hovered || t.value() > 0.0);
@@ -2415,12 +2444,6 @@ impl OverviewMotion {
         }
         self.search.step(dt_ms);
         self.drag_shrink.step(dt_ms);
-        if let Some((_, tween)) = self.revert.as_mut() {
-            tween.step(dt_ms);
-        }
-        if self.revert.as_ref().is_some_and(|(_, t)| t.done()) {
-            self.revert = None;
-        }
         if let Some((_, tween, _)) = self.morph.as_mut() {
             tween.step(dt_ms);
         }
@@ -8155,6 +8178,131 @@ mod tests {
             // The window drag, and so the dimmed dash, ends with the fade.
             assert_eq!(motion.reverting(), t < REVERT_MS, "{what}");
         }
+    }
+
+    /// GNOME 51.2's `drag-revert` capture (run 52192615687, artifact
+    /// `gnome51-overview-drag`, `overview-drag-reference.json`): while the
+    /// 750 ms revert runs, preview hover is suppressed so the preview under
+    /// the pointer stays unscaled with no label or close button. At 750 ms
+    /// (`since_ms: 750`, when `window-drag-end` fires), its `ClutterActor`
+    /// scale and `StLabel`/`StButton` overlay start their 200 ms
+    /// `EASE_OUT_QUAD` return and finish at 950 ms.
+    #[test]
+    fn the_window_drag_revert_hover_matches_the_gnome_51_capture() {
+        const TIMES: [f64; 11] = [
+            0.0, 125.0, 250.0, 375.0, 500.0, 625.0, 750.0, 813.0, 875.0, 900.0, 950.0,
+        ];
+        let windows = [win(1, 0, 40, 100, 560, 420), win(2, 0, 660, 100, 560, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let start = center_of(&base, 1);
+        let over_two = center_of(&base, 2);
+        let drag = Some((1, start));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        motion.step_scene(DRAG_SCALE_MS, &base, cues(false, false), drag, over_two);
+        assert_eq!(motion.hovered(), None);
+
+        motion.drag_revert(1, FULL);
+        let mut at = 0.0;
+        for t in TIMES {
+            motion.step_scene(t - at, &base, cues(false, false), None, over_two);
+            at = t;
+            let scene = motion.scene(&base, None, over_two, output(), 32, &windows);
+            let mut published = base.clone();
+            motion.grow_published(&mut published, over_two);
+            if t < REVERT_MS {
+                assert!(motion.reverting(), "{t} ms");
+                assert_eq!(motion.hovered(), None, "{t} ms");
+                assert_eq!(scene.hovered, None, "{t} ms");
+                assert_eq!(published.hovered, None, "{t} ms");
+                assert_eq!(published.previews[1], base.previews[1], "{t} ms");
+                assert_eq!(scene.previews[1], base.previews[1], "{t} ms");
+                assert_eq!(growth_of(&motion, 2), 0.0, "{t} ms");
+            } else {
+                assert!(!motion.reverting(), "{t} ms");
+                assert_eq!(motion.hovered(), Some(2), "{t} ms");
+                assert_eq!(scene.hovered, Some(2), "{t} ms");
+                assert_eq!(published.hovered, Some(2), "{t} ms");
+                let expected = ease_out_quad(((t - REVERT_MS) / HOVER_MS).clamp(0.0, 1.0));
+                assert!(
+                    (growth_of(&motion, 2) - expected).abs() < 1e-9,
+                    "{t} ms: {} vs {expected}",
+                    growth_of(&motion, 2)
+                );
+                let mut grown = base.clone();
+                grow_preview(&mut grown, 2, expected);
+                assert_eq!(scene.previews[1].rect, grown.previews[1].rect, "{t} ms");
+            }
+        }
+
+        // A frame crossing 750 ms counts only the overshoot past the revert.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        motion.step_scene(DRAG_SCALE_MS, &base, cues(false, false), drag, over_two);
+        motion.drag_revert(1, FULL);
+        motion.step_scene(0.0, &base, cues(false, false), None, over_two);
+        motion.step_scene(740.0, &base, cues(false, false), None, over_two);
+        assert_eq!(motion.hovered(), None);
+        motion.step_scene(16.0, &base, cues(false, false), None, over_two);
+        assert_eq!(motion.hovered(), Some(2));
+        let expected_6ms = ease_out_quad(6.0 / HOVER_MS);
+        assert!(
+            (growth_of(&motion, 2) - expected_6ms).abs() < 1e-9,
+            "{} vs {expected_6ms}",
+            growth_of(&motion, 2)
+        );
+
+        // Moving away before 750 ms ends leaves nothing hovered at 750 ms.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        motion.step_scene(DRAG_SCALE_MS, &base, cues(false, false), drag, over_two);
+        motion.drag_revert(1, FULL);
+        motion.step_scene(0.0, &base, cues(false, false), None, over_two);
+        motion.step_scene(500.0, &base, cues(false, false), None, AWAY);
+        motion.step_scene(250.0, &base, cues(false, false), None, AWAY);
+        assert_eq!(motion.hovered(), None);
+
+        // Reduced Motion still suppresses hover during the 750 ms fade revert.
+        let fade_cues = OverviewCues {
+            motion: FADE_ONLY,
+            ..cues(false, false)
+        };
+        let mut motion = OverviewMotion::default();
+        motion.step_progress(0.0, true, FADE_ONLY);
+        motion.step_scene(0.0, &base, fade_cues, None, start);
+        motion.drag_begin(FADE_ONLY);
+        motion.step_scene(1.0, &base, fade_cues, drag, over_two);
+        motion.drag_revert(1, FADE_ONLY);
+        motion.step_scene(0.0, &base, fade_cues, None, over_two);
+        assert_eq!(motion.hovered(), None);
+        let mut published = base.clone();
+        motion.grow_published(&mut published, over_two);
+        assert_eq!(published.hovered, None);
+        motion.step_scene(REVERT_MS, &base, fade_cues, None, over_two);
+        assert_eq!(motion.hovered(), Some(2));
+        let mut published = base.clone();
+        motion.grow_published(&mut published, over_two);
+        assert_eq!(published.hovered, Some(2));
+
+        // Animations off runs no revert fade, so hover returns at once.
+        let off_cues = OverviewCues {
+            motion: OFF,
+            ..cues(false, false)
+        };
+        let mut motion = OverviewMotion::default();
+        motion.step_progress(0.0, true, OFF);
+        motion.step_scene(0.0, &base, off_cues, None, start);
+        motion.drag_begin(OFF);
+        motion.step_scene(0.0, &base, off_cues, drag, over_two);
+        motion.drag_revert(1, OFF);
+        motion.step_scene(0.0, &base, off_cues, None, over_two);
+        assert_eq!(motion.hovered(), Some(2));
     }
 
     /// The window drag the shell dims the dash for (`_onWindowDragBegin`

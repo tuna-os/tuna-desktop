@@ -270,12 +270,16 @@ nothing (`drag-begin`, `drag-cancel`, image
 Run 52192615687 measured the 750 ms revert of an accepted drop (`drag-revert`,
 GNOME 51.2, image
 `b8a58560a79d4fb8e372dd266feadbc5f7ff2dd28de963822e983b36487c5f4e`),
-sampled to 950 ms; `the_window_drag_revert_matches_the_gnome_51_capture`
-(`crates/compositor/src/overview.rs`) compares Tuna with copies of its values.
-The capture values are written into the tests; no reference file is committed.
-Still open: the overview labels' and buttons' 200 ms return after a revert,
-which Tuna does not replay, and paired GNOME 51 panel captures
-(`docs/parity/P-AN-07.md`).
+sampled to 950 ms; `the_window_drag_revert_matches_the_gnome_51_capture` and
+`the_window_drag_revert_hover_matches_the_gnome_51_capture`
+(`crates/compositor/src/overview.rs`) compare Tuna with copies of its values
+for the 750 ms revert and the post-revert 750–950 ms hover scale return, while
+`crates/shell-gtk/src/preview_chrome.rs` (`the_hover_overlay_matches_the_gnome_51_capture`,
+`the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew`) covers the
+200 ms `EASE_OUT_QUAD` caption/close-button fade and chrome travel once hover
+enables at 750 ms. The capture values are written into the tests; no reference
+file is committed.
+Still open: paired GNOME 51 panel captures (`docs/parity/P-AN-07.md`).
 
 `scripts/tuna-gnome-reference --overview-dash`
 (`tests/gnome-reference/overview-dash.js`) starts and quits an app that is not a
