@@ -5,7 +5,7 @@
 //! Mosaic layouts. By default this includes Quickcast's floating webcam
 //! bubble (`org.tunaos.Quickcast:Quickcast Webcam`).
 
-use crate::xwayland_grab::pattern_matches;
+use crate::glob_match::pattern_matches;
 
 /// Built-in default when `org.tuna.shell.scratch` is not installed.
 pub const DEFAULT_OVERLAY_WINDOWS: &[&str] = &["org.tunaos.Quickcast:Quickcast Webcam"];
