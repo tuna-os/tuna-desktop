@@ -278,6 +278,11 @@
 #                  128/255 over 125 ms ease-out-quad and restores it
 #                  ease-in-quad (frozen proof clock; Reduced Motion
 #                  keeps fade, off is instant)
+#   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
+#                  revert suppresses hover through 749 ms and publishes
+#                  the hovered preview on the 750 ms completion tick with
+#                  its 200 ms overlay fade and chrome travel (frozen proof
+#                  clock; Full and Reduced Motion)
 #   G-PANEL-TRANSITION the top panel fades between #000000 and
 #                  transparent over 250 ms ease-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced

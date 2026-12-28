@@ -1717,6 +1717,48 @@ fn unlock_outcome(authenticated: bool, denied: bool) -> (bool, bool) {
     (authenticated, authenticated && !denied)
 }
 
+/// Publish overview preview geometry, hovered window, and window-drag
+/// state into `control` (#499).
+fn publish_overview_previews_into(
+    control: &mut ControlHub,
+    overview_motion: &crate::overview::OverviewMotion,
+    base: Option<crate::overview::OverviewLayout>,
+    dragged: Option<(u64, Point<f64, Logical>)>,
+    pointer: Point<f64, Logical>,
+) {
+    let (previews, hovered) = if let Some(mut scene) = base {
+        match dragged {
+            Some((id, _)) => scene.previews.retain(|p| p.id != id),
+            // The preview the drawn scene hovers keeps its hover
+            // while the pointer is on its close button, and while
+            // its leave delay runs.
+            None => overview_motion.grow_published(&mut scene, pointer),
+        }
+        let list: Vec<tuna_shell_control::PreviewInfo> = scene
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| tuna_shell_control::PreviewInfo {
+                window: p.id,
+                x: p.rect.loc.x,
+                y: p.rect.loc.y,
+                width: p.rect.size.w,
+                height: p.rect.size.h,
+            })
+            .collect();
+        (list, scene.hovered)
+    } else {
+        (Vec::new(), None)
+    };
+    control.set_overview_previews(previews, hovered);
+    // The dash fades while a preview is dragged (GNOME's window-drag),
+    // and, for a drop that changes nothing, until its 750 ms revert
+    // ends: `_onWindowDragEnd` runs when that transition completes.
+    control.set_overview_window_drag(
+        control.overview_open() && overview_motion.window_drag(dragged.is_some()),
+    );
+}
+
 /// A presented nested frame: its repaint region, cost, and cursor surface.
 /// `None` means the tick submitted nothing (unchanged signature).
 type PresentedFrame = Option<(
@@ -7921,48 +7963,21 @@ impl Runtime {
     /// icon, caption and close button (window picker only, not while
     /// search or the app grid covers it).
     fn publish_overview_previews(&mut self) {
-        let (previews, hovered) = if self.control.overview_open()
+        // The resting geometry, so the chrome moves once per change
+        // rather than every frame of a hover or layout tween.
+        let base = (self.control.overview_open()
             && self.overview_motion.progress() >= 1.0
             && !self.overview_search
-            && !self.overview_app_grid
-        {
-            // The resting geometry, so the chrome moves once per change
-            // rather than every frame of a hover or layout tween.
-            let mut scene = self.overview_base();
-            match self.overview_dragged() {
-                Some((id, _)) => scene.previews.retain(|p| p.id != id),
-                // The preview the drawn scene hovers keeps its hover
-                // while the pointer is on its close button, and while
-                // its leave delay runs.
-                None => self
-                    .overview_motion
-                    .grow_published(&mut scene, self.manager.pointer_pos()),
-            }
-            let list: Vec<tuna_shell_control::PreviewInfo> = scene
-                .previews
-                .iter()
-                .filter(|p| p.active)
-                .map(|p| tuna_shell_control::PreviewInfo {
-                    window: p.id,
-                    x: p.rect.loc.x,
-                    y: p.rect.loc.y,
-                    width: p.rect.size.w,
-                    height: p.rect.size.h,
-                })
-                .collect();
-            (list, scene.hovered)
-        } else {
-            (Vec::new(), None)
-        };
-        self.control.set_overview_previews(previews, hovered);
-        // The dash fades while a preview is dragged (GNOME's window-drag),
-        // and, for a drop that changes nothing, until its 750 ms revert
-        // ends: `_onWindowDragEnd` runs when that transition completes.
-        self.control.set_overview_window_drag(
-            self.control.overview_open()
-                && self
-                    .overview_motion
-                    .window_drag(self.overview_dragged().is_some()),
+            && !self.overview_app_grid)
+            .then(|| self.overview_base());
+        let dragged = self.overview_dragged();
+        let pointer = self.manager.pointer_pos();
+        publish_overview_previews_into(
+            &mut self.control,
+            &self.overview_motion,
+            base,
+            dragged,
+            pointer,
         );
     }
 
@@ -17301,5 +17316,220 @@ mod cursor_constraint_sync_tests {
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod overview_revert_publish_tests {
+    use super::publish_overview_previews_into;
+    use crate::control::ControlHub;
+    use crate::overview::{
+        layout, OverviewCues, OverviewMotion, OverviewWindow, DRAG_SCALE_MS, REVERT_MS,
+    };
+    use crate::state::{StateModel, TokenStore};
+    use smithay::utils::{Point, Rectangle};
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use tuna_shell_control::motion::MotionLevel;
+    use tuna_shell_control::{decode_frame, encode_frame, Message, MotionPolicy, CURRENT_VERSION};
+
+    fn write_msg(stream: &mut UnixStream, msg: &Message) {
+        stream.write_all(&encode_frame(msg)).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn read_msg(stream: &mut UnixStream) -> Message {
+        let mut prefix = [0u8; 4];
+        stream.read_exact(&mut prefix).unwrap();
+        let len = u32::from_le_bytes(prefix) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).unwrap();
+        let mut frame = prefix.to_vec();
+        frame.extend_from_slice(&body);
+        match decode_frame(&frame).unwrap() {
+            Message::Features { .. } => read_msg(stream),
+            message => message,
+        }
+    }
+
+    fn drain_msgs(stream: &mut UnixStream) -> Vec<Message> {
+        stream.set_nonblocking(true).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let mut prefix = [0u8; 4];
+            match stream.read_exact(&mut prefix) {
+                Ok(()) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let len = u32::from_le_bytes(prefix) as usize;
+                    let mut body = vec![0u8; len];
+                    stream.read_exact(&mut body).unwrap();
+                    let mut frame = prefix.to_vec();
+                    frame.extend_from_slice(&body);
+                    out.push(decode_frame(&frame).unwrap());
+                    stream.set_nonblocking(true).unwrap();
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("unexpected read error: {e}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
+        out
+    }
+
+    #[test]
+    fn revert_end_republishes_hovered_preview_and_clears_window_drag_on_the_same_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = dir.path().join("control.sock");
+        let mut model = StateModel::new();
+        let mut hub = ControlHub::bind(
+            socket_path.clone(),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+
+        let mut client = UnixStream::connect(&socket_path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write_msg(
+            &mut client,
+            &Message::Hello {
+                version: CURRENT_VERSION,
+            },
+        );
+        for _ in 0..50 {
+            hub.poll(&mut model);
+            if hub.session_count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(hub.session_count(), 1);
+        assert!(matches!(read_msg(&mut client), Message::Hello { .. }));
+        assert!(matches!(read_msg(&mut client), Message::Snapshot { .. }));
+        let _ = drain_msgs(&mut client);
+
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let win = |id, x| {
+            let geometry = Rectangle::new((x, 100).into(), (560, 420).into());
+            OverviewWindow {
+                id,
+                workspace: 0,
+                geometry,
+                origin: (0, 0).into(),
+                drawn: geometry,
+                shown: true,
+                depth: 0,
+            }
+        };
+        let windows = [win(1, 40), win(2, 660)];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let p1 = base.previews[0].rect;
+        let p2 = base.previews[1].rect;
+        let start = Point::from((
+            f64::from(p1.loc.x) + f64::from(p1.size.w) / 2.0,
+            f64::from(p1.loc.y) + f64::from(p1.size.h) / 2.0,
+        ));
+        let over_two = Point::from((
+            f64::from(p2.loc.x) + f64::from(p2.size.w) / 2.0,
+            f64::from(p2.loc.y) + f64::from(p2.size.h) / 2.0,
+        ));
+
+        for policy in [
+            MotionPolicy::new(MotionLevel::Full, 1.0),
+            MotionPolicy::new(MotionLevel::FadeOnly, 1.0),
+        ] {
+            hub.set_overview(true);
+            let cues = OverviewCues {
+                open: true,
+                app_grid: false,
+                search: false,
+                motion: policy,
+            };
+            let mut motion = OverviewMotion::default();
+            motion.step_progress(250.0, true, policy);
+            motion.step_scene(0.0, &base, cues, None, start);
+            motion.drag_begin(policy);
+            motion.step_scene(DRAG_SCALE_MS, &base, cues, Some((1, start)), over_two);
+            motion.drag_revert(1, policy);
+            motion.step_scene(0.0, &base, cues, None, over_two);
+
+            // Tick at 749 ms: pre-render publish + render step + post-render check + flush.
+            publish_overview_previews_into(&mut hub, &motion, Some(base.clone()), None, over_two);
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(REVERT_MS - 1.0, &base, cues, None, over_two);
+            assert!(motion.reverting());
+            if was_reverting && !motion.reverting() {
+                publish_overview_previews_into(
+                    &mut hub,
+                    &motion,
+                    Some(base.clone()),
+                    None,
+                    over_two,
+                );
+            }
+            hub.flush(&model);
+            let at_749 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_previews().1, None);
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewPreviews { hovered: None, .. })));
+            assert!(at_749
+                .iter()
+                .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: true })));
+
+            // Tick at 750 ms: pre-render still sees `reverting() == true`, then
+            // `step_scene` ends the revert and the post-render republish pushes
+            // `hovered = Some(2)` and `OverviewWindowDrag(false)` on this same tick.
+            publish_overview_previews_into(&mut hub, &motion, Some(base.clone()), None, over_two);
+            assert_eq!(hub.overview_previews().1, None);
+            let was_reverting = motion.reverting();
+            assert!(was_reverting);
+            motion.step_scene(1.0, &base, cues, None, over_two);
+            assert!(!motion.reverting());
+            if was_reverting && !motion.reverting() {
+                publish_overview_previews_into(
+                    &mut hub,
+                    &motion,
+                    Some(base.clone()),
+                    None,
+                    over_two,
+                );
+            }
+            hub.flush(&model);
+            let at_750 = drain_msgs(&mut client);
+            assert_eq!(hub.overview_previews().1, Some(2));
+            assert!(
+                at_750.iter().any(|m| matches!(
+                    m,
+                    Message::OverviewPreviews {
+                        hovered: Some(2),
+                        ..
+                    }
+                )),
+                "750 ms tick must flush hovered: Some(2), got {at_750:?}"
+            );
+            assert!(
+                at_750
+                    .iter()
+                    .any(|m| matches!(m, Message::OverviewWindowDrag { dragging: false })),
+                "750 ms tick must flush OverviewWindowDrag(false), got {at_750:?}"
+            );
+            if !policy.allows_motion() {
+                assert!(!motion.animating());
+            }
+            hub.set_overview(false);
+            publish_overview_previews_into(&mut hub, &motion, None, None, over_two);
+            hub.flush(&model);
+            let _ = drain_msgs(&mut client);
+        }
     }
 }

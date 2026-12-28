@@ -8189,8 +8189,8 @@ mod tests {
     /// `EASE_OUT_QUAD` return and finish at 950 ms.
     #[test]
     fn the_window_drag_revert_hover_matches_the_gnome_51_capture() {
-        const TIMES: [f64; 11] = [
-            0.0, 125.0, 250.0, 375.0, 500.0, 625.0, 750.0, 813.0, 875.0, 900.0, 950.0,
+        const TIMES: [f64; 12] = [
+            0.0, 125.0, 250.0, 375.0, 500.0, 625.0, 749.0, 750.0, 813.0, 875.0, 900.0, 950.0,
         ];
         let windows = [win(1, 0, 40, 100, 560, 420), win(2, 0, 660, 100, 560, 420)];
         let base = layout(output(), 32, &[0], 0, &windows);
@@ -8284,7 +8284,14 @@ mod tests {
         let mut published = base.clone();
         motion.grow_published(&mut published, over_two);
         assert_eq!(published.hovered, None);
-        motion.step_scene(REVERT_MS, &base, fade_cues, None, over_two);
+        motion.step_scene(REVERT_MS - 1.0, &base, fade_cues, None, over_two);
+        assert!(motion.reverting());
+        assert_eq!(motion.hovered(), None);
+        let mut published = base.clone();
+        motion.grow_published(&mut published, over_two);
+        assert_eq!(published.hovered, None);
+        motion.step_scene(1.0, &base, fade_cues, None, over_two);
+        assert!(!motion.reverting());
         assert_eq!(motion.hovered(), Some(2));
         let mut published = base.clone();
         motion.grow_published(&mut published, over_two);
