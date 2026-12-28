@@ -23,6 +23,11 @@ user's own desktop. Full guide: `docs/agent-testing.md`.
 every command on another machine; `list` and `env` show sessions and how to
 attach other tools.
 
+To see why something happened: `state` (windows, focus, open surfaces),
+`snapshot --diff` (what changed), `settings`, `dbus watch`, `logs --since 30s`.
+`open-surface quick-settings|calendar|overview|app-grid|lock` and
+`close-surface` reach shell surfaces without hunting for their buttons.
+
 Use `--name` (or `TUNA_AGENT_SESSION`) when others may be running a session.
 
 Before calling something a bug: repeat it on a release build (a debug build is

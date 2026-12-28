@@ -5,10 +5,12 @@ person's own desktop and can never send input: this server drives only
 isolated sessions it can start and stop itself.
 """
 import base64
+import itertools
 import json
 import sys
 
 from . import AgentError, Desktop, Session
+from .desktop import SURFACES
 
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 INSTRUCTIONS = (
@@ -67,6 +69,23 @@ def run(server, argv):
     return f"exit {result.returncode}\n{result.stdout[-8000:]}{result.stderr[-4000:]}"
 
 
+def snapshot(server, app=None, depth=None, json=False, diff=False):
+    return server.attached().snapshot(app, False, depth, json, diff)
+
+
+def state(server):
+    return json.dumps(server.attached().compositor_state(), indent=1)
+
+
+def dbus_watch(server, seconds=5, filter=None):
+    messages = list(itertools.islice(server.attached().dbus_watch(min(seconds, 60), filter), 200))
+    return "\n".join(messages) or "no matching messages"
+
+
+def logs(server, lines=60, problems=False, source="session", since=None, follow_seconds=0):
+    return server.attached().logs(lines, problems, source, since, min(follow_seconds, 60))
+
+
 def act(method):
     return lambda server, **args: getattr(server.attached(), method)(**args)
 
@@ -85,8 +104,20 @@ TOOLS = [
          lambda server, argv: server.attached().open(*argv), ["argv"], argv=ARGV),
     tool("run", "Run a command inside the session and return its output, e.g. gsettings or "
          "notify-send. It has your user's rights; only the desktop is isolated.", run, ["argv"], argv=ARGV),
-    tool("snapshot", "The UI as text: every visible control with role, name, state and ref.",
-         act("snapshot"), (), True, app=APP),
+    tool("snapshot", "The UI as text: every visible control with role, name, state and ref. "
+         "diff=true shows only changes since the last snapshot; depth keeps it short; json=true "
+         "returns structure.", snapshot, (), True, app=APP, depth=INT, json=BOOL, diff=BOOL),
+    tool("state", "The compositor's view as JSON: windows, workspaces, layers, focus, and which "
+         "surfaces (overview, app grid, quick settings, calendar, lock) are open.", state, (), True),
+    tool("settings", "GSettings that differ from their defaults; all=true lists every value.",
+         act("settings"), (), True, schema=STR, everything=BOOL),
+    tool("dbus_watch", "Session bus messages for up to 60 s. filter is a match rule such as "
+         "interface=org.freedesktop.Notifications, or text a message must hold.", dbus_watch, (), True,
+         seconds=NUM, filter=STR),
+    tool("open_surface", "Open overview, app-grid, quick-settings, calendar, notifications or lock.",
+         act("open_surface"), ["surface"], surface={"type": "string", "enum": list(SURFACES)}),
+    tool("close_surface", "Close the open overview, menu or app grid (a lock screen stays).",
+         act("close_surface")),
     tool("screenshot", "A PNG of the screen, or of one target.", screenshot, (), True,
          target=TARGET, app=APP),
     tool("click", "Click a target.", act("click"), ["target"], target=TARGET, app=APP,
@@ -103,8 +134,10 @@ TOOLS = [
     tool("key", "Press a chord: super, Escape, ctrl+l, super+Up.", act("key"), ["chord"], chord=STR),
     tool("wait", "Wait for [role:]name to appear, or to go.", act("wait"), ["target"], True,
          target=TARGET, gone=BOOL, app=APP, timeout=NUM),
-    tool("logs", "Session log lines; problems=true lists only panics, criticals and shell restarts.",
-         act("logs"), (), True, problems=BOOL, lines=INT,
+    tool("logs", "Session log lines; problems=true lists only panics, criticals and shell restarts. "
+         "since (30s, 5m) returns what was written after the action before then; follow_seconds "
+         "waits that long and includes new lines.",
+         logs, (), True, problems=BOOL, lines=INT, since=STR, follow_seconds=NUM,
          source={"type": "string", "enum": ["session", "apps", "keeper"]}),
 ]
 

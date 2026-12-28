@@ -20,6 +20,8 @@
 - proof:G-AGENT-MCP-LIVE
 - proof:G-AGENT-MCP-UI
 - proof:G-AGENT-REACH
+- proof:G-AGENT-STATE
+- proof:G-AGENT-WATCH
 - proof:G-AGENT-CLEAN
 
 **Evidence:**

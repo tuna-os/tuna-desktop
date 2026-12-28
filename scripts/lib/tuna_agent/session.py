@@ -238,8 +238,8 @@ class Session:
     def run(self, argv, timeout=10, **options):
         """Run a helper inside the session and return its result."""
         try:
-            return subprocess.run(argv, env=self.env, capture_output=True, text=True,
-                                  timeout=timeout, **options)
+            options.setdefault("env", self.env)
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **options)
         except FileNotFoundError:
             raise AgentError(f"{argv[0]} is not installed") from None
         except subprocess.TimeoutExpired:

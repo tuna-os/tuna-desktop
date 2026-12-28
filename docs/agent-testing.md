@@ -52,6 +52,19 @@ that machine over one persistent ssh connection, in its checkout at the same pat
 command, e.g. `distrobox enter tuna-build --`. Screenshots are copied back.
 Key-based ssh login must work without a prompt.
 
+## Introspect
+
+| Command | Shows |
+|---|---|
+| `state [--json]` | The compositor's view: windows, workspaces, layers, focus, and open surfaces (overview, app grid, quick settings, calendar, lock) |
+| `snapshot --json`, `--diff`, `--app NAME`, `--depth N` | The UI tree as data, only what changed since the last snapshot, or a shorter tree |
+| `settings [SCHEMA] [--all]` | GSettings that differ from their defaults |
+| `dbus watch [--for SECS] [FILTER]` | Session bus messages; FILTER is a match rule (`interface=org.freedesktop.Notifications`) or text a message holds |
+| `logs --follow [SECS]`, `--since 30s` | New log lines as they arrive; the lines after the last action before that time |
+| `open-surface NAME`, `close-surface` | NAME is overview, app-grid, quick-settings, calendar, notifications or lock. Opens by the real shortcut or top-bar button; closes with Escape. A lock screen needs its password |
+
+Each is an MCP tool of the same name (`desktop_state`, `desktop_dbus_watch`, ...).
+
 ## Targets
 
 | Target | Means |

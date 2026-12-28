@@ -33,6 +33,7 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from tuna_agent import AgentError, Desktop, Session  # noqa: E402
 from tuna_agent import remote  # noqa: E402
+from tuna_agent.desktop import SURFACES  # noqa: E402
 from tuna_agent.session import SHELLS, serve  # noqa: E402
 
 
@@ -81,8 +82,23 @@ def parser():
     p.add_argument("--no-wait", action="store_true")
     p.add_argument("argv", nargs=argparse.REMAINDER)
     p = add("snapshot", "the UI tree as text, with refs")
-    p.add_argument("--app")
+    p.add_argument("--app", help="only applications whose name contains this")
     p.add_argument("--all", action="store_true", help="keep unnamed containers")
+    p.add_argument("--depth", type=int, help="show nodes down to this depth only (windows are 1)")
+    p.add_argument("--json", action="store_true", help="structured output")
+    p.add_argument("--diff", action="store_true", help="only what changed since the last snapshot")
+    p = add("state", "the compositor's view: windows, workspaces, layers, focus, open surfaces")
+    p.add_argument("--json", action="store_true")
+    p = add("settings", "GSettings that differ from their defaults")
+    p.add_argument("schema", nargs="?", help="only this schema")
+    p.add_argument("--all", action="store_true", help="include values at their defaults")
+    p = add("dbus", "watch the session bus")
+    p.add_argument("action", choices=("watch",))
+    p.add_argument("filter", nargs="?", help="a match rule (interface=...) or text a message holds")
+    p.add_argument("--for", dest="seconds", type=float, default=5, help="seconds to watch")
+    p = add("open-surface", "open a shell surface by its shortcut or button")
+    p.add_argument("surface", choices=tuple(SURFACES))
+    add("close-surface", "close whatever overview, menu or grid is open")
     p = add("click", "click a ref, [role:]name or x,y", aim)
     p.add_argument("target")
     p.add_argument("--button", choices=("left", "middle", "right"), default="left")
@@ -111,6 +127,10 @@ def parser():
     p.add_argument("--lines", type=int, default=60)
     p.add_argument("--problems", action="store_true", help="only crashes, panics and criticals")
     p.add_argument("--source", choices=("session", "apps", "keeper"), default="session")
+    p.add_argument("--since", metavar="DURATION", help="lines written in the last 30s, 5m, 1h "
+                   "(to the action that ended before then)")
+    p.add_argument("--follow", nargs="?", type=float, const=3600, metavar="SECS",
+                   help="keep printing new lines (default: until interrupted)")
     add("mcp", "serve these actions over MCP on stdin/stdout")
     return top
 
@@ -119,6 +139,19 @@ def export_lines(session):
     return "\n".join(f"export {key}={shlex.quote(value)}"
                      for key, value in {**session.attach_env(),
                                         "TUNA_AGENT_SESSION": session.record["name"]}.items())
+
+
+def describe_state(state):
+    focus = state["focus"]
+    lines = [f"shell {state['shell']}, {state['screen'][0]}x{state['screen'][1]}, workspace "
+             f"{state['active_workspace']} of {len(state['workspaces'])}, focus: "
+             f"{focus['app_id'] or 'none'}",
+             "open: " + (", ".join(state["open_surfaces"]) or "nothing")]
+    lines += [f"window {w['id']} {w['app_id']} {w['rect']} workspace {w['workspace']}"
+              + (" focused" if w["focused"] else "") + (" minimized" if w["minimized"] else "")
+              for w in state["windows"]]
+    lines += [f"layer {l['namespace']} {l['rect']}" for l in state["layers"]]
+    return "\n".join(lines)
 
 
 def uptime(seconds):
@@ -182,7 +215,19 @@ def run(a, argv=None):
             except FileNotFoundError:
                 raise AgentError(f"{argv[0]} is not installed") from None
     elif a.command == "snapshot":
-        print(desktop.snapshot(a.app, a.all))
+        print(desktop.snapshot(a.app, a.all, a.depth, a.json, a.diff))
+    elif a.command == "state":
+        state = desktop.compositor_state()
+        print(json.dumps(state, indent=1) if a.json else describe_state(state))
+    elif a.command == "settings":
+        print(desktop.settings(a.schema, a.all))
+    elif a.command == "dbus":
+        for message in desktop.dbus_watch(a.seconds, a.filter):
+            print(message, flush=True)
+    elif a.command == "open-surface":
+        print(desktop.open_surface(a.surface))
+    elif a.command == "close-surface":
+        print(desktop.close_surface())
     elif a.command == "click":
         print(desktop.click(a.target, a.button, 2 if a.double else 1, a.app, a.pointer, a.timeout))
     elif a.command == "hover":
@@ -202,7 +247,11 @@ def run(a, argv=None):
     elif a.command == "screenshot":
         print(desktop.screenshot(a.path, a.target, a.app))
     elif a.command == "logs":
-        print(desktop.logs(a.lines, a.problems, a.source))
+        if a.follow:
+            for line in desktop.follow_logs(a.lines, a.source, a.since, a.follow):
+                print(line, flush=True)
+        else:
+            print(desktop.logs(a.lines, a.problems, a.source, a.since))
     return 0
 
 

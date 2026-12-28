@@ -17,6 +17,12 @@ assertions.txt ("<ID> pass|fail <description>"), screenshots and logs:
   G-AGENT-REACH     a second named session is listed with its shell, size and
                     uptime and prints its attach environment, and --host runs
                     a command and brings a screenshot back through ssh
+  G-AGENT-STATE     state reports the compositor's windows, layers and open
+                    surfaces; open-surface and close-surface move between them
+                    and a lock screen reports locked
+  G-AGENT-WATCH     snapshot --diff and --depth stay small, settings lists what
+                    differs from the defaults, dbus watch sees a call, and
+                    logs --since returns the recent tail
   G-AGENT-CLEAN     nothing crashed or logged a critical, and stopping the
                     session leaves none of its processes
 
@@ -166,6 +172,62 @@ class Proof:
         finally:
             tool("stop", "--name", "pool")
 
+    def surfaces(self):
+        desktop = self.desktop
+        state = desktop.compositor_state()
+        if not any(l["namespace"] == "tuna-panel" for l in state["layers"]) or state["open_surfaces"]:
+            raise AgentError(f"unexpected state at rest: {state}")
+        for surface, check in (("overview", lambda s: s["overview_open"] and not s["app_grid_open"]),
+                               ("app-grid", lambda s: s["app_grid_open"]),
+                               ("quick-settings", lambda s: "quick-settings" in s["open_surfaces"]),
+                               ("calendar", lambda s: "calendar" in s["open_surfaces"]),
+                               ("notifications", lambda s: "notifications" in s["open_surfaces"])):
+            desktop.open_surface(surface)
+            self.expect(f"{surface} in the state", lambda: check(desktop.compositor_state()))
+            desktop.close_surface()
+            self.expect("everything closed", lambda: not desktop.compositor_state()["open_surfaces"])
+        with Desktop.launch(name="probe", bin_dir=self.desktop.session.record["bin_dir"]) as probe:
+            probe.open_surface("lock")
+            if not probe.compositor_state()["locked"]:
+                raise AgentError("the lock screen did not lock the session")
+            try:
+                probe.close_surface()
+            except AgentError as error:
+                if "locked" not in str(error):
+                    raise
+            else:
+                raise AgentError("close-surface got past the lock screen")
+
+    def watching(self):
+        desktop = self.desktop
+        before = desktop.snapshot()
+        desktop.open_surface("quick-settings")
+        changes = desktop.snapshot(diff=True)
+        desktop.close_surface()
+        if "Dark Style" not in changes or "Activities" in changes:
+            raise AgentError(f"the diff is not a short list of what changed:\n{changes}")
+        structured = json.loads(desktop.snapshot(as_json=True))
+        if not structured["apps"] or len(desktop.snapshot(depth=1).splitlines()) > len(before.splitlines()):
+            raise AgentError("json or depth output is wrong")
+        key = ("org.gnome.desktop.interface", "color-scheme")
+        if "color-scheme" in desktop.settings(key[0]):
+            raise AgentError("a default value was listed as changed")
+        desktop.session.run(["gsettings", "set", *key, "prefer-dark"])
+        listed = desktop.settings(key[0])
+        desktop.session.run(["gsettings", "reset", *key])
+        if "prefer-dark" not in listed:
+            raise AgentError(f"settings lists {listed!r}")
+        caller = subprocess.Popen(["sh", "-c", "sleep 1; gdbus call --session -d org.freedesktop.DBus "
+                                   "-o /org/freedesktop/DBus -m org.freedesktop.DBus.ListNames"],
+                                  env=desktop.session.env, stdout=subprocess.DEVNULL)
+        messages = list(desktop.dbus_watch(4, "ListNames"))
+        caller.wait()
+        if not messages:
+            raise AgentError("dbus watch saw no ListNames call")
+        recent = desktop.logs(since="1m")
+        if len(recent) > len(desktop.logs(lines=100000)):
+            raise AgentError("logs --since returned more than the log")
+
     def clean(self):
         session = self.desktop.session
         problems = self.desktop.logs(problems=True)
@@ -189,6 +251,10 @@ STEPS = (
     ("G-AGENT-MCP-UI", Proof.server, "The tuna-agent MCP server reads and clicks the session"),
     ("G-AGENT-REACH", Proof.reach, "A second named session is listed and attachable, and --host "
      "brings a screenshot back over ssh"),
+    ("G-AGENT-STATE", Proof.surfaces, "state names the open surfaces, open-surface and close-surface "
+     "move between them, and a lock screen reports locked"),
+    ("G-AGENT-WATCH", Proof.watching, "snapshot --diff and --depth stay short, settings lists "
+     "non-default values, dbus watch sees a call and logs --since answers"),
     ("G-AGENT-CLEAN", Proof.clean, "No crash or critical was logged and stopping leaves no process"),
 )
 

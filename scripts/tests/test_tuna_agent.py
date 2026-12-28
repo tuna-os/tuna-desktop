@@ -16,7 +16,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
-from tuna_agent import AgentError, Desktop, Session, mcp, remote  # noqa: E402
+from tuna_agent import AgentError, Desktop, Session, mcp, remote, watch  # noqa: E402
+from tuna_agent.desktop import changes_between, render_screen  # noqa: E402
 from tuna_agent.a11y import Node, Tree  # noqa: E402
 from tuna_agent.session import find_shell, process_start  # noqa: E402
 
@@ -249,6 +250,63 @@ class Reach(unittest.TestCase):
             self.assertEqual(done.stdout.strip(), str(work / "here.png"))
 
 
+class Introspection(unittest.TestCase):
+    def test_a_diff_ignores_renumbered_refs_and_lists_what_changed(self):
+        before = ["screen", "  - button \"A\" [ref=e1]", "  - button \"B\" [ref=e2]"]
+        after = ["screen", "  - button \"B\" [ref=e1]", "  - button \"C\" [ref=e2] [focused]"]
+        self.assertEqual(changes_between(before, after),
+                         ['-   - button "A"', '+   - button "C" [ref=e2] [focused]'])
+        self.assertEqual(changes_between(before, before), [])
+
+    def test_a_screen_renders_as_text_with_its_position_and_state(self):
+        document = {"screen": [800, 600], "locked": False, "overview_open": True, "workspace": 1,
+                    "focused": None, "previews": [], "apps": [{"name": "shell", "nodes": [
+                        {"ref": "e1", "depth": 1, "role": "window", "name": "Top Bar", "states": ["active"],
+                         "disabled": False, "at": [0, 0, 800, 32]}]}]}
+        self.assertEqual(render_screen(document), [
+            "screen 800x600, overview open, workspace 1, focused: none", "shell:",
+            '  - window "Top Bar" [ref=e1] [active] at 0,0 800x32'])
+
+    def test_the_compositor_state_names_the_open_surfaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = FakeSession(directory, overview_open=True, overview_app_grid=True,
+                                  workspaces=[0, 1], session_mode="gnome")
+            session.shell = "gtk"
+            desktop = Desktop(session)
+            desktop.popover_open = lambda name: name == "System"
+            state = desktop.compositor_state()
+        self.assertEqual(state["open_surfaces"], ["app-grid", "quick-settings"])
+        self.assertTrue(state["app_grid_open"])
+        self.assertEqual(state["windows"][0]["app_id"], "org.test.App")
+
+    def test_a_locked_session_reports_only_the_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            desktop = Desktop(FakeSession(directory, locked=True, overview_open=True))
+            with self.assertRaisesRegex(AgentError, "locked"):
+                desktop.close_surface()
+
+    def test_durations_and_bus_messages(self):
+        self.assertEqual([watch.seconds_from(t) for t in ("30", "30s", "5m", "1h")], [30, 30, 300, 3600])
+        with self.assertRaises(AgentError):
+            watch.seconds_from("soon")
+        text = ["signal a", "   string \"x\"", "method call b", "   string \"y\""]
+        self.assertEqual(list(watch.message_blocks(text)),
+                         ['signal a\n   string "x"', 'method call b\n   string "y"'])
+
+    def test_logs_since_start_after_the_last_action_before_the_cutoff(self):
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "session.log").write_text("old\nnew\n")
+            now = time.time()
+            (directory / "actions.jsonl").write_text(
+                json.dumps({"time": now - 100, "log_offsets": {"session": 4}}) + "\n"
+                + json.dumps({"time": now - 1, "log_offsets": {"session": 8}}) + "\n")
+            self.assertEqual(list(watch.log_stream(directory, "session", since="10s")), ["new"])
+            self.assertEqual(list(watch.log_stream(directory, "session", since="1h")), ["old", "new"])
+            self.assertEqual(list(watch.log_stream(directory, "session", lines=1)), ["new"])
+
+
 class Sessions(unittest.TestCase):
     def test_an_exited_child_nobody_reaped_counts_as_gone(self):
         child = subprocess.Popen(["true"])
@@ -291,8 +349,7 @@ class Server(unittest.TestCase):
 
     def test_every_action_accepts_the_arguments_its_schema_offers(self):
         import inspect
-        for method in ("snapshot", "click", "hover", "drag", "scroll", "fill", "type", "key",
-                       "wait", "logs"):
+        for method in ("click", "hover", "drag", "scroll", "fill", "type", "key", "wait"):
             entry = next(t for t in mcp.TOOLS if t["name"] == f"desktop_{method}")
             self.assertLessEqual(set(entry["inputSchema"]["properties"]),
                                  set(inspect.signature(getattr(Desktop, method)).parameters), method)

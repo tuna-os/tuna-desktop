@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .a11y import MAX_PADDING, Tree
 from .errors import AgentError
+from . import watch
 from .session import Session, tail_lines, wait_for
 
 TIMEOUT = 10.0
@@ -43,6 +44,11 @@ KEYS = {"enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escap
 KEYS |= {f"f{n}": str(66 + n if n < 11 else 84 + n) for n in range(1, 13)}
 
 
+SURFACES = {"overview": ("key", "super"), "app-grid": ("key", "super+a"),
+            "quick-settings": ("click", "System"), "calendar": ("click", "Date and Time"),
+            "notifications": ("click", "Date and Time"), "lock": ("key", "super+l")}
+
+
 def role_of(role):
     role = role.strip().lower()
     return ROLE_ALIASES.get(role, role)
@@ -51,6 +57,53 @@ def role_of(role):
 def one_line(text, limit=120):
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def render_node(entry):
+    words = [f"- {entry['role']}"]
+    if entry["name"]:
+        words.append(json.dumps(one_line(entry["name"]), ensure_ascii=False))
+    words.append(f"[ref={entry['ref']}]")
+    words += [f"[{s}]" for s in entry["states"]]
+    if entry["disabled"]:
+        words.append("[disabled]")
+    if "description" in entry:
+        words.append(f"— {one_line(entry['description'], 80)}")
+    if "text" in entry:
+        words.append(f": {json.dumps(one_line(entry['text'], 200), ensure_ascii=False)}")
+    if "value" in entry:
+        words.append(f": {entry['value']:g}")
+    if "at" in entry:
+        words.append("at {0},{1} {2}x{3}".format(*entry["at"]))
+    return "  " * entry["depth"] + " ".join(words)
+
+
+def render_screen(document):
+    header = (f"screen {document['screen'][0]}x{document['screen'][1]}"
+              + (", locked" if document["locked"] else "")
+              + (", overview open" if document["overview_open"] else "")
+              + f", workspace {document['workspace']}, focused: {document['focused'] or 'none'}")
+    lines = [header]
+    for application in document["apps"]:
+        lines.append(f"{application['name']}:")
+        lines += [render_node(n) for n in application["nodes"]]
+    lines += [f"- window preview {json.dumps(p['app_id'])} [ref={p['ref']}]" for p in document["previews"]]
+    return lines
+
+
+REF = re.compile(r" \[ref=\w+\]")
+
+
+def changes_between(before, after):
+    """`+`/`-` lines for what changed; refs are ignored because they renumber."""
+    import difflib
+    keys = lambda lines: [REF.sub("", line) for line in lines]  # noqa: E731
+    matcher = difflib.SequenceMatcher(None, keys(before), keys(after), autojunk=False)
+    out = []
+    for tag, a1, a2, b1, b2 in matcher.get_opcodes():
+        if tag != "equal":
+            out += [f"- {REF.sub('', l)}" for l in before[a1:a2]] + [f"+ {l}" for l in after[b1:b2]]
+    return out
 
 
 class Desktop:
@@ -130,78 +183,88 @@ class Desktop:
                     break
         return placed
 
-    def snapshot(self, app=None, everything=False):
+    def snapshot(self, app=None, everything=False, depth=None, as_json=False, diff=False):
         """The UI as text, each actionable node with a reference for later calls."""
+        document = self.read_screen(app, everything, depth)
+        lines = render_screen(document)
+        previous = self.session.dir / "last-snapshot.txt"
+        earlier = previous.read_text().splitlines() if previous.exists() else None
+        previous.write_text("\n".join(lines))
+        if diff:
+            document["changes"] = None if earlier is None else changes_between(earlier, lines)
+            lines = ["(no earlier snapshot: everything below is new)", *lines] \
+                if earlier is None else document["changes"] or ["(no changes since the last snapshot)"]
+        return json.dumps(document, indent=1, ensure_ascii=False) if as_json else "\n".join(lines)
+
+    def read_screen(self, app=None, everything=False, depth=None):
         self.session.require_alive()
         root = self.tree.read(app)
         state = self.session.state()
         placed = self.surfaces(root, state)
-        refs, lines = {}, []
+        refs, apps = {}, []
 
-        def emit(node, depth):
+        def emit(node, level, nodes):
             showing = "showing" in node.states
             quiet = role_of(node.role) in QUIET and not node.name and not everything
             if not showing:
                 return
-            # A label repeating its button's name says nothing new.
             if node.role in ("label", "image") and not everything:
                 parent = next((p for p in node.ancestors() if role_of(p.role) not in QUIET), None)
                 if not node.name or parent and parent.role != "window" and node.name in parent.name:
                     return
             if quiet and not {"focused", "expanded"} & node.states:
                 for child in node.children:
-                    emit(child, depth)
+                    emit(child, level, nodes)
+                return
+            if depth is not None and level > depth:
                 return
             ref = f"e{len(refs) + 1}"
             refs[ref] = {"bus": node.bus, "path": node.path, "role": node.role, "name": node.name}
-            words = [f"- {role_of(node.role)}"]
-            if node.name:
-                words.append(json.dumps(one_line(node.name), ensure_ascii=False))
-            words.append(f"[ref={ref}]")
-            words += [f"[{s}]" for s in SHOWN_STATES if s in node.states]
-            if role_of(node.role) in ACTIONABLE and "sensitive" not in node.states:
-                words.append("[disabled]")
+            entry = {"ref": ref, "depth": level, "role": role_of(node.role), "name": node.name,
+                     "states": [s for s in SHOWN_STATES if s in node.states],
+                     "disabled": role_of(node.role) in ACTIONABLE and "sensitive" not in node.states}
             if node.description and node.description != node.name:
-                words.append(f"— {one_line(node.description, 80)}")
+                entry["description"] = node.description
             if "Text" in node.interfaces and role_of(node.role) == "text box":
                 try:
-                    words.append(f": {json.dumps(one_line(self.tree.text(node), 200), ensure_ascii=False)}")
+                    entry["text"] = self.tree.text(node)
                 except AgentError:
                     pass
             if "Value" in node.interfaces and role_of(node.role) in ("slider", "spin button"):
                 try:
-                    words.append(f": {self.tree.value(node):g}")
+                    entry["value"] = self.tree.value(node)
                 except AgentError:
                     pass
-            lines.append("  " * depth + " ".join(words))
+            nodes.append(entry)
             for child in node.children:
-                emit(child, depth + 1)
+                emit(child, level + 1, nodes)
 
         for application in root.children:
             shown = [t for t in application.children if "showing" in t.states]
             if not shown or app and app.lower() not in application.name.lower():
                 continue
-            lines.append(f"{application.name}:")
+            nodes = []
             for top in shown:
-                emit(top, 1)
+                emit(top, 1, nodes)
                 where = placed.get(top.key)
-                if where and lines:
-                    index = max(i for i, l in enumerate(lines) if l.startswith(f"  - {role_of(top.role)}"))
-                    x, y, w, h = self.pixels(*where[:2], *top.extents[2:])
-                    lines[index] += f" at {x},{y} {w}x{h}"
+                if where and nodes:
+                    index = max((i for i, n in enumerate(nodes)
+                                 if n["depth"] == 1 and n["role"] == role_of(top.role)), default=None)
+                    if index is not None:
+                        x, y, w, h = self.pixels(*where[:2], *top.extents[2:])
+                        nodes[index]["at"] = [x, y, w, h]
+            apps.append({"name": application.name, "nodes": nodes})
+        previews = []
         if state["overview_open"]:
             for preview in state["previews"]:
                 ref = f"w{preview['id']}"
                 refs[ref] = {"rect": preview["rect"], "role": "window preview",
                              "name": preview["app_id"] or ""}
-                lines.append(f"- window preview {json.dumps(preview['app_id'])} [ref={ref}]")
-        header = [f"screen {self.session.size[0]}x{self.session.size[1]}"
-                  + (", locked" if state["locked"] else "")
-                  + (", overview open" if state["overview_open"] else "")
-                  + f", workspace {state['active_workspace']}, focused: "
-                  + (state["focused_app_id"] or "none")]
+                previews.append({"ref": ref, "app_id": preview["app_id"]})
         (self.session.dir / "refs.json").write_text(json.dumps(refs))
-        return "\n".join(header + lines)
+        return {"screen": list(self.session.size), "locked": state["locked"],
+                "overview_open": state["overview_open"], "workspace": state["active_workspace"],
+                "focused": state["focused_app_id"], "apps": apps, "previews": previews}
 
     # -- locating -------------------------------------------------------------
 
@@ -364,7 +427,9 @@ class Desktop:
     def _done(self, what, **more):
         self.settle()
         self.session.require_alive()
-        entry = {"time": round(time.time(), 3), "action": what, **more}
+        offsets = {source: (self.session.dir / name).stat().st_size
+                   for source, name in watch.LOG_FILES.items() if (self.session.dir / name).exists()}
+        entry = {"time": round(time.time(), 3), "action": what, "log_offsets": offsets, **more}
         with open(self.session.dir / "actions.jsonl", "a") as log:
             log.write(json.dumps(entry, ensure_ascii=False) + "\n")
         return what
@@ -540,13 +605,90 @@ class Desktop:
             raise AgentError(f"screenshot failed: {result.stderr.strip()}")
         return path
 
-    def logs(self, lines=60, problems=False, source="session"):
-        name = {"session": "session.log", "apps": "apps.log", "keeper": "keeper.log"}[source]
+    def logs(self, lines=60, problems=False, source="session", since=None, follow=0):
+        """Log lines; `since` is a duration ("30s") resolved at the action that ended before it."""
         if not problems:
-            return "\n".join(tail_lines(self.session.dir / name, lines))
+            return "\n".join(watch.log_stream(self.session.dir, source, lines, since, follow))
         found = [f"{log}: {line}" for log in ("session.log", "apps.log")
                  for line in tail_lines(self.session.dir / log, 100000) if PROBLEM.search(line) and not HARMLESS.search(line)]
         return "\n".join(found[-lines:]) or "no crashes, panics or criticals logged"
+
+    def follow_logs(self, lines=60, source="session", since=None, seconds=3600):
+        return watch.log_stream(self.session.dir, source, lines, since, seconds)
+
+    # -- introspecting --------------------------------------------------------
+
+    def compositor_state(self):
+        """The compositor's account of windows, workspaces, layers, focus and open surfaces."""
+        raw = self.session.state()
+        windows = self.windows()
+        grid = bool(raw.get("overview_app_grid"))
+        return {
+            "shell": self.session.shell, "session_mode": raw["session_mode"],
+            "screen": list(self.session.size), "workspaces": raw["workspaces"],
+            "active_workspace": raw["active_workspace"], "windows": windows,
+            "layers": [{"namespace": l["namespace"], "rect": l["rect"]} for l in raw["layers"]],
+            "focus": {"window": raw["focused"], "app_id": raw["focused_app_id"]},
+            "overview_open": raw["overview_open"], "app_grid_open": raw["overview_open"] and grid,
+            "locked": raw["locked"], "open_surfaces": self.open_surfaces(raw),
+        }
+
+    def settings(self, schema=None, everything=False):
+        return "\n".join(watch.changed_settings(self.session, schema, everything))
+
+    def dbus_watch(self, seconds=5, needle=None):
+        return watch.bus_messages(self.session, seconds, needle)
+
+    # -- shell surfaces -------------------------------------------------------
+
+    def popover_open(self, name):
+        return any({"expanded", "pressed"} & set(n.states) for n in self.find(name=name, app="shell")
+                   if role_of(n.role) in ("button", "menu", "toggle button"))
+
+    def open_surfaces(self, raw=None):
+        raw = raw or self.session.state()
+        if raw["locked"]:
+            return ["lock"]
+        found = []
+        if raw["overview_open"]:
+            found.append("app-grid" if raw.get("overview_app_grid") else "overview")
+        try:
+            if self.popover_open("System"):
+                found.append("quick-settings")
+            if self.popover_open("Date and Time"):
+                found += ["calendar", "notifications"]
+        except AgentError:
+            pass
+        return found
+
+    def open_surface(self, surface, timeout=4):
+        """Open a shell surface by its real shortcut or its top-bar button."""
+        if surface not in SURFACES:
+            raise AgentError(f"unknown surface {surface!r}: use one of {', '.join(SURFACES)}")
+        if surface in self.open_surfaces():
+            return f"{surface} is already open"
+        open_now = self.open_surfaces()
+        if open_now and not (surface == "app-grid" and open_now == ["overview"]):
+            self.close_surface()
+        how = SURFACES[surface]
+        if how[0] == "key":
+            self.key(how[1])
+        else:
+            self.click(how[1], app="shell", pointer=True)
+        if not wait_for(lambda: surface in self.open_surfaces(), timeout, 0.1):
+            raise AgentError(f"{surface} did not open; open now: {self.open_surfaces() or 'nothing'}")
+        return f"opened {surface}"
+
+    def close_surface(self):
+        """Escape until no overview, popover or app grid is left; a lock screen needs its password."""
+        for _ in range(4):
+            open_now = self.open_surfaces()
+            if open_now == ["lock"]:
+                raise AgentError("the session is locked; close-surface cannot unlock it")
+            if not open_now:
+                return "nothing is open"
+            self.key("Escape")
+        raise AgentError(f"still open after Escape: {self.open_surfaces()}")
 
     # -- Playwright's names ---------------------------------------------------
 
