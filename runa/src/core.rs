@@ -3439,6 +3439,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         }
         Does::Agent => default_agent::open(&c.own),
         Does::ReadAloud(command) => tuna_read_aloud::client::send(command),
+        Does::Dictate => tuna_ibus::dictation::toggle(),
         Does::Accessibility(key) => shortcuts::flip(key),
         Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {

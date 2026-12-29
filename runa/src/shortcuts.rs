@@ -65,6 +65,7 @@ pub enum Does {
     /// The coding agent the user chose.
     Agent,
     ReadAloud(tuna_read_aloud::command::Command),
+    Dictate,
     /// GNOME takes the key and does nothing with it.
     Nothing,
 }
@@ -139,6 +140,7 @@ fn does(action: Action) -> Does {
         Action::OpenAgent => Does::Agent,
         Action::SpeakSelection => Does::ReadAloud(Command::SpeakSelection),
         Action::ReadWindow => Does::ReadAloud(Command::ReadWindow),
+        Action::Dictate => Does::Dictate,
         // `resolve_layout_actions` leaves no InColumn action.
         Action::Swallow | Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_) => {
             Does::Nothing
@@ -325,6 +327,21 @@ mod tests {
             Some("<Super><Alt>v")
         );
         assert_eq!(chord(Command::ReadWindow).as_deref(), Some("<Super><Alt>w"));
+    }
+
+    #[test]
+    fn dictation_takes_f9_and_the_dictate_key_only_while_on() {
+        let keys_for = |on| {
+            let own = crate::shortcuts_overlay::own_bindings_with(None, on);
+            let (keys, does) = keys(true, &own, false);
+            keys.into_iter()
+                .zip(does)
+                .filter(|(_, d)| *d == Does::Dictate)
+                .map(|(k, _)| k.0)
+                .collect::<Vec<_>>()
+        };
+        assert!(keys_for(false).is_empty());
+        assert_eq!(keys_for(true), ["F9", "XF86Dictate"]);
     }
 
     /// Without any settings the layout is not the scrolling one.
