@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""V-LOCK-SMARTCARD-UNLOCK's judgement, its drive against a scripted session,
+the guest sssd/certmap helpers in tuna-vm-lifecycle, and the Containerfile.smartcard
+contracts (#3123, P-LK-02).
+"""
+import ast
+import base64
+import copy
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import vm_lock_smartcard_unlock as gate  # noqa: E402
+
+
+GOOD_TRACE = [
+    'tuna-shell-gtk: lock auth select service=smartcard',
+    'tuna-compositor: lock conversation {"event": "begin", "service": "password", "backend": "gdm"}',
+    'tuna-compositor: lock conversation {"event": "query", "service": "password", "secret": true, "question": "Password:"}',
+    'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
+    'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+    'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
+    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
+    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:',
+    'tuna-compositor: lock conversation {"event": "info", "service": "smartcard", "text": "Authentication failure"}',
+    'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
+    'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
+    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:',
+    'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": true, "canceled": false}',
+]
+
+
+def good_report():
+    return {
+        "gate": gate.GATE,
+        "start": {
+            "pam_file": "/etc/pam.d/gdm-smartcard",
+            "pam_sha256": "aed7b0c69640bab7dc28c3cf8b4bb4334066dd3c34c67f8e0200c9ab8daeff13",
+            "modules": [{"type": "auth", "control": "requisite", "module": "pam_sss.so"}],
+            "missing_modules": [],
+            "packages": {
+                "sssd": "sssd 2.13.3-1",
+                "opensc": "opensc 0.27.1-3",
+                "pcsclite": "pcsclite 2.5.5-1",
+                "ccid": "ccid 1.8.4-1",
+                "gdm": "gdm 51.2-1",
+            },
+            "shipped_package": "tuna-desktop 1.0.0beta.4-1",
+            "tested_package": "tuna-desktop 1.0.0beta.5-1",
+            "pcscd_socket": {"enabled": True, "active": True},
+            "sssd_service": {"active": True},
+            "previous": "false\n",
+            "enabled": True,
+        },
+        "steps": [
+            {"step": "before", "elapsed": 0.1, "locked": False},
+            {"step": "locked", "elapsed": 0.6, "locked": True},
+            {"step": "choose", "elapsed": 1.2, "locked": True},
+            {"step": "first_prompt", "elapsed": 1.8, "locked": True},
+            {"step": "wrong_pin", "elapsed": 2.4, "locked": True},
+            {"step": "hold_wrong", "elapsed": 3.5, "locked": True},
+            {"step": "retry_prompt", "elapsed": 4.9, "locked": True},
+            {"step": "correct_pin", "elapsed": 5.5, "locked": True},
+            {"step": "unlocked", "elapsed": 6.2, "locked": False},
+        ],
+        "inputs": [
+            {"step": "wrong_pin", "sent": "wrong_pin"},
+            {"step": "correct_pin", "sent": "pin"},
+        ],
+        "trace": gate.conversation(GOOD_TRACE),
+        "stop": {"restored": True, "errors": []},
+    }
+
+
+class Judgement(unittest.TestCase):
+    def test_good_report_passes_and_names_shipped_and_tested_versions(self):
+        ok, detail = gate.judge(good_report())
+        self.assertTrue(ok, detail)
+        self.assertIn("tuna-desktop 1.0.0beta.4-1", detail)
+        self.assertIn("tuna-desktop 1.0.0beta.5-1", detail)
+
+    def test_start_preflight_failures(self):
+        bad_cases = [
+            ("missing_start", lambda r: r.__setitem__("start", None)),
+            ("fixture_error", lambda r: r["start"].__setitem__("fixture_error", "boom")),
+            ("missing_modules", lambda r: r["start"].__setitem__("missing_modules", ["pam_sss.so"])),
+            ("pcscd_inactive", lambda r: r["start"].__setitem__("pcscd_socket", {"enabled": True, "active": False})),
+            ("pcscd_disabled", lambda r: r["start"].__setitem__("pcscd_socket", {"enabled": False, "active": True})),
+            ("sssd_inactive", lambda r: r["start"].__setitem__("sssd_service", {"active": False})),
+            ("setting_not_enabled", lambda r: r["start"].__setitem__("enabled", False)),
+            ("missing_shipped_pkg", lambda r: r["start"].__setitem__("shipped_package", "")),
+            ("missing_tested_pkg", lambda r: r["start"].__setitem__("tested_package", "")),
+        ]
+        for label, mutate in bad_cases:
+            with self.subTest(label=label):
+                report = good_report()
+                mutate(report)
+                ok, _ = gate.judge(report)
+                self.assertFalse(ok, label)
+
+    def test_insert_card_prompt_rejected_because_emulated_card_missing(self):
+        report = good_report()
+        for row in report["trace"]:
+            if row.get("service") == "smartcard" and row.get("event") == "query":
+                row["question"] = "Please (re)insert (different) Smartcard"
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("insert", detail.lower())
+
+    def test_smartcard_unavailable_rejected(self):
+        report = good_report()
+        report["trace"].append({"kind": "conversation", "event": "unavailable", "service": "smartcard"})
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_password_fallback_unlock_rejected(self):
+        report = good_report()
+        report["trace"][-1] = {
+            "kind": "conversation",
+            "event": "retired",
+            "service": "password",
+            "authenticated": True,
+            "canceled": False,
+        }
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_wrong_pin_must_hold_locked_at_least_min_hold(self):
+        report = good_report()
+        for row in report["steps"]:
+            if row["step"] in ("hold_wrong", "retry_prompt"):
+                row["elapsed"] = 2.6  # only 0.2s after wrong_pin at 2.4
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_unlock_during_wrong_pin_rejected(self):
+        report = good_report()
+        report["steps"][5]["locked"] = False
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_no_retry_prompt_rejected(self):
+        report = good_report()
+        first = True
+        filtered = []
+        for row in report["trace"]:
+            if row.get("service") == "smartcard" and row.get("event") == "query":
+                if first:
+                    first = False
+                    filtered.append(row)
+                continue
+            filtered.append(row)
+        report["trace"] = filtered
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_unrestored_stop_rejected(self):
+        report = good_report()
+        report["stop"] = {"restored": False, "errors": ["sssd still running"]}
+        ok, _ = gate.judge(report)
+        self.assertFalse(ok)
+
+    def test_runtime_error_and_malformed_trace_rejected(self):
+        report = good_report()
+        report["error"] = "RuntimeError: lock failed"
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("RuntimeError: lock failed", detail)
+
+        report = good_report()
+        report["trace"].append({"kind": "malformed", "service": "gdm-smartcard"})
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("malformed", detail)
+
+
+class EmulatedCardCreation(unittest.TestCase):
+    def test_creates_three_certs_in_nss_db_with_only_one_client_auth(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            for idx, tok in enumerate(argv):
+                if tok == "-out" and idx + 1 < len(argv) and argv[idx + 1].endswith("ca.pem"):
+                    pathlib.Path(argv[idx + 1]).write_text(
+                        "-----BEGIN CERTIFICATE-----\nTESTCA\n-----END CERTIFICATE-----\n"
+                    )
+            out = "tuna-test\nu,u,u\nsigning-unused\nu,u,u\nencryption-unused\nu,u,u\n"
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(gate.subprocess, "run", side_effect=fake_run):
+                card = gate.create_emulated_card(tmp)
+            self.assertEqual(card["cert1"], "tuna-test")
+            self.assertEqual(card["cert2"], "signing-unused")
+            self.assertEqual(card["cert3"], "encryption-unused")
+            self.assertEqual(card["pin"], gate.CARD_PIN)
+            self.assertNotEqual(card["pin"], gate.WRONG_PIN)
+            self.assertNotEqual(card["pin"], "tuna")
+            self.assertIn("-----BEGIN CERTIFICATE-----", card["ca_pem"])
+            self.assertEqual(os.stat(pathlib.Path(tmp) / "pin.txt").st_mode & 0o777, 0o600)
+            req_cmds = [c for c in calls if len(c) >= 2 and c[:2] == ["openssl", "req"]]
+            self.assertGreaterEqual(len(req_cmds), 4)
+            # Only cert1 / tuna-test carries clientAuth.
+            x509_cmds = [" ".join(c) for c in calls if len(c) >= 2 and c[:2] == ["openssl", "x509"]]
+            self.assertEqual(len(x509_cmds), 3)
+            self.assertEqual(sum("clientAuth" in pathlib.Path(c.split("-extfile ")[1].split()[0]).read_text()
+                                 for c in x509_cmds if "-extfile " in c), 1)
+            certutil_n = [c for c in calls if c[:2] == ["certutil", "-N"]]
+            self.assertEqual(len(certutil_n), 1)
+            pk12_cmds = [c for c in calls if c[0] == "pk12util"]
+            self.assertEqual(len(pk12_cmds), 3)
+
+
+class Drive(unittest.TestCase):
+    class FakeQmp:
+        def __init__(self, drive):
+            self.drive = drive
+            self.sent = []
+
+        def keys(self, *keys):
+            self.sent.append(("keys", keys))
+            if keys == ("meta_l", "l"):
+                self.drive.locked = True
+            elif keys == ("esc",) and self.drive.locked:
+                self.drive.rows.extend([
+                    'tuna-compositor: lock conversation {"event": "begin", "service": "password", "backend": "gdm"}',
+                    'tuna-compositor: lock conversation {"event": "query", "service": "password", "secret": true, "question": "Password:"}',
+                ])
+            elif keys == ("spc",) and sum(1 for k in self.sent if k == ("keys", ("spc",))) == 2:
+                tabs = sum(1 for k in self.sent if k == ("keys", ("tab",)))
+                if tabs != 4:
+                    return
+                self.drive.rows.extend([
+                    "tuna-shell-gtk: lock auth select service=smartcard",
+                    'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
+                    'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+                    'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
+                    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
+                    "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:",
+                ])
+            elif keys == ("ret",):
+                if self.drive.last_text == gate.WRONG_PIN:
+                    self.drive.rows.extend([
+                        'tuna-compositor: lock conversation {"event": "info", "service": "smartcard", "text": "Authentication failure"}',
+                        'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
+                        'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
+                        'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
+                        "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:",
+                    ])
+                elif self.drive.last_text == gate.CARD_PIN and not self.drive.fail_correct_pin:
+                    self.drive.locked = False
+                    self.drive.rows.append(
+                        'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": true, "canceled": false}'
+                    )
+
+        def type_text(self, text):
+            self.drive.last_text = text
+            self.sent.append(("type_text", text))
+
+    class FakeAgent:
+        def __init__(self, drive):
+            self.drive = drive
+            self.calls = []
+
+        def run(self, action, *args):
+            self.calls.append((action, args))
+            if action == "smartcard-unlock-start":
+                return good_report()["start"]
+            if action == "smartcard-unlock-stop":
+                return {"restored": True, "errors": []}
+            if action == "inventory":
+                return {"state": {"locked": self.drive.locked}}
+            raise AssertionError(f"unexpected action {action}")
+
+    def test_drive_wrong_then_correct_pin_unlocks_without_password(self):
+        self.locked = False
+        self.last_text = None
+        self.fail_correct_pin = False
+        self.rows = []
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        records = []
+        pw_calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            qmp = self.FakeQmp(self)
+            agent = self.FakeAgent(self)
+            card = {
+                "db_dir": tmp,
+                "cert1": "tuna-test",
+                "cert2": "signing-unused",
+                "cert3": "encryption-unused",
+                "ca_pem": "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+                "pin": gate.CARD_PIN,
+            }
+            with patch.object(gate.time, "sleep", side_effect=advance), \
+                 patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]):
+                gate.run(
+                    qmp,
+                    agent,
+                    tmp,
+                    lambda g, ok, detail: records.append((g, ok, detail)),
+                    lambda: len(self.rows),
+                    lambda mark: self.rows[mark:],
+                    lambda: pw_calls.append("pw"),
+                    card,
+                )
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0][0], gate.GATE)
+            self.assertTrue(records[0][1], records[0][2])
+            self.assertEqual(pw_calls, [])
+            self.assertIn(("keys", ("meta_l", "l")), qmp.sent)
+            self.assertNotIn(("keys", ("super_l",)), qmp.sent)
+            self.assertEqual(sum(1 for item in qmp.sent if item == ("keys", ("tab",))), 4)
+            typed = [item[1] for item in qmp.sent if item[0] == "type_text"]
+            self.assertEqual(typed, [gate.WRONG_PIN, gate.CARD_PIN])
+            self.assertEqual(agent.calls[0][0], "smartcard-unlock-start")
+            self.assertEqual(
+                base64.b64decode(agent.calls[0][1][0]).decode(),
+                card["ca_pem"],
+            )
+            self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+            artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
+            self.assertNotIn(gate.CARD_PIN, json.dumps(artifact))
+            self.assertEqual(artifact["start"]["tested_package"], "tuna-desktop 1.0.0beta.5-1")
+
+    def test_drive_falls_back_to_password_cleanup_if_still_locked(self):
+        self.locked = False
+        self.last_text = None
+        self.fail_correct_pin = True
+        self.rows = []
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        records = []
+        pw_calls = []
+
+        def pw_unlock():
+            pw_calls.append("pw")
+            self.locked = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            qmp = self.FakeQmp(self)
+            agent = self.FakeAgent(self)
+            card = {"ca_pem": "-----BEGIN CERTIFICATE-----\nT\n-----END CERTIFICATE-----\n", "pin": gate.CARD_PIN}
+            with patch.object(gate.time, "sleep", side_effect=advance), \
+                 patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]):
+                gate.run(
+                    qmp,
+                    agent,
+                    tmp,
+                    lambda g, ok, detail: records.append((g, ok, detail)),
+                    lambda: len(self.rows),
+                    lambda mark: self.rows[mark:],
+                    pw_unlock,
+                    card,
+                )
+            self.assertFalse(records[0][1])
+            self.assertEqual(pw_calls, ["pw"])
+            self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+
+
+class GuestHelpers(unittest.TestCase):
+    NAMES = (
+        "smartcard_missing_modules",
+        "smartcard_unlock_start",
+        "smartcard_unlock_stop",
+    )
+
+    def load_scope(self, commands):
+        source = (ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        tree = ast.parse(source)
+        nodes = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        scope = {
+            "base64": base64,
+            "hashlib": __import__("hashlib"),
+            "json": json,
+            "os": os,
+            "pathlib": pathlib,
+            "subprocess": subprocess,
+            "SMARTCARD_SERVICE": "gdm-smartcard",
+            "SMARTCARD_KEY": "/org/gnome/login-screen/enable-smartcard-authentication",
+            "PAM_MODULE_DIR": pathlib.Path("/tmp/unused-pam-dir"),
+            "call": lambda *argv, **kwargs: commands.call(*argv, **kwargs),
+            "pam_service_file": lambda name: commands.pam_file,
+            "pam_stack_modules": lambda name: [("auth", "pam_sss.so")],
+        }
+        for name in self.NAMES:
+            exec(compile(ast.Module(body=[nodes[name]], type_ignores=[]), "tuna-vm-lifecycle", "exec"), scope)
+        return scope
+
+    def test_guest_start_and_stop_configures_real_sssd_certmap_and_restores(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sssd_dir = root / "etc/sssd"
+            conf_d = sssd_dir / "conf.d"
+            pki_dir = sssd_dir / "pki"
+            tuna_vm_dir = root / "usr/share/tuna-vm"
+            tuna_vm_dir.mkdir(parents=True)
+            (tuna_vm_dir / "shipped-package.txt").write_text("tuna-desktop 1.0.0beta.4-1\n")
+            (tuna_vm_dir / "tested-package.txt").write_text("tuna-desktop 1.0.0beta.5-1\n")
+            pam_path = root / "etc/pam.d/gdm-smartcard"
+            pam_path.parent.mkdir(parents=True)
+            pam_path.write_text("auth requisite pam_sss.so require_cert_auth allow_missing_name\n")
+
+            class Commands:
+                def __init__(self):
+                    self.pam_file = pam_path
+                    self.sssd_active = False
+                    self.dconf_val = "false\n"
+                    self.called = []
+
+                def call(self, *argv, **kwargs):
+                    self.called.append(argv)
+                    if argv == ("pacman", "-Qqo", str(pam_path)):
+                        return "gdm"
+                    if argv[:2] == ("pacman", "-Q") and len(argv) == 3:
+                        return {
+                            "sssd": "sssd 2.13.3-1",
+                            "opensc": "opensc 0.27.1-3",
+                            "pcsclite": "pcsclite 2.5.5-1",
+                            "ccid": "ccid 1.8.4-1",
+                            "gdm": "gdm 51.2-1",
+                        }[argv[2]]
+                    if argv == ("systemctl", "is-enabled", "pcscd.socket"):
+                        return "enabled"
+                    if argv == ("systemctl", "is-active", "pcscd.socket"):
+                        return "active"
+                    if argv == ("systemctl", "is-active", "sssd.service"):
+                        return "active" if self.sssd_active else "inactive"
+                    if argv == ("systemctl", "restart", "sssd.service"):
+                        self.sssd_active = True
+                        return ""
+                    if argv == ("systemctl", "stop", "sssd.service"):
+                        self.sssd_active = False
+                        return ""
+                    if argv[:2] == ("dconf", "read"):
+                        return self.dconf_val
+                    if argv[:2] == ("dconf", "write"):
+                        self.dconf_val = argv[3].rstrip("\n") + "\n"
+                        return ""
+                    if argv[:2] == ("dconf", "reset"):
+                        self.dconf_val = ""
+                        return ""
+                    if argv[:2] == ("gsettings", "get"):
+                        return self.dconf_val.strip()
+                    if argv == ("opensc-tool", "-l"):
+                        return "0    Virtual PCD 00 00"
+                    return ""
+
+            pam_dir = root / "usr/lib/security"
+            pam_dir.mkdir(parents=True)
+            (pam_dir / "pam_sss.so").write_text("")
+            commands = Commands()
+            scope = self.load_scope(commands)
+            scope["PAM_MODULE_DIR"] = pam_dir
+            scope["SSSD_CONFIG"] = sssd_dir
+            scope["SSSD_UNLOCK_STATE"] = root / "run/tuna-vm-smartcard-unlock.json"
+            scope["SSSD_UNLOCK_STATE"].parent.mkdir(parents=True, exist_ok=True)
+            scope["SSSD_UNLOCK_CONF"] = sssd_dir / "sssd.conf"
+            scope["SSSD_CA_DB"] = pki_dir / "sssd_auth_ca_db.pem"
+            scope["TUNA_VM_DIR"] = tuna_vm_dir
+
+            ca_pem = "-----BEGIN CERTIFICATE-----\nFAKECERT\n-----END CERTIFICATE-----\n"
+            ca_b64 = base64.b64encode(ca_pem.encode()).decode()
+            started = scope["smartcard_unlock_start"](ca_b64)
+            self.assertEqual(started["shipped_package"], "tuna-desktop 1.0.0beta.4-1")
+            self.assertEqual(started["tested_package"], "tuna-desktop 1.0.0beta.5-1")
+            self.assertTrue(started["sssd_service"]["active"])
+            self.assertTrue(started["enabled"])
+            conf_text = (sssd_dir / "sssd.conf").read_text()
+            self.assertIn("pam_cert_auth = True", conf_text)
+            self.assertIn("local_auth_policy = enable:smartcard", conf_text)
+            self.assertIn("[certmap/shadowutils/tuna-test]", conf_text)
+            self.assertIn("matchrule = KRB5:&&<EKU>clientAuth<SUBJECT>^CN=tuna-test$", conf_text)
+            self.assertIn("maprule = LDAPU1:({subject_dn_component.CN})", conf_text)
+            self.assertIn("proxy_lib_name = files", conf_text)
+            self.assertEqual((pki_dir / "sssd_auth_ca_db.pem").read_text(), ca_pem)
+
+            stopped = scope["smartcard_unlock_stop"]()
+            self.assertEqual(stopped, {"restored": True, "errors": []})
+            self.assertFalse((sssd_dir / "sssd.conf").exists())
+            self.assertFalse((pki_dir / "sssd_auth_ca_db.pem").exists())
+            self.assertFalse(commands.sssd_active)
+
+            conf_d.mkdir(parents=True, exist_ok=True)
+            (conf_d / "existing.conf").write_text("[sssd]\n")
+            with self.assertRaises(RuntimeError):
+                scope["smartcard_unlock_start"](ca_b64)
+
+
+class ContainerfileAndLaneContract(unittest.TestCase):
+    def test_containerfile_smartcard_pins_digest_upgrades_only_tuna_desktop_and_preserves_stack(self):
+        cf = (ROOT / "packaging/marlin/vm-lane/Containerfile.smartcard").read_text()
+        self.assertIn(
+            "FROM ghcr.io/tuna-os/marlin@sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd",
+            cf,
+        )
+        self.assertNotIn("pacman -Syu", cf)
+        self.assertIn("shipped-package.txt", cf)
+        self.assertIn("tested-package.txt", cf)
+        self.assertIn("pacman -U --noconfirm", cf)
+        for pkg in ("sssd", "opensc", "pcsclite", "ccid", "gdm"):
+            self.assertIn(pkg, cf)
+        self.assertIn("/etc/pam.d/gdm-smartcard", cf)
+        self.assertIn("pcscd.socket", cf)
+        self.assertIn("serial-getty@ttyS0.service", cf)
+
+    def test_lane_wires_smartcard_unlock_profile_and_qemuccid(self):
+        lane = (ROOT / "scripts/tuna-vm-lane").read_text()
+        self.assertIn("smartcard-unlock", lane)
+        self.assertIn("usb-ccid", lane)
+        self.assertIn("ccid-card-emulated", lane)
+        self.assertIn("vm_lock_smartcard_unlock", lane)
+        # V-LOCK-SMARTCARD-UNCONFIGURED stays intact in lifecycle until CI confirms unlock.
+        unconfigured = (ROOT / "scripts/lib/vm_lock_smartcard.py").read_text()
+        self.assertIn('GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"', unconfigured)
+        self.assertIn("from vm_lock_smartcard import run as prove_lock_smartcard", lane)
+
+
+if __name__ == "__main__":
+    unittest.main()

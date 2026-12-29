@@ -357,7 +357,9 @@ without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
 the column full width, as Super+F does, and unmaximize restores its width.
-A full-width column's client is told it is maximized and draws no resize
+Super+F sends the client no maximized state, as niri's `maximize-column`
+does, so GTK and libadwaita keep their rounded corners at full width. A column
+a client or window action maximized is told it is maximized and draws no resize
 border, so the compositor stands in for it in the gap just outside the column,
 up to 10 px and never more than the gap: it takes a drag or double click there
 as one on that edge, and shows the resize cursor on the edges a drag would move.

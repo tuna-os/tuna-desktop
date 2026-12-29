@@ -2162,11 +2162,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_unlock_wake import run as prove_unlock_wake
 
     def password_unlock():
-        qmp.keys("ret")
-        time.sleep(0.3)
-        qmp.keys("ctrl", "a")
-        qmp.type_text("tuna")
-        qmp.keys("ret")
+        send_password_unlock(qmp)
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
     # Lock-screen notification privacy, and the arrival that lights the
@@ -4987,6 +4983,38 @@ def log_out_and_in(qmp, agent, out, serial_path, label):
     log_in_again(qmp, agent, out, serial_path, label)
 
 
+def send_password_unlock(qmp):
+    """Dismiss any active prompt, clear the password field, and submit `tuna`."""
+    qmp.keys("ret")
+    time.sleep(0.3)
+    qmp.keys("ctrl", "a")
+    qmp.type_text("tuna")
+    qmp.keys("ret")
+
+
+def run_smartcard_unlock(qmp, agent_path, out, serial_path, record, card):
+    """V-LOCK-SMARTCARD-UNLOCK (#3123, P-LK-02) on pinned marlin:tuna-testing."""
+    from vm_lock_smartcard_unlock import GATE, run as prove_lock_smartcard_unlock
+    agent = None
+    try:
+        agent = guest_agent.GuestAgent(agent_path)
+        prove_lock_smartcard_unlock(
+            qmp,
+            agent,
+            out,
+            record,
+            lambda: len(complete_serial(serial_path)),
+            lambda mark: session_records(complete_serial(serial_path)[mark:]),
+            lambda: send_password_unlock(qmp),
+            card,
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        record(GATE, False, str(error))
+    finally:
+        if agent is not None:
+            agent.close()
+
+
 def run_suite_search(qmp, agent_path, out, serial_path, record):
     """V-SUITE-SEARCH-* (#1756). A failure outside the journey's own gates is
     left to the defaults, which fail every assertion that was not recorded."""
@@ -5976,7 +6004,7 @@ def native_gpu_devices(profile="lifecycle", outputs=1):
                 "-device", f"virtio-gpu-gl-pci,bus=tuna-gpu-port,xres={WIDTH},yres={HEIGHT}"]
     # The native automatic-timezone, suite-search and Core consumers keep the
     # ordinary GPU topology.
-    if profile not in ("lifecycle", "autotz", "suite-search", "core-apps"):
+    if profile not in ("lifecycle", "autotz", "suite-search", "core-apps", "smartcard-unlock"):
         raise ValueError("unknown native VM profile")
     return baseline.gpu_devices(outputs=outputs)
 
@@ -6061,7 +6089,8 @@ class X11ScanoutQmp(baseline.Qmp):
 
 
 def boot(disk, out, scratch, timeout, require_kvm=False, *, guest_agent=False, native_relative_mouse=False,
-         observer_records=None, display_bus=None, credentials=(), core_nonce=None, profile="lifecycle"):
+         observer_records=None, display_bus=None, credentials=(), core_nonce=None, profile="lifecycle",
+         smartcard=None):
     ovmf = next((p for p in OVMF if os.path.exists(p)), None)
     if not ovmf:
         sys.exit("tuna-vm-lane: OVMF firmware not found (install ovmf)")
@@ -6115,6 +6144,13 @@ def boot(disk, out, scratch, timeout, require_kvm=False, *, guest_agent=False, n
         qemu.extend(["-drive", f"file={fixture_disk},format=raw,if=none,id=core-apps-disposable",
                      "-device", "usb-storage,drive=core-apps-disposable,removable=on,"
                                 "serial=TC397-" + core_nonce[:14]])
+    if smartcard is not None:
+        qemu.extend([
+            "-device", "usb-ccid",
+            "-device",
+            f"ccid-card-emulated,backend=certificates,db=sql:{smartcard['db_dir']},"
+            f"cert1={smartcard['cert1']},cert2={smartcard['cert2']},cert3={smartcard['cert3']}",
+        ])
     for credential in credentials:
         # systemd imports SMBIOS type 11 io.systemd.credential: strings as
         # system credentials (ConditionCredential=).
@@ -6491,8 +6527,8 @@ def admit_published_receipt(ap, receipt, metadata):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", choices=("lifecycle", "autotz", "suite-search", "core-apps", "colour", "explicit-sync",
-                                          "gnome-reference", "tuna-reference"),
+    ap.add_argument("--profile", choices=("lifecycle", "autotz", "suite-search", "core-apps", "smartcard-unlock",
+                                          "colour", "explicit-sync", "gnome-reference", "tuna-reference"),
                     default="lifecycle",
                     help="ordinary lifecycle (default), required independent native automatic-timezone consumer, "
                          "report-only FlatPark suite search journey, "
@@ -6553,6 +6589,10 @@ def main():
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1
                 or a.soak or a.fresh_accounts or a.strip_edge or a.app_integration):
             ap.error("native autotz requires KVM, exact installed image admission and one pristine boot")
+    if a.profile == "smartcard-unlock":
+        if (not a.require_kvm or a.tour or a.boots != 1 or a.soak or a.fresh_accounts
+                or a.published or a.strip_edge or a.app_integration):
+            ap.error("smartcard-unlock requires KVM and one pristine boot")
     if a.profile == "suite-search":
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1 or a.soak
                 or a.fresh_accounts or a.published or a.strip_edge or a.app_integration):
@@ -6656,10 +6696,16 @@ def main():
             sys.exit(f"tuna-vm-lane: the QEMU display bus never appeared at {display_socket}")
     core_nonce = secrets.token_hex(16) if a.profile == "core-apps" else None
     core_desktop = None
+    smartcard_tmp = None
+    smartcard = None
+    if a.profile == "smartcard-unlock":
+        from vm_lock_smartcard_unlock import create_emulated_card
+        smartcard_tmp = tempfile.TemporaryDirectory()
+        smartcard = create_emulated_card(smartcard_tmp.name)
     vm, qmp_path, serial_path, kvm, agent_path = boot(
         os.path.abspath(a.disk), out, scratch, a.timeout, a.require_kvm,
         guest_agent=True, native_relative_mouse=True, display_bus=display_bus, core_nonce=core_nonce,
-        profile=a.profile)
+        profile=a.profile, smartcard=smartcard)
     start = time.time()
     # Only the published autotz boot changes the account; see the function.
     administrator = {} if a.profile == "autotz" and a.published else None
@@ -6811,6 +6857,8 @@ def main():
                 run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, administrator)
             if a.profile == "suite-search" and manager_ready:
                 run_suite_search(qmp, agent_path, out, serial_path, record)
+            if a.profile == "smartcard-unlock" and manager_ready:
+                run_smartcard_unlock(qmp, agent_path, out, serial_path, record, smartcard)
             if a.soak and manager_ready:
                 run_soak(qmp, vm, agent_path, out, record, a.soak, a.soak_warmup, a.soak_interval,
                          a.soak_revision)
@@ -6895,6 +6943,8 @@ def main():
             display_daemon.kill()
             display_daemon.wait()
             shutil.rmtree(display_dir, ignore_errors=True)
+        if smartcard_tmp is not None:
+            smartcard_tmp.cleanup()
 
     if a.app_integration:
         for gate in app_integration.GATES:
@@ -6985,6 +7035,10 @@ def main():
         from vm_suite_search import GATES as SUITE_SEARCH_GATES
         for gate in SUITE_SEARCH_GATES:
             results.setdefault(gate, (False, NotReached("not reached: the native session never admitted the suite search")))
+    if a.profile == "smartcard-unlock":
+        from vm_lock_smartcard_unlock import GATE as SMARTCARD_UNLOCK_GATE
+        results.setdefault(SMARTCARD_UNLOCK_GATE,
+                           (False, NotReached("the session never became ready, so the smart-card unlock gate did not run")))
     if a.soak:
         results.setdefault("V-SOAK", (False, NotReached("the session never became ready, so the soak did not run")))
     if a.profile == "core-apps":

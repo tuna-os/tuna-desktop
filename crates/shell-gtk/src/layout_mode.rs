@@ -67,57 +67,6 @@ impl Layout {
     }
 }
 
-const SEARCH_WORD_MIN: usize = 3;
-
-impl Layout {
-    pub fn tour_name(self) -> &'static str {
-        match self {
-            Self::Windowed => "Desktop Tour",
-            Self::Mosaic => "Mosaic Tour",
-            Self::Scrolling => "Scrolling Tour",
-        }
-    }
-
-    fn tour_search_words(self) -> &'static [&'static str] {
-        match self {
-            Self::Windowed => &[
-                "desktop", "tuna", "windowed", "tour", "layout", "help", "tutorial",
-            ],
-            Self::Mosaic => &["mosaic", "tiling", "tour", "layout", "help", "tutorial"],
-            Self::Scrolling => &[
-                "scrolling",
-                "tiling",
-                "paperwm",
-                "niri",
-                "tour",
-                "layout",
-                "help",
-                "tutorial",
-            ],
-        }
-    }
-}
-
-/// The tours the overview's search offers for `query`, in the order Scrolling, Mosaic, Desktop:
-/// every word of the query starts one of a tour's words.
-pub fn tours_found(query: &str) -> Vec<Layout> {
-    let query = query.to_lowercase();
-    let words: Vec<_> = query.split_whitespace().collect();
-    let found = |layout: Layout| {
-        words.iter().all(|word| {
-            word.chars().count() >= SEARCH_WORD_MIN
-                && layout
-                    .tour_search_words()
-                    .iter()
-                    .any(|w| w.starts_with(word))
-        })
-    };
-    [Layout::Scrolling, Layout::Mosaic, Layout::Windowed]
-        .into_iter()
-        .filter(|layout| !words.is_empty() && found(*layout))
-        .collect()
-}
-
 /// The layout settings; `None` when an older schema without them is
 /// installed.
 pub fn settings() -> Option<gio::Settings> {
@@ -216,27 +165,5 @@ mod tests {
         // Never a layout to go to from itself; the key's type allows it.
         settings.set_string(KEY_LAST, "windowed").unwrap();
         assert_eq!(after_press(&settings), Layout::Scrolling);
-    }
-
-    #[test]
-    fn the_search_finds_tours_by_their_words() {
-        use Layout::{Mosaic, Scrolling, Windowed};
-        for (query, found) in [
-            ("scrolling tour", vec![Scrolling]),
-            ("Mosaic", vec![Mosaic]),
-            ("tour", vec![Scrolling, Mosaic, Windowed]),
-            ("tiling", vec![Scrolling, Mosaic]),
-            ("paperwm", vec![Scrolling]),
-            ("niri", vec![Scrolling]),
-            ("nir", vec![Scrolling]),
-            ("desktop tour", vec![Windowed]),
-            ("tutor", vec![Scrolling, Mosaic, Windowed]),
-            ("scrolling mosaic", vec![]),
-            ("to", vec![]),
-            ("  ", vec![]),
-            ("firefox", vec![]),
-        ] {
-            assert_eq!(tours_found(query), found, "{query}");
-        }
     }
 }

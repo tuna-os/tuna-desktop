@@ -87,12 +87,12 @@ pub enum Fallback {
 }
 
 /// The error of the output's [`super::ScanoutSurface`].
-pub(crate) type SurfaceError = GbmBufferedSurfaceError<io::Error>;
+pub(super) type SurfaceError = GbmBufferedSurfaceError<io::Error>;
 
 /// Whether the kernel turned a commit down because of what it would show, so
 /// that this kind of buffer would fail again. A device that is paused, busy,
 /// owned by another VT or gone says nothing of the buffer.
-pub(super) fn commit_rejects_buffer(error: &SurfaceError) -> bool {
+fn commit_rejects_buffer(error: &SurfaceError) -> bool {
     // What a legacy surface, which has no atomic test, always answers.
     matches!(error, SurfaceError::NoSupportedPlaneFormat)
         || matches!(
@@ -111,7 +111,7 @@ fn os_error(error: &(dyn Error + 'static)) -> Option<i32> {
 /// Whether a dmabuf that could not become a framebuffer never will. Drivers
 /// name no common errno for a layout they do not know, but this step commits
 /// nothing: only a shortage or an interruption has another cause.
-pub(super) fn import_rejects_buffer(error: &io::Error) -> bool {
+fn import_rejects_buffer(error: &io::Error) -> bool {
     !matches!(
         error.raw_os_error(),
         Some(libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::EINTR | libc::EAGAIN)
