@@ -645,6 +645,42 @@ cancelled share of runs fell (24.9% → 16.5%); on pull requests it fell on both
 counts. The windows also differ in other changes, so this is not attributed to
 #2509 alone.
 
+Measured 2026-12-29 for [#2102](https://github.com/tuna-os/tuna-desktop/issues/2102),
+the two jobs that polled for `check`, from `ci-evidence-measure` run 52529931811
+(split 2026-12-22T08:25:36Z, the
+[#2239](https://github.com/tuna-os/tuna-desktop/pull/2239) merge; 7-day
+windows, not partial; 200 of 1343 runs sampled before and 200 of 4510 after,
+for `pull_request` 110 of 763 and 112 of 2263). Job figures are estimates
+(`est.`) or lower bounds (`≥`) from the sample; failure and cancel counts cover
+every run. Before → after:
+
+| Measure | Overall | `pull_request` |
+| --- | --- | --- |
+| Job-minutes per day | 33,320.6 est. → 40,173.9 est. (+20.6%) | 25,477.6 est. → 21,257.8 est. (-16.6%) |
+| Job-minutes per run (mean) | 173.7 → 62.4 (-64.1%) | 233.7 → 65.8 (-71.9%) |
+| Jobs per run (mean) | 17.5 → 11.2 | 24.1 → 13.6 |
+| Peak concurrent job slots | ≥ 38 → ≥ 24 | ≥ 38 → ≥ 24 |
+| Queue wait p50 / p90, min | 0.1 / 19.0 → 0.1 / 7.3 | 0.1 / 20.9 → 0.1 / 8.2 |
+| Wall critical path, median / p90, min | 38.6 / 101.2 → 14.8 / 54.0 | 48.9 / 102.7 → 15.6 / 54.2 |
+| Failure rate (of decided runs) | 48.6% (506 of 1041) → 21.4% (776 of 3628) | 64.5% (376 of 583) → 21.7% (431 of 1982) |
+| Cancelled runs | 299 → 882 (of 1343 and 4510 runs) | 177 → 281 (of 763 and 2263 runs) |
+
+Successful job durations over all events, median / p90 min (n is the runs
+timed):
+
+| Job | Before | After |
+| --- | --- | --- |
+| `check` | 16.0 / 19.4 (155) | 12.3 / 14.7 (165) |
+| `desktop-proofs` | 20.9 / 26.5 (77) | 5.3 / 23.2 (9) |
+| `grid-cancel-comparison` | no such job | 9.6 / 16.0 (5) |
+| `gtk-shell` | 4.5 / 92.2 (40) | 9.0 / 9.0 (1) |
+
+Job-minutes per day rose overall because there were more than three times as
+many runs; per run they fell. The `gtk-shell` figure after the split is a
+single successful run, so it says little: `gtk-shell` failed 42 of 82 decided
+executions before and 6 of 7 after. The windows also span other CI
+changes, so none of these differences is attributed to #2239 alone.
+
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
 Figures from a sample are marked as estimates or lower bounds.
