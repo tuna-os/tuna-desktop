@@ -3,9 +3,9 @@
 - Status: Accepted as the design (#2568); revisable by a maintainer and by a security review. The
   ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
   version is built on the Runa branch. The owner's security review of it is done (2026-12-25,
-  [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay
-  ([outcome](#security-review-outcome)). On 2026-12-29 the owner approved
-  [real passwords in real login sessions](#the-2026-12-29-sign-off) too. That Runa goes on, which the text below leaves to #2569,
+  [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay. On
+  2026-12-29 the owner approved real login sessions and real credentials, accepting the risk
+  ([outcome](#security-review-outcome)). That Runa goes on, which the text below leaves to #2569,
   is decided in [ADR 0027](0027-rune-shell.md).
 - Date: 2026-12-23
 - Owner: project
@@ -50,7 +50,7 @@ The review is the owner's, dated 2026-12-25, and recorded in
 | Session | May passwords be typed into Rune? |
 |---|---|
 | Nested or headless, with test credentials | Yes |
-| Real login session, or real credentials in any session | Not by this review; yes since the [2026-12-29 sign-off](#the-2026-12-29-sign-off) |
+| Real login session, or real credentials in any session | Yes, since 2026-12-29 ([below](#real-logins-and-credentials-2026-12-29)); the review of 2026-12-25 did not approve it |
 
 The sign-off does not cover:
 
@@ -59,13 +59,20 @@ The sign-off does not cover:
 - later changes to the shared dialog code or the rune-adwaita pin
   ([ADR 0027](0027-rune-shell.md)).
 
-### The 2026-12-29 sign-off
+### Real logins and credentials, 2026-12-29
 
-Asked for the change that makes Runa the default shell
-([#3661](https://github.com/tuna-os/tuna-desktop/pull/3661)), the owner approved typing real passwords
-into Runa in real login sessions, on the lock screen and in the password dialogs. The owner was told
-that the security reviews were an agent's, that rune-adwaita has changed since the revision above, and
-that a graphics card reset while the screen is locked is not tested on real hardware (#3197).
+The owner approved real login sessions and real credentials in Runa. The
+proposal put to them was: "I'll change the default session in tuna-desktop and
+Ohio to Runa, and update ADR 0024 to record that you approve real logins and
+passwords". They answered: "Ok please do make the switch".
+
+Asked again for the change that makes Runa the default
+([#3661](https://github.com/tuna-os/tuna-desktop/pull/3661)), naming the lock
+screen and the password dialogs, they approved real passwords in Runa.
+
+This is the owner's acceptance of the risk. It is not a security review: no
+independent human security audit was done, and the approval does not say that
+the owner has reviewed any code beyond what the sign-off of 2026-12-25 records.
 
 ## Context
 
@@ -204,8 +211,8 @@ these dialogs quotes the output of `runa/prompts`.
 
 ## Consequences
 
-- The review of the dialogs did not approve wider use than test credentials in nested and headless
-  sessions. The [2026-12-29 sign-off](#the-2026-12-29-sign-off) does, for the lock screen too.
+- The review of the dialogs did not approve wider use than nested and headless sessions with test
+  credentials. The owner's [sign-off of 2026-12-29](#real-logins-and-credentials-2026-12-29) does.
 - If the review rejects Rune for passwords, the separate GTK program is considered again.
 - If the review takes a dialog out, its refusal comes back: without polkit's, actions that need it
   fail except from a terminal; without the keyring's, a locked keyring stays locked; without
@@ -255,6 +262,8 @@ tree. These rulings, made as the Status says, settle what the proposal left open
    the security review of the dialogs.
 2. **Where a dialog is missing or taken out, does Runa refuse at once?** Yes. Without the location
    dialog, Runa refuses location altogether, also for the desktop's own use. It never saves a verdict.
-3. **May a password be typed into Rune at all?** The ruling was: only on the Runa proof-of-concept
-   branch, in nested and headless sessions, with test credentials. The owner's
-   [2026-12-29 sign-off](#the-2026-12-29-sign-off) lifts that limit, for the lock screen too.
+3. **May a password be typed into Rune at all?** Yes. The ruling, and the
+   [security review](#security-review-outcome) of the dialogs, allowed it only in nested and headless
+   sessions with test credentials; the owner's
+   [sign-off of 2026-12-29](#real-logins-and-credentials-2026-12-29) allows real login sessions and
+   real credentials.

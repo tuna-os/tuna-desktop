@@ -33,6 +33,10 @@ Frames from the TunaOS Marlin image booted in a CI virtual machine. The
 and the [walkthrough](docs/walkthrough.md) show every feature as it looks
 today.
 
+The shell that starts by default is [Runa](runa/README.md). The GTK4/libadwaita
+shell is deprecated: it starts where Runa can't draw, and takes fixes only. New
+shell features go to Runa ([ADR 0027](docs/adr/0027-rune-shell.md)).
+
 ## How it compares with GNOME Shell
 
 Tuna Desktop copies GNOME 51's shell, element by element. It is a beta,

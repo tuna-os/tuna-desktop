@@ -19,7 +19,7 @@ The parity target is a named, pinned GNOME release and configuration on the same
 - **Extensions (current):** `crates/shell-gtk/src/extensions/` runs declarative Tuna extensions (API v1) as separate processes behind a capability broker ([extensions](extensions.md)); the legacy in-process Rhai host in `tuna-shell-host` was retired in #1261.
 - **System integration:** reuse system services and portals where appropriate. The portal backend mediates consent; compositor-enforced grants authorize capture and are revocable.
 
-Use Smithay/calloop's event model initially. Pointer/input/frame paths must not synchronously wait for shell, extensions, search, disk, or network work. The shell toolkit choice is GTK4/libadwaita ([ADR 0006](adr/0006-gtk4-libadwaita-shell.md)); accessibility and visual parity remain acceptance criteria.
+Use Smithay/calloop's event model initially. Pointer/input/frame paths must not synchronously wait for shell, extensions, search, disk, or network work. The shell is moving from GTK4/libadwaita ([ADR 0006](adr/0006-gtk4-libadwaita-shell.md), deprecated) to Rune ([ADR 0027](adr/0027-rune-shell.md)); accessibility and visual parity remain acceptance criteria.
 
 ## Crate layers
 

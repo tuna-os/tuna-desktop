@@ -1,7 +1,7 @@
 # ADR 0027: Tuna Desktop's shell moves to Rune
 
 - Status: Decided by the owner (#2569), and in effect: on 2026-12-26 the owner
-  [made Runa the default](#the-switch) and deprecated the GTK shell
+  decided to [make Runa the default](#the-switch) and deprecated the GTK shell
 - Date: 2026-12-24
 - Owner: project
 - Supersedes: [ADR 0018](0018-rune-ui-framework-evaluation.md) for the shell
@@ -69,7 +69,7 @@ What was open at the switch:
 - a graphics card reset on real hardware while the screen is locked (#3197);
 - an independent audit by a person. The switch brings Runa's lock screen and
   password dialogs to real logins, which the owner approved in the
-  [2026-12-29 sign-off](0024-runa-polkit-keyring-consent.md#the-2026-12-29-sign-off).
+  [2026-12-29 sign-off](0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29).
   The security reviews before it were an agent's;
 - frame times and CPU time on real hardware against the GTK shell's.
 
@@ -83,9 +83,10 @@ Runa was to become the default when all of these hold:
   [ADR 0024](0024-runa-polkit-keyring-consent.md#security-review-outcome)
   records, is dated 2026-12-25 (#2642). A later change to the lock screen or the
   dialogs, or to the pinned Rune or rune-adwaita, is reviewed again, as ADR 0025
-  says for the lock screen. The sign-off for the #2642 dialogs does not approve
-  real login sessions or real credentials, so that needed a further owner
-  sign-off, given on 2026-12-29;
+  says for the lock screen. The sign-off for the #2642 dialogs did not approve
+  real login sessions or real credentials; the owner
+  [approved them on 2026-12-29](0024-runa-polkit-keyring-consent.md#real-logins-and-credentials-2026-12-29),
+  as their acceptance of the risk, with no independent human security audit;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to
@@ -109,6 +110,22 @@ On a Radeon 8060S on 2026-12-24, over ten openings of the overview
 time against 0.25 s. So memory meets the condition and the overview does not
 yet. Orca, input methods, several monitors and a real login have not been
 proven.
+
+## Amendment 2026-12-29: the GTK shell is deprecated
+
+The maintainer decided: "Gtk is deprecated now runa". Recorded as:
+
+- The GTK shell (`crates/shell-gtk`) is deprecated, and Runa is its
+  replacement.
+- The GTK shell gets fixes only. New shell features go to Runa. This replaces
+  the earlier exception for features needed before the switch.
+- Runa builds some of the GTK shell's toolkit-free files into itself
+  (`mod shared` in [`runa/src/main.rs`](../../runa/src/main.rs)). Work on those
+  files for a Runa feature is Runa work.
+
+The amendment itself changed no session, package or image, removed no code, and
+did not change the conditions above or any security sign-off.
+[The switch](#the-switch) did the rest.
 
 ## Alternatives considered
 

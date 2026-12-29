@@ -1,6 +1,6 @@
 # Runa Tuna: specs
 
-Specs for the shell on Rune, the default shell since 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)). Why: [RFC 0001](../../rfc/0001-runa-tuna.md) and
+Specs for the shell on Rune, the default shell by the owner's decision of 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)). Why: [RFC 0001](../../rfc/0001-runa-tuna.md) and
 [ADR 0029](../../adr/0029-runa-tuna-proof-of-concept.md). How to run it:
 [runa/README.md](../../../runa/README.md). What is left to do: epic
 [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570).

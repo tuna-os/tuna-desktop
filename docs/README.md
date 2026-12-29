@@ -131,6 +131,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [upstream-reports/pipewire-gst-src-silent-disconnect.md](upstream-reports/pipewire-gst-src-silent-disconnect.md)
   — `pipewiresrc` stops without a bus error when the daemon goes away
   (#3289). Not filed yet.
+- [upstream-reports/taildrive-lists-peers-that-cannot-share.md](upstream-reports/taildrive-lists-peers-that-cannot-share.md)
+  — why Tailnet files lists a phone that fails with "Not Found" (#3599).
+  Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -309,7 +312,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0005](adr/0005-control-socket-peer-authentication.md) — control-socket
   peer authentication. Decided.
 - [0006](adr/0006-gtk4-libadwaita-shell.md) — the shell uses GTK4 and
-  libadwaita. Decided.
+  libadwaita. Decided; that shell is now deprecated (0027).
 - [0007](adr/0007-gnome51-marlin-baseline.md) — GNOME 51 baseline on
   TunaOS Marlin. Decided.
 - [0008](adr/0008-v1-beta-track-and-release-scope.md) — beta track and v1
@@ -359,7 +362,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
 - [0027](adr/0027-rune-shell.md) — the shell is Runa, drawn with Rune. The GTK
-  shell is deprecated. Decided, in effect since 2026-12-26.
+  shell is deprecated. Decided 2026-12-26, in effect.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's

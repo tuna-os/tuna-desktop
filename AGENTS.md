@@ -19,6 +19,20 @@
   `parity-ledger` job's `scripts/tuna-ledger check` step and are cited by
   the matching ledger row ([CONTRIBUTING.md](CONTRIBUTING.md#every-feature-ships-with-tests)).
 
+## Which shell gets new features
+
+The GTK shell (`crates/shell-gtk`) is deprecated; Runa (`runa/`) is its
+replacement ([ADR 0027](docs/adr/0027-rune-shell.md)).
+
+- Add new shell features to Runa, not to the GTK shell. The GTK shell gets
+  fixes only. Shared, toolkit-free files that Runa builds from
+  `crates/shell-gtk/src` (`mod shared` in `runa/src/main.rs`) may change for a
+  Runa feature.
+- If an issue asks for a new feature in the GTK shell, build it in Runa, or say
+  on the issue why that can't be done.
+- Runa is the default and the GTK shell its fallback: keep it working, and
+  don't delete it or change which shell starts without a separate decision.
+
 ## Working alongside Hive
 
 This repository is worked by Hive, an automated agent fleet that claims

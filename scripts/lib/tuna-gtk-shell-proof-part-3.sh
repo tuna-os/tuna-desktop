@@ -2964,6 +2964,11 @@ pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri'
 # rather than GNOME's 100-400 ms ease; 'easing' keeps GNOME's release.
 cstate ".focused == $full_column and .workspace_slide.in_flight == null" "ready for vertical swipe spring check" ||
     fail G-SCROLL-SWIPE-SPRING "session did not settle before checking vertical swipe spring"
+# The default is a spring too: pass through 'off' so the wait below sees the
+# stiffness-500 value and not the default.
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'off'
+cstate '.workspace_slide.switch_animation == "off"' "compositor applied off switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation off"
 tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'spring damping-ratio=1.0 stiffness=500 epsilon=0.0001'
 cstate '.workspace_slide.switch_animation == "spring"' "compositor applied spring switch animation" 10 ||
     fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation spring"
@@ -2976,9 +2981,9 @@ cstate ".active_workspace != $swipe_ws and .workspace_slide.in_flight == null an
     fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle under spring: $(jq -c '.workspace_slide' "$CSTATE")"
 jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to != $swipe_ws and .velocity == 12 and .duration_ms == 516" "$CSTATE" >/dev/null ||
     fail G-SCROLL-SWIPE-SPRING "vertical swipe under spring did not release with spring settle time 516 ms (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
-tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
-cstate '.workspace_slide.switch_animation == "easing"' "compositor restored easing switch animation" 10 ||
-    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation reset"
+tuna_gsettings_set org.tuna.shell.strip workspace-switch-animation 'easing'
+cstate '.workspace_slide.switch_animation == "easing"' "compositor applied easing switch animation" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "the compositor did not follow workspace-switch-animation easing"
 easing_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 strip_swipe begin 0 0 43800
 strip_swipe update 0 150 43810
@@ -2988,7 +2993,10 @@ cstate ".active_workspace == $swipe_ws and .workspace_slide.in_flight == null an
     fail G-SCROLL-SWIPE-SPRING "the vertical swipe did not settle back under easing: $(jq -c '.workspace_slide' "$CSTATE")"
 jq -e ".workspace_slide.history[-1] | .gesture and .motion == \"slide\" and .to == $swipe_ws and .velocity == -12 and .duration_ms == 100" "$CSTATE" >/dev/null ||
     fail G-SCROLL-SWIPE-SPRING "vertical swipe under easing did not keep GNOME's 100 ms release (got $(jq -c '.workspace_slide.history[-1]' "$CSTATE"))"
-pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500) and keeps GNOME's 100 ms release under easing"
+tuna_gsettings_reset org.tuna.shell.strip workspace-switch-animation
+cstate '.workspace_slide.switch_animation == "spring"' "the default switch animation is a spring" 10 ||
+    fail G-SCROLL-SWIPE-SPRING "workspace-switch-animation does not default to a spring"
+pass G-SCROLL-SWIPE-SPRING "vertical three-finger swipe releases on the workspace-switch-animation spring from finger velocity (516 ms at stiffness 500), keeps GNOME's 100 ms release under easing, and the key defaults to a spring"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
 # With any other count, or 'disabled', the swipe moves nothing: workspaces
 # are stacked vertically in scroll mode, so no sideways swipe slides them.
