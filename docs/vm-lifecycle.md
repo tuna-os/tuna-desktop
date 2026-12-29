@@ -35,12 +35,20 @@ On the lifecycle leg the fixture image gets one more layer,
 `packaging/marlin/vm-lane/Containerfile.lifecycle`, which appends
 `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`
 (the integration, autotz, suite-search, core-apps, colour, explicit-sync, and
-`tuna-reference` legs add the same flag in their own layers), so the
+`tuna-reference` legs add the same flag in their own layers, and the
+smartcard-unlock leg in `Containerfile.smartcard-hw-cursor`, below), so the
 compositor moves the hardware cursor on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
 integration leg's `--app-integration` boot, which gates its flag through
 `app-hw-cursor`) then fails V-DISPLAY-MANAGER unless that thread exists and no
 cursor-plane call was refused (`hw-cursor.json`). No cursor plane has to be in
 use.
+
+The `smartcard-unlock` leg builds
+`packaging/marlin/vm-lane/Containerfile.smartcard-hw-cursor` on its smart-card
+fixture, which appends the same `TUNA_HW_CURSOR=1`. Its current-build boot
+requires the flag, the `tuna-input` thread and no refused cursor-plane call
+(`hw-cursor.json`), failing `V-DISPLAY-MANAGER` otherwise. CI has not yet
+confirmed this pass.
 
 The lifecycle leg drives the image's own Arch Orca 51 through every
 V-ORCA-* gate the parity ledger cites. The fixture layer refuses to build
