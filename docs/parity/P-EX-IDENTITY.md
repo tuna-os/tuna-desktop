@@ -24,13 +24,23 @@
 - cargo:live_two_accounts_verify_across_a_real_homeserver
 - cargo:unsigned_binding_is_never_published
 - cargo:an_apps_key_is_published_resolved_and_removed
+- cargo:app_keys_merge_across_machines_reconcile_permissions_and_scope_removal
 - cargo:an_app_key_signed_for_another_person_or_app_is_refused
 - cargo:what_a_v1_reader_checks_is_unchanged_by_app_keys
+- cargo:own_binding_verifies_for_cross_signed_own_device_and_rejects_untrusted
+- cargo:is_current_binding_published_accepts_extra_remote_app_keys
+- cargo:merge_app_keys_and_published_status_handle_cross_signed_and_untrusted_machines
+- cargo:two_machines_merge_app_keys_and_both_report_published
+- cargo:revoked_apps_for_user_checks_both_grants_and_scopes_to_user
+- cargo:reconcile_user_grants_retries_when_save_fails
+- cargo:reconcile_user_grants_drops_unpublished_entries_without_session
+- cargo:permission_store_revocation_removes_app_key_and_republishes
+- cargo:remove_app_key_preserves_other_accounts_stored_keys
 
 **Evidence:**
 
 `crates/identityd/tests/contract.rs` runs the built `tuna-identityd` on a private bus and calls it over D-Bus.
-The app-key test runs the service library in the test process with a policy that admits it as the portal; no run has the installed portal add a key to the installed daemon.
+The app-key tests run the service library in the test process with a policy that admits it as the portal (covering single-machine add/resolve/remove, cross-signed multi-machine `app_keys` merging and `published` status, `PermissionStore` revocation reconciliation, and per-account `RemoveAppKey`); no run has the installed portal add a key to the installed daemon.
 Stand-ins replace Online Accounts, the Secret Service and the homeserver there.
 `scripts/tuna-identity-live-proof` runs `crates/identityd/src/live_tests.rs` against a real Synapse on loopback, with two accounts and three machines: a peer's key is unverified, then verified, then gone once the profile field is tampered with, and a second machine restores the key from 4S.
 Online Accounts and the Secret Service are still stand-ins in that run, and the user-signing signature a Matrix client makes after SAS is uploaded directly.

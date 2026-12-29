@@ -70,7 +70,10 @@ person from every old reader.
 - The app removes its key with `RemoveAppKey`; the host does with
   `org.tunaos.Identity1.RemoveAppKey`, which removes only the active Matrix
   account's stored entry (preserving other Matrix accounts' entries) and
-  withdraws a stored "yes". `SetPublished(false)` removes everything from the
+  withdraws the app's stored `app-key` "yes" once no Matrix account on the
+  machine still holds an entry for that app (keeping the grant while another
+  account keeps a key so `PermissionStore` reconciliation does not wipe the
+  other account's key). `SetPublished(false)` removes everything from the
   profile.
 - `identityd` subscribes to `org.freedesktop.impl.portal.PermissionStore`
   `Changed` signals for table `"accounts"` (ids `"app-key"` and `"identity"`)
@@ -84,12 +87,13 @@ person from every old reader.
   creation time and its device signature verifies against either our own
   device or a cross-signed own device, its `app_keys` are merged with this
   machine's local `app_keys` for that user (local entries override by
-  `app_id`, `RemoveAppKey` and revocation exclude removed `app_id`s, and the
-  merged total stays within `MAX_APP_KEYS`, 64) before signing and
-  publishing. `WhoAmI` reports `published` as `true` on every machine whose
-  own or cross-signed own device signed the published binding for the active
-  account and identity key when all of that machine's local `app_keys` for
-  that account are present in it.
+  `app_id`, and `RemoveAppKey` and revocation exclude removed `app_id`s). If
+  the merged total would exceed `MAX_APP_KEYS` (64), publishing fails cleanly
+  with an error before writing to the homeserver rather than dropping another
+  machine's keys. `WhoAmI` reports `published` as `true` on every machine
+  whose own or cross-signed own device signed the published binding for the
+  active account and identity key when all of that machine's local
+  `app_keys` for that account are present in it.
 
 ### Resolving
 
@@ -110,9 +114,14 @@ needs the cross-signing chain.
   [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569)).
 - **Rollback (accepted v2 limit).** A homeserver can replay an older,
   validly signed binding that still names a removed key. Version 1 had one
-  unchanging key, so this is new. Mitigating rollback with a monotonic
-  counter or a signed revocation list is deferred to a future binding
-  revision; multi-device modeling is tracked in
+  unchanging key, so this is new. Because `publish` merges `app_keys` from
+  any validly signed binding it reads from the homeserver (excluding only the
+  app being removed or revoked in that call), a replayed older binding's
+  removed key is re-signed into the newly published record and persists
+  across subsequent publishes rather than being overwritten. Mitigating
+  rollback with a monotonic counter or a signed revocation list (or
+  tombstones) is deferred to a future binding revision; multi-device
+  modeling is tracked in
   [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569).
 - **An uninstalled app's key** stays until removed or until its
   permission-store grant is revoked or deleted.
