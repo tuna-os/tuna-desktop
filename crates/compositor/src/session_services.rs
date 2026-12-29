@@ -9,10 +9,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// How often to look for the shell's bus name. There is no deadline: a late
-/// shell delays only `RegisterDisplay`, never the graphical session or GDM's
-/// session-registration fallback.
-const SHELL_POLL: Duration = Duration::from_millis(200);
+/// How often the wait for a bus name notices that the session ended. There is
+/// no deadline: a late shell delays only `RegisterDisplay`, never the
+/// graphical session or GDM's session-registration fallback.
+const SESSION_END_POLL: Duration = Duration::from_secs(1);
 /// When to say the shell is late (it is still waited for).
 const SHELL_LATE: Duration = Duration::from_secs(15);
 /// Wait between GDM registration retries during early session startup.
@@ -367,17 +367,22 @@ fn send_notify(socket: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> 
 /// targets past D-Bus's 25 s activation timeout; `RegisterDisplay` runs
 /// once the shell owns its name, then the Inhibit portal's backend is
 /// started again over the shell's screen saver ([`refresh_inhibit_portal`]).
-fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Duration)) {
+fn bring_up(
+    alive: &AtomicBool,
+    run: &mut Runner<'_>,
+    sleep: &mut dyn FnMut(Duration),
+    names: &mut dyn NameWatch,
+) {
     if !start_graphical_session(alive, run) {
         return;
     }
     let session_registered = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
-    if wait_for_name(alive, run, sleep, SHELL_NAME) {
+    if names.wait_for_owner(alive, SHELL_NAME) {
         if !session_registered {
             let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
         }
         let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_DISPLAY, "display");
-        if wait_for_name(alive, run, sleep, SCREEN_SAVER_NAME) {
+        if names.wait_for_owner(alive, SCREEN_SAVER_NAME) {
             refresh_inhibit_portal(run);
         }
     }
@@ -464,39 +469,77 @@ fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     true
 }
 
-/// Wait, for as long as the session lives, until the shell owns `name`.
-/// False when the session ended first.
-fn wait_for_name(
-    alive: &AtomicBool,
-    run: &mut Runner<'_>,
-    sleep: &mut dyn FnMut(Duration),
-    name: &str,
-) -> bool {
-    let owner = argv(&[
-        "call",
-        "--session",
-        "--dest",
-        "org.freedesktop.DBus",
-        "--object-path",
-        "/org/freedesktop/DBus",
-        "--method",
-        "org.freedesktop.DBus.GetNameOwner",
-        name,
-    ]);
-    let mut waited = Duration::ZERO;
-    let mut reported = false;
-    while alive.load(Ordering::Acquire) {
-        if run("gdbus", &owner) {
-            return true;
+/// Waits for session bus names.
+trait NameWatch {
+    /// Wait, for as long as the session lives, until `name` has an owner.
+    /// False when the session ended first.
+    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool;
+}
+
+#[derive(Default)]
+struct SystemBus {
+    connection: Option<zbus::Connection>,
+}
+
+impl SystemBus {
+    fn connect(&mut self, alive: &AtomicBool) -> Option<zbus::Connection> {
+        while alive.load(Ordering::Acquire) {
+            if let Some(connection) = &self.connection {
+                return Some(connection.clone());
+            }
+            match zbus::block_on(zbus::Connection::session()) {
+                Ok(connection) => self.connection = Some(connection),
+                Err(_) => std::thread::sleep(SESSION_END_POLL),
+            }
         }
-        if !reported && waited >= SHELL_LATE {
-            reported = true;
-            eprintln!("tuna-compositor: session services: shell's {name} not ready; still waiting");
-        }
-        sleep(SHELL_POLL);
-        waited += SHELL_POLL;
+        None
     }
-    false
+}
+
+impl NameWatch for SystemBus {
+    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool {
+        let Some(connection) = self.connect(alive) else {
+            return false;
+        };
+        let mut reported = false;
+        let started = Instant::now();
+        zbus::block_on(async {
+            use futures_lite::{future, StreamExt as _};
+            let Ok(proxy) = zbus::fdo::DBusProxy::new(&connection).await else {
+                return false;
+            };
+            let Ok(mut changes) = proxy
+                .receive_name_owner_changed_with_args(&[(0, name)])
+                .await
+            else {
+                return false;
+            };
+            let Ok(bus_name) = zbus::names::BusName::try_from(name) else {
+                return false;
+            };
+            if proxy.name_has_owner(bus_name).await.unwrap_or(false) {
+                return true;
+            }
+            while alive.load(Ordering::Acquire) {
+                let change = future::or(changes.next(), async {
+                    async_io::Timer::after(SESSION_END_POLL).await;
+                    None
+                })
+                .await;
+                if change.is_some_and(|signal| signal.args().is_ok_and(|a| a.new_owner().is_some()))
+                {
+                    return true;
+                }
+                if !reported && started.elapsed() >= SHELL_LATE {
+                    reported = true;
+                    eprintln!(
+                        "tuna-compositor: session services: shell's {name} not ready; still waiting"
+                    );
+                }
+            }
+            false
+        })
+    }
 }
 
 const GDM_REGISTER_SESSION: &str = "org.gnome.DisplayManager.Manager.RegisterSession";
@@ -569,7 +612,14 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
         run,
         &HARDWARE_SESSION,
         |alive, mut run| {
-            std::thread::spawn(move || bring_up(&alive, &mut run, &mut std::thread::sleep));
+            std::thread::spawn(move || {
+                bring_up(
+                    &alive,
+                    &mut run,
+                    &mut std::thread::sleep,
+                    &mut SystemBus::default(),
+                )
+            });
         },
     )
 }
@@ -765,69 +815,72 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle} never ran: {calls:#?}"))
     }
 
-    /// The shell claims `org.gnome.Shell` only after `owned_after` of
-    /// polling (simulated time); `None` means never. Its screen saver is
-    /// there as soon as it is.
-    fn session(owned_after: Option<Duration>, alive_for: Duration) -> Vec<String> {
-        session_names(owned_after, owned_after, alive_for)
+    struct OwnedAtOnce;
+
+    impl NameWatch for OwnedAtOnce {
+        fn wait_for_owner(&mut self, _: &AtomicBool, _: &str) -> bool {
+            true
+        }
+    }
+
+    struct FakeBus<'a> {
+        calls: &'a std::cell::RefCell<Vec<String>>,
+        shell_owned: bool,
+        screen_saver_owned: bool,
+    }
+
+    impl NameWatch for FakeBus<'_> {
+        fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool {
+            self.calls.borrow_mut().push(format!("wait {name}"));
+            let owned = match name {
+                "org.gnome.Shell" => self.shell_owned,
+                _ => self.screen_saver_owned,
+            };
+            if !owned {
+                alive.store(false, Ordering::Release);
+            }
+            owned
+        }
     }
 
     const INHIBIT_PORTAL: &str =
         "systemctl --user --no-block try-restart xdg-desktop-portal-gtk.service";
 
-    /// [`session`], with `org.gnome.ScreenSaver` claimed after
-    /// `screen_saver_after`.
-    fn session_names(
-        owned_after: Option<Duration>,
-        screen_saver_after: Option<Duration>,
-        alive_for: Duration,
-    ) -> Vec<String> {
+    fn session_names(shell_owned: bool, screen_saver_owned: bool) -> Vec<String> {
         let alive = AtomicBool::new(true);
-        let clock = std::cell::Cell::new(Duration::ZERO);
         let calls = std::cell::RefCell::new(Vec::new());
+        let mut names = FakeBus {
+            calls: &calls,
+            shell_owned,
+            screen_saver_owned,
+        };
         let mut run = |program: &str, args: &[String]| {
             calls.borrow_mut().push(line(program, args));
-            let owned = |after: Option<Duration>| after.is_some_and(|t| clock.get() >= t);
-            if args.iter().any(|a| a == "org.gnome.Shell") {
-                owned(owned_after)
-            } else if args.iter().any(|a| a == "org.gnome.ScreenSaver") {
-                owned(screen_saver_after)
-            } else {
-                true
-            }
+            true
         };
-        let mut sleep = |d: Duration| {
-            clock.set(clock.get() + d);
-            if clock.get() >= alive_for {
-                alive.store(false, Ordering::Release);
-            }
-        };
-        bring_up(&alive, &mut run, &mut sleep);
+        bring_up(&alive, &mut run, &mut |_| {}, &mut names);
         calls.into_inner()
     }
 
+    fn session(shell_owned: bool) -> Vec<String> {
+        session_names(shell_owned, shell_owned)
+    }
+
     #[test]
-    fn the_graphical_session_starts_before_a_late_shell_owns_its_name() {
-        // dbus-daemon: the shell's portal activation blocked ~50 s.
-        let calls = session(Some(Duration::from_secs(60)), Duration::from_secs(600));
+    fn the_graphical_session_starts_before_the_shell_owns_its_name() {
+        let calls = session(true);
         let start = position(&calls, START);
         let portals = position(&calls, PORTALS);
         let register_session = position(&calls, "RegisterSession");
-        let first_poll = position(&calls, "org.gnome.Shell");
+        let wait = position(&calls, "wait org.gnome.Shell");
         let register_display = position(&calls, "RegisterDisplay");
         assert!(
             start < portals
                 && portals < register_session
-                && register_session < first_poll
-                && first_poll < register_display,
+                && register_session < wait
+                && wait < register_display,
             "{calls:#?}"
         );
-        // Waited well past the old 15 s deadline, then registered the display.
-        let polls = calls
-            .iter()
-            .filter(|c| c.contains("org.gnome.Shell"))
-            .count();
-        assert_eq!(polls, 301, "60 s at 200 ms, then the owned poll");
         assert_eq!(calls.iter().filter(|c| c.contains(START)).count(), 1);
     }
 
@@ -838,29 +891,11 @@ mod tests {
     /// `org.gnome.SessionManager`.
     #[test]
     fn the_inhibit_portal_backend_starts_again_once_the_shells_screen_saver_is_up() {
-        let calls = session_names(
-            Some(Duration::from_secs(2)),
-            Some(Duration::from_secs(5)),
-            Duration::from_secs(60),
-        );
-        let portals = position(&calls, PORTALS);
-        let register_session = position(&calls, "RegisterSession");
+        let calls = session(true);
         let register_display = position(&calls, "RegisterDisplay");
-        let first_saver_poll = position(&calls, "org.gnome.ScreenSaver");
+        let wait = position(&calls, "wait org.gnome.ScreenSaver");
         let restart = position(&calls, INHIBIT_PORTAL);
-        assert!(
-            portals < register_session
-                && register_session < register_display
-                && register_display < first_saver_poll
-                && first_saver_poll < restart,
-            "{calls:#?}"
-        );
-        // Polled until owned (2 s to 5 s at 200 ms), then restarted once.
-        let saver_polls = calls
-            .iter()
-            .filter(|c| c.contains("org.gnome.ScreenSaver"))
-            .count();
-        assert_eq!(saver_polls, 16, "{calls:#?}");
+        assert!(register_display < wait && wait < restart, "{calls:#?}");
         assert_eq!(restart, calls.len() - 1, "{calls:#?}");
         assert_eq!(
             calls.iter().filter(|c| c.contains(INHIBIT_PORTAL)).count(),
@@ -870,19 +905,19 @@ mod tests {
 
     #[test]
     fn a_session_that_ends_before_the_screen_saver_leaves_the_backend_alone() {
-        let calls = session_names(Some(Duration::from_secs(1)), None, Duration::from_secs(30));
+        let calls = session_names(true, false);
         assert!(calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(
             !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
             "{calls:#?}"
         );
-        let never = session(None, Duration::from_secs(30));
+        let never = session(false);
         assert!(!never.iter().any(|c| c.contains(INHIBIT_PORTAL)));
     }
 
     #[test]
     fn a_shell_that_never_appears_still_gets_the_graphical_session_and_portals() {
-        let calls = session(None, Duration::from_secs(120));
+        let calls = session(false);
         let start = position(&calls, START);
         let portals = position(&calls, PORTALS);
         let register_session = position(&calls, "RegisterSession");
@@ -910,11 +945,11 @@ mod tests {
                 true
             }
         };
-        bring_up(&alive, &mut run, &mut |_| {});
+        bring_up(&alive, &mut run, &mut |_| {}, &mut OwnedAtOnce);
         let calls = calls.into_inner();
         assert_eq!(session_attempts, 2, "{calls:#?}");
         assert_eq!(display_attempts, 3, "{calls:#?}");
-        assert!(position(&calls, "RegisterSession") < position(&calls, "org.gnome.Shell"));
+        assert!(position(&calls, "RegisterSession") < position(&calls, "RegisterDisplay"));
     }
 
     #[test]
@@ -932,7 +967,7 @@ mod tests {
                 true
             }
         };
-        bring_up(&alive, &mut run, &mut |_| {});
+        bring_up(&alive, &mut run, &mut |_| {}, &mut OwnedAtOnce);
         let calls = calls.into_inner();
         assert_eq!(session_attempts, GDM_REGISTER_ATTEMPTS + 1, "{calls:#?}");
         assert!(
@@ -953,7 +988,7 @@ mod tests {
             calls.push(call);
             true
         };
-        bring_up(&alive, &mut run, &mut |_| {});
+        bring_up(&alive, &mut run, &mut |_| {}, &mut OwnedAtOnce);
         assert_eq!(
             calls,
             [
