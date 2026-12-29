@@ -9,7 +9,10 @@
 
 pub mod client;
 pub mod config;
+pub mod control;
 pub mod endpoint;
+pub mod feedback;
+pub mod handoff;
 pub mod recorder;
 pub mod state;
 pub mod transcription;

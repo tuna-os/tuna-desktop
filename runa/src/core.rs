@@ -64,6 +64,7 @@ use crate::pictures::Pictures;
 use crate::power::{self, Choice, EndSession, People, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::read_aloud;
 use crate::recording::{Area, Recording};
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
@@ -96,6 +97,7 @@ use crate::{
     attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
     launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
 };
+use tuna_read_aloud::reading::State;
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -194,6 +196,8 @@ struct Core {
     attention: Option<Rc<WindowAttention>>,
     media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
+    read_aloud_timer: Option<glib::SourceId>,
+    read_aloud_watch: Option<gio::SignalSubscription>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
     /// The banner is being read or answered.
@@ -412,6 +416,8 @@ fn run(
         attention: None,
         media: None,
         osd_timer: None,
+        read_aloud_timer: None,
+        read_aloud_watch: None,
         workspace_timer: None,
         banner_timer: None,
         banner_kept: false,
@@ -601,6 +607,7 @@ fn run(
     let names = core.borrow().strip.as_ref().map(|s| s.names.clone());
     crate::background::watch(names);
     start_programs(&core);
+    start_read_aloud(&core);
     watch_control(&core);
     watch_apps(&core);
     watch_battery(&core);
@@ -1015,6 +1022,7 @@ fn refresh(core: &Shared) {
         let more = extras.map_or_else(Vec::new, |e| e.quick());
         c.session.more = turns.into_iter().chain(more).collect();
         c.session.brightness_menu = c.sensors.as_ref().and_then(|s| s.brightness());
+        c.session.orientation_lock = c.sensors.as_ref().and_then(|s| s.orientation_locked());
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
@@ -1561,6 +1569,10 @@ fn read_messages(core: &Shared, c: &mut Core) {
             crate::sound_feedback::notification(&sound);
         }
         center.acknowledge(&[id]);
+        c.session
+            .banner
+            .iter()
+            .for_each(crate::a11y::read_aloud_banner);
         // GNOME leaves critical banners up until they are dealt with.
         if !stays {
             time_banner(core, c.banners);
@@ -2560,6 +2572,9 @@ fn execute(core: &Shared, cmd: Cmd) {
     if let Cmd::OpenScreenshot = cmd {
         return open_screenshot(core, false);
     }
+    if let Cmd::ScreenshotFromOverview = cmd {
+        return screenshot_after_overview(core);
+    }
     if let Cmd::RecordingShown = cmd {
         let recording = core.borrow().recording.clone();
         return recording.iter().for_each(|r| r.shown());
@@ -3423,6 +3438,8 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
         Does::Agent => default_agent::open(&c.own),
+        Does::ReadAloud(command) => tuna_read_aloud::client::send(command),
+        Does::Dictate => tuna_ibus::dictation::toggle(),
         Does::Accessibility(key) => shortcuts::flip(key),
         Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {
@@ -3483,6 +3500,39 @@ fn show_level(core: &Shared, c: &mut Core, label: &str, level: Level) {
 
 fn all_shortcuts(from: &shortcuts_overlay::Watched) -> Same<Vec<shortcuts_overlay::Entry>> {
     Same::new(shortcuts_overlay::entries(&from.read()))
+}
+
+fn start_read_aloud(core: &Shared) {
+    let shared = core.clone();
+    let watch = tuna_read_aloud::client::watch(move |state, sentence, show_sentence| {
+        let reading = read_aloud::Reading {
+            state,
+            sentence: sentence.to_owned(),
+            show_sentence,
+        };
+        show_reading(&shared, &mut shared.borrow_mut(), reading);
+        refresh(&shared);
+    });
+    core.borrow_mut().read_aloud_watch = watch;
+}
+
+fn show_reading(core: &Shared, c: &mut Core, reading: read_aloud::Reading) {
+    if reading.state != State::Idle {
+        if let Some(timer) = c.read_aloud_timer.take() {
+            timer.remove();
+        }
+        c.session.read_aloud = Some(reading);
+        return;
+    }
+    rearm(
+        core,
+        &mut c.read_aloud_timer,
+        read_aloud::HIDE_AFTER_IDLE,
+        |c| {
+            c.read_aloud_timer = None;
+            c.session.read_aloud = None;
+        },
+    );
 }
 
 fn show_osd(core: &Shared, c: &mut Core, osd: Osd) {
@@ -3776,6 +3826,24 @@ fn complete(core: &Shared, line: String) {
 }
 
 /// Asks for the frozen screen, and opens the tool on it.
+/// GNOME opens the screenshot tool once the overview has hidden, so that it is not in the picture.
+fn screenshot_after_overview(core: &Shared) {
+    const POLL: Duration = Duration::from_millis(50);
+    const GIVE_UP_AFTER_POLLS: u32 = 40;
+    execute(core, Cmd::CloseOverview);
+    let (core, polls) = (core.clone(), std::cell::Cell::new(0));
+    glib::timeout_add_local(POLL, move || {
+        polls.set(polls.get() + 1);
+        if core.borrow().session.overview && polls.get() < GIVE_UP_AFTER_POLLS {
+            return glib::ControlFlow::Continue;
+        }
+        let fade = Duration::from_secs_f32(adw::shell::time(adw::shell::FADE));
+        let core = core.clone();
+        glib::timeout_add_local_once(fade, move || open_screenshot(&core, false));
+        glib::ControlFlow::Break
+    });
+}
+
 fn open_screenshot(core: &Shared, record: bool) {
     let bus = {
         let c = &mut *core.borrow_mut();
@@ -3820,9 +3888,9 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
-        if let Shot::Record(area, pointer) = shot {
+        if let Shot::Record(area, pointer, microphone) = shot {
             refresh(core);
-            return record(core, area, pointer);
+            return record(core, area, pointer, microphone);
         }
         hold(core);
         let core = core.clone();
@@ -3834,12 +3902,24 @@ fn screenshot(core: &Shared, shot: Shot) {
 }
 
 /// Records a part of the desktop, unless the session is locked first.
-fn record(core: &Shared, area: Area, pointer: bool) {
+fn record(core: &Shared, area: Area, pointer: bool, microphone: bool) {
     let recording = core.borrow().recording.clone();
     if let Some(recording) = recording {
+        recording.set_microphone(microphone.then(chosen_microphone));
         let core = core.clone();
         recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
     }
+}
+
+/// The source GNOME Settings' Screenshot page or the GTK shell's tool chose, empty for the default.
+fn chosen_microphone() -> String {
+    settings("org.tuna.shell.screenshot")
+        .filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("microphone-device"))
+        })
+        .map(|s| s.string("microphone-device").into())
+        .unwrap_or_default()
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.

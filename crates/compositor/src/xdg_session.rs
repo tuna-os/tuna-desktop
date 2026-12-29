@@ -256,7 +256,7 @@ fn rect_from(value: &Value) -> Option<Rectangle<i32, Logical>> {
         .then(|| Rectangle::new((out[0], out[1]).into(), (out[2], out[3]).into()))
 }
 
-fn toplevel_from(value: &Value) -> ToplevelState {
+pub(crate) fn toplevel_from(value: &Value) -> ToplevelState {
     // Like Mutter's parser, every field is optional and a field of the
     // wrong type is skipped, never the whole toplevel.
     let state = value
@@ -285,7 +285,7 @@ fn toplevel_from(value: &Value) -> ToplevelState {
     }
 }
 
-fn toplevel_value(state: &ToplevelState) -> Value {
+pub(crate) fn toplevel_value(state: &ToplevelState) -> Value {
     let mut out = Map::new();
     out.insert("state".into(), json!(state.state.code()));
     if let Some(rect) = state.floating_rect {

@@ -100,7 +100,7 @@ server=$!
 check "the stand-in for the server is there" test -s "$work/port"
 
 IBUS_COMPONENT_PATH=$work/components:/usr/share/ibus/component TUNA_IBUS_BRIDGE_BIN=$bridge \
-    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+    TUNA_DICTATION_ENGINE=$(realpath "$3") agent start --bin-dir "$work/bin" >/dev/null 2>&1
 check "the bar has its buttons" shows 'button "Activities"'
 agent run gsettings set org.tuna.dictation endpoint "http://127.0.0.1:$(cat "$work/port")/v1"
 cat >"$work/app.py" <<'END'
@@ -172,6 +172,28 @@ check "a server that isn't this computer is refused, and the user told" shows "o
 shot dictation-refused
 [ "$(wc -l <"$work/recorder")" = "$before" ] || fail "nothing is recorded for it"
 echo "ok: before anything is recorded"
+
+agent run gsettings set org.tuna.dictation endpoint "http://127.0.0.1:$(cat "$work/port")/v1"
+agent run gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+using() { agent run ibus engine | grep -qx "$1"; }
+check "the plain keyboard is back in use" using xkb:us::eng
+recorded=$(wc -l <"$work/recorder")
+f9
+sleep 2
+[ "$(wc -l <"$work/recorder")" = "$recorded" ] || fail "F9 is the app's while dictation is off"
+echo "ok: F9 is the app's while dictation is off"
+agent run gsettings set org.tuna.dictation enabled true
+sleep 1
+f9
+check "with dictation on, F9 listens without the input source" recorder recording
+using tuna-dictation || fail "it borrows the input source"
+shot dictation-key-listening
+f9
+check "F9 ends the recording" recorder stopped
+check "what was said is typed at the cursor" typed "hello from tunahello from tuna"
+check "and the keyboard is handed back" using xkb:us::eng
+asked 2 || fail "one request for the second dictation"
+echo "ok: sent once"
 
 agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

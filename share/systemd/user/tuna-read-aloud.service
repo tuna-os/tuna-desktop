@@ -1,0 +1,18 @@
+# Read Aloud: speaks the selection or the focused window through Spiel. Started by D-Bus
+# activation when a shortcut or the shell first calls org.tuna.ReadAloud; it has no
+# [Install] section. Everything is local: it needs no network.
+[Unit]
+Description=Tuna Read Aloud
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.tuna.ReadAloud
+ExecStart=/usr/bin/tuna-read-aloud daemon
+Restart=on-failure
+Slice=session.slice
+PrivateNetwork=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
