@@ -160,6 +160,9 @@ mod tests {
             // Whether apps may open the screenshot UI through the portal
             // (#590): screen capture policy stays with the user.
             "org.tuna.shell.screenshot",
+            // Read Aloud's read-notifications speaks private messages out
+            // loud: whether to do that stays with the user.
+            "org.tuna.speech",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
