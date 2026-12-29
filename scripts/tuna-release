@@ -238,6 +238,14 @@ chmod 0644 "$STAGE/DEBIAN/conffiles"
 # Former package control relations permit replacing the installed package.
 LEGACY_PACKAGE=roost  # tuna-rename: keep
 
+# No symbol tables in the package, as in Arch's and Fedora's. Only ELF files:
+# the package has scripts too.
+find "$STAGE/usr" -type f -perm -0100 | while IFS= read -r file; do
+    if [ "$(head -c4 "$file" | od -An -tx1 | tr -d ' ')" = 7f454c46 ]; then
+        strip --strip-unneeded "$file" || exit 1
+    fi
+done || { echo "tuna-release: strip failed" >&2; exit 1; }
+
 # Agreement check: the stamped binaries must report the stamped version.
 for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted tuna-assist-app; do
     (ulimit -f 8; timeout 10 "$STAGE/usr/bin/$bin" --version) >"$STAGE/version-output" || { echo "tuna-release: version command failed" >&2; exit 1; }

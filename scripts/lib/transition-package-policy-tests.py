@@ -305,6 +305,9 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.assertEqual({name for name in data if 'roost' in name.lower()}, {OLD_SESSION, OLD_PAM})
         for name in BINS:
             self.assertEqual(data['usr/bin/' + name][1][:4], b'\x7fELF')
+            # The fixture has a symbol table, and the package must not.
+            self.assertNotIn(b'.symtab\0', data['usr/bin/' + name][1])
+        self.assertIn(b'.symtab\0', self.elf.read_bytes())
         # The login screen ships inactive (#1164): the unit and the drop-in
         # as checked in, nothing under GDM's gnome-login drop-in directory.
         for name, source in ((GREETER_UNIT, 'share/systemd/user/tuna-greeter.service'),
