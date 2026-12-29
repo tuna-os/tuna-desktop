@@ -13,6 +13,7 @@
 //! original.
 
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 use smithay::desktop::WindowSurface;
@@ -7080,6 +7081,133 @@ fn paperwm_selection_slides_with_its_workspace() {
             .render_geometry(focused)
             .map(|rect| { Rectangle::new(rect.loc + f.manager.slide_offset(focused), rect.size) })
     );
+}
+
+/// Scroll mode with one of three windows on the second workspace and the
+/// first workspace shown. Returns the window on each workspace whose
+/// column the workspace's focus mark goes on.
+fn two_marked_workspaces() -> (ThreeFixture, u64, u64) {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..400 {
+            f.manager.step_strip_view(0.016);
+        }
+    };
+    settle(&mut f);
+    let lower = f.manager.model().focused().unwrap();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, lower, 1));
+    assert!(f.manager.switch_to_workspace(&mut f.comp.state, 0));
+    settle(&mut f);
+    let upper = f.manager.model().focused().unwrap();
+    assert_ne!(upper, lower);
+    (f, upper, lower)
+}
+
+fn observe_stack(f: &mut ThreeFixture, policy: tuna_shell_control::MotionPolicy, at: Duration) {
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, STACK, policy, false, at);
+}
+
+/// Each mark is on its workspace's window, at that window's slide offset.
+fn assert_marks_on(f: &ThreeFixture, windows: [u64; 2]) {
+    let mut marks = f.manager.focus_marks();
+    marks.sort_by_key(|mark| mark.workspace);
+    assert_eq!(
+        marks
+            .iter()
+            .map(|m| (m.workspace, m.window))
+            .collect::<Vec<_>>(),
+        [(0, windows[0]), (1, windows[1])]
+    );
+    for mark in marks {
+        let window = f.manager.render_geometry(mark.window).unwrap();
+        let offset = f.manager.slide_offset(mark.window);
+        assert_eq!(mark.rect, Rectangle::new(window.loc + offset, window.size));
+    }
+}
+
+#[test]
+fn both_workspaces_keep_their_focus_mark_during_a_swipe() {
+    for indicator in [FocusIndicator::PaperWm, FocusIndicator::Ring] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        f.manager.set_focus_indicator(indicator);
+        f.manager.step_strip_view(0.016);
+        let rest = f.manager.focus_marks();
+        assert_eq!(rest.len(), 1, "{rest:?}");
+        assert_eq!((rest[0].window, rest[0].focused), (upper, true));
+
+        let t0 = Duration::from_secs(10);
+        let on = tuna_shell_control::MotionPolicy::default();
+        observe_stack(&mut f, on, t0);
+        let workspaces = f.manager.model().workspaces().to_vec();
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(0, &workspaces, STACK, on, 1000, t0);
+        slide.update_swipe(-150.0, 1010);
+        assert!(slide.step(t0));
+        assert_marks_on(&f, [upper, lower]);
+        assert_ne!(f.manager.slide_offset(upper).y, 0);
+        assert_ne!(f.manager.slide_offset(lower).y, 0);
+
+        f.manager.set_focus_indicator(FocusIndicator::None);
+        assert_eq!(f.manager.focus_marks(), []);
+    }
+}
+
+#[test]
+fn both_workspaces_keep_their_focus_mark_during_a_key_switch() {
+    use tuna_shell_control::motion::{MotionLevel, MotionPolicy};
+    for level in [MotionLevel::Full, MotionLevel::FadeOnly] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        let policy = MotionPolicy {
+            level,
+            ..MotionPolicy::default()
+        };
+        let t0 = Duration::from_secs(10);
+        observe_stack(&mut f, policy, t0);
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+        observe_stack(&mut f, policy, t0);
+        // The incoming mark is on its column from the first frame, not
+        // springing over from the workspace left behind.
+        f.manager.step_strip_view(0.016);
+        assert!(f
+            .manager
+            .workspace_slide_mut()
+            .step(t0 + Duration::from_millis(100)));
+        assert_marks_on(&f, [upper, lower]);
+        for mark in f.manager.focus_marks() {
+            assert_eq!(mark.focused, mark.window == lower);
+            let slide = f.manager.workspace_slide();
+            let alpha = slide.frame_placement(mark.workspace).unwrap().alpha;
+            assert_eq!(mark.alpha, alpha);
+            assert_eq!(mark.alpha < 1.0, level == MotionLevel::FadeOnly);
+        }
+    }
+}
+
+#[test]
+fn an_empty_incoming_workspace_has_no_focus_mark() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for _ in 0..400 {
+        f.manager.step_strip_view(0.016);
+    }
+    let focused = f.manager.model().focused().unwrap();
+    let t0 = Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    f.manager
+        .workspace_slide_mut()
+        .observe(0, &[0, 1], STACK, on, false, t0);
+    let slide = f.manager.workspace_slide_mut();
+    slide.begin_swipe(0, &[0, 1], STACK, on, 1000, t0);
+    slide.update_swipe(-150.0, 1010);
+    assert!(slide.step(t0));
+    let marks = f.manager.focus_marks();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    assert_eq!(marks[0].window, focused);
 }
 
 #[test]

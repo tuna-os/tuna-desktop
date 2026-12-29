@@ -1355,6 +1355,20 @@ struct FocusedColumn {
     family: Vec<u64>,
 }
 
+/// A scroll-mode focus mark drawn this frame
+/// ([`WindowManager::focus_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnMark {
+    pub workspace: u32,
+    pub window: u64,
+    /// The window's rectangle as drawn (logical); the mark goes around it.
+    pub rect: Rectangle<i32, Logical>,
+    /// Below 1 only while a fade-only workspace switch crossfades.
+    pub alpha: f32,
+    /// Whether this is the focused workspace's mark.
+    pub focused: bool,
+}
+
 pub struct WindowManager {
     /// Active interactive move/resize, if any (#58).
     grab: Option<PointerGrab>,
@@ -1622,6 +1636,8 @@ pub struct WindowManager {
     /// The PaperWM-style selection, in strip coordinates (the columns'
     /// own, before the view's offset).
     selection: Option<crate::animation::FocusMark>,
+    /// The active workspace `selection` was last aimed on.
+    selection_workspace: u32,
     /// Layouts chosen from the keyboard, for the runtime to write back to
     /// `org.tuna.shell.wm layout-mode` so the choice persists.
     mode_writes: Vec<LayoutMode>,
@@ -2350,6 +2366,7 @@ impl WindowManager {
             taken: Vec::new(),
             high_contrast: false,
             selection: None,
+            selection_workspace: 0,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
             centering_writes: Vec::new(),
@@ -14446,10 +14463,15 @@ impl WindowManager {
 
     /// Aim the selection at the focused column, before this frame moves
     /// either: it appears there at once, and goes to a newly focused window
-    /// with the columns' own animations.
+    /// with the columns' own animations. On another workspace it appears
+    /// there at once too: each workspace has its own mark.
     fn aim_selection(&mut self) {
         let target = self.selection_target();
         let settings = self.animation_settings;
+        let workspace = self.model.active_workspace();
+        if std::mem::replace(&mut self.selection_workspace, workspace) != workspace {
+            self.selection = None;
+        }
         match (&mut self.selection, target) {
             (Some(mark), Some((id, column))) => mark.retarget(id, &column, &settings),
             (selection, target) => {
@@ -14489,6 +14511,85 @@ impl WindowManager {
         rect.loc.x = self.strip_drawn_x(target, rect.loc.x);
         rect.loc += slide;
         Some(rect)
+    }
+
+    /// The focus marks drawn this frame: the focused workspace's, and
+    /// while a workspace slide runs, one on the last focused column of
+    /// each other workspace in view, as niri rings every workspace. Each
+    /// is shifted and faded with its workspace.
+    pub fn focus_marks(&self) -> Vec<DrawnMark> {
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.focus_indicator == FocusIndicator::None
+        {
+            return Vec::new();
+        }
+        let sliding = self.workspace_slide.running();
+        // `None` while `id`'s workspace is out of view.
+        let shown = |id: u64| {
+            let workspace = self.model.window(id)?.workspace;
+            if !sliding || self.on_all_workspaces(id) {
+                return Some((workspace, Point::default(), 1.0));
+            }
+            let slide = self.frame_slide_placement(id, workspace)?;
+            Some((workspace, (slide.dx, slide.dy).into(), slide.alpha))
+        };
+        let mut marks = Vec::new();
+        if let Some(window) = self.strip_selected() {
+            // The selection's rectangle has the slide in it already.
+            let rect = match self.focus_indicator {
+                FocusIndicator::PaperWm => self.selection_rect(),
+                _ => self
+                    .render_geometry(window)
+                    .map(|r| Rectangle::new(r.loc + self.slide_offset(window), r.size)),
+            };
+            if let Some(((workspace, _, alpha), rect)) = shown(window).zip(rect) {
+                marks.push(DrawnMark {
+                    workspace,
+                    window,
+                    rect,
+                    alpha,
+                    focused: true,
+                });
+            }
+        }
+        if !sliding {
+            return marks;
+        }
+        let active = self.model.active_workspace();
+        for &workspace in self.model.workspaces() {
+            if workspace == active {
+                continue;
+            }
+            let Some(window) = self
+                .strip_last_focused(&self.strip_key(workspace))
+                .map(|id| self.strip_anchor(id))
+                // A strip shown on every workspace has its one mark.
+                .filter(|id| !self.on_all_workspaces(*id))
+            else {
+                continue;
+            };
+            if let Some(((_, offset, alpha), r)) = shown(window).zip(self.render_geometry(window)) {
+                marks.push(DrawnMark {
+                    workspace,
+                    window,
+                    rect: Rectangle::new(r.loc + offset, r.size),
+                    alpha,
+                    focused: false,
+                });
+            }
+        }
+        marks
+    }
+
+    /// The colour of the ring on `window`, the column of a workspace that
+    /// is not focused, and the gradient that replaces it, if one is set.
+    pub fn unfocused_ring_look(&self, window: u64) -> ([f32; 3], Option<Gradient>) {
+        let urgent = self.is_urgent(window) || self.demands_attention(window);
+        (
+            self.focus_ring.color(false, urgent),
+            self.focus_ring.gradient(false, urgent),
+        )
     }
 
     /// Jump the active strip's drawn view onto its target (no animation).
