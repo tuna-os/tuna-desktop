@@ -53,7 +53,7 @@ The keys below are Read Aloud's own, and their names are stable: `voice` and
 |---|---|---|
 | `provider` | s, `''` | Provider to prefer, matched against its bus name (`piper`, `espeak`) |
 | `voice` | s, `''` | Spiel voice identifier, for example `en_US-ljspeech-high` |
-| `rate` | d 0.5 to 3.0, 1.0 | Speed |
+| `rate` | d 0.1 to 10.0, 1.0 | Speed, Spiel's range: the Speech page maps its slider as Orca does (middle 1.0, right end 10.0) |
 | `pitch` | d 0.5 to 2.0, 1.0 | Pitch |
 | `highlight-words` | b, true | Show the sentence being read in the controller (per-word marks need Spiel range events, not wired yet) |
 | `shortcuts-enabled` | b, true | The two chords speak |
