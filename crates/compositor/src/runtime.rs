@@ -1289,6 +1289,8 @@ pub struct Runtime {
     /// (see [`idle_fallback`]).
     idle_streak: u32,
     hold_report: crate::hold_report::HoldReport,
+    quiet_frame: crate::quiet_frame::QuietFrame,
+    wait_timed_out: bool,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -2491,6 +2493,8 @@ impl Runtime {
             loop_timers: 0,
             idle_streak: 0,
             hold_report: Default::default(),
+            quiet_frame: Default::default(),
+            wait_timed_out: false,
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -8773,6 +8777,7 @@ impl Runtime {
     }
 
     fn run_tick(&mut self, idle: bool) -> Result<bool, RuntimeError> {
+        let woken = !std::mem::take(&mut self.wait_timed_out);
         // A full tick draws what the page flips it follows changed.
         self.flip_changed = false;
         // The recovery overlay is no motion: the tick that shows or hides
@@ -9683,7 +9688,10 @@ impl Runtime {
         {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
-            self.render()?;
+            let motion = self.in_motion(Instant::now(), self.animation_clock.now());
+            self.render_unless_nothing_changed(
+                woken || arrived || motion || self.overlay.visible != overlay_shown,
+            )?;
             // The state file says how this frame drew each blur, and the
             // loop may idle now.
             if std::mem::take(&mut self.blur_sources.changed) {
@@ -10470,6 +10478,66 @@ impl Runtime {
     fn overview_blur_frame(&self, shown: bool) -> Option<(OverviewBlur, f32)> {
         let blur = self.overview_blur.filter(|_| shown)?;
         Some((blur, self.overview_motion.progress().clamp(0.0, 1.0) as f32))
+    }
+
+    fn damage_sources(&self) -> crate::quiet_frame::DamageSources {
+        let pointer = self.manager.pointer_pos();
+        let outputs = self.state.outputs.iter().fold(0u64, |hash, output| {
+            [
+                output.size.w,
+                output.size.h,
+                output.loc.0,
+                output.loc.1,
+                i32::from(output.primary),
+            ]
+            .into_iter()
+            .fold(hash, |hash, part| {
+                hash.wrapping_mul(1_000_003) ^ part as u64
+            })
+        });
+        let background = self.desktop_color();
+        let scene_flags = u8::from(self.is_locked())
+            | u8::from(self.overlay.visible) << 1
+            | u8::from(self.control.overview_open()) << 2
+            | u8::from(self.power_save.is_on()) << 3
+            | u8::from(matches!(
+                self.state.cursor_image,
+                smithay::input::pointer::CursorImageStatus::Hidden
+            )) << 4;
+        crate::quiet_frame::DamageSources {
+            commits: self.state.commit_count,
+            model_revision: self.manager.model().revision(),
+            pointer: [pointer.x.to_bits(), pointer.y.to_bits()],
+            outputs: outputs ^ (self.state.outputs.len() as u64) << 56,
+            scene_flags,
+            blank_alpha: self.blank_alpha().to_bits(),
+            night_light: self.night_light.effect_bits(),
+            background: [
+                background.r().to_bits(),
+                background.g().to_bits(),
+                background.b().to_bits(),
+            ],
+        }
+    }
+
+    fn render_unless_nothing_changed(&mut self, must_draw: bool) -> Result<(), RuntimeError> {
+        let comparable = !must_draw
+            && !self.animation_clock.is_manual()
+            && !self.frame_owed
+            && !self.timing_waiting;
+        let sources = self.damage_sources();
+        if comparable && self.quiet_frame.can_skip(Instant::now(), sources) {
+            return Ok(());
+        }
+        let frames = self.stats.frames;
+        self.render()?;
+        let drew_nothing = comparable && self.stats.frames == frames && !self.frame_owed;
+        if drew_nothing {
+            self.quiet_frame.drew_nothing(Instant::now(), sources);
+        } else {
+            self.quiet_frame.drew_something();
+        }
+        Ok(())
     }
 
     fn render(&mut self) -> Result<(), RuntimeError> {
@@ -16336,10 +16404,20 @@ fn run_loop(
                 // Interrupted: wait in the dispatch itself, as ever.
                 Err(_) => (false, false, next.after),
             }
+        } else if runtime.loop_timers == 0 {
+            let timeout = (next.after != FOREVER).then_some(next.after);
+            match crate::wake::ready_within(&event_loop, timeout) {
+                Ok(false) => {
+                    runtime.wait_timed_out = true;
+                    (false, false, Duration::ZERO)
+                }
+                Ok(true) => (false, false, Duration::ZERO),
+                Err(_) => (false, false, next.after),
+            }
         } else {
             (false, false, next.after)
         };
-        let dispatched = if quiet {
+        let dispatched = if quiet || runtime.wait_timed_out {
             Ok(())
         } else if flips {
             runtime.dispatch_flips();
