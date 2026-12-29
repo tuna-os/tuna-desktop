@@ -234,7 +234,9 @@ Platform facts the app must meet:
   operation. In Add, fresh sign-ins and new keys; Replace moves them, per the owner's
   decision.
 - Replace accepts peers only on a directly connected link, never a tunnel or routed
-  address.
+  address. It also needs the Bluetooth
+  [proximity check](20261228200003-new-device-sign-ins.md#proximity-check), or a direct
+  cable.
 - The app stores no tailnet, Matrix, Nextcloud or Google credential.
 - No new cryptographic primitive. CPace crates stay pinned as ADR 0023 has them.
 - The QR is read only by the app's or desktop's own scanner; no deep link or intent
@@ -325,7 +327,8 @@ Platform facts the app must meet:
 1. Replace moves far more data than a setup list. Is Wi-Fi fast enough, or should the
    screen suggest a cable? *(not measured)*
 2. Is a 4-to-6 digit typed check code acceptable friction, or is "these match" enough?
-3. Should a BLE proximity check be added, against a phisher on the same network?
+3. Replace has a BLE proximity check. Should Add have it too, against a phisher on the
+   same network?
 4. Does AP mode, and switching back, work on the laptops Tuna targets?
 5. Networks that isolate clients (guest, hotel): is the setup AP the answer, or is a
    relay ever acceptable?

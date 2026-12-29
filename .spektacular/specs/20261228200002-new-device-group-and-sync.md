@@ -96,7 +96,7 @@ Records are last-writer-wins per item, with deletions kept as markers. The perso
 
 The group does not transfer them. In **Add**, the new device signs in itself, approved from an existing one; the account record only tells it what to offer. In **Replace**, the sessions move directly between the two computers, the person identity key with them.
 
-**Replace and membership.** The new computer joins with its own new key. After the release, the old computer is removed and the group key rotated; it deletes its device key in the wipe, and the new computer records the removal if the old one did not. No lost-device checklist is shown and **nothing is revoked at any service**: those sessions now live on the new computer.
+**Replace and membership.** The new computer joins with its own new key. After the release, the old computer is removed and the group key rotated; it deletes its device key in the wipe, and the new computer records the removal if the old one did not. No lost-device checklist is shown and **no moved session is revoked**: those sessions now live on the new computer. The old Tailscale node is not moved and is removed; the new computer is a new node. If the person also erases the old computer, nothing more changes in the group.
 
 ### Adding, removing, losing, recovering
 
@@ -136,7 +136,7 @@ A security review of this design and of the code that moves secrets is required 
 - [ ] **No login in the group**
   No token, cookie, app password, login keyring item or private key is ever sent or synced through the group.
 - [ ] **Replace retires the old member**
-  After a move, the old computer is out of the group and no service session has been revoked.
+  After a move, the old computer is out of the group and no moved session has been revoked.
 - [ ] **Secrets outside the log**
   No password, token or private key is ever written to the replicated log, a profile field or any log file.
 - [ ] **Secrets only between current members**
@@ -167,7 +167,7 @@ Tests run on two or three disposable VMs, plus an Android emulator or device for
 - [ ] **Join** Device B joins A's group after code confirmation; with a wrong code or no approval it receives no record.
 - [ ] **Distinct keys** A and B have different keys, and B's private key appears nowhere on A or in traffic captured in the clear inside the test.
 - [ ] **Transfer report** With a seeded account list, three apps, ten settings and two Wi-Fi networks, B ends with each item present or listed as needing an action.
-- [ ] **Replace membership** After a move from A to B, A receives no later record and test servers show no revocation.
+- [ ] **Replace membership** After a move from A to B, A receives no later record and test servers show no revocation of a moved session.
 - [ ] **No secrets at rest in the log** After the transfer, a search of every group database and service log for the seeded secret values finds nothing.
 - [ ] **Sync after offline** A setting and an app changed on A while B is off appear on B within 30 s of B coming back on the same network.
 - [ ] **Removal** After A removes B, later records and secrets do not reach B, including after B restarts and reconnects.

@@ -46,16 +46,16 @@ In both, two machines never share a session. The epic principle "tokens are not 
 | Other keyring items | Retype | Not copied | Moved |
 | Password manager | Sign in, or the vendor's approval | Same, offered first | Moved; the vault locks and asks for its password. It may treat this as a new device |
 | Wi-Fi, VPN profiles | Manual | Personal Wi-Fi passwords copied; 802.1X and VPN keys are not | Moved, including 802.1X and VPN keys |
-| Files in the home folder | Not transferred | Not transferred | Copied and verified, **not** wiped: they are not sessions (open question 10) |
+| Files in the home folder | Not transferred | Not transferred | Copied and verified; kept on the old computer unless the person then [erases it](#erasing-the-old-computer) |
 | Passkeys, security keys, TPM keys | Stay | Add a new passkey, or use the phone through FIDO cross-device | **Cannot move** (see below) |
-| Tailscale | Sign in | New node, approved | New node, approved. The node key stays (open question 8) |
+| Tailscale | Sign in | New node, approved | New node, approved; the old node is removed |
 
 ## Replace this machine
 
 ### The flow
 
 1. On the new computer, in Initial Setup: **Replace my old computer**. It is offered only for a new, empty account, so nothing is merged or overwritten.
-2. Pair the two computers ([pairing spec](20261228200001-new-device-pairing-and-bootstrap.md)): the phone scans both screens, or a code is typed. Type the check code.
+2. Pair the two computers ([pairing spec](20261228200001-new-device-pairing-and-bootstrap.md)): the phone scans both screens, or a code is typed. Type the check code. The [Bluetooth proximity check](#proximity-check) then runs with nothing to press.
 3. The old computer checks what it can before asking: disk space, power, app versions on the new one not older, same user name (app data can hold absolute paths).
 4. **One confirmation, on the old computer**, then the password or fingerprint:
 
@@ -68,6 +68,7 @@ In both, two machines never share a session. The epic principle "tokens are not 
    Every line opens to the full list. Everything movable is included; **Change** can leave an item behind, for reasons such as a work account that must stay. Nothing needs ticking.
 5. The old computer closes its session, transfers, the new one verifies, the old one wipes, the new one signs in. No further questions.
 6. The new computer shows what works, what needs a sign-in, and that the old one is clean.
+7. The old computer then offers to [erase itself](#erasing-the-old-computer). The default is no.
 
 ### Handover protocol
 
@@ -88,12 +89,12 @@ Refresh tokens rotate and Matrix keys ratchet, so **data is never read while an 
 
 ### The wipe is local only
 
-The wipe **deletes files and keyring items. It never signs out, removes an account through an app, or calls a revoke endpoint**: that would kill the session that just moved. So no `tailscale logout` of a moved identity, no Matrix logout, no app "sign out" and no Online Accounts removal (which may revoke, unverified).
+The wipe **deletes files and keyring items. It never signs out, removes an account through an app, or calls a revoke endpoint**: that would kill the session that just moved. So no Matrix logout, no app "sign out" and no Online Accounts removal (which may revoke, unverified).
 
 - It covers every moved credential and app data, including caches and file-system snapshots of them on that computer.
 - Deleting does not scrub an SSD. On an encrypted disk, someone with the disk password could in principle recover remnants. To dispose of the computer, erase the disk afterwards.
 - It cannot reach external backups. **Restoring an old backup can revive a moved session** and make the server revoke it; the final screen says so.
-- Identities that did not move (old Tailscale node, the old device's group key) are removed or revoked normally.
+- Identities that did not move are removed normally, after the release. The old computer leaves the device group, and runs `tailscale logout`. Logout expires the node key but may leave the machine listed: the final screen links to the admin console to delete it, since Tuna stores no API credential. If the old computer cannot reach the control server, its Tailscale state is deleted and the node is listed for the person to remove.
 
 ### What can and cannot move
 
@@ -109,14 +110,38 @@ The wipe **deletes files and keyring items. It never signs out, removes an accou
 | Passkeys and SSH `-sk` keys on a security key | The token moves in your hand; `-sk` key files move | The secret never left the token |
 | TPM-held passkeys, keys and credentials | No | Device-bound by design. Listed with how to enrol again, **before** the confirmation |
 | Passkeys held in software | With a password manager, yes. A local keyring-backed provider: unverified | |
-| Tailscale node key | No by default | It identifies the machine. Moving `tailscaled` state may work when not TPM-encrypted (unverified); open question 8 |
+| Tailscale node key | No | It identifies the machine. The new computer joins as a new node and the old one is removed, so its address changes and rules naming the old node need updating |
 | Tuna device key, `machine-id`, SSH host keys, disk and Secure Boot keys, fingerprint templates, Bluetooth pairings | No | They identify this hardware. The new computer has its own |
 
-**Private keys.** Replace moves your keys (SSH, GPG, VPN, client certificates) and the keys that are part of a session (Matrix, DPoP, the person identity key). It is the same person's one computer continuing: after the wipe there is still one copy, and new keys would mean editing every server and losing old encrypted mail and messages. Keys that name the hardware never move. Open question 6.
+**Private keys.** Replace moves your keys (SSH, GPG, VPN, client certificates) and the keys that are part of a session (Matrix, DPoP, the person identity key). It is the same person's one computer continuing: after the wipe there is still one copy, and new keys would mean editing every server and losing old encrypted mail and messages. Keys that name the hardware never move.
 
 ### Lost, stolen or dead old computer
 
-Move needs the old computer running and unlocked. A lost, stolen or dead one cannot use it: set the new one up with a phone or by hand, sign in again, and here **do** revoke the old sessions at each service. Reading the disk of a dead computer is not supported (open question 9).
+Move needs the old computer running and unlocked. A lost, stolen or dead one cannot use it: set the new one up with a phone or by hand, sign in again, and here **do** revoke the old sessions at each service. Reading the disk of a dead computer is out of scope for the first version.
+
+### Erasing the old computer
+
+After a successful Replace (released, installed and signed in on the new computer), the old one offers **Erase this whole computer**, home folder included. It is **off by default**: a separate action, never preselected, with its own warning and password or fingerprint. Declining leaves the files there.
+
+- The warning lists what exists only on the old computer and will be lost: items left behind with **Change**, device-bound keys, and files changed or added since the copy.
+- It is refused if any file failed verification on the new computer.
+- It destroys other user accounts too, so it names them and needs an administrator.
+- On an encrypted disk it destroys the encryption keys and reinstalls or resets. On an unencrypted disk it says that deleted data may be recoverable. Neither reaches external backups. The mechanism is not yet chosen or tested.
+
+### Proximity check
+
+Replace needs the two computers to show they are within Bluetooth range. Over the paired channel the old computer sends a fresh random value; the new one broadcasts, over Bluetooth Low Energy, a code made from that value and the pairing's session key; the old one must hear it, above a signal strength still to be measured. It runs before the confirmation and again before the commit (state 3). A failure before the commit moves nothing. If Bluetooth is off, Tuna asks to turn it on for the transfer and restores the setting afterwards.
+
+**What it helps against:** a computer that looks local on the network but is far away: a large or bridged Wi-Fi network, or a layer-2 tunnel that passes the direct-link test.
+
+**What it does not defend against:**
+
+- An attacker within radio range, which can be the next room or floor, including the coaching caller with a machine in the office.
+- Relaying: someone with equipment near both places can forward the broadcast. There is no distance measurement, and signal strength can be faked with a stronger transmitter.
+- Ownership. It shows a computer is near, never that it is yours.
+- A compromised old computer.
+
+**No Bluetooth, or the check fails:** the check is never skipped. Tuna asks for an **Ethernet cable directly between the two computers** and sends the transfer over it, accepting only that link. Plugging a cable in is at least as strong a sign of presence, though software cannot reliably tell a direct cable from a switch. A computer with neither Bluetooth nor a way to take a cable cannot use Replace; use Add (open question 6).
 
 ### Tricking someone into moving everything
 
@@ -124,10 +149,11 @@ This is the worst outcome in the epic: one approval hands every account to the a
 
 - Replace starts only from **the old computer's own screen and session**. No QR, link, message or phone action starts it.
 - Peers only on a directly connected link: no relay, routed or tunnel (including tailnet) address.
+- The [proximity check](#proximity-check), or a direct cable.
 - Check code, then the single confirmation naming the new computer, saying what leaves, and asking for password or fingerprint. The default button is Cancel.
 - With a phone paired, it shows the same warning and notifies what was moved and to what.
 
-**Not covered:** someone on the same network, such as a fake "IT support" caller with a machine in the office, who talks the owner through every step. Warnings do not stop a coached person. A Bluetooth proximity check or a waiting period would raise the cost (open question 7). Code already running as the user can take everything without this flow ([ADR 0010](../../docs/adr/0010-same-uid-trusted-identity.md)).
+**Not covered:** someone on the same network, such as a fake "IT support" caller with a machine in the office, who talks the owner through every step. Warnings do not stop a coached person. The proximity check does not stop this. Code already running as the user can take everything without this flow ([ADR 0010](../../docs/adr/0010-same-uid-trusted-identity.md)).
 
 ## Findings
 
@@ -260,8 +286,14 @@ Replace:
 
 - [ ] **One confirmation**
   Everything movable is selected; one screen lists what moves, what needs a sign-in and what stays, and one unlock approves it.
+- [ ] **Proximity**
+  Nothing moves unless the Bluetooth check passes or the transfer runs over a direct cable.
 - [ ] **Wipe only after verification**
-- [ ] **Local wipe, never revocation**
+- [ ] **Local wipe, never revocation of a moved session**
+- [ ] **Old Tailscale node removed**
+  The new computer joins as a new node; the old one is logged out and the person is taken to delete it.
+- [ ] **Optional full erase**
+  After success, erasing the whole old computer is offered, off by default.
 - [ ] **Survives interruption**
   At any point the data is on at least one machine and installed on at most one, except by the warned manual override.
 - [ ] **Honest about what cannot move**
@@ -290,13 +322,19 @@ Add:
 - [ ] **Replace moves sessions**
   After a move, seeded accounts, a browser cookie, a Flatpak app using the Secret portal and a Matrix account work on the new machine with no sign-in; the server shows the same sessions, none revoked.
 - [ ] **Old machine is clean**
-  A search of its file system and snapshots finds none of the seeded secrets, and a server log shows no revoke or logout request.
+  A search of its file system and snapshots finds none of the seeded secrets, and service logs show no revoke or logout request for a moved session.
 - [ ] **Power and network cuts**
   Cutting each side in each handover state ends with the data on one machine, resumable or rolled back, and installed on at most one.
 - [ ] **No early use**
   A test server sees no request with a moved token before the release.
+- [ ] **Proximity on real hardware**
+  With Bluetooth out of range, off or absent, nothing moves without a direct cable; in range, the move needs no extra step.
+- [ ] **New node**
+  The new computer is a new tailnet node and the old node key is expired.
+- [ ] **Erase**
+  It never runs without its own confirmation; after it, no seeded file or account remains on the old computer.
 - [ ] **One confirmation**
-  A default move needs the pairing, the check code and one confirmation with unlock.
+  A default move with Bluetooth needs the pairing, the check code and one confirmation with unlock. Declining the erase offer adds no confirmation.
 - [ ] **Add sessions are separate**
   Each service lists a new entry for the new device; revoking it leaves the old one signed in.
 - [ ] **Nothing forbidden in Add**
@@ -340,6 +378,7 @@ Add:
 
 - Moving hardware-bound keys, or copying any session while both machines stay in use.
 - Moving from or to a phone.
+- Reading a dead computer's disk (not in the first version).
 - Moving between different user accounts, or merging into an account already in use.
 - Signing in to the computer itself (see [accounts-cloud-login.md](../../docs/design/accounts-cloud-login.md)).
 - The transport and pairing, which belong to the pairing spec.
@@ -351,9 +390,5 @@ Add:
 3. **The check code.** MSC4108 requires the person to type it. Does the pairing's own code justify anything less? Default: no.
 4. **A camera-less new computer with an old computer as Matrix granter.** Does the pairing channel cover it in all directions?
 5. **Plain passwords in Add.** Allow an opt-in copy? Default: retype.
-6. **Owner: private keys in Replace.** This spec moves SSH, GPG, VPN and certificate keys. Should SSH keys instead be remade and re-installed?
-7. **Owner: more protection against a coached victim?** Bluetooth proximity, or a delay before the wipe and release? Both cost ease.
-8. **Owner: should Replace keep the Tailscale node** (same address, name and access rules) by moving its state?
-9. **Owner: a dead computer with a good disk.** Allow reading it and then erasing it?
-10. **Owner: files and disposal.** Files are copied and kept on the old computer. Should Replace also offer to erase the whole old machine?
-11. **Managed accounts and tenant policy** may refuse a moved or new device. Do we only report it?
+6. **Computers that can do neither Bluetooth nor a cable.** As written they cannot use Replace. The alternative, a long waiting period with a warning, keeps them in but protects less.
+7. **Managed accounts and tenant policy** may refuse a moved or new device. Do we only report it?
