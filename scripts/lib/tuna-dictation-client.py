@@ -58,10 +58,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def settings(endpoint):
+def settings(endpoint, enabled=False):
     os.makedirs(os.path.dirname(KEYFILE), exist_ok=True)
     with open(KEYFILE, "w") as f:
-        f.write(f"[org/tuna/dictation]\nendpoint='{endpoint}'\nmodel='proof-model'\n")
+        f.write(f"[org/tuna/dictation]\nendpoint='{endpoint}'\nmodel='proof-model'\n"
+                f"enabled={'true' if enabled else 'false'}\n")
     # GLib's keyfile backend watches the file; give it a moment.
     time.sleep(0.5)
 
@@ -218,6 +219,54 @@ def main():
              and not any(e[0] == "commit" for e in events),
              f"a 192.0.2.10 endpoint with allow-remote off: refused={refused}, "
              f"recorder not started={no_record}, no request, nothing committed")
+
+        # G-DICTATION-GLOBAL: the dictation key from another input source.
+        settings(endpoint)
+        other = "xkb:us::eng"
+        bus.set_global_engine(other)
+        pump(15, lambda: ctx.get_engine() is not None and ctx.get_engine().get_name() == other)
+        pump(1)
+        engine = os.environ["TUNA_DICTATION_ENGINE"]
+
+        def global_key():
+            return subprocess.run([engine, "--toggle"], timeout=30).returncode == 0
+
+        def current_engine():
+            engine_now = bus.get_global_engine()
+            return engine_now.get_name() if engine_now else None
+
+        events.clear()
+        starts = sum(1 for l in recorder_lines() if l.startswith("record "))
+        off_ok = global_key()
+        pump(1.5)
+        off_quiet = (off_ok and current_engine() == other and not preedit_seen("Listening…")
+                     and sum(1 for l in recorder_lines() if l.startswith("record ")) == starts)
+
+        settings(endpoint, enabled=True)
+        before = len(requests)
+        first = global_key()
+        listening = pump(10, lambda: preedit_seen("Listening…"))
+        in_dictation = current_engine() == "tuna-dictation"
+        pump(0.5)
+        second = global_key()
+        committed = pump(20, lambda: ("commit", "hello from tuna") in events)
+        restored = pump(10, lambda: current_engine() == other)
+
+        ctx.focus_out()
+        pump(1)
+        events.clear()
+        global_key()
+        pump(5, lambda: current_engine() == other)
+        untouched = (current_engine() == other and not preedit_seen("Listening…")
+                     and len(requests) == before + 1)
+        ctx.focus_in()
+        pump(1)
+        gate("G-DICTATION-GLOBAL",
+             off_quiet and first and second and listening and in_dictation and committed
+             and restored and untouched and len(requests) == before + 1,
+             f"from {other}: off does nothing={off_quiet}; on: listening={listening} "
+             f"engine={in_dictation} committed={committed} source restored={restored}; "
+             f"no focused field changes nothing={untouched}")
     finally:
         with open(os.path.join(ART, "events.json"), "w") as f:
             json.dump({"requests": len(requests)}, f)

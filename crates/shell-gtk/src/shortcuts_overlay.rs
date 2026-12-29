@@ -350,6 +350,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
         Action::SpeakSelection => s(C::System, "Speak the selection (Read Aloud)"),
         Action::ReadWindow => s(C::System, "Read the window aloud (Read Aloud)"),
+        Action::Dictate => s(C::System, "Dictate into the focused text field"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
         Action::PowerOffMonitors => s(C::System, "Turn off the displays"),
@@ -854,6 +855,8 @@ pub const SPEAK_SELECTION_KEY: &str = "speak-selection";
 pub const SPEAK_SELECTION_ACCELERATOR: &str = "<Super><Alt>v";
 pub const READ_WINDOW_KEY: &str = "read-window";
 pub const READ_WINDOW_ACCELERATOR: &str = "<Super><Alt>w";
+pub const DICTATE_KEY: &str = "dictate";
+pub const DICTATE_ACCELERATORS: [&str; 2] = ["F9", "XF86Dictate"];
 
 /// [`SCHEMA`]'s key that turns the displays off until the next input
 /// (#2031); unbound by default.
@@ -879,6 +882,14 @@ const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
 /// [`POWER_OFF_MONITORS_KEY`] and [`WINDOW_TOGGLE_KEYS`] (else none) when
 /// installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
+    own_bindings_with(settings, tuna_ibus::dictation::enabled())
+}
+
+/// F9 is taken from applications only while dictation is on.
+pub fn own_bindings_with(
+    settings: Option<&gio::Settings>,
+    dictation_enabled: bool,
+) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
             s.settings_schema()
@@ -903,6 +914,14 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
             read(READ_WINDOW_KEY, &[READ_WINDOW_ACCELERATOR]),
         ),
         (Action::PowerOffMonitors, read(POWER_OFF_MONITORS_KEY, &[])),
+        (
+            Action::Dictate,
+            if dictation_enabled {
+                read(DICTATE_KEY, &DICTATE_ACCELERATORS)
+            } else {
+                vec![]
+            },
+        ),
     ]
     .into_iter()
     .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
@@ -943,6 +962,7 @@ pub struct Watched {
     mutter: Option<gio::Settings>,
     clipboard: Option<gio::Settings>,
     strip: Option<gio::Settings>,
+    dictation: Option<gio::Settings>,
 }
 
 impl Watched {
@@ -956,6 +976,7 @@ impl Watched {
             mutter: schema(MUTTER_SCHEMA),
             clipboard: clipboard::settings(),
             strip: schema(STRIP_SCHEMA),
+            dictation: tuna_ibus::dictation::settings(),
         }
     }
 
@@ -969,6 +990,7 @@ impl Watched {
             &self.mutter,
             &self.clipboard,
             &self.strip,
+            &self.dictation,
         ]
         .into_iter()
         .flatten()
@@ -1196,6 +1218,28 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(schema_key.contains(&format!("<default>['{accelerator}']</default>")));
         }
+    }
+
+    #[test]
+    fn the_dictation_keys_are_taken_only_while_dictation_is_on() {
+        let dictate = |on| {
+            own_bindings_with(None, on)
+                .into_iter()
+                .filter(|b| b.action == Action::Dictate)
+                .map(|b| b.accelerator)
+                .collect::<Vec<_>>()
+        };
+        assert!(dictate(false).is_empty());
+        assert_eq!(dictate(true), ["F9", "XF86Dictate"]);
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let key = xml
+            .split(r#"<key name="dictate" type="as">"#)
+            .nth(1)
+            .unwrap();
+        assert!(key.contains("<default>['F9', 'XF86Dictate']</default>"));
+        let keybindings =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        assert!(keybindings.contains(r#"<KeyListEntry name="dictate" description="Dictation"/>"#));
     }
 
     #[test]

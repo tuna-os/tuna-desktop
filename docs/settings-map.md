@@ -30,7 +30,7 @@ shell-control wire 0.56. The shell and compositor must ship together because
 ## Dictation settings
 
 `org.tuna.dictation` (`share/glib-2.0/schemas/org.tuna.dictation.gschema.xml`)
-configures the opt-in Dictation (Tuna) input source: `endpoint`, `model`,
+configures the opt-in Dictation (Tuna) input source: `enabled` (the dictate key, default false), `endpoint`, `model`,
 `language` and `allow-remote` (default false; a non-loopback endpoint is
 refused unless it is on). [dictation.md](dictation.md#settings) describes
 them.

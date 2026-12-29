@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Tuna Desktop's dictation input method (tuna-dictation-engine, #1915).
-     docs/dictation.md describes it. Nothing here turns dictation on: it
-     runs only while the person has added and selected the
-     "Dictation (Tuna)" input source. -->
+     docs/dictation.md describes it. Off until the person turns on
+     `enabled` or adds and selects the "Dictation (Tuna)" input source. -->
 <schemalist gettext-domain="tuna-desktop">
   <schema id="org.tuna.dictation" path="/org/tuna/dictation/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Dictation key</summary>
+      <description>When on, the dictation key (org.tuna.shell.keybindings dictate, F9 and XF86Dictate by default) starts and stops dictation in any text field without switching input source. When off, the key is not taken from applications.</description>
+    </key>
     <key name="endpoint" type="s">
       <default>'http://127.0.0.1:8000/v1'</default>
       <summary>Transcription server</summary>
