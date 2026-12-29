@@ -314,7 +314,7 @@ mod wwan_menu;
 
 use quick_layout::{
     quick_settings_drop, quick_settings_grid_ids, quick_settings_held, quick_settings_hide,
-    quick_settings_move, QsMove,
+    quick_settings_move, quick_settings_picks_up, QsMove,
 };
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -2187,10 +2187,7 @@ impl QsGrid {
                 let Some(source) = gesture.widget() else {
                     return;
                 };
-                if !grid.is_held() && dx.hypot(dy) >= QS_DRAG_DISTANCE {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    grid.pick_up(&source, x - dx, y - dy, grid.pressed_in_tray.get());
-                }
+                grid.claim_and_pick_up(gesture, &source, x - dx, y - dy, Some(dx.hypot(dy)));
                 grid.follow(&source, x, y);
             });
         }
@@ -2216,10 +2213,7 @@ impl QsGrid {
                 let (Some(grid), Some(source)) = (grid.upgrade(), gesture.widget()) else {
                     return;
                 };
-                if !grid.is_held() && grid.armed.get() {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    grid.pick_up(&source, x, y, grid.pressed_in_tray.get());
-                }
+                grid.claim_and_pick_up(gesture, &source, x, y, None);
             });
         }
         area.add_controller(drag);
@@ -2240,6 +2234,29 @@ impl QsGrid {
                 None
             }
         })
+    }
+
+    /// Pick up the pressed toggle if `travelled` is enough for that
+    /// (`quick_settings_picks_up`). Only then is `gesture` claimed: any
+    /// other press is left to the widget under it, a slider say.
+    fn claim_and_pick_up(
+        &self,
+        gesture: &impl IsA<gtk::Gesture>,
+        source: &gtk::Widget,
+        x: f64,
+        y: f64,
+        travelled: Option<f64>,
+    ) {
+        if quick_settings_picks_up(
+            self.armed.get(),
+            self.pressed.borrow().is_some(),
+            self.is_held(),
+            travelled,
+            QS_DRAG_DISTANCE,
+        ) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            self.pick_up(source, x, y, self.pressed_in_tray.get());
+        }
     }
 
     fn pick_up(&self, source: &gtk::Widget, x: f64, y: f64, from_tray: bool) {
