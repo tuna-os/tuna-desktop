@@ -420,6 +420,8 @@ pub struct Session {
     pub switch_user: bool,
     /// The administrator allows no lock screen.
     pub never_locks: bool,
+    /// Whether the screen is locked in its orientation; none where it cannot turn.
+    pub orientation_lock: Option<bool>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
     /// More of it, when it is the one that ends the session.
@@ -1000,6 +1002,8 @@ pub enum Cmd {
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
     OpenScreenshot,
+    /// The same from the search, once the overview has closed.
+    ScreenshotFromOverview,
     /// The same to record it, or ends the recording that goes on.
     OpenRecording,
     /// Something of that tool.

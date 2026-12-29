@@ -18,8 +18,7 @@ use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::launcher_entries::accessible_name;
-use crate::layout_guide::Answer;
-use crate::layout_mode;
+use crate::search_extras;
 use crate::session::{App, Cmd, Cmds, Session};
 use crate::spot::Spot;
 use crate::words::{tr, tr_or};
@@ -174,13 +173,15 @@ impl Search {
             return self.open(&id, tx);
         }
         let after_apps = self.selected - found.len();
-        let tours = layout_mode::tours_found(&self.edit.text);
-        if let Some(layout) = tours.get(after_apps) {
-            self.cmds.send(Cmd::CloseOverview);
-            self.cmds.send(Cmd::LayoutTour(Answer::Take(*layout)));
+        let extras = search_extras::found(&self.session, &self.edit.text);
+        if let Some(extra) = extras.get(after_apps) {
+            extra
+                .cmds(&self.session)
+                .into_iter()
+                .for_each(|cmd| self.cmds.send(cmd));
             return;
         }
-        let behind = after_apps - tours.len();
+        let behind = after_apps - extras.len();
         if let Some((program, hit)) = results::listed(&self.session).nth(behind) {
             let open = Do::Result(program.clone(), hit.id.clone());
             self.cmds.send(Cmd::Launcher(open));
@@ -200,17 +201,17 @@ impl Search {
                 .go(place, if forward { At::First } else { At::Last });
         }
         let found = self.session.search(&self.edit.text, RESULTS);
-        let tours = layout_mode::tours_found(&self.edit.text);
-        let count = found.len() + tours.len() + results::listed(&self.session).count();
+        let extras = search_extras::found(&self.session, &self.edit.text);
+        let count = found.len() + extras.len() + results::listed(&self.session).count();
         self.selected = match forward {
             true => (self.selected + 1).min(count.saturating_sub(1)),
             false => self.selected.saturating_sub(1),
         };
         let after_apps = self.selected.checked_sub(found.len());
-        let behind = after_apps.and_then(|n| n.checked_sub(tours.len()));
+        let behind = after_apps.and_then(|n| n.checked_sub(extras.len()));
         let name = match (after_apps, behind) {
             (None, _) => found.get(self.selected).map(|app| app.name.clone()),
-            (Some(n), None) => tours.get(n).map(|l| tr(l.tour_name()).to_string()),
+            (Some(n), None) => extras.get(n).map(|e| e.title(&self.session)),
             (_, Some(n)) => results::listed(&self.session)
                 .nth(n)
                 .map(|(_, hit)| hit.name.clone()),
@@ -298,8 +299,8 @@ fn found(s: &Search, height: f32) -> El {
     let page = col().key("found").w_full().items_center();
     let found = s.session.search(&s.edit.text, RESULTS);
     let others = !s.session.launcher.results.is_empty();
-    let tours = layout_mode::tours_found(&s.edit.text);
-    if found.is_empty() && tours.is_empty() && !others {
+    let extras = search_extras::found(&s.session, &s.edit.text);
+    if found.is_empty() && extras.is_empty() && !others {
         return page
             .child(shell::line(tr_or("No results", "No Results"), shell::large(700.0)).mt(48.0));
     }
@@ -318,27 +319,27 @@ fn found(s: &Search, height: f32) -> El {
         )
         .on_press(move |s: &mut Search, tx: &mut Tx| s.open(&id, tx))
     });
-    let tour_tiles = tours.iter().enumerate().map(|(i, layout)| {
-        let layout = *layout;
+    let extra_tiles = extras.iter().enumerate().map(|(i, extra)| {
+        let extra = *extra;
         let selected = s.selected == apps + i;
-        let name = tr(layout.tour_name());
-        let key = format!("tour-{}", layout.tour_name());
-        shell::app_tile(&key, &name, s.session.icon(None), 96.0, selected).on_press(
+        let title = extra.title(&s.session);
+        let picture = extra.picture(&s.session);
+        shell::app_tile(&extra.key(), &title, picture.as_ref(), 96.0, selected).on_press(
             move |s: &mut Search, _: &mut Tx| {
-                s.cmds.send(Cmd::CloseOverview);
-                s.cmds.send(Cmd::LayoutTour(Answer::Take(layout)));
+                let cmds = extra.cmds(&s.session);
+                cmds.into_iter().for_each(|cmd| s.cmds.send(cmd));
             },
         )
     });
     let mut page = page;
-    let tiles_shown = apps + tours.len();
+    let tiles_shown = apps + extras.len();
     if tiles_shown > 0 {
         page = page.child(
             row()
                 .mt(18.0)
                 .gap(30.0)
                 .hit()
-                .children(tiles.chain(tour_tiles)),
+                .children(tiles.chain(extra_tiles)),
         );
     }
     if !others {
@@ -351,7 +352,7 @@ fn found(s: &Search, height: f32) -> El {
     };
     page.child(results::view(
         &s.session,
-        s.selected.checked_sub(apps),
+        s.selected.checked_sub(tiles_shown),
         height - above,
     ))
 }

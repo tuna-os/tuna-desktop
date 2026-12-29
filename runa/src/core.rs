@@ -1015,6 +1015,7 @@ fn refresh(core: &Shared) {
         let more = extras.map_or_else(Vec::new, |e| e.quick());
         c.session.more = turns.into_iter().chain(more).collect();
         c.session.brightness_menu = c.sensors.as_ref().and_then(|s| s.brightness());
+        c.session.orientation_lock = c.sensors.as_ref().and_then(|s| s.orientation_locked());
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
@@ -2566,6 +2567,9 @@ fn execute(core: &Shared, cmd: Cmd) {
     if let Cmd::OpenScreenshot = cmd {
         return open_screenshot(core, false);
     }
+    if let Cmd::ScreenshotFromOverview = cmd {
+        return screenshot_after_overview(core);
+    }
     if let Cmd::RecordingShown = cmd {
         let recording = core.borrow().recording.clone();
         return recording.iter().for_each(|r| r.shown());
@@ -3783,6 +3787,24 @@ fn complete(core: &Shared, line: String) {
 }
 
 /// Asks for the frozen screen, and opens the tool on it.
+/// GNOME opens the screenshot tool once the overview has hidden, so that it is not in the picture.
+fn screenshot_after_overview(core: &Shared) {
+    const POLL: Duration = Duration::from_millis(50);
+    const GIVE_UP_AFTER_POLLS: u32 = 40;
+    execute(core, Cmd::CloseOverview);
+    let (core, polls) = (core.clone(), std::cell::Cell::new(0));
+    glib::timeout_add_local(POLL, move || {
+        polls.set(polls.get() + 1);
+        if core.borrow().session.overview && polls.get() < GIVE_UP_AFTER_POLLS {
+            return glib::ControlFlow::Continue;
+        }
+        let fade = Duration::from_secs_f32(adw::shell::time(adw::shell::FADE));
+        let core = core.clone();
+        glib::timeout_add_local_once(fade, move || open_screenshot(&core, false));
+        glib::ControlFlow::Break
+    });
+}
+
 fn open_screenshot(core: &Shared, record: bool) {
     let bus = {
         let c = &mut *core.borrow_mut();

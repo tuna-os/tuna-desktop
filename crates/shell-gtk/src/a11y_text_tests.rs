@@ -201,7 +201,7 @@ fn quick_settings(app: &adw::Application) -> Surface {
     let gauge_icon = image();
     gauge_row.append(&gauge_icon);
     let gauge = battery_gauge::Gauge::beside(&gauge_row, &gauge_icon);
-    let (popover, power_saver, tour) = quick_settings_popover(
+    let (popover, power_saver, tour, _) = quick_settings_popover(
         app,
         &shell,
         &notify,

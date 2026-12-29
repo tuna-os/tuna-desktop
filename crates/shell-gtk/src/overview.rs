@@ -24,6 +24,7 @@ use crate::live_apps::LiveApps;
 use crate::switcheroo::Switcheroo;
 
 use crate::providers;
+use crate::system_actions::SystemAction;
 
 /// Layer-shell namespace and contract constants shared with the compositor.
 pub use tuna_shell_control::OVERVIEW_NAMESPACE;
@@ -31,6 +32,13 @@ pub use tuna_shell_control::OVERVIEW_NAMESPACE;
 pub const MAX_RESULTS: usize = 6;
 
 type StartTour = Rc<dyn Fn(crate::layout_mode::Layout)>;
+
+/// What the shell lets the overview's search do with the system actions.
+pub struct SystemActionsHost {
+    pub available: Rc<dyn Fn(SystemAction) -> bool>,
+    pub orientation_locked: Rc<dyn Fn() -> bool>,
+    pub activate: Rc<dyn Fn(SystemAction)>,
+}
 
 /// What the overview asks the rest of the shell to do.
 pub trait OverviewActions {
@@ -933,10 +941,9 @@ fn app_button(entry: &AppEntry, icon_size: i32, with_label: bool) -> gtk::Button
     button
 }
 
-fn tour_button(layout: crate::layout_mode::Layout) -> gtk::Button {
-    let name = layout.tour_name();
+fn result_tile(name: &str, icon_name: &str, widget_name: &str) -> gtk::Button {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let icon = gtk::Image::from_icon_name(layout.icon());
+    let icon = gtk::Image::from_icon_name(icon_name);
     icon.set_pixel_size(96);
     column.append(&icon);
     let label = gtk::Label::new(Some(name));
@@ -950,7 +957,7 @@ fn tour_button(layout: crate::layout_mode::Layout) -> gtk::Button {
     button.set_tooltip_text(Some(name));
     fit_tile_label(&button);
     button.set_size_request(145, 145);
-    button.set_widget_name(&format!("tour-{}", layout.tour_name()));
+    button.set_widget_name(widget_name);
     button
 }
 
@@ -1038,6 +1045,7 @@ pub struct OverviewUi {
     /// Extensions' results, once their host exists.
     extension_search: RefCell<Option<Rc<crate::extension_search::ExtensionSearch>>>,
     start_tour: RefCell<Option<StartTour>>,
+    system_actions: RefCell<Option<Rc<SystemActionsHost>>>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -1401,6 +1409,7 @@ impl OverviewUi {
             _provider_settings: provider_settings,
             extension_search: RefCell::new(None),
             start_tour: RefCell::new(None),
+            system_actions: RefCell::new(None),
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -2203,7 +2212,7 @@ impl OverviewUi {
                 });
             self.results.append(&button);
         }
-        let tours = self.append_tour_tiles(query);
+        let tours = self.append_system_action_tiles(query) + self.append_tour_tiles(query);
         self.results.set_visible(!hits.is_empty() || tours > 0);
         if let Some(diagnostic) = self.public_diagnostic.borrow_mut().as_mut() {
             diagnostic.sample(
@@ -2226,13 +2235,40 @@ impl OverviewUi {
         *self.start_tour.borrow_mut() = Some(Rc::new(start));
     }
 
+    pub fn attach_system_actions(&self, host: SystemActionsHost) {
+        *self.system_actions.borrow_mut() = Some(Rc::new(host));
+    }
+
+    fn append_system_action_tiles(&self, query: &str) -> usize {
+        let Some(host) = self.system_actions.borrow().clone() else {
+            return 0;
+        };
+        let locked = (host.orientation_locked)();
+        let found = crate::system_actions::matching(query, |action| (host.available)(action));
+        for action in &found {
+            let widget_name = format!("system-action-{action:?}");
+            let button = result_tile(&action.title(locked), action.icon(locked), &widget_name);
+            let (host, actions, action) = (host.clone(), self.actions.clone(), *action);
+            button.connect_clicked(move |_| {
+                actions.close_overview();
+                (host.activate)(action);
+            });
+            self.results.append(&button);
+        }
+        found.len()
+    }
+
     fn append_tour_tiles(&self, query: &str) -> usize {
         let Some(start) = self.start_tour.borrow().clone() else {
             return 0;
         };
         let tours = crate::layout_mode::tours_found(query);
         for layout in &tours {
-            let button = tour_button(*layout);
+            let button = result_tile(
+                layout.tour_name(),
+                layout.icon(),
+                &format!("tour-{}", layout.tour_name()),
+            );
             let (start, actions, layout) = (start.clone(), self.actions.clone(), *layout);
             button.connect_clicked(move |_| {
                 actions.close_overview();

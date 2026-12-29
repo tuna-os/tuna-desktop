@@ -6668,6 +6668,21 @@ dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -
 [ "$dims" = "$WIDTH,$HEIGHT" ] || fail G-SCREENSHOT-UI "the Screen capture is $dims, not $WIDTH,$HEIGHT"
 pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save the whole screen"
 
+xdotool key Super_L
+cstate '.overview_open' "overview for the system actions search" ||
+    fail G-SYSTEM-ACTIONS-SEARCH "the overview did not open"
+xdotool type --delay 40 "screenshot"
+a11y_until "$ARTIFACTS/a11y-system-actions.json" 'any(.[]; .showing and .name == "Take a Screenshot")' ||
+    fail G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview did not list Take a Screenshot"
+scrot -o "$ARTIFACTS/24p-system-actions-search.png" >/dev/null
+xdotool key Return
+cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") and (.overview_open | not)' "the screenshot UI from the search" 15 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Return on Take a Screenshot did not close the overview and open the screenshot UI"
+xdotool key Escape
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed after the search" 5 ||
+    fail G-SYSTEM-ACTIONS-SEARCH "Escape did not close the screenshot UI"
+pass G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview lists Take a Screenshot, and Return on it closes the overview and opens the screenshot UI"
+
 screenshot_keys_proof
 keyboard_screenshot_proof
 

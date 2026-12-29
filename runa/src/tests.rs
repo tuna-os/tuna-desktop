@@ -289,12 +289,16 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
 }
 
 fn search() -> Surface<Search> {
+    search_in(session())
+}
+
+fn search_in(session: Session) -> Surface<Search> {
     let make = |session, cmds| {
         let mut search = Search::new(cmds, Keys::default());
         _ = search.set(session);
         search
     };
-    let mut search = Surface::new(make, overview::search, (980.0, 240.0), session());
+    let mut search = Surface::new(make, overview::search, (980.0, 240.0), session);
     search.runtime.update(Search::focus);
     search.settle();
     search
@@ -440,14 +444,56 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
 
+fn type_in(search: &mut Surface<Search>, text: &str) {
+    for key in text.chars() {
+        search.press(Key::Text(key.to_string()));
+    }
+}
+
+#[test]
+fn searching_for_screenshot_offers_the_tool_after_the_overview() {
+    let mut search = search();
+    type_in(&mut search, "screenshot");
+    search.commands();
+    assert_eq!(
+        search.click("system-Screenshot"),
+        [Cmd::ScreenshotFromOverview]
+    );
+    assert_eq!(search.press(Key::Enter), [Cmd::ScreenshotFromOverview]);
+}
+
+#[test]
+fn system_actions_are_found_only_where_the_menus_offer_them() {
+    let mut idle = search();
+    type_in(&mut idle, "power off");
+    assert!(idle.runtime.find("system-PowerOff").is_none());
+    let mut offered = session();
+    offered.power = vec![PowerAction::PowerOff, PowerAction::Suspend];
+    offered.orientation_lock = Some(true);
+    let mut search = search_in(offered);
+    type_in(&mut search, "power off");
+    search.commands();
+    let power = [Cmd::CloseOverview, Cmd::Power(PowerAction::PowerOff)];
+    assert_eq!(search.click("system-PowerOff"), power);
+    let mut search = search_in({
+        let mut s = session();
+        s.orientation_lock = Some(true);
+        s
+    });
+    type_in(&mut search, "rotation");
+    let unlock = [
+        Cmd::CloseOverview,
+        Cmd::Follow(crate::sensors::Follow::Rotation(true)),
+    ];
+    assert_eq!(search.click("system-LockOrientation"), unlock);
+}
+
 #[test]
 fn searching_for_a_tour_offers_it() {
     use crate::layout_guide::Answer;
     use crate::layout_mode::Layout;
     let mut search = search();
-    for key in "scrolling tour".chars() {
-        search.press(Key::Text(key.to_string()));
-    }
+    type_in(&mut search, "scrolling tour");
     assert!(search.runtime.find("tour-Scrolling Tour").is_some());
     assert!(search.runtime.find("tour-Mosaic Tour").is_none());
     search.commands();
