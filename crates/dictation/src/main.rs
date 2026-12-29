@@ -142,7 +142,7 @@ struct Engine {
 type Shared = Rc<RefCell<Engine>>;
 
 thread_local! {
-    static CURRENT: RefCell<std::rc::Weak<RefCell<Engine>>> = RefCell::new(std::rc::Weak::new());
+    static CURRENT: RefCell<std::rc::Weak<RefCell<Engine>>> = const { RefCell::new(std::rc::Weak::new()) };
 }
 
 const IBUS_FAKE_CLIENT: &str = "fake";
