@@ -229,13 +229,17 @@ def classify(name, previous, covered, evidence):
         return UNKNOWN
     if not covered:
         return UNKNOWN
-    results = [({job["conclusion"] for job in jobs if job["name"] == name}, complete)
+    results = [([job for job in jobs if job["name"] == name], complete)
                for jobs, complete in evidence]
-    if any(conclusions & FAILED for conclusions, _ in results):
+    if any(job["conclusion"] in FAILED for jobs, _ in results for job in jobs):
         return BEFORE_MERGE
     if not all(complete for _, complete in results):
         return UNKNOWN
-    return PASSED if all("success" in conclusions for conclusions, _ in results) else NOT_RUN
+    passed = [any(job["conclusion"] == "success" for job in jobs) for jobs, _ in results]
+    # One that started and did not finish may have been about to fail.
+    if any(not ok and any(map(occupied_runner, jobs)) for ok, (jobs, _) in zip(passed, results)):
+        return UNKNOWN
+    return PASSED if all(passed) else NOT_RUN
 
 
 def conclusions(run, jobs):
@@ -259,13 +263,17 @@ def collect(api, repo, since, until, max_requests=MAX_REQUESTS):
         incomplete.add(f"only {len(runs)} of {total} push runs are listed; use a shorter range")
 
     full_runs, light_runs, by_job, catches, never_started = [], [], {}, [], 0
-    counts = dict.fromkeys(CLASSES, 0)
+    counts, cancelled = dict.fromkeys(CLASSES, 0), []
 
     def finish(waiting, previous):
         """Classify the failures of a full run, now that PREVIOUS is known."""
         entry, jobs = waiting
         url = entry["url"]
         failed = sorted({job["name"] for job in jobs if job["conclusion"] in FAILED} - AGGREGATES)
+        # A hung job ends cancelled, and so does one a person stopped: the cause
+        # is unknown, so these are listed apart and not classified.
+        stopped = sorted({job["name"] for job in jobs
+                          if job["conclusion"] == "cancelled" and occupied_runner(job)} - AGGREGATES)
         covered, evidence = [], []
         if previous is None:
             incomplete.add(f"{url}: no known previous full run")
@@ -278,11 +286,16 @@ def collect(api, repo, since, until, max_requests=MAX_REQUESTS):
         if previous and any(previous[1].get(name, "success") == "success" for name in failed):
             evidence = [before_merge_jobs(reader, commit, incomplete) for commit in covered]
         shas = [commit["sha"] for commit in covered]
-        entry.update(covered_commits=shas, failed_jobs=[])
+        entry.update(covered_commits=shas, failed_jobs=[], cancelled_jobs=stopped)
+        cancelled[:0] = [{"job": name, "url": url, "covered_commits": shas} for name in stopped]
         caught = []
         for name in failed:
             found = classify(name, previous and previous[1], shas, evidence)
             counts[found] += 1
+            # Without the commits, or after a stop, why is already noted.
+            if found == UNKNOWN and shas and not reader.stopped:
+                incomplete.add(f"{url}: {name} cannot be judged: an earlier run of it did not finish "
+                               "or could not be read")
             entry["failed_jobs"].append({"job": name, "classification": found})
             if found in (PASSED, NOT_RUN):
                 caught.append({"job": name, "classification": found, "url": url, "covered_commits": shas})
@@ -358,7 +371,7 @@ def collect(api, repo, since, until, max_requests=MAX_REQUESTS):
             "minutes_by_job": {name: {runner: {kind: round(value, 1) for kind, value in spent.items()}
                                       for runner, spent in sorted(runners.items())}
                                for name, runners in sorted(by_job.items())},
-            "counts": counts, "push_only_catches": catches, "incomplete": sorted(incomplete)}
+            "counts": counts, "push_only_catches": catches, "cancelled": cancelled, "incomplete": sorted(incomplete)}
 
 
 def markdown(report):
@@ -373,6 +386,8 @@ def markdown(report):
     lines += [f"- {report['superseded_runs']} push runs never started a job (such as one superseded while pending); "
               "they are neither full nor light",
               f"- New failures caught only by the push battery: {len(report['push_only_catches'])}",
+              "- Jobs cancelled after starting in a full run, cause unknown: "
+              f"{len(report['cancelled'])}; a hung job ends this way, and they are in no other count",
               f"- API requests made: {report['requests']}", "",
               "A standing red is matched by job name, not by cause. Aggregate jobs "
               f"({', '.join(sorted(AGGREGATES))}) are not classified.", "",
@@ -382,10 +397,16 @@ def markdown(report):
     for catch in report["push_only_catches"]:
         commits = ", ".join(sha[:9] for sha in catch["covered_commits"])
         lines.append(f"- `{catch['job']}` ({catch['classification']}): {catch['url']}, covering {commits}")
+    lines += ["", "## Cancelled after starting, cause unknown", ""]
+    for entry in report["cancelled"]:
+        commits = ", ".join(sha[:9] for sha in entry["covered_commits"])
+        lines.append(f"- `{entry['job']}`: {entry['url']}, covering {commits or 'unknown commits'}")
     lines += ["", "## Full runs", "", "| Run | Hosted min | Self-hosted min | Failed jobs |",
               "| --- | ---: | ---: | --- |"]
     for run in report["full_runs"]:
         failed = "; ".join(f"{job['job']}: {job['classification']}" for job in run["failed_jobs"])
+        if run["cancelled_jobs"]:
+            failed = "; ".join(filter(None, [failed, f"cancelled: {', '.join(run['cancelled_jobs'])}"]))
         minutes = run["runner_minutes"]
         lines.append(f"| {run['url']} | {minutes['hosted']:.1f} | {minutes['self-hosted']:.1f} | {failed or 'none'} |")
     lines += ["", "## Runner-minutes by job", "", "| Job | Runner | Full runs | Light runs |",

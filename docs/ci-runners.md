@@ -592,6 +592,14 @@ two of those, passed and not run, count as caught by the push battery alone.
 Missing data is listed as incomplete, never counted as a pass. It only reads
 the API.
 
+A hung job ends `cancelled` when `timeout-minutes` stops it. A job of a full run
+that was cancelled after it reached a runner is listed and counted apart, cause
+unknown, and is not a catch: read those runs before deciding. `ci.yml` turns
+fail-fast off on push, so none of them was stopped by a failed matrix sibling. A
+job that started before merge and did not finish, with no pass on that commit, is
+unknown rather than not run. A shard and the job that joins its shards are
+counted as two failures.
+
 Hosted and self-hosted runner-minutes are reported apart, told from each job's
 labels; hosted is the figure to compare with #3672's. A push run cancelled while
 it was still pending, superseded by the next push, never started: it is counted

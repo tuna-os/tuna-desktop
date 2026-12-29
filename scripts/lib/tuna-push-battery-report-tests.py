@@ -4,6 +4,7 @@ import datetime
 import importlib.machinery
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -137,6 +138,49 @@ class Report(unittest.TestCase):
         api.jobs[10] = [job("queued", "failure")]
         report = self.collect(api)
         self.assertEqual(classes(report)["passed"], m.NOT_RUN)
+
+    def test_a_job_cancelled_after_it_started_in_a_full_run_is_listed(self):
+        api = scenario()
+        # hung ran until its timeout; queued-only never reached a runner. ci.yml
+        # turns fail-fast off on push, so a failed sibling does not explain leg (2).
+        api.jobs[3] = full(job("hung", "cancelled", 45, runner_name="r"), job("queued-only", "cancelled"),
+                           job("leg (1)", "failure"), job("leg (2)", "cancelled", steps=[{"number": 1}]),
+                           job("ci-gate", "cancelled", runner_name="r"))
+        report = self.collect(api)
+        self.assertEqual(report["full_runs"][0]["cancelled_jobs"], ["hung", "leg (2)"])
+        self.assertEqual([(c["job"], c["url"], c["covered_commits"]) for c in report["cancelled"]],
+                         [(name, "https://x/runs/3", ["b", "c"]) for name in ("hung", "leg (2)")])
+        self.assertEqual(classes(report), {"leg (1)": m.NOT_RUN})
+        text = m.markdown(report)
+        self.assertIn("cancelled after starting in a full run, cause unknown: 2", text)
+        self.assertIn("- `hung`: https://x/runs/3", text)
+        self.assertIn("cancelled: hung, leg (2)", text)
+
+    def test_fail_fast_cannot_stop_a_leg_of_a_push_run(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        found = re.findall(r"^ +fail-fast: (.*)$", workflow, re.MULTILINE)
+        self.assertEqual(len(found), len(re.findall(r"^ +matrix:", workflow, re.MULTILINE)))
+        self.assertLessEqual(set(found), {"false", "${{ github.event_name == 'pull_request' }}"})
+
+    def test_a_job_that_did_not_finish_before_merge_is_unknown(self):
+        started = {"runner_name": "r"}
+        for conclusion, more, expected in (("cancelled", started, m.UNKNOWN), (None, started, m.UNKNOWN),
+                                           ("cancelled", {}, m.NOT_RUN), ("skipped", {}, m.NOT_RUN)):
+            with self.subTest(conclusion=conclusion, more=more):
+                api = scenario()
+                api.jobs[10] = [job("passed", conclusion, 45, **more)]
+                api.jobs[11] = [job("passed", conclusion, 45, **more)]
+                report = self.collect(api)
+                self.assertEqual(classes(report)["passed"], expected)
+                self.assertEqual("passed" in [c["job"] for c in report["push_only_catches"]], expected == m.NOT_RUN)
+                self.assertEqual(any("passed cannot be judged" in n for n in report["incomplete"]),
+                                 expected == m.UNKNOWN)
+
+    def test_a_pass_or_a_failure_outweighs_a_cancelled_attempt_before_merge(self):
+        for other, expected in (("success", m.PASSED), ("failure", m.BEFORE_MERGE)):
+            api = scenario()
+            api.jobs[10] = [job("passed", "cancelled", runner_name="r"), job("passed", other)]
+            self.assertEqual(classes(self.collect(api))["passed"], expected)
 
     def test_missing_data_is_reported_and_never_a_pass(self):
         for broken in ("actions/runs/11/jobs", "/commits/b/pulls", "compare/"):
