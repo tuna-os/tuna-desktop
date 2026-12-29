@@ -25,7 +25,7 @@ use tuna_extension::protocol::{
     Event, FrameError, FrameReader, MenuItem, NotifyAction, SearchResult,
 };
 use tuna_extension::supervisor::Decision;
-use tuna_extension::system_status::{Monitor, Topic};
+use tuna_extension::system_status::{Monitor, Topic, POLL};
 use tuna_extension::tray::SupersedeRule;
 use tuna_extension::{supervisor, Capability};
 
@@ -164,6 +164,8 @@ pub struct Core {
     breadcrumb_timer: Cell<bool>,
     /// Detects what `read-system-status` extensions subscribe to.
     pub(super) monitor: RefCell<Monitor>,
+    /// A status poll is due: only while something is subscribed.
+    status_due: Cell<bool>,
 }
 
 /// What a shell does for the extensions that run. Everything here has
@@ -212,6 +214,7 @@ impl Core {
             breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
             breadcrumb_timer: Cell::new(false),
             monitor: RefCell::new(Monitor::from_env()),
+            status_due: Cell::new(false),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -1104,7 +1107,6 @@ impl Core {
                 Err(fault) => self.fault(&id, generation, fault),
             }
         }
-        self.send_status(Instant::now());
     }
 
     /// Read the subscribed topics and send each extension what it is
@@ -1118,6 +1120,15 @@ impl Core {
             .collect();
         if topics.is_empty() {
             return;
+        }
+        if !self.status_due.replace(true) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(POLL, move || {
+                if let Some(host) = weak.upgrade() {
+                    host.status_due.set(false);
+                    host.send_status(Instant::now());
+                }
+            });
         }
         let readings = self.monitor.borrow_mut().read(&topics, now);
         let due: Vec<(String, Vec<Event>)> = self
