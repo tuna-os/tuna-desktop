@@ -970,7 +970,8 @@ pub struct Watched {
     mutter: Option<gio::Settings>,
     clipboard: Option<gio::Settings>,
     strip: Option<gio::Settings>,
-    dictation: Option<gio::Settings>,
+    /// Set by Runa only: the dictation key's switch, watched and listed.
+    pub dictation: Option<gio::Settings>,
 }
 
 impl Watched {
@@ -985,15 +986,6 @@ impl Watched {
             clipboard: clipboard::settings(),
             strip: schema(STRIP_SCHEMA),
             dictation: None,
-        }
-    }
-
-    /// Also watches and lists the dictation key, which only Runa grabs.
-    #[allow(dead_code)]
-    pub fn with_dictation() -> Self {
-        Self {
-            dictation: tuna_ibus::dictation::settings(),
-            ..Self::new()
         }
     }
 

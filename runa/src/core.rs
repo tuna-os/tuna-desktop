@@ -464,7 +464,7 @@ fn run(
         stuck: Vec::new(),
         programs: None,
         daemon: None,
-        listed: Rc::new(shortcuts_overlay::Watched::with_dictation()),
+        listed: Rc::new(watched_with_dictation()),
         auth: Auth::default(),
         portrait: None,
         account: None,
@@ -3638,6 +3638,12 @@ fn answer(core: &Shared, asked: Asked) {
             execute(core, Cmd::AppGrid(true));
         }
     }
+}
+
+fn watched_with_dictation() -> shortcuts_overlay::Watched {
+    let mut watched = shortcuts_overlay::Watched::new();
+    watched.dictation = tuna_ibus::dictation::settings();
+    watched
 }
 
 /// Asks the compositor for the shell's keys.
