@@ -3694,6 +3694,27 @@ mod group_tests {
         assert_eq!(rule.trim(), "padding-right: 12px;");
     }
 
+    /// GNOME 51's banner shadow, measured in the paired capture's frames
+    /// (P-NT-03, state 26, 26b, 26c): it falls off over 8 px at the sides
+    /// and 10 px below the card (RGB blue 255 against 205 at the card's
+    /// edge, to bare wallpaper), where Tuna's `0 2px 4px 2px` fell off over
+    /// 4 px at the sides and 7 below. A surface clips its shadow, so the
+    /// banner's margin leaves the room: the sides and bottom hold the whole
+    /// falloff, and the top 4 px sit under the bar as GNOME's do.
+    #[test]
+    fn a_banners_shadow_falls_off_like_gnomes() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the banner's first rule");
+        assert_eq!(
+            rule.split_whitespace().collect::<Vec<_>>().join(" "),
+            "margin: 4px 10px 12px; box-shadow: 0 2px 6px 4px rgba(0, 0, 0, 0.2);"
+        );
+    }
+
     #[test]
     fn a_banners_expand_button_shows_only_under_the_pointer() {
         let banner = ExpandLook::banner(false);
@@ -5122,7 +5143,7 @@ mod gtk_action_lifecycle_tests {
         prove_banner_header_and_actions(&ui, &center);
         window.close();
         ui.banner_window.close();
-        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width, leave their shadow 10 px at the sides and 12 below the card, and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
     }
 
     /// GNOME 51's banner (P-NT-03's capture): no expand button while the
@@ -5170,6 +5191,11 @@ mod gtk_action_lifecycle_tests {
         assert!(collapsed_body.layout().is_ellipsized());
         assert_eq!(collapsed_banner.width(), 513);
         assert_eq!(collapsed_body.width(), 481);
+        // The card's margins leave its shadow room (`a_banners_shadow_falls_off_like_gnomes`):
+        // 10 px a side, 4 px above and 12 below, with the card still
+        // 4 px under the bar and centred.
+        assert_eq!(ui.banner_box.width() - collapsed_banner.width(), 20);
+        assert_eq!(ui.banner_box.height() - collapsed_banner.height(), 16);
         ui.remove(&[collapsed_id]);
         settle(ui);
         // The first two fit in equal shares. The long labels do not: those

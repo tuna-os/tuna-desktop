@@ -1015,9 +1015,16 @@ window.tuna-banners {
   font-size: 11pt;
 }
 
+/* gnome-shell 51.0 draws `.notification-banner` with `margin: 4px` and
+   `box-shadow: 0 2px 4px 2px rgba(0, 0, 0, 0.2)`; St's blur falls off
+   over 8 px at the sides and 10 px below the card, GTK's over fewer for
+   the same numbers. `0 2px 6px 4px` matches GNOME's measured falloff
+   under GTK's cairo renderer (P-NT-03). The surface clips a shadow at its
+   edge, so the sides and bottom margins hold all of it; the top keeps 4px
+   under the bar, where GNOME's shadow also ends. */
 .message.banner {
-  margin: 4px;
-  box-shadow: 0 2px 4px 2px rgba(0, 0, 0, 0.2);
+  margin: 4px 10px 12px;
+  box-shadow: 0 2px 6px 4px rgba(0, 0, 0, 0.2);
 }
 
 /* A banner's actions span the card, 11px in from its sides and bottom
