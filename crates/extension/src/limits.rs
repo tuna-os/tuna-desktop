@@ -104,6 +104,29 @@ mod tests {
         assert_eq!(HEARTBEAT_SECONDS, 30);
     }
 
+    /// A hang shows at the second ping, so the heartbeat decides how far
+    /// apart the failures of an extension that always hangs are. They must
+    /// still all fall inside the restart budget's window.
+    #[test]
+    fn repeated_hangs_spend_the_restart_budget() {
+        use crate::supervisor::{Decision, RestartBudget};
+        use std::time::{Duration, Instant};
+
+        // The slowest cycle: a hello at the last moment, then two pings.
+        let hang = Duration::from_secs(HELLO_TIMEOUT_SECONDS + 2 * HEARTBEAT_SECONDS);
+        let mut budget = RestartBudget::new();
+        let mut now = Instant::now() + hang;
+        let mut restarts = 0;
+        while let Decision::RestartAfter(delay) = budget.failed(now) {
+            restarts += 1;
+            assert!(
+                restarts <= crate::supervisor::MAX_RESTARTS,
+                "a hung extension is restarted for ever"
+            );
+            now += delay + hang;
+        }
+    }
+
     #[test]
     fn icon_names_are_theme_names_only() {
         assert!(valid_icon_name("network-vpn-symbolic"));

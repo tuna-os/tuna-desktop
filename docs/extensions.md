@@ -356,7 +356,7 @@ method to start an arbitrary executable.
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 30 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
-| Restarts | 3 within 60 s, after 1, 2 and 4 s, then off for the session |
+| Restarts | 3 within 4 minutes, after 1, 2 and 4 s, then off for the session |
 
 A crash, hang, malformed or oversized frame, flood, spoofed id or
 undeclared capability counts as one failure

@@ -28,7 +28,7 @@ Move the broker and supervisor into a small process,
 **Who starts and supervises it.** The compositor starts the broker next
 to the shell it supervises, so a shell restart does not touch it. The
 broker is supervised with the extension restart policy: three restarts
-in 60 s with 1, 2, 4 s backoff, then off for the session
+in 4 minutes with 1, 2, 4 s backoff, then off for the session
 (`RestartBudget`). The broker is not a trusted identity of its own: it
 runs as the user, as the shell does ([ADR 0010](0010-same-uid-trusted-identity.md)).
 

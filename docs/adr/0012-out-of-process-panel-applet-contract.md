@@ -224,9 +224,10 @@ in these ways:
   `$XDG_RUNTIME_DIR/tuna-applet.sock` path, so there is no peer to
   authenticate.
 - Frames carry JSON rather than postcard, limited to 64 KiB.
-- The restart budget is 3 restarts in 60 s, with backoff of 1, 2 and
-  4 s. The heartbeat is a ping every 30 s (5 s until #1542: it woke the
-  shell and every extension).
+- The restart budget is 3 restarts in 4 minutes, with backoff of 1, 2 and
+  4 s. The heartbeat is a ping every 30 s (until #1542 it was 5 s, which
+  woke the shell and every extension, and the window was 60 s). The window
+  is long enough for an extension that always hangs to spend the budget.
 - v1 adds Quick Settings toggles, notifications and tray-item
   superseding as capabilities.
 
