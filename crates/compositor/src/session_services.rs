@@ -371,20 +371,19 @@ fn bring_up(
     alive: &AtomicBool,
     run: &mut Runner<'_>,
     sleep: &mut dyn FnMut(Duration),
-    bus: &mut dyn SessionBus,
+    names: &mut dyn NameWatch,
 ) {
-    let environment_imported = bus.now();
-    if !start_graphical_session(alive, run, bus, environment_imported) {
+    if !start_graphical_session(alive, run) {
         return;
     }
     let session_registered = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
-    if bus.wait_for_owner(alive, SHELL_NAME).is_some() {
+    if names.wait_for_owner(alive, SHELL_NAME) {
         if !session_registered {
             let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
         }
         let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_DISPLAY, "display");
-        if let Some(screen_saver_owned) = bus.wait_for_owner(alive, SCREEN_SAVER_NAME) {
-            refresh_inhibit_portal(run, bus, screen_saver_owned);
+        if names.wait_for_owner(alive, SCREEN_SAVER_NAME) {
+            refresh_inhibit_portal(run);
         }
     }
 }
@@ -393,8 +392,6 @@ fn bring_up(
 const SHELL_NAME: &str = "org.gnome.Shell";
 /// GNOME's screen saver, which the shell serves.
 const SCREEN_SAVER_NAME: &str = "org.gnome.ScreenSaver";
-const INHIBIT_PORTAL_UNIT: &str = "xdg-desktop-portal-gtk.service";
-const PORTAL_UNIT: &str = "xdg-desktop-portal.service";
 
 /// xdg-desktop-portal-gtk serves the Inhibit portal (GNOME 51's
 /// gnome-portals.conf; xdg-desktop-portal-gnome has none). It picks how
@@ -407,12 +404,8 @@ const PORTAL_UNIT: &str = "xdg-desktop-portal.service";
 /// starts it before the shell has taken `org.gnome.ScreenSaver` (on GNOME
 /// the shell is up before any portal), so once the shell has, a backend
 /// that already runs is restarted to choose again; one not yet started
-/// will choose right by itself (#1532). A backend that started after the
-/// screen saver was owned has chosen right already and is left alone.
-fn refresh_inhibit_portal(run: &mut Runner<'_>, bus: &mut dyn SessionBus, screen_saver_owned: u64) {
-    if !bus.started_before(INHIBIT_PORTAL_UNIT, screen_saver_owned) {
-        return;
-    }
+/// will choose right by itself (#1532).
+fn refresh_inhibit_portal(run: &mut Runner<'_>) {
     if run(
         "systemctl",
         &argv(&[
@@ -428,15 +421,9 @@ fn refresh_inhibit_portal(run: &mut Runner<'_>, bus: &mut dyn SessionBus, screen
     }
 }
 
-/// Start tuna-session.target, then clear failed portal backends and restart
-/// a portal that predates `environment_imported`. False when shutdown
-/// overtook it.
-fn start_graphical_session(
-    alive: &AtomicBool,
-    run: &mut Runner<'_>,
-    bus: &mut dyn SessionBus,
-    environment_imported: u64,
-) -> bool {
+/// Start tuna-session.target, then clear and refresh portal backends that
+/// were activated before it existed. False when shutdown overtook it.
+fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     if !alive.load(Ordering::Acquire) {
         return false;
     }
@@ -457,10 +444,8 @@ fn start_graphical_session(
     }
     // A portal backend activated before graphical-session.target (which
     // xdg-desktop-portal-gnome requires) failed or hit its start limit.
-    // Clear that and restart a frontend that started before the environment
-    // import, so it picks Tuna Desktop's backends using the imported desktop.
-    // One the shell's own request started later has the right environment,
-    // and restarting it would kill that activation.
+    // Clear that and refresh the frontend so it picks Tuna Desktop's
+    // backends using the imported desktop.
     let _ = run(
         "systemctl",
         &argv(&[
@@ -470,36 +455,30 @@ fn start_graphical_session(
             "xdg-desktop-portal-gnome.service",
         ]),
     );
-    if bus.started_before(PORTAL_UNIT, environment_imported)
-        && run(
-            "systemctl",
-            &argv(&["--user", "--no-block", "restart", PORTAL_UNIT]),
-        )
-    {
+    if run(
+        "systemctl",
+        &argv(&[
+            "--user",
+            "--no-block",
+            "restart",
+            "xdg-desktop-portal.service",
+        ]),
+    ) {
         eprintln!("tuna-compositor: session services: portals refreshed");
     }
     true
 }
 
-/// The session bus and systemd facts [`bring_up`] decides on. Times are
-/// `CLOCK_MONOTONIC` microseconds, the clock of systemd's unit timestamps.
-trait SessionBus {
-    fn now(&mut self) -> u64;
-    /// Wait, for as long as the session lives, until `name` has an owner;
-    /// the time it was seen owned. None when the session ended first.
-    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> Option<u64>;
-    /// Whether `unit` is running and was started before `moment`.
-    fn started_before(&mut self, unit: &str, moment: u64) -> bool;
+/// Waits for session bus names.
+trait NameWatch {
+    /// Wait, for as long as the session lives, until `name` has an owner.
+    /// False when the session ended first.
+    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool;
 }
 
 #[derive(Default)]
 struct SystemBus {
     connection: Option<zbus::Connection>,
-}
-
-fn monotonic_micros() -> u64 {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
 }
 
 impl SystemBus {
@@ -517,25 +496,29 @@ impl SystemBus {
     }
 }
 
-impl SessionBus for SystemBus {
-    fn now(&mut self) -> u64 {
-        monotonic_micros()
-    }
-
-    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> Option<u64> {
-        let connection = self.connect(alive)?;
+impl NameWatch for SystemBus {
+    fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool {
+        let Some(connection) = self.connect(alive) else {
+            return false;
+        };
         let mut reported = false;
         let started = Instant::now();
         zbus::block_on(async {
             use futures_lite::{future, StreamExt as _};
-            let proxy = zbus::fdo::DBusProxy::new(&connection).await.ok()?;
-            let mut changes = proxy
+            let Ok(proxy) = zbus::fdo::DBusProxy::new(&connection).await else {
+                return false;
+            };
+            let Ok(mut changes) = proxy
                 .receive_name_owner_changed_with_args(&[(0, name)])
                 .await
-                .ok()?;
-            let bus_name = zbus::names::BusName::try_from(name).ok()?;
+            else {
+                return false;
+            };
+            let Ok(bus_name) = zbus::names::BusName::try_from(name) else {
+                return false;
+            };
             if proxy.name_has_owner(bus_name).await.unwrap_or(false) {
-                return Some(monotonic_micros());
+                return true;
             }
             while alive.load(Ordering::Acquire) {
                 let change = future::or(changes.next(), async {
@@ -543,11 +526,9 @@ impl SessionBus for SystemBus {
                     None
                 })
                 .await;
-                if change
-                    .and_then(|signal| signal.args().ok().map(|a| a.new_owner().is_some()))
-                    .unwrap_or(false)
+                if change.is_some_and(|signal| signal.args().is_ok_and(|a| a.new_owner().is_some()))
                 {
-                    return Some(monotonic_micros());
+                    return true;
                 }
                 if !reported && started.elapsed() >= SHELL_LATE {
                     reported = true;
@@ -556,41 +537,9 @@ impl SessionBus for SystemBus {
                     );
                 }
             }
-            None
+            false
         })
     }
-
-    fn started_before(&mut self, unit: &str, moment: u64) -> bool {
-        let Ok(output) = Command::new("systemctl")
-            .args([
-                "--user",
-                "show",
-                "--property=ActiveState,InactiveExitTimestampMonotonic",
-                unit,
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return true;
-        };
-        unit_started_before(&String::from_utf8_lossy(&output.stdout), moment)
-    }
-}
-
-/// `systemctl show` output for a unit. An unreadable start time counts as
-/// before `moment`, which restarts the unit.
-fn unit_started_before(show: &str, moment: u64) -> bool {
-    let property = |name: &str| {
-        show.lines()
-            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
-    };
-    let running = matches!(
-        property("ActiveState"),
-        Some("active" | "activating" | "reloading")
-    );
-    let started = property("InactiveExitTimestampMonotonic").and_then(|t| t.parse::<u64>().ok());
-    running && started.is_none_or(|t| t < moment)
 }
 
 const GDM_REGISTER_SESSION: &str = "org.gnome.DisplayManager.Manager.RegisterSession";
@@ -868,17 +817,9 @@ mod tests {
 
     struct OwnedAtOnce;
 
-    impl SessionBus for OwnedAtOnce {
-        fn now(&mut self) -> u64 {
-            0
-        }
-
-        fn wait_for_owner(&mut self, _: &AtomicBool, _: &str) -> Option<u64> {
-            Some(0)
-        }
-
-        fn started_before(&mut self, _: &str, _: u64) -> bool {
-            false
+    impl NameWatch for OwnedAtOnce {
+        fn wait_for_owner(&mut self, _: &AtomicBool, _: &str) -> bool {
+            true
         }
     }
 
@@ -886,15 +827,10 @@ mod tests {
         calls: &'a std::cell::RefCell<Vec<String>>,
         shell_owned: bool,
         screen_saver_owned: bool,
-        stale_portals: bool,
     }
 
-    impl SessionBus for FakeBus<'_> {
-        fn now(&mut self) -> u64 {
-            1_000
-        }
-
-        fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> Option<u64> {
+    impl NameWatch for FakeBus<'_> {
+        fn wait_for_owner(&mut self, alive: &AtomicBool, name: &str) -> bool {
             self.calls.borrow_mut().push(format!("wait {name}"));
             let owned = match name {
                 "org.gnome.Shell" => self.shell_owned,
@@ -903,43 +839,31 @@ mod tests {
             if !owned {
                 alive.store(false, Ordering::Release);
             }
-            owned.then_some(2_000)
-        }
-
-        fn started_before(&mut self, unit: &str, moment: u64) -> bool {
-            self.calls
-                .borrow_mut()
-                .push(format!("started before {moment}: {unit}"));
-            self.stale_portals
+            owned
         }
     }
 
     const INHIBIT_PORTAL: &str =
         "systemctl --user --no-block try-restart xdg-desktop-portal-gtk.service";
 
-    fn session_names(
-        shell_owned: bool,
-        screen_saver_owned: bool,
-        stale_portals: bool,
-    ) -> Vec<String> {
+    fn session_names(shell_owned: bool, screen_saver_owned: bool) -> Vec<String> {
         let alive = AtomicBool::new(true);
         let calls = std::cell::RefCell::new(Vec::new());
-        let mut bus = FakeBus {
+        let mut names = FakeBus {
             calls: &calls,
             shell_owned,
             screen_saver_owned,
-            stale_portals,
         };
         let mut run = |program: &str, args: &[String]| {
             calls.borrow_mut().push(line(program, args));
             true
         };
-        bring_up(&alive, &mut run, &mut |_| {}, &mut bus);
+        bring_up(&alive, &mut run, &mut |_| {}, &mut names);
         calls.into_inner()
     }
 
     fn session(shell_owned: bool) -> Vec<String> {
-        session_names(shell_owned, shell_owned, true)
+        session_names(shell_owned, shell_owned)
     }
 
     #[test]
@@ -960,17 +884,11 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.contains(START)).count(), 1);
     }
 
-    #[test]
-    fn a_portal_the_shell_started_after_the_environment_import_is_not_restarted() {
-        let calls = session_names(true, true, false);
-        assert!(!calls.iter().any(|c| c.contains(PORTALS)), "{calls:#?}");
-        assert!(position(&calls, "started before 1000: xdg-desktop-portal.service") > 0);
-    }
-
-    /// #1532: a portal-gtk that started before the shell owned
-    /// `org.gnome.ScreenSaver` settled for the idle-only
-    /// `org.freedesktop.ScreenSaver` inhibitor. It is restarted, once, to
-    /// choose `org.gnome.SessionManager`.
+    /// #1532: the portal refresh starts xdg-desktop-portal-gtk before the
+    /// shell owns `org.gnome.ScreenSaver`, so it settled for the
+    /// idle-only `org.freedesktop.ScreenSaver` inhibitor. Once the shell
+    /// owns it, a running backend is restarted, once, to choose
+    /// `org.gnome.SessionManager`.
     #[test]
     fn the_inhibit_portal_backend_starts_again_once_the_shells_screen_saver_is_up() {
         let calls = session(true);
@@ -978,25 +896,16 @@ mod tests {
         let wait = position(&calls, "wait org.gnome.ScreenSaver");
         let restart = position(&calls, INHIBIT_PORTAL);
         assert!(register_display < wait && wait < restart, "{calls:#?}");
-        assert!(
-            calls.contains(&"started before 2000: xdg-desktop-portal-gtk.service".to_owned()),
-            "{calls:#?}"
-        );
         assert_eq!(restart, calls.len() - 1, "{calls:#?}");
-    }
-
-    #[test]
-    fn an_inhibit_backend_that_started_after_the_screen_saver_is_left_alone() {
-        let calls = session_names(true, true, false);
-        assert!(
-            !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
-            "{calls:#?}"
+        assert_eq!(
+            calls.iter().filter(|c| c.contains(INHIBIT_PORTAL)).count(),
+            1
         );
     }
 
     #[test]
     fn a_session_that_ends_before_the_screen_saver_leaves_the_backend_alone() {
-        let calls = session_names(true, false, true);
+        let calls = session_names(true, false);
         assert!(calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(
             !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
@@ -1015,19 +924,6 @@ mod tests {
         assert!(start < portals && portals < register_session, "{calls:#?}");
         assert!(!calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(!calls.iter().any(|c| c.contains("stop tuna-session.target")));
-    }
-
-    #[test]
-    fn unit_start_times_are_read_from_systemctl_show() {
-        let show = |state: &str, at: &str| {
-            format!("ActiveState={state}\nInactiveExitTimestampMonotonic={at}\n")
-        };
-        assert!(unit_started_before(&show("active", "500"), 1_000));
-        assert!(!unit_started_before(&show("active", "1500"), 1_000));
-        assert!(!unit_started_before(&show("activating", "1000"), 1_000));
-        assert!(!unit_started_before(&show("inactive", "500"), 1_000));
-        assert!(!unit_started_before("", 1_000));
-        assert!(unit_started_before("ActiveState=active\n", 1_000));
     }
 
     #[test]
