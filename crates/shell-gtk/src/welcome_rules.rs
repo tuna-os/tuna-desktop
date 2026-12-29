@@ -177,8 +177,8 @@ async fn call(
     .ok()
 }
 
-/// Whether Initial Setup is on screen or about to be. No answer means no.
-async fn initial_setup_busy(bus: &gio::DBusConnection) -> bool {
+/// Where Initial Setup is. No answer means it is done.
+async fn initial_setup(bus: &gio::DBusConnection) -> Setup {
     let owned = call(
         bus,
         "org.freedesktop.DBus",
@@ -189,7 +189,7 @@ async fn initial_setup_busy(bus: &gio::DBusConnection) -> bool {
     )
     .await;
     if owned.and_then(|reply| reply.child_value(0).get::<bool>()) == Some(true) {
-        return true;
+        return Setup::OnScreen;
     }
     let systemd = "org.freedesktop.systemd1";
     let Some(unit) = call(
@@ -202,7 +202,7 @@ async fn initial_setup_busy(bus: &gio::DBusConnection) -> bool {
     )
     .await
     .and_then(|reply| reply.child_value(0).str().map(str::to_owned)) else {
-        return false;
+        return Setup::Done;
     };
     let Some(properties) = call(
         bus,
@@ -214,9 +214,13 @@ async fn initial_setup_busy(bus: &gio::DBusConnection) -> bool {
     )
     .await
     else {
-        return false;
+        return Setup::Done;
     };
-    setup_reply_pending(&properties)
+    if setup_reply_pending(&properties) {
+        Setup::Pending
+    } else {
+        Setup::Done
+    }
 }
 
 /// [`setup_unit_pending`] of the unit's `GetAll` reply, `(a{sv})`.
@@ -230,16 +234,35 @@ fn setup_reply_pending(reply: &glib::Variant) -> bool {
     setup_unit_pending(state.as_deref().unwrap_or(""), job.unwrap_or(0))
 }
 
+/// What GNOME Initial Setup has left to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Setup {
+    Done,
+    /// Its unit is queued or running without the bus name: systemd may yet
+    /// skip it, or it may exit with no window.
+    Pending,
+    /// It owns its bus name.
+    OnScreen,
+}
+
+/// One look at `setup`: whether the welcome still waits. `close_overview` is
+/// only for a setup that is on screen, until it says it could act.
+fn hold_for(setup: Setup, closed: &mut bool, close_overview: &mut impl FnMut() -> bool) -> bool {
+    if setup == Setup::OnScreen && !*closed {
+        *closed = close_overview();
+    }
+    setup != Setup::Done
+}
+
 /// Returns once GNOME Initial Setup has nothing left to show, so the welcome
-/// never covers it. While it does, `close_overview` is called until it says
-/// it could act, so that setup is not a thumbnail in the startup overview.
+/// never covers it. Once Setup is on screen, `close_overview` is called until it
+/// says it could act, so that setup is not a thumbnail in the startup overview.
 pub async fn after_initial_setup(mut close_overview: impl FnMut() -> bool) {
     let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
         return;
     };
     let mut closed = false;
-    while initial_setup_busy(&bus).await {
-        closed = closed || close_overview();
+    while hold_for(initial_setup(&bus).await, &mut closed, &mut close_overview) {
         glib::timeout_future(std::time::Duration::from_millis(500)).await;
     }
 }
@@ -348,6 +371,28 @@ mod tests {
         // Done, skipped by its conditions, failed or not installed.
         assert!(!setup_unit_pending("inactive", 0));
         assert!(!setup_unit_pending("failed", 0));
+    }
+
+    #[test]
+    fn only_setup_on_screen_closes_the_overview() {
+        let mut asked = 0;
+        let mut closed = false;
+        // The first try can't act yet, as before the shell has a snapshot.
+        let mut close = || {
+            asked += 1;
+            asked > 1
+        };
+        // Queued or activating, with no bus name: wait, and leave it open.
+        assert!(hold_for(Setup::Pending, &mut closed, &mut close));
+        assert!(!closed);
+        assert!(hold_for(Setup::OnScreen, &mut closed, &mut close));
+        assert!(!closed);
+        assert!(hold_for(Setup::OnScreen, &mut closed, &mut close));
+        assert!(closed);
+        // Closed once: an overview the user opens again is left alone.
+        assert!(hold_for(Setup::OnScreen, &mut closed, &mut close));
+        assert!(!hold_for(Setup::Done, &mut closed, &mut close));
+        assert_eq!(asked, 2);
     }
 
     #[test]
