@@ -111,6 +111,8 @@ struct Wifi {
     device: String,
     enabled: bool,
     networks: Vec<WifiNetwork>,
+    /// Whether `networks` holds every access point, or just the active one.
+    listed: bool,
 }
 
 #[derive(PartialEq)]
@@ -245,25 +247,16 @@ impl Services {
             .is_some_and(|until| Instant::now() < until)
     }
 
-    /// Scans of access points are noise unless the menu lists them. The active one sets the icon.
     fn network_signal_matters(&self, path: &str, member: &str) -> bool {
-        if self.wifi_menu_may_show() {
-            return true;
-        }
-        if matches!(member, "AccessPointAdded" | "AccessPointRemoved") {
-            return false;
-        }
-        if !path.starts_with(NM_AP_PREFIX) {
-            return true;
-        }
         let state = self.state.borrow();
         let active = state
             .network
             .wifi
             .iter()
             .flat_map(|w| &w.networks)
-            .find(|n| n.active);
-        active.is_some_and(|n| n.ap == path)
+            .find(|n| n.active)
+            .map(|n| n.ap.as_str());
+        signal_matters(path, member, self.wifi_menu_may_show(), active)
     }
 
     /// The backlight has no signal: it is read when quick settings open.
@@ -721,7 +714,8 @@ fn wifi(w: &Wifi) -> Quick {
         menu: Some(QuickMenu {
             icon: "network-wireless-signal-excellent-symbolic".into(),
             title: tr("Wi–Fi"),
-            rows: w.networks.iter().map(row).collect(),
+            // Never a list from before the menu opened.
+            rows: w.networks.iter().filter(|_| w.listed).map(row).collect(),
             settings: Some((trs("All Networks"), "wifi")),
             opening: Some(Cmd::Ask(Ask::WifiScan)),
             ..QuickMenu::default()
@@ -922,6 +916,17 @@ pub fn watch_matching<F: Future<Output = ()> + 'static>(
     });
 }
 
+/// Scans of access points are noise unless the menu lists them. The active one sets the icon.
+fn signal_matters(path: &str, member: &str, menu_may_show: bool, active_ap: Option<&str>) -> bool {
+    if menu_may_show {
+        return true;
+    }
+    if matches!(member, "AccessPointAdded" | "AccessPointRemoved") {
+        return false;
+    }
+    !path.starts_with(NM_AP_PREFIX) || active_ap == Some(path)
+}
+
 /// Calls a service that is running; `None` when it isn't, or refuses.
 pub async fn call(
     bus: &gio::DBusConnection,
@@ -1073,6 +1078,7 @@ async fn network(bus: &gio::DBusConnection, every_access_point: bool) -> Option<
                     device: path.to_owned(),
                     enabled: nm.get("WirelessEnabled").unwrap_or(false),
                     networks: wifi_networks(bus, path, &device, every_access_point).await,
+                    listed: every_access_point,
                 });
             }
             Some(wwan::NM_DEVICE_MODEM) => {
@@ -1518,6 +1524,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_menu_lists_nothing_until_every_access_point_is_read() {
+        let mut w = Wifi {
+            device: "/dev".into(),
+            enabled: true,
+            networks: vec![WifiNetwork {
+                name: "Home".into(),
+                ssid: "Home".into(),
+                ap: "/ap".into(),
+                strength: 90,
+                security: WifiSecurity::Open,
+                active: true,
+                connection: None,
+            }],
+            listed: false,
+        };
+        assert!(wifi(&w).menu.unwrap().rows.is_empty());
+        assert_eq!(wifi(&w).subtitle.as_deref(), Some("Home"));
+        w.listed = true;
+        assert_eq!(wifi(&w).menu.unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn only_the_active_access_point_matters_while_the_menu_is_closed() {
+        let ap = |n| format!("{NM_AP_PREFIX}{n}");
+        let (active, other) = (ap(1), ap(2));
+        let matters = |path: &str, member, menu| signal_matters(path, member, menu, Some(&active));
+        assert!(matters(&active, "PropertiesChanged", false));
+        assert!(!matters(&other, "PropertiesChanged", false));
+        assert!(!matters(
+            "/org/freedesktop/NetworkManager/Devices/1",
+            "AccessPointAdded",
+            false
+        ));
+        assert!(matters(
+            "/org/freedesktop/NetworkManager/Devices/1",
+            "PropertiesChanged",
+            false
+        ));
+        assert!(matters(&other, "PropertiesChanged", true));
+        assert!(matters(
+            "/org/freedesktop/NetworkManager/Devices/1",
+            "AccessPointAdded",
+            true
+        ));
+    }
+
+    #[test]
     fn an_equal_reading_replaces_nothing() {
         let mut state = vec![1, 2];
         assert!(!replace_if_different(&mut state, vec![1, 2]));
@@ -1616,6 +1669,7 @@ mod tests {
                 network("Home", WifiSecurity::Personal),
                 network("Cafe", WifiSecurity::Open),
             ],
+            listed: true,
         };
         let quick = wifi(&w);
         assert_eq!(quick.subtitle.as_deref(), Some("Home"));
