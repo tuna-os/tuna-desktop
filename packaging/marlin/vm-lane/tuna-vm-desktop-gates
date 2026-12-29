@@ -219,6 +219,11 @@ SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 UPDATES_SERVICES = ("org.freedesktop.PackageKit", "org.gnome.Software")
 FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
+# V-SETTINGS-BLUETOOTH's emulated controller and where the kernel shows it.
+BT_EMULATOR = "/usr/libexec/tuna-vm-bt-emulator"
+VHCI = pathlib.Path("/dev/vhci")
+BT_SYS = pathlib.Path("/sys/class/bluetooth")
+RFKILL = pathlib.Path("/sys/class/rfkill")
 GOA_SERVICE = "org.gnome.OnlineAccounts"
 GOA_PATH = "/org/gnome/OnlineAccounts"
 BLUEZ_SERVICE = "org.bluez"
@@ -4120,7 +4125,7 @@ def sharing(action, key):
     raise ValueError("unknown sharing action")
 
 
-# ---- V-SETTINGS-ONLINE-ACCOUNTS and V-SETTINGS-BLUETOOTH -------------------
+# ---- V-SETTINGS-ONLINE-ACCOUNTS ---------------------------------------------
 
 def panel_disposition(action, key, panel, target, label):
     """Open Settings on `panel`, read `target`'s ObjectManager as the session user, or close."""
@@ -4140,10 +4145,144 @@ def online_accounts(action, key):
     return panel_disposition(action, key, "online-accounts", "online-accounts", "online-accounts")
 
 
+# ---- V-SETTINGS-BLUETOOTH ---------------------------------------------------
+
+def bluetooth_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-bluetooth-{key}.json")
+
+
+def bluetooth_unit(key):
+    return f"tuna-vm-btvhci-{key}.service"
+
+
+def bt_command(*command, timeout=10):
+    """(exit status, output) of a root command; never raises on failure."""
+    done = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    return done.returncode, (done.stdout + done.stderr).strip()[-600:]
+
+
+def bt_adapters():
+    """The kernel's controllers, not their connections (hci0:42)."""
+    return sorted(path.name for path in BT_SYS.glob("hci*") if ":" not in path.name)
+
+
+def bluetooth_reading():
+    """BlueZ's adapters with Powered, and the Bluetooth rfkill switches."""
+    from gi.repository import Gio, GLib
+    reading = {"adapters": {}, "rfkill": []}
+    try:
+        managed = nm_system_bus().call_sync(
+            BLUEZ_SERVICE, BLUEZ_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", None,
+            GLib.VariantType("(a{oa{sa{sv}}})"), Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()[0]
+        reading["adapters"] = {path: bool(ifaces["org.bluez.Adapter1"].get("Powered"))
+                               for path, ifaces in managed.items() if "org.bluez.Adapter1" in ifaces}
+    except GLib.Error as error:
+        reading["error"] = str(error)[:200]
+    for switch in sorted(RFKILL.glob("rfkill*")):
+        try:
+            if (switch / "type").read_text().strip() == "bluetooth":
+                reading["rfkill"].append({"name": (switch / "name").read_text().strip(),
+                                          **{kind: (switch / kind).read_text().strip() == "1"
+                                             for kind in ("soft", "hard")}})
+        except OSError:
+            continue  # the switch went away while being read
+    return reading
+
+
+def managed_objects_of_bluez():
+    return json.loads(call_user(sys.executable, SELF, "--managed-objects", "bluetooth", timeout=15))
+
+
+def bluetooth_diagnostics(key, since, modprobe):
+    """Why there is no adapter: modprobe, the emulator, bluetoothd and the kernel."""
+    result = {"modprobe": modprobe, "vhci": VHCI.exists(), "adapters": bt_adapters()}
+    for name, read in (
+            ("emulator", lambda: journal_lines(since, f"_SYSTEMD_UNIT={bluetooth_unit(key)}")),
+            ("bluetoothd", lambda: journal_lines(since, "_SYSTEMD_UNIT=bluetooth.service")),
+            ("kernel", lambda: journal_lines(since, "_TRANSPORT=kernel")),
+            ("bluez", managed_objects_of_bluez)):
+        try:
+            result[name] = read()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            result[name] = f"{type(error).__name__}: {error}"[:300]
+    return result
+
+
+def bluetooth_start(key):
+    """An emulated controller, then bluetoothd restarted so that it and the
+    shell, which looks for adapters when org.bluez appears, both find it. A
+    failure is returned, not raised, with what explains it."""
+    saved = bluetooth_saved(key)
+    if saved.exists() or bt_adapters():
+        raise RuntimeError("a Bluetooth adapter or case is already present")
+    state = {"since": int(time.time()), "module": VHCI.exists(),
+             "service": bt_command("systemctl", "is-active", "bluetooth.service")[1] == "active"}
+    saved.write_text(json.dumps(state))
+    modprobe = ""
+
+    def powered():
+        reading = bluetooth_reading()
+        return reading if list(reading["adapters"].values()) == [True] else None
+    try:
+        if not VHCI.exists():
+            modprobe = bt_command("modprobe", "hci_vhci", timeout=8)[1]
+        if not VHCI.exists():
+            raise RuntimeError("the guest kernel has no /dev/vhci")
+        status, output = bt_command("systemd-run", "--quiet", "--collect", f"--unit={bluetooth_unit(key)}",
+                                    sys.executable, BT_EMULATOR, timeout=8)
+        if status:
+            raise RuntimeError(f"the emulator did not start: {output}")
+        wait_for(bt_adapters, 8, "no hci adapter appeared")
+        status, output = bt_command("systemctl", "restart", "bluetooth.service", timeout=12)
+        if status:
+            raise RuntimeError(f"bluetooth.service did not restart: {output}")
+        return {"ok": True, "reading": wait_for(powered, 12, "BlueZ never exposed a powered adapter")}
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": str(error)[:300],
+                "diagnostics": bluetooth_diagnostics(key, state["since"], modprobe)}
+
+
+def bluetooth_release(key):
+    """Settings closed, the radio unblocked, and the emulator, its adapter and
+    whatever `start` started gone. Every step runs even if an earlier one fails."""
+    saved = bluetooth_saved(key)
+    errors = []
+
+    def attempt(step):
+        try:
+            step()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}"[:200])
+    attempt(lambda: close_unit_settings(key))
+    if not saved.exists():
+        return {"released": True, "adapters_left": [], "errors": errors}
+    state = json.loads(saved.read_text())
+    attempt(lambda: bt_command("rfkill", "unblock", "bluetooth"))
+    attempt(lambda: bt_command("systemctl", "stop", bluetooth_unit(key)))
+    if not state["service"]:
+        attempt(lambda: bt_command("systemctl", "stop", "bluetooth.service"))
+    attempt(lambda: wait_for(lambda: not bt_adapters(), 8, "the emulated adapter stayed"))
+    if not state["module"] and VHCI.exists():
+        attempt(lambda: bt_command("modprobe", "-r", "hci_vhci"))
+    left = bt_adapters()
+    if not left:
+        saved.unlink()
+    return {"released": True, "adapters_left": left, "errors": errors}
+
+
 def bluetooth(action, key):
-    """V-SETTINGS-BLUETOOTH: stock Settings on its Bluetooth panel, and BlueZ
-    managed objects on the system bus if owned."""
-    return panel_disposition(action, key, "bluetooth", "bluetooth", "bluetooth")
+    """V-SETTINGS-BLUETOOTH: an emulated adapter (tuna-vm-bt-emulator), stock
+    Settings on its Bluetooth panel, and what BlueZ and rfkill say of it. No
+    action powers the adapter off or on: only Settings may."""
+    if action == "start":
+        return bluetooth_start(key)
+    if action == "settings":
+        return start_unit_settings(key, "bluetooth")
+    if action == "read":
+        return bluetooth_reading()
+    if action == "release":
+        return bluetooth_release(key)
+    raise ValueError("unknown bluetooth action")
 
 
 # ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
@@ -4249,6 +4388,8 @@ def stop(key):
         clock_step("restore")  # a gate that died may have left it stepped
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         clock_error = error  # reported once everything else is retired
+    if bluetooth_saved(key).exists():
+        bluetooth_release(key)  # no adapter outlives its gate, even one that died
     stopped = []
     for role, value in fixtures(key).items():
         if role == "hung":

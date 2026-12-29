@@ -96,11 +96,12 @@ checking the same user-visible claim on the real Marlin session:
                                  Accounts", and org.gnome.OnlineAccounts (if
                                  owned on the session bus) exposes zero
                                  account objects (app-owned)
-  V-SETTINGS-BLUETOOTH P-ST-10   (report-only) stock Settings opened on
-                                 bluetooth settles showing "No Bluetooth Found",
-                                 and org.bluez (if owned on the system bus)
-                                 exposes zero org.bluez.Adapter1 objects
-                                 (no-adapter VM disposition)
+  V-SETTINGS-BLUETOOTH P-ST-10   (report-only) with an emulated adapter on
+                                 /dev/vhci (no physical radio), real clicks on
+                                 stock Settings' Bluetooth switch turn BlueZ's
+                                 Adapter1 Powered, the rfkill soft block and
+                                 the shell's Bluetooth tile off and on again;
+                                 the adapter is removed with the gate
   V-SETTINGS-NETWORK  P-ST-10    real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -236,9 +237,9 @@ FILE_SHARING_SCHEMA = "org.gnome.desktop.file-sharing"
 GOA_SERVICE, GOA_PATH, GOA_ACCOUNT_IFACE = (
     "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts", "org.gnome.OnlineAccounts.Account"
 )
-BLUEZ_SERVICE, BLUEZ_PATH, BLUEZ_ADAPTER_IFACE = (
-    "org.bluez", "/", "org.bluez.Adapter1"
-)
+BLUEZ_SERVICE, BLUEZ_PATH = "org.bluez", "/"
+# Settings' pages for no adapter and for one that is off.
+BLUETOOTH_EMPTY_PAGES = ("No Bluetooth Found", "Bluetooth Turned Off")
 SETTINGS_SIDEBAR = frozenset((
     "Network", "Bluetooth", "Displays", "Sound", "Power", "Multitasking", "Appearance", "Notifications",
     "Search", "Online Accounts", "Keyboard", "Printers", "Accessibility", "System"))
@@ -1047,6 +1048,12 @@ def wired_switch(nodes):
     if len(found) > 1:
         raise GateError(f"{len(found)} switches in Settings' Wired group, not one")
     return found[0] if found else None
+
+
+def bluetooth_tile(nodes):
+    """Whether quick settings' Bluetooth tile is on, or None when it is not showing."""
+    tiles = find_nodes(nodes, "Bluetooth", "Top Bar", ("toggle button",))
+    return any(tile["checked"] for tile in tiles) if tiles else None
 
 
 def wired_tile(nodes):
@@ -2499,48 +2506,77 @@ class ShellGates(Gates):
     def settings_bluetooth(self):
         def release(evidence):
             evidence["released"] = self.bluetooth("release")
-        return self.panel_gate("settings-bluetooth", self.bluetooth_no_adapter, release)
+            if evidence["released"]["adapters_left"]:
+                raise GateError(f"the emulated adapter was not removed: {evidence['released']}")
+        return self.panel_gate("settings-bluetooth", self.bluetooth_toggled, release)
 
-    def bluetooth_no_adapter(self, evidence):
-        evidence["disposition"] = "no-adapter VM disposition: live Bluetooth adapter qualification depends on an adapter"
+    def bluetooth_when(self, powered, timeout=15):
+        """The first reading with the one adapter Powered (or not) and its
+        rfkill switch unblocked (or soft blocked), or a failure naming what differs."""
+        deadline = time.monotonic() + timeout
+        while True:
+            now = self.bluetooth("read")
+            problems = []
+            if list(now["adapters"].values()) != [powered]:
+                problems.append(f"org.bluez Adapter1 Powered stayed {list(now['adapters'].values())}, not {powered}")
+            blocked = [switch["soft"] for switch in now["rfkill"]]
+            if blocked != [not powered]:
+                problems.append(f"the Bluetooth rfkill soft block reads {blocked}, not {[not powered]}")
+            if not problems:
+                return now
+            if time.monotonic() > deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.5)
+
+    def bluetooth_panel(self, evidence, name, on):
+        """Settle Settings on the adapter's content, its switch `on` or off, and
+        record the tree it showed: the control names no run has recorded yet."""
+        def adapter_shown(nodes):
+            switch = named_node([n for n in nodes if n.get("toplevel") == SETTINGS_FRAME], "switch", "Enable")
+            return (switch is not None and switch["checked"] is on
+                    and not (on and any(has(nodes, page, toplevel=SETTINGS_FRAME) for page in BLUETOOTH_EMPTY_PAGES)))
+        nodes, problem = self.settled_or_current_settings_tree(
+            adapter_shown, f"Settings' Bluetooth panel never showed the adapter's switch {'on' if on else 'off'}")
+        evidence.setdefault("tree", {})[name] = [
+            f"{n['role']} {n['name']!r}"
+            + ((" checked" if n.get("checked") else " unchecked") if n["role"] == "switch" else "")
+            for n in nodes if n.get("name")
+        ][:60]
+        if problem:
+            raise GateError(problem)
+
+    def shell_bluetooth(self, want, frame=None):
+        """Quick settings, opened by keys, shows the Bluetooth tile on (or off)."""
+        self.qmp.keys("meta_l", "s")
+        try:
+            self.see(lambda n: bluetooth_tile(n) is not None, "quick settings showed no Bluetooth tile")
+            self.see(lambda n: bluetooth_tile(n) is want,
+                     f"the shell's Bluetooth tile did not turn {'on' if want else 'off'} with the adapter")
+            if frame:
+                self.frame(frame)
+        finally:
+            self.close_quick_settings("Bluetooth")
+
+    def bluetooth_toggled(self, evidence):
+        evidence["disposition"] = "emulated adapter (hci_vhci); physical radio hardware is not covered"
         self.idle_desktop()
+        start = evidence["start"] = self.bluetooth("start")
+        if start.get("ok") is not True:
+            raise GateError(f"no emulated Bluetooth adapter: {start.get('error')}")
+        self.shell_bluetooth(True)
         self.bluetooth("settings")
         self.settings_focused()
-        nodes, settle_problem = self.settled_or_current_settings_tree(
-            lambda n: has(n, "No Bluetooth Found", toplevel=SETTINGS_FRAME),
-            "Settings never showed a settled Bluetooth panel",
-        )
-        toplevels = list(dict.fromkeys(n["toplevel"] for n in nodes if n.get("toplevel")))
-        evidence["toplevels"] = toplevels
-        bt_nodes = [n for n in nodes if n.get("toplevel") == SETTINGS_FRAME]
-        evidence["subtitles"] = [
-            n["name"] for n in bt_nodes
-            if n.get("name") and canonical_role(n.get("role")) == "label" and n["name"] != "No Bluetooth Found"
-            and n["name"] not in SETTINGS_SIDEBAR
-        ]
-        evidence["switches"] = [
-            {"name": n["name"], "checked": bool(n.get("checked"))}
-            for n in bt_nodes if canonical_role(n.get("role")) == "switch"
-        ]
-        problems = []
-        if not toplevels:
-            problems.append("Settings showed no panel frame")
-        elif SETTINGS_FRAME not in toplevels:
-            problems.append(f"Settings showed no {SETTINGS_FRAME!r} frame, only {toplevels}")
-        if not has(nodes, "No Bluetooth Found", toplevel=SETTINGS_FRAME):
-            problems.append("Settings' Bluetooth panel did not show 'No Bluetooth Found'")
-        bus = evidence["bluez_bus"] = self.bluetooth("read")
-        problems.extend(self.managed_objects_problems(
-            bus, "system", BLUEZ_SERVICE, BLUEZ_ADAPTER_IFACE, "Bluetooth adapter object"
-        ))
-        if not problems and settle_problem:
-            problems.append(settle_problem)
-        if problems:
-            raise GateError("; ".join(problems))
+        self.bluetooth_panel(evidence, "open", True)
         self.frame("settings-bluetooth")
-        owned = "owned (0 adapter objects)" if bus.get("owned") else "unowned"
-        return (f"stock Settings opened on bluetooth settled showing 'No Bluetooth Found', and {BLUEZ_SERVICE} on the "
-                f"system bus is {owned}; no-adapter VM disposition (shell-gates/settings-bluetooth.json)")
+        for powered, word in ((False, "off"), (True, "on")):
+            self.settings_focused()
+            self.click_settings("switch", "Enable")
+            evidence[word] = self.bluetooth_when(powered)
+            self.bluetooth_panel(evidence, word, powered)
+            self.shell_bluetooth(powered, f"settings-bluetooth-{word}")
+        return ("on an emulated adapter (hci_vhci), stock Settings' Bluetooth switch powered it off and on: BlueZ's "
+                "Adapter1 Powered, the rfkill soft block and the shell's Bluetooth tile followed each time "
+                "(shell-gates/settings-bluetooth.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):

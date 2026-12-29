@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""CI-only Bluetooth controller on /dev/vhci, for V-SETTINGS-BLUETOOTH.
+
+Just enough of HCI for the kernel to register and power one BR/EDR adapter, so
+BlueZ exposes an org.bluez.Adapter1. It has no radio: a scan finds nothing and
+nothing can connect. It runs until killed; closing the device removes the
+adapter. Every command's opcode goes to stderr, for the gate's diagnostics.
+
+BlueZ's own btvirt is not used: no Arch package ships it.
+"""
+import os
+import struct
+import sys
+
+VHCI = "/dev/vhci"
+COMMAND, EVENT, VENDOR = 0x01, 0x04, 0xFF
+INQUIRY_COMPLETE, COMMAND_COMPLETE, COMMAND_STATUS = 0x01, 0x0E, 0x0F
+INQUIRY = 0x0401
+# Answered by a status event, not a completion: inquiry, connect, disconnect,
+# remote name.
+STATUS_ONLY = (INQUIRY, 0x0405, 0x0406, 0x0419)
+ADDRESS = bytes((0x01, 0x00, 0x00, 0x5A, 0x55, 0x54))  # little endian, locally made up
+# Return parameters after the status byte, at least as long as the kernel's
+# hci_cc_table requires. Any other command gets the status alone.
+RETURNS = {
+    0x1001: struct.pack("<BHBHH", 6, 0, 6, 0xFFFF, 0),  # HCI and LMP 4.0, no company
+    0x1002: bytes(64),                                   # no optional commands
+    0x1003: bytes(8),                                    # BR/EDR only, no LE, no SSP
+    0x1004: bytes(10),
+    0x1005: struct.pack("<HBHH", 1021, 64, 8, 8),        # ACL and SCO buffers
+    0x1009: ADDRESS,
+    0x0C14: b"tuna-vhci".ljust(248, b"\0"),
+    0x0C23: bytes(3),
+    0x0C25: struct.pack("<H", 0x0060),
+    0x0C38: bytes((1,)),
+    0x0C39: bytes((1, 0x33, 0x8B, 0x9E)),                # the general inquiry code
+}
+
+
+def event(code, params):
+    return struct.pack("<BBB", EVENT, code, len(params)) + params
+
+
+def replies(packet):
+    """The events answering one packet read from the device."""
+    if len(packet) < 4 or packet[0] != COMMAND:
+        return []
+    opcode = struct.unpack_from("<H", packet, 1)[0]
+    if opcode in STATUS_ONLY:
+        events = [event(COMMAND_STATUS, struct.pack("<BBH", 0, 1, opcode))]
+        if opcode == INQUIRY:
+            events.append(event(INQUIRY_COMPLETE, bytes(1)))
+        return events
+    return [event(COMMAND_COMPLETE, struct.pack("<BHB", 1, opcode, 0) + RETURNS.get(opcode, b""))]
+
+
+def main():
+    device = os.open(VHCI, os.O_RDWR)
+    os.write(device, bytes((VENDOR, 0)))  # create a primary controller
+    while True:
+        packet = os.read(device, 4096)
+        if packet[:1] == bytes((COMMAND,)):
+            print(f"command 0x{int.from_bytes(packet[1:3], 'little'):04x}", file=sys.stderr, flush=True)
+        for reply in replies(packet):
+            os.write(device, reply)
+
+
+if __name__ == "__main__":
+    main()
