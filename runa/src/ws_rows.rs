@@ -9,11 +9,6 @@ use crate::ws_grid::{self, Press, Request};
 pub const KEY: &str = "workspace-rows";
 const BAR_PADDING: f32 = 8.0;
 const TRACK: f32 = ws_grid::TRACK_ALPHA as f32;
-/// The GTK shell draws the rows inside Activities, after its 12 px padding and the gutter, and ends
-/// the button 12 px after them. Runa's rows sit beside the button, so the button's own end margin
-/// comes out of the gutter, and the rows keep the rest of the GTK shell's room after them.
-pub const GUTTER_IN_ACTIVITIES: f32 = ws_grid::GUTTER as f32 - 3.0;
-const AFTER: f32 = 15.0;
 
 fn room() -> f64 {
     f64::from(panel_height() - BAR_PADDING)
@@ -153,7 +148,6 @@ pub fn view(p: &Panel, at: f32, motion: Curve) -> El {
         .dir(Direction::Ltr)
         .size(width, panel_height() - BAR_PADDING)
         .shrink_by(0.0)
-        .mr(AFTER)
         .on_drag(|p: &mut Panel, d: &mut rune::Drag, tx: &mut Tx| p.rows_dragged(d, tx))
         .on_key(|p: &mut Panel, key: &KeyEvent, _: &mut Tx| p.rows_key(key))
         .children(children)
@@ -214,13 +208,22 @@ mod tests {
         let ui = bar(VIEW);
         assert!(ui.read().contains("Workspace 1 of 3, column 2 of 4"));
         let (activities, rows) = (at(&ui, "activities"), at(&ui, KEY));
-        assert!(activities[0] + activities[2] <= rows[0]);
-        assert_eq!(rows[0], 25.0, "where the GTK shell draws them");
+        assert_eq!(rows[0], 25.0, "inside Activities, as in the GTK shell");
+        assert!(rows[0] + rows[2] < activities[0] + activities[2]);
         assert_eq!(rows[2], ws_grid::WIDTH as f32);
         assert!(
             ui.runtime.find("strip").is_none(),
             "the separate bar is gone"
         );
+    }
+
+    #[test]
+    fn a_press_on_the_rows_is_theirs_and_not_the_overviews() {
+        let mut ui = bar(VIEW);
+        let told = ui.all_commands();
+        assert!(told.contains(&Cmd::ActivitiesAt(0, 28)), "{told:?}");
+        let sent = ui.click(KEY);
+        assert!(!sent.contains(&Cmd::ToggleOverview), "{sent:?}");
     }
 
     #[test]
