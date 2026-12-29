@@ -460,18 +460,62 @@ fn is_dmabuf_fd(fd: std::os::fd::BorrowedFd<'_>) -> bool {
     rustix::fs::fstatfs(fd).is_ok_and(|stat| stat.f_type == 0x444d_4142)
 }
 
-/// A check that every plane is a dma-buf, then imports the buffer as an EGL
-/// image on `renderer`'s display and drops the image again. Mesa's software
-/// EGL also imports a regular file, so EGL alone does not refuse one. It
-/// needs no current context, so it can answer while the request is
-/// dispatched, before any later reply.
+/// A check that every plane is a dma-buf, then [`renderer_buffer_check`].
+/// Mesa's software EGL also imports a regular file, so EGL alone does not
+/// refuse one.
 pub fn renderer_import_check(
-    renderer: &smithay::backend::renderer::gles::GlesRenderer,
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+) -> DmabufImportCheck {
+    let importable = renderer_buffer_check(renderer);
+    Box::new(move |dmabuf| dmabuf.handles().all(is_dmabuf_fd) && importable(dmabuf))
+}
+
+/// Whether the CPU can read `fd`'s whole buffer through a shared mapping.
+fn is_cpu_readable(fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(len) = rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0))
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|size| *size > 0)
+    else {
+        return false;
+    };
+    // SAFETY: a new mapping at an address the kernel picks; it is never
+    // accessed and is unmapped at once.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd.as_raw_fd(),
+            0,
+        );
+        if map == libc::MAP_FAILED {
+            return false;
+        }
+        libc::munmap(map, len);
+    }
+    true
+}
+
+/// Imports the buffer as an EGL image on `renderer`'s display and drops the
+/// image again. It needs no current context, so it can answer while the
+/// request is dispatched, before any later reply.
+///
+/// Software GL draws through a CPU mapping, and Mesa imports a buffer it
+/// cannot map (a GPU's without CPU access) only to crash when drawing it
+/// (#3634), so there the buffer must map too.
+pub fn renderer_buffer_check(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
 ) -> DmabufImportCheck {
     use smithay::backend::egl::ffi;
+    let software = crate::runtime::gl_renderer_name(renderer)
+        .as_deref()
+        .is_some_and(tuna_shell_control::gl::is_software_renderer);
     let display = renderer.egl_context().display().clone();
     Box::new(move |dmabuf| {
-        if !dmabuf.handles().all(is_dmabuf_fd) {
+        if software && !dmabuf.handles().all(is_cpu_readable) {
             return false;
         }
         match display.create_image_from_dmabuf(dmabuf) {
