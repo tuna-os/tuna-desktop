@@ -73,15 +73,22 @@ person from every old reader.
   withdraws the app's stored `app-key` "yes" once no Matrix account on the
   machine still holds an entry for that app (keeping the grant while another
   account keeps a key so `PermissionStore` reconciliation does not wipe the
-  other account's key). The grant is withdrawn before the profile is
-  rewritten: a store that fails leaves everything as it was, and a failure
-  after it leaves the key stored until the next refresh finishes the removal.
+  other account's key). For a key stored on the machine the grant is
+  withdrawn before the profile is rewritten: a store that fails leaves
+  everything as it was, and after a later failure the key stays stored while
+  the refresh retries the removal. For a key that is only in the profile the
+  grant is withdrawn after the rewrite, so a failed call can be repeated
+  (the portal forwards it only while the app has a grant).
   `SetPublished(false)` removes everything from the profile.
 - `identityd` subscribes to `org.freedesktop.impl.portal.PermissionStore`
   `Changed` signals for table `"accounts"` (ids `"app-key"` and `"identity"`)
   and reconciles against `PermissionStore` when present on the bus: revoking
   or deleting an app's `app-key` or `identity` grant removes the app's stored
-  key for the active account and republishes the binding if published.
+  key for the active account and republishes the binding if published. While
+  the account, keyring, permission store or homeserver cannot be read (no
+  access token included), the entry is kept and the check is retried every
+  minute: dropping it early would let the next publish merge the key back
+  from the profile.
 - When publishing (`SetPublished(true)`, `AddAppKey`, `RemoveAppKey`, or
   after permission revocation), `identityd` reads the existing
   `org.tunaos.p2panda.keys` profile field on the homeserver. If it parses as
@@ -137,6 +144,9 @@ needs the cross-signing chain.
   [#3569](https://github.com/tuna-os/tuna-desktop/issues/3569).
 - **An uninstalled app's key** stays until removed or until its
   permission-store grant is revoked or deleted.
+- **A key that is only in the profile** (`AddAppKey` wrote it and the local
+  save then failed) has no entry for a revocation to act on. It stays until
+  `RemoveAppKey`.
 - **Publishing.** The consent does not turn publishing on. Whether it should
   offer to is the owner's call.
 - **App ID disclosure (accepted v2 trade-off).** The published `app_keys`
