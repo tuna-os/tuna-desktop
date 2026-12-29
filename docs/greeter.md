@@ -535,7 +535,8 @@ What the greeter itself reads, on the system bus unless noted:
   sources and lists them by their xkeyboard-config names; choosing one
   switches the compositor's layout. Quick settings ("System") show the
   battery (percentage and `battery-level-N` icon, the panel's power icon
-  without a battery), the primary network connection, and the power
+  without a battery), the primary network connection
+  (`network-offline-symbolic` when there is none), and the power
   button ("Power Off Menu": Suspend, Restart…, Power Off…).
   `disable-restart-buttons` hides all three, live, as `systemActions.js`
   does at the login screen. Restart… and Power Off… open
