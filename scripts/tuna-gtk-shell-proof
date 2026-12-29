@@ -355,6 +355,8 @@
 #                    with one) and makes the picked one the default source
 #   G-QS-SOUND-HIDE-RENAME hidden outputs leave the sound menu, renamed
 #                    ones show their custom name, the one in use stays
+#   G-NET-OFFLINE    the panel shows the disconnected indicator while
+#                    NetworkManager has no connection
 #   G-QS-WIFI        the Wi-Fi tile turns NetworkManager's radio off
 #   G-QS-BT-MENU     the Bluetooth menu lists paired devices as GNOME does
 #                    and connects one

@@ -45,6 +45,8 @@ pub struct WifiMenu {
     /// The top-bar network indicator (GNOME's primary connection icon).
     panel: RefCell<Option<gtk::Image>>,
     wired_up: Cell<bool>,
+    /// NetworkManager is there and has no primary connection.
+    offline: Cell<bool>,
 }
 
 impl WifiMenu {
@@ -61,6 +63,7 @@ impl WifiMenu {
             enabled: Cell::new(false),
             panel: RefCell::default(),
             wired_up: Cell::new(false),
+            offline: Cell::new(false),
         })
     }
 
@@ -80,7 +83,13 @@ impl WifiMenu {
         self.sync_panel();
     }
 
-    /// Wired when up, else the connected network's signal, else hidden.
+    /// Whether NetworkManager is there without a primary connection.
+    pub fn set_offline(&self, offline: bool) {
+        self.offline.set(offline);
+        self.sync_panel();
+    }
+
+    /// Shows what [`panel_icon`] says.
     fn sync_panel(&self) {
         let Some(panel) = self.panel.borrow().clone() else {
             return;
@@ -90,15 +99,17 @@ impl WifiMenu {
             .iter()
             .find(|n| n.active)
             .filter(|_| self.enabled.get());
-        if self.wired_up.get() {
-            panel.set_icon_name(Some("network-wired-symbolic"));
-            panel.set_visible(true);
-        } else if let Some(net) = active {
-            panel.set_icon_name(Some(logic::signal_icon(net.strength)));
-            panel.set_visible(true);
-        } else {
-            panel.set_visible(false);
+        let strength = active.map(|n| n.strength);
+        let icon = panel_icon(self.wired_up.get(), strength, self.offline.get());
+        let shown = panel.icon_name().filter(|_| panel.get_visible());
+        if shown.as_deref() != icon {
+            let name = icon.unwrap_or("hidden");
+            eprintln!("tuna-shell-gtk: network indicator {name}");
         }
+        if icon.is_some() {
+            panel.set_icon_name(icon);
+        }
+        panel.set_visible(icon.is_some());
     }
 
     /// NetworkManager's Wi-Fi device (or none), on `conn`.
@@ -407,6 +418,16 @@ impl WifiMenu {
             }
         }
     }
+}
+
+/// The top bar's icon: wired when up, else the connected network's signal,
+/// else disconnected when NetworkManager has no primary connection.
+fn panel_icon(wired: bool, wifi: Option<u8>, offline: bool) -> Option<&'static str> {
+    if wired {
+        return Some("network-wired-symbolic");
+    }
+    wifi.map(logic::signal_icon)
+        .or(offline.then_some("network-offline-symbolic"))
 }
 
 /// The tile's icon: disabled, the connected network's signal, or none.
@@ -751,6 +772,21 @@ mod tests {
         );
         assert!(!WifiSecurity::Open.secure());
         assert!(WifiSecurity::Personal.secure() && WifiSecurity::Enterprise.secure());
+    }
+
+    #[test]
+    fn the_panel_shows_offline_without_a_primary_connection() {
+        assert_eq!(
+            panel_icon(false, None, true),
+            Some("network-offline-symbolic")
+        );
+        assert_eq!(panel_icon(true, None, true), Some("network-wired-symbolic"));
+        assert_eq!(
+            panel_icon(false, Some(90), true),
+            Some(logic::signal_icon(90))
+        );
+        // No NetworkManager, or a primary connection that is neither.
+        assert_eq!(panel_icon(false, None, false), None);
     }
 
     #[test]

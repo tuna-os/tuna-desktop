@@ -105,6 +105,12 @@ class Targets(unittest.TestCase):
         with self.assertRaisesRegex(AgentError, "`snapshot` lists"):
             self.desktop.resolve("button:Nope", timeout=0)
 
+    def test_a_name_with_a_colon_is_found_with_and_without_a_role(self):
+        camera = node(self.window, "button", "Camera: Automatic", (20, 60, 200, 30))
+        for target in ("button:Camera: Automatic", "Camera: Automatic"):
+            self.assertIs(self.desktop.resolve(target, timeout=0), camera)
+            self.assertIn("is on screen", self.desktop.wait(target, timeout=0))
+
     def test_click_lands_in_the_middle_of_the_widget_on_screen(self):
         self.desktop.click("button:Save")
         self.assertEqual(self.moves(), [("160", "75")])

@@ -360,6 +360,11 @@ fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                     return;
                 };
                 let on = dict_bool(&props, "WirelessEnabled").unwrap_or(false);
+                let primary = props
+                    .lookup_value("PrimaryConnection", None)
+                    .and_then(|v| v.get::<glib::variant::ObjectPath>());
+                w1.wifi_menu
+                    .set_offline(primary.is_none_or(|p| p.as_str() == "/"));
                 // GNOME's subtitle is the connected network's name.
                 w1.wifi_menu.set_enabled(on);
                 // The WWAN tile shows the master modem switch.
@@ -436,6 +441,7 @@ fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 w.wired_menu.detach();
                 w.wwan_menu.detach();
                 w.wifi_menu.set_wired_up(false);
+                w.wifi_menu.set_offline(false);
                 w.panel_network.set_visible(false);
             }
         });

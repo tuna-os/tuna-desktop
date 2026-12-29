@@ -56,6 +56,15 @@ def role_of(role):
     return ROLE_ALIASES.get(role, role)
 
 
+def split_target(target):
+    """(role, name) of `[role:]name`; a name may hold colons of its own."""
+    role, colon, name = target.partition(":")
+    if colon and role_of(role) in ACTIONABLE | QUIET | {
+            "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}:
+        return role, name
+    return "", target
+
+
 def one_line(text, limit=120):
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -309,10 +318,7 @@ class Desktop:
                 raise AgentError(f"{target} ({entry['role']} {entry['name']!r}) is no longer on "
                                  "screen; take a new snapshot")
             return node
-        role, _, name = target.rpartition(":")
-        if role and role_of(role) not in ACTIONABLE | QUIET | {
-                "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}:
-            role, name = "", target  # a name with a colon in it
+        role, name = split_target(target)
         found = []
 
         def one():
@@ -580,7 +586,7 @@ class Desktop:
     # -- waiting and evidence -------------------------------------------------
 
     def wait(self, target, gone=False, app=None, timeout=TIMEOUT):
-        role, _, name = str(target).rpartition(":")
+        role, name = split_target(str(target))
 
         def there():
             return bool(self.find(role or None, name, app))
