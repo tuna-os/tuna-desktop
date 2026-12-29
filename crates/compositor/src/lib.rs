@@ -132,6 +132,7 @@ pub mod frame_timing;
 pub mod gdm_reauth;
 pub mod gpu_reset;
 mod grid_trace;
+mod hold_report;
 pub mod icc;
 pub mod idle_monitor;
 mod idle_notify;
