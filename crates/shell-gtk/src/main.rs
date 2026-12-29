@@ -3123,7 +3123,6 @@ fn quick_settings_popover(
     );
     grid.add(
         "read-aloud",
-        "Device",
         read_aloud_tile::TITLE,
         &read_aloud_tile,
         Some(&read_aloud_menu_ui),
