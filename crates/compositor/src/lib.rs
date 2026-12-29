@@ -197,6 +197,7 @@ pub mod privacy_screen;
 #[cfg(feature = "drm")]
 pub(crate) mod privacy_screen_settings;
 pub mod protocols;
+mod publish_gate;
 mod redraw_stats;
 pub mod runtime;
 mod runtime_signal;

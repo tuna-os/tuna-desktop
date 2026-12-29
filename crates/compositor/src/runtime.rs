@@ -1295,6 +1295,7 @@ pub struct Runtime {
     input_alone: bool,
     full_tick_at: Option<Instant>,
     full_tick_owed: bool,
+    window_publish_gate: crate::publish_gate::PublishGate,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -2506,6 +2507,7 @@ impl Runtime {
             input_alone: false,
             full_tick_at: None,
             full_tick_owed: false,
+            window_publish_gate: Default::default(),
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -8326,7 +8328,9 @@ impl Runtime {
                 *current = snapshot;
             }
         }
-        // Windows for Introspect (signals only on change).
+    }
+
+    fn publish_introspect_windows(&mut self) {
         let model = self.manager.model();
         let active = model.active_workspace();
         let windows: Vec<crate::mutter::WindowSnapshot> = model
@@ -9725,7 +9729,16 @@ impl Runtime {
         self.sync_top_bar();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
+        let windows_may_have_changed = self.window_publish_gate.due(
+            self.state.commit_count,
+            self.manager.model().revision(),
+            arrived || self.in_motion(Instant::now(), self.animation_clock.now()),
+            Instant::now(),
+        );
         self.publish_cast_outputs();
+        if windows_may_have_changed {
+            self.publish_introspect_windows();
+        }
         crate::grid_trace::stage(&self.state, "publish_cast_outputs");
         #[cfg(feature = "drm")]
         self.privacy_screen_tick();
@@ -9738,7 +9751,9 @@ impl Runtime {
         self.publish_strip_minimap();
         self.publish_layout_events();
         self.publish_mosaic_events();
-        self.publish_panel_proximity();
+        if windows_may_have_changed {
+            self.publish_panel_proximity();
+        }
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
         self.publish_dock_overlap();
