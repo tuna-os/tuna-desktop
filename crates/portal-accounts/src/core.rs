@@ -67,6 +67,15 @@ pub struct SignInHint {
 
 pub type Fut<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T, PortalError>> + Send + 'a>>;
 
+/// What a person consents to. Each is asked and stored per app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Grant {
+    /// Seeing who the person is.
+    Identity,
+    /// Adding the app's public key to the person's Matrix identity.
+    AppKey,
+}
+
 /// The host side the portal stands on.
 pub trait Backend: Send + Sync + 'static {
     /// `org.tunaos.Identity1`, never carrying a token.
@@ -74,11 +83,14 @@ pub trait Backend: Send + Sync + 'static {
     /// One person by Matrix id or p2panda key, if known.
     fn resolve(&self, query: &str) -> Fut<'_, Option<Collaborator>>;
     /// The permission store's verdict for `app`: `None` means ask.
-    fn grant(&self, app: &str) -> Fut<'_, Option<bool>>;
-    fn set_grant(&self, app: &str, allow: bool) -> Fut<'_, ()>;
+    fn grant(&self, app: &str, grant: Grant) -> Fut<'_, Option<bool>>;
+    fn set_grant(&self, app: &str, grant: Grant, allow: bool) -> Fut<'_, ()>;
     /// The shell's consent dialog. `None` means no dialog could ask, so
     /// there is no verdict to remember; `Some` is the user's answer.
-    fn consent(&self, app: &str) -> Fut<'_, Option<bool>>;
+    fn consent(&self, app: &str, grant: Grant) -> Fut<'_, Option<bool>>;
+    /// `org.tunaos.Identity1.AddAppKey`; whether the key is published.
+    fn add_app_key(&self, app: &str, key: &str, signature: &str) -> Fut<'_, bool>;
+    fn remove_app_key(&self, app: &str) -> Fut<'_, ()>;
     /// Open the browser sign-in for the app's own device.
     fn open_sign_in(&self, hint: SignInHint) -> Fut<'_, ()>;
 }
@@ -98,14 +110,18 @@ impl<B: Backend> Portal<B> {
         let Caller::Flatpak(app) = caller else {
             return Ok(());
         };
-        match self.backend.grant(app).await? {
+        self.require(app, Grant::Identity).await
+    }
+
+    async fn require(&self, app: &str, grant: Grant) -> Result<(), PortalError> {
+        match self.backend.grant(app, grant).await? {
             Some(true) => Ok(()),
             Some(false) => Err(PortalError::Denied),
             None => {
-                let answer = self.backend.consent(app).await?;
+                let answer = self.backend.consent(app, grant).await?;
                 // Only a verdict the user gave is remembered.
                 if let Some(allow) = answer {
-                    self.backend.set_grant(app, allow).await?;
+                    self.backend.set_grant(app, grant, allow).await?;
                 }
                 if answer == Some(true) {
                     Ok(())
@@ -114,6 +130,50 @@ impl<B: Backend> Portal<B> {
                 }
             }
         }
+    }
+
+    /// Adds the calling app's public key to the person's Matrix identity
+    /// (ADR 0033). The app keeps the private key; `signature` proves it
+    /// holds it. It needs the identity grant and, separately, consent to
+    /// publish a key. Returns whether the key is public now.
+    pub async fn add_app_key(
+        &self,
+        caller: &Caller,
+        key: &str,
+        signature: &str,
+    ) -> Result<bool, PortalError> {
+        let Caller::Flatpak(app) = caller else {
+            return Err(PortalError::Failed(
+                "AddAppKey is for sandboxed apps".into(),
+            ));
+        };
+        // Before any dialog. identityd verifies the signature.
+        let hex = |text: &str, len: usize| {
+            text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        if !hex(key, 64) || !hex(signature, 128) {
+            return Err(PortalError::Failed(
+                "the key or signature is not Ed25519 in hex".into(),
+            ));
+        }
+        self.require(app, Grant::Identity).await?;
+        self.require(app, Grant::AppKey).await?;
+        self.backend.add_app_key(app, key, signature).await
+    }
+
+    /// Removes the calling app's own key. No grant is needed to take a key
+    /// back, so a revoked app still can; an app that was never asked has
+    /// none, and learns nothing about the account.
+    pub async fn remove_app_key(&self, caller: &Caller) -> Result<(), PortalError> {
+        let Caller::Flatpak(app) = caller else {
+            return Err(PortalError::Failed(
+                "RemoveAppKey is for sandboxed apps".into(),
+            ));
+        };
+        if self.backend.grant(app, Grant::AppKey).await?.is_none() {
+            return Ok(());
+        }
+        self.backend.remove_app_key(app).await
     }
 
     pub async fn get_identity(
@@ -324,13 +384,18 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     pub struct Fake {
-        pub grants: Mutex<HashMap<String, bool>>,
+        pub grants: Mutex<HashMap<(String, Grant), bool>>,
         pub answer: bool,
         /// No dialog available: consent returns `None`.
         pub no_dialog: bool,
         /// Nobody is signed in.
         pub no_account: bool,
         pub asked: Mutex<u32>,
+        /// Refuse this one in the dialog, whatever `answer` says.
+        pub refuse: Option<Grant>,
+        /// (app, key) added; a removal takes the app's out.
+        pub keys: Mutex<Vec<(String, String)>>,
+        pub removals: Mutex<u32>,
         pub opened: Mutex<Vec<SignInHint>>,
     }
 
@@ -359,18 +424,36 @@ pub(crate) mod tests {
                 }))
             })
         }
-        fn grant(&self, app: &str) -> Fut<'_, Option<bool>> {
-            let v = self.grants.lock().unwrap().get(app).copied();
+        fn grant(&self, app: &str, grant: Grant) -> Fut<'_, Option<bool>> {
+            let v = self
+                .grants
+                .lock()
+                .unwrap()
+                .get(&(app.into(), grant))
+                .copied();
             Box::pin(async move { Ok(v) })
         }
-        fn set_grant(&self, app: &str, allow: bool) -> Fut<'_, ()> {
-            self.grants.lock().unwrap().insert(app.into(), allow);
+        fn set_grant(&self, app: &str, grant: Grant, allow: bool) -> Fut<'_, ()> {
+            self.grants
+                .lock()
+                .unwrap()
+                .insert((app.into(), grant), allow);
             Box::pin(async { Ok(()) })
         }
-        fn consent(&self, _app: &str) -> Fut<'_, Option<bool>> {
+        fn consent(&self, _app: &str, grant: Grant) -> Fut<'_, Option<bool>> {
             *self.asked.lock().unwrap() += 1;
-            let a = (!self.no_dialog).then_some(self.answer);
+            let answer = self.answer && self.refuse != Some(grant);
+            let a = (!self.no_dialog).then_some(answer);
             Box::pin(async move { Ok(a) })
+        }
+        fn add_app_key(&self, app: &str, key: &str, _signature: &str) -> Fut<'_, bool> {
+            self.keys.lock().unwrap().push((app.into(), key.into()));
+            Box::pin(async { Ok(true) })
+        }
+        fn remove_app_key(&self, app: &str) -> Fut<'_, ()> {
+            *self.removals.lock().unwrap() += 1;
+            self.keys.lock().unwrap().retain(|(a, _)| a != app);
+            Box::pin(async { Ok(()) })
         }
         fn open_sign_in(&self, hint: SignInHint) -> Fut<'_, ()> {
             self.opened.lock().unwrap().push(hint);
@@ -417,7 +500,10 @@ pub(crate) mod tests {
         run(portal.get_identity(&app())).unwrap();
         assert_eq!(*portal.backend.asked.lock().unwrap(), 1);
         // Settings revokes it.
-        run(portal.backend.set_grant("org.example.Letters", false)).unwrap();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::Identity, false))
+        .unwrap();
         assert_eq!(run(portal.get_identity(&app())), Err(PortalError::Denied));
         assert_eq!(
             run(portal.resolve_collaborators(&app(), &["@bob:example.org".into()])),
@@ -451,7 +537,10 @@ pub(crate) mod tests {
     /// A portal whose user has granted [`app`] the identity.
     fn granted() -> Portal<Fake> {
         let portal = Portal::new(Fake::default());
-        run(portal.backend.set_grant("org.example.Letters", true)).unwrap();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::Identity, true))
+        .unwrap();
         portal
     }
 
@@ -491,7 +580,10 @@ pub(crate) mod tests {
     #[test]
     fn sign_in_after_revocation_never_sends_the_signed_in_user() {
         let portal = granted();
-        run(portal.backend.set_grant("org.example.Letters", false)).unwrap();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::Identity, false))
+        .unwrap();
         assert_eq!(
             run(portal.sign_in(&app(), AUTH_URL, "")),
             Err(PortalError::Denied)
@@ -746,8 +838,132 @@ pub(crate) mod tests {
         let caller = Caller::Flatpak("org.example.App".into());
         assert!(run(portal.get_identity(&caller)).is_err());
         assert_eq!(
-            portal.backend.grants.lock().unwrap().get("org.example.App"),
+            portal
+                .backend
+                .grants
+                .lock()
+                .unwrap()
+                .get(&("org.example.App".into(), Grant::Identity)),
             Some(&false)
         );
+    }
+
+    const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn signature() -> String {
+        "2".repeat(128)
+    }
+
+    #[test]
+    fn an_app_key_needs_both_grants_each_asked_once() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        assert_eq!(run(portal.add_app_key(&app(), KEY, &signature())), Ok(true));
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 2);
+        run(portal.add_app_key(&app(), KEY, &signature())).unwrap();
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 2);
+        assert_eq!(
+            portal.backend.keys.lock().unwrap()[0].0,
+            "org.example.Letters"
+        );
+        // The grant is this app's alone.
+        let other = Caller::Flatpak("org.example.Other".into());
+        run(portal.add_app_key(&other, KEY, &signature())).unwrap();
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 4);
+    }
+
+    #[test]
+    fn the_identity_grant_is_no_consent_to_publish_a_key() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            refuse: Some(Grant::AppKey),
+            ..Default::default()
+        });
+        run(portal.get_identity(&app())).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                run(portal.add_app_key(&app(), KEY, &signature())),
+                Err(PortalError::Denied)
+            );
+        }
+        // The refusal is remembered, and the identity grant stands.
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 2);
+        assert!(portal.backend.keys.lock().unwrap().is_empty());
+        run(portal.get_identity(&app())).unwrap();
+    }
+
+    #[test]
+    fn no_key_is_added_without_an_answer_or_after_the_identity_is_revoked() {
+        let portal = Portal::new(Fake {
+            no_dialog: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            run(portal.add_app_key(&app(), KEY, &signature())),
+            Err(PortalError::Denied)
+        );
+        assert!(portal.backend.grants.lock().unwrap().is_empty());
+
+        let portal = granted();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::AppKey, true))
+        .unwrap();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::Identity, false))
+        .unwrap();
+        assert_eq!(
+            run(portal.add_app_key(&app(), KEY, &signature())),
+            Err(PortalError::Denied)
+        );
+        assert!(portal.backend.keys.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn host_callers_and_bad_keys_are_refused_without_a_dialog() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        for (caller, key, signature) in [
+            (Caller::Host, KEY.to_owned(), signature()),
+            (app(), "11".into(), signature()),
+            (app(), "z".repeat(64), signature()),
+            (app(), KEY.into(), "22".into()),
+        ] {
+            assert!(matches!(
+                run(portal.add_app_key(&caller, &key, &signature)),
+                Err(PortalError::Failed(_))
+            ));
+        }
+        assert!(run(portal.remove_app_key(&Caller::Host)).is_err());
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        assert!(portal.backend.keys.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_app_removes_only_its_own_key_even_after_revocation() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        // Never asked: nothing to remove, and identityd is not called.
+        run(portal.remove_app_key(&app())).unwrap();
+        assert_eq!(*portal.backend.removals.lock().unwrap(), 0);
+
+        run(portal.add_app_key(&app(), KEY, &signature())).unwrap();
+        let other = Caller::Flatpak("org.example.Other".into());
+        run(portal.add_app_key(&other, KEY, &signature())).unwrap();
+        run(portal
+            .backend
+            .set_grant("org.example.Letters", Grant::AppKey, false))
+        .unwrap();
+        run(portal.remove_app_key(&app())).unwrap();
+        let keys = portal.backend.keys.lock().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].0, "org.example.Other");
     }
 }

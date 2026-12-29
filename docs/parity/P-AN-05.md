@@ -11,6 +11,7 @@
 - proof:G-WORKSPACE-SLIDE
 - proof:G-WORKSPACE-SLIDE-GNOME51
 - proof:G-SWIPE-GNOME51
+- proof:G-SCROLL-SWIPE-SPRING
 - proof:G-WS-POPUP-CLOCK
 - proof:G-WS-POPUP-POLICY
 - proof:G-WS-DOTS-CLOCK
@@ -37,6 +38,8 @@
 - cargo:per_output_slide_clip_and_distances_follow_policy_and_view
 - cargo:another_outputs_slide_leaves_this_outputs_decor_alone
 - cargo:a_swipe_follows_the_fingers_then_finishes_on_its_velocity
+- cargo:a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity
+- cargo:a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome
 - cargo:a_second_press_retargets_from_the_drawn_offset
 - cargo:the_begin_sample_counts_the_first_movement_towards_the_velocity
 - cargo:a_swipe_cannot_drag_past_the_last_workspace
@@ -76,3 +79,4 @@ Shift+Super+Page_Up on the first workspace prepends a workspace under dynamic wo
 The key switch's slide positions are paired with a gnome-shell 51.2 capture at 0/31/62/125/188/250 ms (`tests/gnome-reference/workspace-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml`): progress within 0.001 and the drawn offset within 2 px in cargo, and G-WORKSPACE-SLIDE-GNOME51 steps the running session's frozen clock through 31/62/125/188 ms and the settled 250 ms; positions and timing only, neither pixels nor the popup's fade.
 A slow sideways swipe and a sideways flick are paired with GNOME 51 too (the two horizontal cases of `tests/gnome-reference/swipe-motion-reference.json`, shared with P-IN-02): G-SWIPE-GNOME51 replays them through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers, requiring the held positions within 0.001 of a workspace, the same release target and the release duration within 1 ms, and in cargo the strip's offset within 1 px; the input is synthetic events, not a physical touchpad, and pixels are not compared.
 The release's part-way positions are checked in cargo against GNOME's measured key-switch curve applied to the captured release target and duration, within 0.005 of a workspace; GNOME's release itself was not sampled part way, and `tests/gnome-reference/workspace-swipe.js` can record that directly as optional confirmation.
+In scroll mode with `org.tuna.shell.strip workspace-switch-animation` set to `spring` or `off`, a vertical workspace swipe's release runs on that animation from the fingers' velocity (Reduced Motion crossfading in place and slow-down scaling), while `easing` and sideways swipes keep GNOME's 100–400 ms release (`G-SCROLL-SWIPE-SPRING`, `a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity`, `a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome`).

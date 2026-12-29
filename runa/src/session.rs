@@ -517,18 +517,20 @@ pub struct DashItem {
 
 impl Session {
     /// What differs from an earlier state. Takes `&mut` only to compare without copying.
-    pub fn redraw(&mut self, old: &mut Session) -> Redraw {
+    pub fn redraw(&mut self, old: &Session) -> Redraw {
         // The lock screen also follows what isn't in here: monitors and the lock itself.
         if self.locked || old.locked {
             return Redraw::All;
         }
         let moved =
             self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
-        let new = (std::mem::take(&mut self.previews), self.hovered.take());
-        (old.previews, old.hovered) = Default::default();
-        old.swipe = self.swipe;
-        let same = self == old;
-        (self.previews, self.hovered) = new;
+        let mine = (
+            std::mem::replace(&mut self.previews, old.previews.clone()),
+            std::mem::replace(&mut self.hovered, old.hovered),
+            std::mem::replace(&mut self.swipe, old.swipe),
+        );
+        let same = *self == *old;
+        (self.previews, self.hovered, self.swipe) = mine;
         match (same, moved) {
             (false, _) => Redraw::All,
             (true, true) => Redraw::Previews,

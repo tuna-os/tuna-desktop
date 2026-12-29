@@ -80,6 +80,10 @@
 #   G-ORCA-SPEECH-DIALOG-SECRET a real gnome-keyring unlock prompt names its
 #                         password entry, and typing speaks neither the
 #                         password nor any of its characters
+#   G-ORCA-SPEECH-MOUSE-REVIEW with Orca mouse review enabled, moving the
+#                         pointer onto Gamma's button and onto the separate
+#                         tuna-shell-gtk top bar's Activities button speaks
+#                         each target
 # The top bar, search, window previews, app grid tiles, quick settings,
 # Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
 # session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
@@ -1001,6 +1005,51 @@ if sed -n '/^=== secret$/,$p' "$SPOKEN" | grep -qF "$keyring_password"; then
     fail G-ORCA-SPEECH-DIALOG-SECRET "the password is in the speech log"
 fi
 pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'password text.'; typing the password spoke neither it nor any of its characters, and it unlocked the keyring"
+
+# ---- G-ORCA-SPEECH-MOUSE-REVIEW: Orca's mouse review reads both an
+# ordinary client window and the separate tuna-shell-gtk top bar through
+# PointerLocator.
+cstate '.focused_app_id == "org.tuna.ProbeGamma" and .focused_rect != null and .screen_reader_state == "active"' \
+    "Gamma focused and Orca active" ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "Gamma is not focused or Orca is not active before mouse review"
+shell_pid="$(pgrep -P "$COMPOSITOR_PID" -f tuna-shell-gtk | head -1 || true)"
+[ -n "$shell_pid" ] || fail G-ORCA-SPEECH-MOUSE-REVIEW "the compositor has no tuna-shell-gtk child"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" "*" "$ARTIFACTS/a11y-mouse-review.json" 20 --pid "$shell_pid" \
+    >"$ARTIFACTS/mouse-review-dump.log" 2>&1 ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to dump tuna-shell-gtk accessibility tree: $(tail -3 "$ARTIFACTS/mouse-review-dump.log")"
+gamma_xy="$(jq -er '.focused_rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")" ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "Gamma has no focused_rect in compositor state"
+read -r gamma_x gamma_y <<EOF_GAMMA
+$gamma_xy
+EOF_GAMMA
+panel_xy="$(jq -er '[.layers[] | select(.namespace == "tuna-panel")][0].rect | "\(.[0]) \(.[1])"' "$CSTATE")" ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "tuna-panel has no rect in compositor state"
+read -r panel_x panel_y <<EOF_PANEL
+$panel_xy
+EOF_PANEL
+activities_xy="$(jq -er --argjson px "$panel_x" --argjson py "$panel_y" \
+    '[.[] | select(.name == "Activities" and .showing and .bounds != null)][0].bounds | "\($px + .[0] + .[2] / 2 | floor) \($py + .[1] + .[3] / 2 | floor)"' \
+    "$ARTIFACTS/a11y-mouse-review.json")" ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "Activities has no showing bounds in tuna-shell-gtk accessibility tree"
+read -r activities_x activities_y <<EOF_ACTIVITIES
+$activities_xy
+EOF_ACTIVITIES
+xdotool mousemove --window "$WID" 10 400
+sleep 0.5
+gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled true ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to enable Orca mouse review"
+# keyfile GSettings notifies Orca via file monitor before QueryPointer arms.
+sleep 1
+mark mouse-gamma
+xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
+said G-ORCA-SPEECH-MOUSE-REVIEW mouse-gamma "Gamma button" "button."
+mark mouse-activities
+xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
+said G-ORCA-SPEECH-MOUSE-REVIEW mouse-activities "Activities" "toggle button not pressed."
+gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled false ||
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to reset Orca mouse review"
+sleep 1
+pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator"
 
 # ---- G-ORCA-SPEECH-TOGGLE (off)
 step toggle-off super+alt+s

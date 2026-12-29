@@ -60,7 +60,7 @@ impl Identity {
         ])
     }
 
-    fn resolve_key(&self, _p2panda_key: String) -> (String, bool) {
+    fn resolve_identity_key(&self, _p2panda_key: String) -> (String, bool) {
         (String::new(), false)
     }
 

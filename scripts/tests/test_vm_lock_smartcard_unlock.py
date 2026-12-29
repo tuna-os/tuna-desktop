@@ -5,16 +5,13 @@ contracts (#3123, P-LK-02).
 """
 import ast
 import base64
-import copy
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -25,17 +22,17 @@ import vm_lock_smartcard_unlock as gate  # noqa: E402
 GOOD_TRACE = [
     'tuna-shell-gtk: lock auth select service=smartcard',
     'tuna-compositor: lock conversation {"event": "begin", "service": "password", "backend": "gdm"}',
-    'tuna-compositor: lock conversation {"event": "query", "service": "password", "secret": true, "question": "Password:"}',
+    'tuna-compositor: lock conversation {"event": "query", "service": "password", "sequence": 1, "secret": true}',
     'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
     'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
     'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
-    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
-    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:',
+    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
+    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test',
     'tuna-compositor: lock conversation {"event": "info", "service": "smartcard", "text": "Authentication failure"}',
     'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
     'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
-    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
-    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:',
+    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
+    'tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test',
     'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": true, "canceled": false}',
 ]
 
@@ -110,12 +107,24 @@ class Judgement(unittest.TestCase):
 
     def test_insert_card_prompt_rejected_because_emulated_card_missing(self):
         report = good_report()
-        for row in report["trace"]:
-            if row.get("service") == "smartcard" and row.get("event") == "query":
-                row["question"] = "Please (re)insert (different) Smartcard"
+        lines = [
+            "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true "
+            f"question={gate.INSERT_CARD}"
+            if line.startswith("tuna-shell-gtk: lock auth query service=smartcard ")
+            else line
+            for line in GOOD_TRACE
+        ]
+        report["trace"] = gate.conversation(lines)
         ok, detail = gate.judge(report)
         self.assertFalse(ok)
         self.assertIn("insert", detail.lower())
+
+    def test_missing_asked_pin_prompt_rejected(self):
+        report = good_report()
+        report["trace"] = [row for row in report["trace"] if row.get("kind") != "asked"]
+        ok, detail = gate.judge(report)
+        self.assertFalse(ok)
+        self.assertIn("pin prompt", detail.lower())
 
     def test_smartcard_unavailable_rejected(self):
         report = good_report()
@@ -235,28 +244,33 @@ class Drive(unittest.TestCase):
             elif keys == ("esc",) and self.drive.locked:
                 self.drive.rows.extend([
                     'tuna-compositor: lock conversation {"event": "begin", "service": "password", "backend": "gdm"}',
-                    'tuna-compositor: lock conversation {"event": "query", "service": "password", "secret": true, "question": "Password:"}',
+                    'tuna-compositor: lock conversation {"event": "query", "service": "password", "sequence": 1, "secret": true}',
                 ])
             elif keys == ("spc",) and sum(1 for k in self.sent if k == ("keys", ("spc",))) == 2:
                 tabs = sum(1 for k in self.sent if k == ("keys", ("tab",)))
                 if tabs != 4:
                     return
+                question = gate.INSERT_CARD if self.drive.insert_card_prompt else "PIN for tuna-test"
                 self.drive.rows.extend([
                     "tuna-shell-gtk: lock auth select service=smartcard",
                     'tuna-compositor: lock conversation {"event": "retired", "service": "password", "authenticated": false, "canceled": true}',
                     'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
                     'tuna-compositor: lock verification backend {"service": "gdm-smartcard", "backend": "gdm"}',
-                    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
-                    "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:",
+                    'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
                 ])
+                asked_line = f"tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question={question}"
+                if self.drive.delay_asked_polls:
+                    self.drive.pending_asked.append((self.drive.delay_asked_polls, asked_line))
+                else:
+                    self.drive.rows.append(asked_line)
             elif keys == ("ret",):
                 if self.drive.last_text == gate.WRONG_PIN:
                     self.drive.rows.extend([
                         'tuna-compositor: lock conversation {"event": "info", "service": "smartcard", "text": "Authentication failure"}',
                         'tuna-compositor: lock conversation {"event": "retired", "service": "smartcard", "authenticated": false, "canceled": false}',
                         'tuna-compositor: lock conversation {"event": "begin", "service": "smartcard", "backend": "gdm"}',
-                        'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "secret": true, "question": "PIN for tuna-test:"}',
-                        "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test:",
+                        'tuna-compositor: lock conversation {"event": "query", "service": "smartcard", "sequence": 1, "secret": true}',
+                        "tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question=PIN for tuna-test",
                     ])
                 elif self.drive.last_text == gate.CARD_PIN and not self.drive.fail_correct_pin:
                     self.drive.locked = False
@@ -280,13 +294,23 @@ class Drive(unittest.TestCase):
             if action == "smartcard-unlock-stop":
                 return {"restored": True, "errors": []}
             if action == "inventory":
+                remaining = []
+                for polls, line in self.drive.pending_asked:
+                    if polls <= 1:
+                        self.drive.rows.append(line)
+                    else:
+                        remaining.append((polls - 1, line))
+                self.drive.pending_asked = remaining
                 return {"state": {"locked": self.drive.locked}}
             raise AssertionError(f"unexpected action {action}")
 
-    def test_drive_wrong_then_correct_pin_unlocks_without_password(self):
+    def _run_drive(self, *, fail_correct_pin=False, insert_card_prompt=False, delay_asked_polls=0):
         self.locked = False
         self.last_text = None
-        self.fail_correct_pin = False
+        self.fail_correct_pin = fail_correct_pin
+        self.insert_card_prompt = insert_card_prompt
+        self.delay_asked_polls = delay_asked_polls
+        self.pending_asked = []
         self.rows = []
         clock = [0.0]
 
@@ -295,6 +319,11 @@ class Drive(unittest.TestCase):
 
         records = []
         pw_calls = []
+
+        def pw_unlock():
+            pw_calls.append("pw")
+            self.locked = False
+
         with tempfile.TemporaryDirectory() as tmp:
             qmp = self.FakeQmp(self)
             agent = self.FakeAgent(self)
@@ -315,64 +344,56 @@ class Drive(unittest.TestCase):
                     lambda g, ok, detail: records.append((g, ok, detail)),
                     lambda: len(self.rows),
                     lambda mark: self.rows[mark:],
-                    lambda: pw_calls.append("pw"),
-                    card,
-                )
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0][0], gate.GATE)
-            self.assertTrue(records[0][1], records[0][2])
-            self.assertEqual(pw_calls, [])
-            self.assertIn(("keys", ("meta_l", "l")), qmp.sent)
-            self.assertNotIn(("keys", ("super_l",)), qmp.sent)
-            self.assertEqual(sum(1 for item in qmp.sent if item == ("keys", ("tab",))), 4)
-            typed = [item[1] for item in qmp.sent if item[0] == "type_text"]
-            self.assertEqual(typed, [gate.WRONG_PIN, gate.CARD_PIN])
-            self.assertEqual(agent.calls[0][0], "smartcard-unlock-start")
-            self.assertEqual(
-                base64.b64decode(agent.calls[0][1][0]).decode(),
-                card["ca_pem"],
-            )
-            self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
-            artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
-            self.assertNotIn(gate.CARD_PIN, json.dumps(artifact))
-            self.assertEqual(artifact["start"]["tested_package"], "tuna-desktop 1.0.0beta.5-1")
-
-    def test_drive_falls_back_to_password_cleanup_if_still_locked(self):
-        self.locked = False
-        self.last_text = None
-        self.fail_correct_pin = True
-        self.rows = []
-        clock = [0.0]
-
-        def advance(seconds):
-            clock[0] += seconds
-
-        records = []
-        pw_calls = []
-
-        def pw_unlock():
-            pw_calls.append("pw")
-            self.locked = False
-
-        with tempfile.TemporaryDirectory() as tmp:
-            qmp = self.FakeQmp(self)
-            agent = self.FakeAgent(self)
-            card = {"ca_pem": "-----BEGIN CERTIFICATE-----\nT\n-----END CERTIFICATE-----\n", "pin": gate.CARD_PIN}
-            with patch.object(gate.time, "sleep", side_effect=advance), \
-                 patch.object(gate.time, "monotonic", side_effect=lambda: clock[0]):
-                gate.run(
-                    qmp,
-                    agent,
-                    tmp,
-                    lambda g, ok, detail: records.append((g, ok, detail)),
-                    lambda: len(self.rows),
-                    lambda mark: self.rows[mark:],
                     pw_unlock,
                     card,
                 )
-            self.assertFalse(records[0][1])
-            self.assertEqual(pw_calls, ["pw"])
-            self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+            artifact = json.loads((pathlib.Path(tmp) / "lock-smartcard-unlock.json").read_text())
+        return records, pw_calls, qmp, agent, card, artifact
+
+    def test_drive_wrong_then_correct_pin_unlocks_without_password(self):
+        records, pw_calls, qmp, agent, card, artifact = self._run_drive()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0][0], gate.GATE)
+        self.assertTrue(records[0][1], records[0][2])
+        self.assertEqual(pw_calls, [])
+        self.assertIn(("keys", ("meta_l", "l")), qmp.sent)
+        self.assertNotIn(("keys", ("super_l",)), qmp.sent)
+        self.assertEqual(sum(1 for item in qmp.sent if item == ("keys", ("tab",))), 4)
+        typed = [item[1] for item in qmp.sent if item[0] == "type_text"]
+        self.assertEqual(typed, [gate.WRONG_PIN, gate.CARD_PIN])
+        self.assertEqual(agent.calls[0][0], "smartcard-unlock-start")
+        self.assertEqual(
+            base64.b64decode(agent.calls[0][1][0]).decode(),
+            card["ca_pem"],
+        )
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+        self.assertNotIn(gate.CARD_PIN, json.dumps(artifact))
+        self.assertEqual(artifact["start"]["tested_package"], "tuna-desktop 1.0.0beta.5-1")
+
+    def test_drive_falls_back_to_password_cleanup_if_still_locked(self):
+        records, pw_calls, _qmp, agent, _card, _artifact = self._run_drive(fail_correct_pin=True)
+        self.assertFalse(records[0][1])
+        self.assertEqual(pw_calls, ["pw"])
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+
+    def test_drive_rejects_insert_card_prompt_before_typing_pin(self):
+        records, pw_calls, qmp, agent, _card, _artifact = self._run_drive(insert_card_prompt=True)
+        self.assertFalse(records[0][1])
+        self.assertIn("emulated card not recognized", records[0][2])
+        self.assertEqual([item for item in qmp.sent if item[0] == "type_text"], [])
+        self.assertEqual(pw_calls, ["pw"])
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
+
+    def test_drive_waits_for_shell_asked_row_before_checking_insert_card(self):
+        records, pw_calls, qmp, agent, _card, _artifact = self._run_drive(
+            insert_card_prompt=True,
+            delay_asked_polls=2,
+        )
+        self.assertFalse(records[0][1])
+        self.assertIn("emulated card not recognized", records[0][2])
+        self.assertEqual([item for item in qmp.sent if item[0] == "type_text"], [])
+        self.assertEqual(pw_calls, ["pw"])
+        self.assertEqual(agent.calls[-1][0], "smartcard-unlock-stop")
 
 
 class GuestHelpers(unittest.TestCase):

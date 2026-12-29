@@ -2634,7 +2634,7 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         job = self.jobs["desktop-proofs"]
         step = next(s for s in job["steps"] if "-p tuna-identityd" in str(s.get("run", "")))
         for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass",
-                     "G-IDENTITY-ACCOUNT pass"):
+                     "G-IDENTITY-ACCOUNT pass", "G-IDENTITY-APP-KEY pass"):
             self.assertIn(gate, step["run"])
         # The live proof appends to the same file before it is uploaded.
         live = next(i for i, s in enumerate(job["steps"])

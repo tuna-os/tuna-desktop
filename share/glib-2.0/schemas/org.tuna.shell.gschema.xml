@@ -703,9 +703,10 @@
         cubic-bezier(0.25,0.1,0.25,1), without spaces: x1,y1,x2,y2 with
         x from 0 to 1 and y from -10 to 10), or "spring
         damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
-        GNOME's slide; "spring" is niri's. A swipe follows the fingers
-        and settles as in GNOME whatever this says. An invalid value
-        acts as the default.
+        GNOME's slide; "spring" is niri's. A vertical workspace swipe
+        follows the fingers and, with "spring" or "off", releases on
+        this animation from their velocity; "easing" and sideways swipes
+        keep GNOME's release timing. An invalid value acts as the default.
       </description>
     </key>
     <key name="view-movement-animation" type="s">
@@ -1333,6 +1334,17 @@
       <description>
         Read Aloud: speak the text of the active window; pressing it again
         stops. Super+Alt+W is free in GNOME 51.
+      </description>
+    </key>
+    <key name="dictate" type="as">
+      <default>['F9', 'XF86Dictate']</default>
+      <summary>Dictate into the focused text field</summary>
+      <description>
+        Runa only: start dictation in the focused text field; pressing it again types
+        what was said, and Escape cancels. Taken from applications only
+        while org.tuna.dictation enabled is on. Several GNOME apps bind
+        plain F9 (Files and Evolution show or hide the sidebar), so change
+        it here if you use those with dictation on.
       </description>
     </key>
     <key name="open-agent" type="as">

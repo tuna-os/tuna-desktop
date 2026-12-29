@@ -213,7 +213,7 @@ fn within<T>(
         }
         match alarm.wait(Some(due), None) {
             Woken::Stopped | Woken::Due => return None,
-            Woken::Watched | Woken::Resumed | Woken::Changed => {}
+            Woken::Watched | Woken::Resumed | Woken::Changed | Woken::StatusChanged => {}
         }
     }
 }

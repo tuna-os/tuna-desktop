@@ -84,6 +84,8 @@ pub(crate) enum Woken {
     Watched,
     /// [`Alarm::resume`]: syncing was resumed, or a drive is gone.
     Resumed,
+    /// A watched change may have altered the overall status.
+    StatusChanged,
     /// Files changed, and the quiet period after that is over.
     /// [`Alarm::take_changes`] tells which.
     Changed,
@@ -96,15 +98,19 @@ struct Signals {
     stopped: bool,
     watched: bool,
     resumed: bool,
+    notified: bool,
     changes: Changes,
+    generation: u64,
     /// When the last change was, if there are any.
     changed_at: Option<Instant>,
     /// Written to when stopping: the file watch waits for it.
     watch: Option<Arc<OwnedFd>>,
+    /// Told after a change, for the service's overall status.
+    changed_callback: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The files the file watch told of.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Changes {
     pub(crate) files: BTreeSet<RelPath>,
     /// Which files is not known.
@@ -163,22 +169,48 @@ impl Alarm {
         }
     }
 
-    pub(crate) fn changed(&self, files: impl IntoIterator<Item = RelPath>) {
-        let mut signals = self.signals();
-        signals.changes.files.extend(files);
-        if signals.changes.files.len() > CHANGES {
-            signals.changes.files.clear();
-            signals.changes.unknown = true;
+    /// Calls `callback` after each change the watch reports, on its thread.
+    pub(crate) fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.signals().changed_callback = Some(Arc::new(callback));
+    }
+
+    fn notify_changed(&self) {
+        let callback = self.signals().changed_callback.clone();
+        if let Some(callback) = callback {
+            callback();
         }
-        signals.changed_at = Some(Instant::now());
+    }
+
+    /// Wakes the worker so it can signal the overall status.
+    pub(crate) fn status_changed(&self) {
+        self.signals().notified = true;
         self.given.notify_all();
     }
 
+    pub(crate) fn changed(&self, files: impl IntoIterator<Item = RelPath>) {
+        {
+            let mut signals = self.signals();
+            signals.changes.files.extend(files);
+            if signals.changes.files.len() > CHANGES {
+                signals.changes.files.clear();
+                signals.changes.unknown = true;
+            }
+            signals.generation = signals.generation.wrapping_add(1);
+            signals.changed_at = Some(Instant::now());
+            self.given.notify_all();
+        }
+        self.notify_changed();
+    }
+
     pub(crate) fn changed_unknown(&self) {
-        let mut signals = self.signals();
-        signals.changes.unknown = true;
-        signals.changed_at = Some(Instant::now());
-        self.given.notify_all();
+        {
+            let mut signals = self.signals();
+            signals.changes.unknown = true;
+            signals.generation = signals.generation.wrapping_add(1);
+            signals.changed_at = Some(Instant::now());
+            self.given.notify_all();
+        }
+        self.notify_changed();
     }
 
     /// Starts the quiet period again, if there are changes.
@@ -188,10 +220,32 @@ impl Alarm {
         }
     }
 
+    /// The changes waiting, without taking them.
+    pub(crate) fn pending(&self) -> Changes {
+        self.signals().changes.clone()
+    }
+
+    /// The changes waiting, and which batch they are.
+    pub(crate) fn snapshot(&self) -> (Changes, u64) {
+        let signals = self.signals();
+        (signals.changes.clone(), signals.generation)
+    }
+
+    #[cfg(test)]
     pub(crate) fn take_changes(&self) -> Changes {
         let mut signals = self.signals();
         signals.changed_at = None;
         std::mem::take(&mut signals.changes)
+    }
+
+    /// Takes the changes of `generation`, if no newer batch arrived.
+    pub(crate) fn take_changes_at(&self, generation: u64) -> Option<Changes> {
+        let mut signals = self.signals();
+        if signals.generation != generation {
+            return None;
+        }
+        signals.changed_at = None;
+        Some(std::mem::take(&mut signals.changes))
     }
 
     pub(crate) fn resume(&self) {
@@ -212,6 +266,9 @@ impl Alarm {
             }
             if std::mem::take(&mut signals.resumed) {
                 return Woken::Resumed;
+            }
+            if std::mem::take(&mut signals.notified) {
+                return Woken::StatusChanged;
             }
             let settled = quiet.and_then(|quiet| {
                 let settled = signals.changed_at?.checked_add(quiet.period)?;
