@@ -650,7 +650,10 @@ shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
   shown when a new folder appears get an emblem only when Files asks again.
   `GetState` reads and hashes a downloaded file, so emblems in a large folder
   appear slowly, and Files cannot cancel the queries of a folder that it has
-  left. A file on a drive's GVfs location has none. This has **not been tried inside a
+  left. Files does not tell the plugin when it drops a file's emblems itself, as
+  on Reload: an answer that arrives before Files asks again is added too, so a
+  state that changed in between may leave two emblems until the next refresh.
+  A file on a drive's GVfs location has none. This has **not been tried inside a
   running Nautilus**, so how the emblems look and refresh there is unconfirmed.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,

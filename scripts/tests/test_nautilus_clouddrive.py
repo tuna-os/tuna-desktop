@@ -1228,6 +1228,26 @@ class EmblemTest(PluginTest):
         self.bus.answer("ListFolders", ([],))
         self.assertEqual((info.invalidated, self.cloud.roots), (1, ()))
 
+    def test_the_files_are_pruned_only_when_the_folders_are_new(self):
+        # The status changes all through a sync; a scan of the files each time
+        # would stall Files.
+        other = self.root + "2"
+        with mock.patch.object(self.emblems, "prune", wraps=self.emblems.prune) as prune:
+            self.start(self.root)  # the first listing
+            self.assertEqual(prune.call_count, 1)
+            self.emblems.update(CloudInfo(self.file))
+            with mock.patch.object(P, "is_below", wraps=P.is_below) as below:
+                self.bus.emit("StatusChanged", "syncing", 1)
+                self.bus.answer("ListFolders", ([("Mock Drive", self.root)],))
+            self.assertEqual((prune.call_count, below.call_count), (1, 0))
+            self.bus.emit("StatusChanged", "up-to-date", 0)
+            self.bus.answer("ListFolders", ([("Mock Drive", other)],))
+            self.assertEqual((prune.call_count, list(self.emblems.tracked)), (2, []))
+            # A new service is listed for the first time, also with no folders.
+            self.cloud.vanished(self.bus, P.NAME)
+            self.start()
+            self.assertEqual(prune.call_count, 3)
+
     def test_only_the_latest_files_are_tracked(self):
         self.start(self.root)
         first, second = self.files(2)

@@ -466,12 +466,14 @@ class CloudDrive:
             except Exception:
                 print("tuna-clouddrive: cannot list the cloud folders", file=sys.stderr)
                 return
-            before = self.roots
+            before, listed_before = self.roots, self.listed
             self.folders = tuple((name, root) for name, root in folders)
             self.roots = tuple(root for _name, root in folders)
             self.listed = True
             self.folders_changed(before)
-            if self.emblems is not None:
+            # This runs at each StatusChanged, and prune() reads every file.
+            stale = not listed_before or before != self.roots
+            if stale and self.emblems is not None:
                 self.emblems.prune()
 
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
