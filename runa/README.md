@@ -39,6 +39,10 @@ An image whose Tuna Desktop package is older than that can add Runa as a second 
 [`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
 [`data/tuna.desktop`](data/tuna.desktop).
 
+To have the Matrix set up in the app grid, install
+[`data/org.tunaos.MatrixSetup.desktop`](data/org.tunaos.MatrixSetup.desktop) in
+`/usr/share/applications`.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 
@@ -74,6 +78,7 @@ runa/lock-options target/debug runa/target/debug/runa-tuna # smart cards, finger
 runa/lock-parts target/debug runa/target/debug/runa-tuna  # notifications, menus and keyboard of the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/consent target/debug runa/target/debug/runa-tuna     # the Accounts portal's question; needs root or sudo
+runa/matrix target/debug runa/target/debug/runa-tuna      # finishing a Matrix account's set up; needs root or sudo
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches

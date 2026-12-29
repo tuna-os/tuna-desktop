@@ -254,6 +254,7 @@ mod screenshot_selection;
 mod screenshot_ui;
 mod search_fade;
 mod search_nav;
+mod search_status;
 mod services;
 mod settings_probe;
 mod share_prompter;
@@ -4305,6 +4306,16 @@ fn build(app: &adw::Application) {
         &extension_host,
     );
     connect_tour(&layout_tour, &shell);
+    layout_tour.connect_workspace_pill_highlight({
+        let activities = activities.clone();
+        move |highlight| {
+            if highlight {
+                activities.add_css_class(layout_tour_window::WORKSPACE_PILL_HIGHLIGHT);
+            } else {
+                activities.remove_css_class(layout_tour_window::WORKSPACE_PILL_HIGHLIGHT);
+            }
+        }
+    });
     layout_tour.watch_closed(&qs, layout_tour::DesktopEvent::QuickSettingsClosed);
     layout_tour.watch_closed(&cal_popover, layout_tour::DesktopEvent::CalendarClosed);
     let system = panel_menu_button(&indicators, "System", &qs);

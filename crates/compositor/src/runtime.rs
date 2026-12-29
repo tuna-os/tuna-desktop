@@ -11734,6 +11734,12 @@ impl Runtime {
                     let size = out.size;
                     let hdr = out.color_mode == crate::display_config::ColorMode::Bt2100;
                     self.zoom_targets.set_hdr(&out.name, hdr);
+                    let sdr_gain = (hdr && crate::orientation::is_builtin_panel(&out.name))
+                        .then(crate::hdr_brightness::current)
+                        .flatten();
+                    if let Some(buffer) = out.hdr_buffer.as_mut() {
+                        buffer.sdr_gain = sdr_gain;
+                    }
                     let colors = if hdr {
                         let buffer = out
                             .hdr_buffer
@@ -11967,6 +11973,8 @@ impl Runtime {
                                 // A calibration session suspends the
                                 // renderer's Night Light on its output alone.
                                 .chain([u32::from(out.tint_fallback)])
+                                // A brightness step repaints in HDR mode.
+                                .chain(sdr_gain.map(f32::to_bits))
                                 .chain(wellbeing.bits())
                                 .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                                 .collect(),

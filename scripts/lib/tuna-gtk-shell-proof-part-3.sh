@@ -6716,10 +6716,22 @@ pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save
 xdotool key Super_L
 cstate '.overview_open' "overview for the system actions search" ||
     fail G-SYSTEM-ACTIONS-SEARCH "the overview did not open"
+# A query nothing answers, app, action or provider, says so; clearing it
+# takes the message away.
+xdotool type --delay 40 "zzzz"
+a11y_until "$ARTIFACTS/a11y-no-results.json" 'any(.[]; .showing and .name == "No results.")' ||
+    fail G-SEARCH-NO-RESULTS "a query that finds nothing did not say No results."
+scrot -o "$ARTIFACTS/24p-search-no-results.png" >/dev/null
+xdotool key ctrl+a BackSpace
+a11y_until "$ARTIFACTS/a11y-no-results-cleared.json" 'all(.[]; (.showing and .name == "No results.") | not)' ||
+    fail G-SEARCH-NO-RESULTS "clearing the query left No results. on screen"
 xdotool type --delay 40 "screenshot"
 a11y_until "$ARTIFACTS/a11y-system-actions.json" 'any(.[]; .showing and .name == "Take a Screenshot")' ||
     fail G-SYSTEM-ACTIONS-SEARCH "typing screenshot in the overview did not list Take a Screenshot"
 scrot -o "$ARTIFACTS/24p-system-actions-search.png" >/dev/null
+showing "$ARTIFACTS/a11y-system-actions.json" "No results." &&
+    fail G-SEARCH-NO-RESULTS "No results. shows beside a result"
+pass G-SEARCH-NO-RESULTS "a query that finds nothing says No results.; a result or a cleared query takes it away"
 xdotool key Return
 cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") and (.overview_open | not)' "the screenshot UI from the search" 15 ||
     fail G-SYSTEM-ACTIONS-SEARCH "Return on Take a Screenshot did not close the overview and open the screenshot UI"

@@ -42,6 +42,18 @@ pub fn may_call(
     )
 }
 
+/// Whether the process with this `ProcessID` and `ProcessFD` runs the installed
+/// `executable`: the one beside this process's own or in `/usr/bin`, with the
+/// checks of [`may_call`]. For a program that is about to be told a secret.
+pub fn runs_installed(executable: &str, pid: Option<u32>, pidfd: Option<BorrowedFd<'_>>) -> bool {
+    let own = std::env::current_exe().ok();
+    let beside = own.map(|own| own.with_file_name(executable));
+    beside
+        .into_iter()
+        .chain([Path::new("/usr/bin").join(executable)])
+        .any(|installed| check("", Some(""), pid, pidfd, &installed, 0))
+}
+
 /// [`may_call`], with the installed file and its required owner, which only
 /// tests choose.
 fn check(
