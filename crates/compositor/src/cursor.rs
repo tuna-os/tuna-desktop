@@ -826,6 +826,10 @@ impl Cursor {
         );
     }
 
+    pub fn style(&self) -> (&str, u32) {
+        (&self.theme, self.size)
+    }
+
     /// Follow GNOME's `locate-pointer`.
     pub fn set_locate_pointer(&mut self, enabled: bool) {
         self.locate.set_enabled(enabled);

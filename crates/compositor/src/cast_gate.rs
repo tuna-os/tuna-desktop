@@ -11,14 +11,17 @@ pub const KEEPALIVE: Duration = Duration::from_secs(1);
 pub struct PointerMark {
     pub at: (u64, u64),
     pub shown: Pointer,
+    pub style: (String, u32),
 }
 
 /// What a cast frame depends on: the frames the outputs presented, and
 /// what changes a cast without a presented frame (client commits to a
-/// hidden window or a powered-off output, capture exclusion, a pointer on
-/// a cursor plane).
+/// hidden window, capture exclusion, a pointer on a cursor plane). While
+/// no output can present (display power saving, another VT) the
+/// presented count says nothing, so casts fall back to the fixed rate.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SceneMarks {
+    pub unpresentable: bool,
     pub presented: u64,
     pub commits: u64,
     pub excluded: Vec<u64>,
@@ -39,6 +42,7 @@ impl SceneMarks {
 
 #[derive(Default)]
 pub struct FrameGate {
+    fixed_rate: bool,
     sent: Option<SceneMarks>,
     delivered: Option<Instant>,
     requested: Option<Instant>,
@@ -48,6 +52,7 @@ pub struct FrameGate {
 impl FrameGate {
     fn changed(&self, marks: &SceneMarks, now: Instant, fresh_buffers: bool) -> bool {
         fresh_buffers
+            || marks.unpresentable
             || marks.cursor_animating
             || self.sent.as_ref() != Some(marks)
             || self.keepalive_due(now)
@@ -68,6 +73,7 @@ impl FrameGate {
         fresh_buffers: bool,
         interval: Duration,
     ) -> bool {
+        self.fixed_rate = marks.unpresentable || marks.cursor_animating;
         let changed = self.changed(marks, now, fresh_buffers);
         let spaced = self
             .requested
@@ -92,7 +98,11 @@ impl FrameGate {
 
     /// A frame is owed whatever the scene does, so the loop must keep ticking.
     pub fn overdue(&self, now: Instant, fresh_buffers: bool) -> bool {
-        self.deferred || fresh_buffers || self.sent.is_none() || self.keepalive_due(now)
+        self.deferred
+            || self.fixed_rate
+            || fresh_buffers
+            || self.sent.is_none()
+            || self.keepalive_due(now)
     }
 }
 
@@ -152,6 +162,7 @@ mod tests {
                 pointer: Some(PointerMark {
                     at: (1, 2),
                     shown: Pointer::Hidden,
+                    style: ("Adwaita".into(), 24),
                 }),
                 ..base.clone()
             },
@@ -165,17 +176,54 @@ mod tests {
     }
 
     #[test]
+    fn cursor_theme_or_size_change_is_wanted() {
+        let start = Instant::now();
+        let styled = |theme: &str, size| SceneMarks {
+            pointer: Some(PointerMark {
+                at: (0, 0),
+                shown: Pointer::Hidden,
+                style: (theme.into(), size),
+            }),
+            ..marks(1)
+        };
+        for next in [styled("Bibata", 24), styled("Adwaita", 48)] {
+            let mut gate = FrameGate::default();
+            delivered(&mut gate, &styled("Adwaita", 24), start);
+            assert!(gate.wants(&next, start + INTERVAL, false, INTERVAL));
+        }
+    }
+
+    #[test]
     fn hidden_cursor_cast_ignores_the_pointer() {
         let moved = |x| SceneMarks {
             pointer: Some(PointerMark {
                 at: (x, 0),
                 shown: Pointer::Hidden,
+                style: ("Adwaita".into(), 24),
             }),
             cursor_animating: true,
             ..marks(1)
         };
         assert_eq!(moved(1).for_cast(false), moved(2).for_cast(false));
         assert_ne!(moved(1).for_cast(true), moved(2).for_cast(true));
+    }
+
+    #[test]
+    fn unpresentable_outputs_cast_at_the_fixed_rate() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        let blind = SceneMarks {
+            unpresentable: true,
+            ..marks(1)
+        };
+        delivered(&mut gate, &blind, start);
+        assert!(gate.overdue(start, false));
+        assert!(!gate.wants(&blind, start + Duration::from_millis(5), false, INTERVAL));
+        assert!(gate.wants(&blind, start + INTERVAL, false, INTERVAL));
+        gate.requested(start + INTERVAL);
+        gate.delivered(&marks(1), start + INTERVAL);
+        assert!(!gate.wants(&marks(1), start + INTERVAL * 3, false, INTERVAL));
+        assert!(!gate.overdue(start + INTERVAL * 3, false));
     }
 
     #[test]

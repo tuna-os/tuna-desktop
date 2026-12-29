@@ -6891,6 +6891,15 @@ impl Runtime {
         }
     }
 
+    fn outputs_can_present(&self) -> bool {
+        let scanout = match &self.backend {
+            Backend::Winit(_) => true,
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.scanout_ready(),
+        };
+        scanout && self.power_save.is_on()
+    }
+
     fn scene_marks(
         &mut self,
         excluded: &std::collections::HashSet<u64>,
@@ -6898,13 +6907,17 @@ impl Runtime {
         let pointer = self.manager.pointer_pos();
         let mut excluded: Vec<u64> = excluded.iter().copied().collect();
         excluded.sort_unstable();
+        let (theme, size) = self.cursor.style();
+        let style = (theme.to_owned(), size);
         crate::cast_gate::SceneMarks {
+            unpresentable: !self.outputs_can_present(),
             presented: self.stats.frames,
             commits: self.state.commit_count,
             excluded,
             pointer: Some(crate::cast_gate::PointerMark {
                 at: (pointer.x.to_bits(), pointer.y.to_bits()),
                 shown: self.session_pointer(),
+                style,
             }),
             cursor_animating: self.cursor.animating(self.animation_clock.now()),
         }
