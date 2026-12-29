@@ -2,9 +2,11 @@
 //! `org.freedesktop.impl.portal.Access` under a name of the shell's, so that nothing about the
 //! desktop's portal routing changes.
 //!
-//! Only the owner of [`CALLER`] may ask. Allow answers 0 and Deny 1, which the portal remembers.
-//! Escape, the lock screen and everything that keeps the question from being seen answer 2, which
-//! it doesn't. Titles and texts are the caller's; the buttons are always Deny and Allow.
+//! Only the owner of [`CALLER`] may ask. A press of Allow answers 0 and one of Deny 1, which the
+//! portal remembers. Every other ending is a D-Bus error, which it doesn't: Escape, the lock screen,
+//! everything that keeps the question from being seen, a `Request.Close` of the caller's and the
+//! [`DEADLINE`]. Response 2 is never answered. Titles and texts are the caller's; the buttons are
+//! always Deny and Allow.
 //!
 //! Allow and Deny count only once the question has been on the screen for [`ARM`], so that a click
 //! or an Enter that was meant for something else decides nothing. An app whose question was
@@ -32,10 +34,13 @@ const XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Access">
     <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/>
   </method>
 </interface></node>"#;
+/// At each question's handle, while it is open.
+const REQUEST_XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.Request">
+  <method name="Close"/>
+</interface></node>"#;
 
 pub const ALLOWED: u32 = 0;
 pub const DENIED: u32 = 1;
-pub const ENDED: u32 = 2;
 
 /// Questions that wait, the one on the screen included.
 const WAITING: usize = 4;
@@ -48,6 +53,8 @@ const QUIET: Duration = Duration::from_secs(10);
 /// And for this long after [`ESCAPES`] in a row.
 const LONG_QUIET: Duration = Duration::from_secs(10 * 60);
 const ESCAPES: u32 = 3;
+/// How long after it arrived a question ends, answered or not.
+const DEADLINE: Duration = Duration::from_secs(20);
 /// What fits on the screen; a longer text is not cut but refused. The portal's titles hold an app
 /// id of up to 255 characters.
 const TITLE: usize = 360;
@@ -78,13 +85,34 @@ impl Question {
     }
 }
 
-type Reply = Box<dyn FnOnce(u32)>;
+/// The response, or `None` for a question that ended without a verdict.
+type Reply = Box<dyn FnOnce(Option<u32>)>;
 /// Shows a question, or takes it away.
 type Show = Box<dyn Fn(Option<&Question>, OnChoice)>;
 
+struct Waiting {
+    id: u64,
+    question: Question,
+    reply: Reply,
+    /// Ends the question [`DEADLINE`] after it arrived.
+    deadline: Option<glib::SourceId>,
+}
+
+impl Waiting {
+    fn over(self, response: Option<u32>) {
+        if let Some(deadline) = self.deadline {
+            deadline.remove();
+        }
+        (self.reply)(response);
+    }
+}
+
 pub struct Access {
     show: Show,
-    waiting: RefCell<VecDeque<(Question, Reply)>>,
+    /// The first is on the screen, unless a pause is on.
+    waiting: RefCell<VecDeque<Waiting>>,
+    /// The last question's number.
+    asked: Cell<u64>,
     /// Nothing is asked until the session is known to be unlocked.
     unlocked: Cell<bool>,
     /// Which question the choices are for.
@@ -94,6 +122,8 @@ pub struct Access {
     there: Cell<Option<Instant>>,
     /// Apps whose questions were escaped: how often in a row, and until when they are quiet.
     escaped: RefCell<HashMap<String, (u32, Instant)>>,
+    /// [`DEADLINE`], which tests shorten.
+    deadline: Cell<Duration>,
     /// Time that tests let pass.
     #[cfg(test)]
     later: Cell<Duration>,
@@ -104,11 +134,13 @@ impl Access {
         Rc::new(Self {
             show: Box::new(show),
             waiting: RefCell::default(),
+            asked: Cell::new(0),
             unlocked: Cell::new(false),
             shown: Cell::new(0),
             pause: RefCell::default(),
             there: Cell::new(None),
             escaped: RefCell::default(),
+            deadline: Cell::new(DEADLINE),
             #[cfg(test)]
             later: Cell::default(),
         })
@@ -127,16 +159,55 @@ impl Access {
         self.there.set(there.then_some(since));
     }
 
-    pub fn ask(self: &Rc<Self>, question: Question, reply: Reply) {
+    /// Queues a question and returns its number, or ends it at once.
+    pub fn ask(self: &Rc<Self>, question: Question, reply: Reply) -> Option<u64> {
         let count = self.waiting.borrow().len();
         let quiet = self.escaped.borrow().get(&question.app_id).copied();
         let quiet = quiet.is_some_and(|(_, until)| self.now() < until);
         if !self.unlocked.get() || count >= WAITING || quiet {
-            return reply(ENDED);
+            reply(None);
+            return None;
         }
-        self.waiting.borrow_mut().push_back((question, reply));
+        let id = self.asked.get() + 1;
+        self.asked.set(id);
+        let weak = Rc::downgrade(self);
+        let deadline = glib::timeout_add_local_once(self.deadline.get(), move || {
+            if let Some(me) = weak.upgrade() {
+                // This timer has fired: it is not to be removed.
+                let mut waiting = me.waiting.borrow_mut();
+                if let Some(late) = waiting.iter_mut().find(|w| w.id == id) {
+                    late.deadline = None;
+                }
+                drop(waiting);
+                me.close(id);
+            }
+        });
+        self.waiting.borrow_mut().push_back(Waiting {
+            id,
+            question,
+            reply,
+            deadline: Some(deadline),
+        });
         if count == 0 && self.pause.borrow().is_none() {
             self.present();
+        }
+        Some(id)
+    }
+
+    /// Ends one question without a verdict, on the screen or waiting.
+    pub fn close(self: &Rc<Self>, id: u64) {
+        let mut waiting = self.waiting.borrow_mut();
+        let Some(at) = waiting.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let closed = waiting.remove(at);
+        drop(waiting);
+        if at == 0 && self.pause.borrow().is_none() {
+            self.hide();
+            self.pause_then_present();
+        }
+        if let Some(closed) = closed {
+            closed.over(None);
         }
     }
 
@@ -157,8 +228,8 @@ impl Access {
             return;
         }
         self.hide();
-        for (_, reply) in waiting {
-            reply(ENDED);
+        for question in waiting {
+            question.over(None);
         }
     }
 
@@ -169,7 +240,7 @@ impl Access {
     }
 
     fn present(self: &Rc<Self>) {
-        let question = self.waiting.borrow().front().map(|(q, _)| q.clone());
+        let question = self.waiting.borrow().front().map(|w| w.question.clone());
         let Some(question) = question else {
             return;
         };
@@ -194,12 +265,12 @@ impl Access {
         if decides && !armed {
             return;
         }
-        let Some((question, reply)) = self.waiting.borrow_mut().pop_front() else {
+        let Some(answered) = self.waiting.borrow_mut().pop_front() else {
             return;
         };
         self.hide();
-        let app = question.app_id;
-        let mut over = vec![reply];
+        let app = answered.question.app_id.clone();
+        let mut over = vec![answered];
         if decides {
             self.escaped.borrow_mut().remove(&app);
         } else {
@@ -211,10 +282,22 @@ impl Access {
             // What else the app has waiting goes the same way.
             let mut waiting = self.waiting.borrow_mut();
             let (same, others): (VecDeque<_>, VecDeque<_>) =
-                waiting.drain(..).partition(|(q, _)| q.app_id == app);
+                waiting.drain(..).partition(|w| w.question.app_id == app);
             *waiting = others;
-            over.extend(same.into_iter().map(|(_, reply)| reply));
+            over.extend(same);
         }
+        self.pause_then_present();
+        let response = match choice {
+            Choice::Allow => Some(ALLOWED),
+            Choice::Deny => Some(DENIED),
+            Choice::Escape | Choice::Close => None,
+        };
+        for question in over {
+            question.over(response);
+        }
+    }
+
+    fn pause_then_present(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let pause = glib::timeout_add_local_once(BETWEEN, move || {
             if let Some(me) = weak.upgrade() {
@@ -224,14 +307,6 @@ impl Access {
         });
         if let Some(old) = self.pause.replace(Some(pause)) {
             old.remove();
-        }
-        let response = match choice {
-            Choice::Allow => ALLOWED,
-            Choice::Deny => DENIED,
-            Choice::Escape | Choice::Close => ENDED,
-        };
-        for reply in over {
-            reply(response);
         }
     }
 }
@@ -262,12 +337,61 @@ fn question(params: &glib::Variant) -> Option<Question> {
     Question::new(text(1)?, text(3)?, text(4)?, text(5)?)
 }
 
-fn respond(invocation: gio::DBusMethodInvocation) -> Reply {
+/// Answers the call, and takes its request object away.
+fn respond(
+    invocation: gio::DBusMethodInvocation,
+    bus: gio::DBusConnection,
+    request: Option<gio::RegistrationId>,
+) -> Reply {
     Box::new(move |response| {
+        if let Some(request) = request {
+            let _ = bus.unregister_object(request);
+        }
+        let Some(response) = response else {
+            let name = "org.freedesktop.DBus.Error.Failed";
+            return invocation.return_dbus_error(name, "the question ended without an answer");
+        };
         let results = glib::VariantDict::new(None).end();
         let reply = glib::Variant::tuple_from_iter([response.to_variant(), results]);
         invocation.return_value(Some(&reply));
     })
+}
+
+fn turn_away(invocation: gio::DBusMethodInvocation) {
+    let name = "org.freedesktop.DBus.Error.AccessDenied";
+    invocation.return_dbus_error(name, "only Tuna's portal may ask");
+}
+
+/// Exports the request object at `handle`; its `Close` ends the question numbered `id`.
+fn export_request(
+    access: &Rc<Access>,
+    bus: &gio::DBusConnection,
+    handle: &str,
+    id: Rc<Cell<Option<u64>>>,
+) -> Option<gio::RegistrationId> {
+    let interface = gio::DBusNodeInfo::for_xml(REQUEST_XML)
+        .ok()?
+        .lookup_interface("org.freedesktop.impl.portal.Request")?;
+    let weak = Rc::downgrade(access);
+    bus.register_object(handle, &interface)
+        .method_call(move |bus, sender, _, _, _, _, invocation| {
+            let (weak, sender, id) = (weak.clone(), sender.map(str::to_owned), id.clone());
+            glib::spawn_future_local(async move {
+                let allowed = match &sender {
+                    Some(sender) => may_ask(&bus, sender).await,
+                    None => false,
+                };
+                if !allowed {
+                    return turn_away(invocation);
+                }
+                if let (Some(access), Some(id)) = (weak.upgrade(), id.get()) {
+                    access.close(id);
+                }
+                invocation.return_value(None);
+            });
+        })
+        .build()
+        .ok()
 }
 
 /// Serves `access` on `bus` and takes its name.
@@ -283,19 +407,32 @@ pub fn serve(access: &Rc<Access>, bus: &gio::DBusConnection) {
         .register_object(OBJECT_PATH, &interface)
         .method_call(move |bus, sender, _, _, _, params, invocation| {
             let (weak, sender) = (weak.clone(), sender.map(str::to_owned));
+            // Exported before anything is awaited, so that a `Close` sent right after the call
+            // finds it. The bus answers in order, so the question is asked by then.
+            let id = Rc::new(Cell::new(None));
+            let handle = params.try_child_value(0);
+            let handle = handle.as_ref().and_then(|handle| handle.str());
+            let request = weak
+                .upgrade()
+                .zip(handle)
+                .and_then(|(access, handle)| export_request(&access, &bus, handle, id.clone()));
             glib::spawn_future_local(async move {
                 let allowed = match &sender {
                     Some(sender) => may_ask(&bus, sender).await,
                     None => false,
                 };
                 let Some(access) = weak.upgrade().filter(|_| allowed) else {
-                    let error = "only Tuna's portal may ask";
-                    let name = "org.freedesktop.DBus.Error.AccessDenied";
-                    return invocation.return_dbus_error(name, error);
+                    if let Some(request) = request {
+                        let _ = bus.unregister_object(request);
+                    }
+                    return turn_away(invocation);
                 };
-                match question(&params) {
-                    Some(question) => access.ask(question, respond(invocation)),
-                    None => respond(invocation)(ENDED),
+                let exported = request.is_some();
+                let reply = respond(invocation, bus, request);
+                // A handle in use has its question already.
+                match question(&params).filter(|_| exported) {
+                    Some(question) => id.set(access.ask(question, reply)),
+                    None => reply(None),
                 }
             });
         })
@@ -329,7 +466,7 @@ mod tests {
     struct Fixture {
         access: Rc<Access>,
         shown: Log<Option<(String, OnChoice)>>,
-        replies: Log<(u32, u32)>,
+        replies: Log<(u32, Option<u32>)>,
         context: glib::MainContext,
         _one: Box<dyn std::any::Any>,
     }
@@ -361,11 +498,11 @@ mod tests {
             }
         }
 
-        fn ask(&self, number: u32) {
-            self.ask_for("org.example.App", number);
+        fn ask(&self, number: u32) -> Option<u64> {
+            self.ask_for("org.example.App", number)
         }
 
-        fn ask_for(&self, app: &str, number: u32) {
+        fn ask_for(&self, app: &str, number: u32) -> Option<u64> {
             let question = Question::new(
                 app.into(),
                 format!("Question {number}"),
@@ -374,7 +511,7 @@ mod tests {
             );
             let replies = self.replies.clone();
             let reply = Box::new(move |r| replies.borrow_mut().push((number, r)));
-            self.access.ask(question.unwrap(), reply);
+            self.access.ask(question.unwrap(), reply)
         }
 
         fn last(&self) -> (String, OnChoice) {
@@ -403,6 +540,14 @@ mod tests {
             }
         }
 
+        /// Runs the main context until `count` questions have ended.
+        fn wait_replies(&self, count: usize) {
+            let _owner = self.context.acquire().unwrap();
+            while self.replies.borrow().len() < count {
+                self.context.iteration(true);
+            }
+        }
+
         fn choose(&self, choice: Choice) {
             let _owner = self.context.acquire().unwrap();
             (self.last().1)(choice);
@@ -412,10 +557,10 @@ mod tests {
     #[test]
     fn only_allow_allows_and_only_deny_is_remembered() {
         for (choice, response) in [
-            (Choice::Allow, ALLOWED),
-            (Choice::Deny, DENIED),
-            (Choice::Escape, ENDED),
-            (Choice::Close, ENDED),
+            (Choice::Allow, Some(ALLOWED)),
+            (Choice::Deny, Some(DENIED)),
+            (Choice::Escape, None),
+            (Choice::Close, None),
         ] {
             let f = Fixture::new();
             f.ask(1);
@@ -448,7 +593,7 @@ mod tests {
         f.pass(ARM);
         f.access.on_screen(true);
         f.choose(Choice::Allow);
-        assert_eq!(*f.replies.borrow(), [(1, ALLOWED)]);
+        assert_eq!(*f.replies.borrow(), [(1, Some(ALLOWED))]);
     }
 
     #[test]
@@ -462,7 +607,7 @@ mod tests {
         f.wait_for("Question 2");
         // And the new one is armed anew.
         f.choose(Choice::Allow);
-        assert_eq!(*f.replies.borrow(), [(1, ALLOWED)]);
+        assert_eq!(*f.replies.borrow(), [(1, Some(ALLOWED))]);
     }
 
     #[test]
@@ -471,9 +616,9 @@ mod tests {
         f.ask(1);
         f.ask(2);
         f.choose(Choice::Escape);
-        assert_eq!(*f.replies.borrow(), [(1, ENDED), (2, ENDED)]);
+        assert_eq!(*f.replies.borrow(), [(1, None), (2, None)]);
         f.ask(3);
-        assert_eq!(f.replies.borrow().last(), Some(&(3, ENDED)));
+        assert_eq!(f.replies.borrow().last(), Some(&(3, None)));
         f.ask_for("org.example.Other", 4);
         f.wait_for("Question 4");
         f.read_it();
@@ -486,7 +631,7 @@ mod tests {
         }
         f.pass(QUIET);
         f.ask(7);
-        assert_eq!(f.replies.borrow().last(), Some(&(7, ENDED)));
+        assert_eq!(f.replies.borrow().last(), Some(&(7, None)));
         f.pass(LONG_QUIET);
         f.ask(8);
         f.wait_for("Question 8");
@@ -503,7 +648,7 @@ mod tests {
             question.unwrap(),
             Box::new(move |r| into.borrow_mut().push(r)),
         );
-        assert_eq!(*replies.borrow(), [ENDED]);
+        assert_eq!(*replies.borrow(), [None]);
 
         f.ask(1);
         let chosen = f.last().1;
@@ -511,7 +656,7 @@ mod tests {
         f.access.lock(true);
         f.ask(2);
         chosen(Choice::Allow);
-        assert_eq!(*f.replies.borrow(), [(1, ENDED), (2, ENDED)]);
+        assert_eq!(*f.replies.borrow(), [(1, None), (2, None)]);
         assert!(f.visible().is_none());
     }
 
@@ -521,7 +666,7 @@ mod tests {
         for n in 1..=WAITING as u32 + 1 {
             f.ask(n);
         }
-        assert_eq!(*f.replies.borrow(), [(5, ENDED)], "the queue is short");
+        assert_eq!(*f.replies.borrow(), [(5, None)], "the queue is short");
         let (title, first) = f.last();
         assert_eq!(title, "Question 1");
         f.read_it();
@@ -531,9 +676,79 @@ mod tests {
         f.wait_for("Question 2");
         f.read_it();
         first(Choice::Allow);
-        assert_eq!(*f.replies.borrow(), [(5, ENDED), (1, ALLOWED)]);
+        assert_eq!(*f.replies.borrow(), [(5, None), (1, Some(ALLOWED))]);
+        // The portal left.
         f.access.end();
-        assert_eq!(f.replies.borrow().len(), 5);
+        assert_eq!(f.replies.borrow()[2..], [(2, None), (3, None), (4, None)]);
+    }
+
+    #[test]
+    fn close_takes_a_shown_question_away_and_the_next_one_shows() {
+        let f = Fixture::new();
+        let first = f.ask(1).unwrap();
+        f.ask(2);
+        let chosen = f.last().1;
+        f.read_it();
+        f.access.close(first);
+        assert_eq!(*f.replies.borrow(), [(1, None)]);
+        assert!(f.visible().is_none(), "a pause");
+        chosen(Choice::Allow);
+        f.wait_for("Question 2");
+        f.access.close(first);
+        assert_eq!(f.replies.borrow().len(), 1);
+        // A closed question is no escaped one: the app may ask again.
+        f.ask(3);
+        assert_eq!(f.replies.borrow().len(), 1);
+    }
+
+    #[test]
+    fn close_takes_a_queued_question_away_and_leaves_the_shown_one() {
+        let f = Fixture::new();
+        f.ask(1);
+        let second = f.ask(2).unwrap();
+        f.ask(3);
+        f.access.close(second);
+        assert_eq!(*f.replies.borrow(), [(2, None)]);
+        assert_eq!(f.visible().as_deref(), Some("Question 1"));
+        f.read_it();
+        f.choose(Choice::Allow);
+        f.wait_for("Question 3");
+    }
+
+    #[test]
+    fn an_unanswered_question_ends_and_the_next_one_shows() {
+        let f = Fixture::new();
+        assert_eq!(f.access.deadline.get(), Duration::from_secs(20));
+        f.access.deadline.set(Duration::from_millis(50));
+        f.ask(1);
+        let chosen = f.last().1;
+        f.access.deadline.set(DEADLINE);
+        f.ask(2);
+        f.read_it();
+        f.wait_replies(1);
+        assert_eq!(*f.replies.borrow(), [(1, None)]);
+        chosen(Choice::Allow);
+        f.wait_for("Question 2");
+        assert_eq!(f.replies.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_time_in_the_queue_counts_towards_the_deadline() {
+        let f = Fixture::new();
+        f.access.deadline.set(Duration::from_millis(50));
+        f.ask(1);
+        f.ask(2);
+        f.wait_replies(2);
+        assert_eq!(*f.replies.borrow(), [(1, None), (2, None)]);
+        assert!(f.visible().is_none());
+        let shown: Vec<_> = f
+            .shown
+            .borrow()
+            .iter()
+            .flatten()
+            .map(|s| s.0.clone())
+            .collect();
+        assert_eq!(shown, ["Question 1"], "the second ended in the queue");
     }
 
     #[test]
@@ -559,5 +774,12 @@ mod tests {
         assert!(ask("", "", "B").is_none());
         assert!(ask(&"x".repeat(TITLE + 1), "", "B").is_none());
         assert!(ask("T", "", &"x".repeat(BODY + 1)).is_none());
+    }
+
+    #[test]
+    fn a_missing_or_malformed_argument_makes_no_question() {
+        assert!(question(&("/a", "a.b", "").to_variant()).is_none());
+        let wrong = ("/a", "a.b", "", 1u32, "", "B").to_variant();
+        assert!(question(&wrong).is_none());
     }
 }

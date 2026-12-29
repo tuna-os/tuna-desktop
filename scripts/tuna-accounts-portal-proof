@@ -144,7 +144,7 @@ def client(method, arguments):
     try:
         reply = bus.call_sync(PORTAL, PORTAL_PATH, PORTAL, method,
                               GLib.Variant(signature, tuple(arguments)), None,
-                              Gio.DBusCallFlags.NO_AUTO_START, 20000, None)
+                              Gio.DBusCallFlags.NO_AUTO_START, 30000, None)  # past a question's 20 s
         out.update(reply=reply.unpack(), raw=reply.print_(True))
     except GLib.Error as error:
         out.update(error=Gio.DBusError.get_remote_error(error) or "local", message=error.message)
