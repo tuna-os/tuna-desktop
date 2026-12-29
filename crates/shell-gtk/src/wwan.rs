@@ -47,7 +47,7 @@ pub const MM_LOCK_SIM_PIN: u32 = 2;
 pub const MM_LOCK_SIM_PUK: u32 = 4;
 
 /// One modem: NetworkManager's device row plus its ModemManager modem.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WwanDevice {
     pub path: String,
     pub interface: String,
