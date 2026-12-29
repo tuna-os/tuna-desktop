@@ -309,7 +309,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0005](adr/0005-control-socket-peer-authentication.md) — control-socket
   peer authentication. Decided.
 - [0006](adr/0006-gtk4-libadwaita-shell.md) — the shell uses GTK4 and
-  libadwaita. Decided.
+  libadwaita. Decided; that shell is now deprecated (0027).
 - [0007](adr/0007-gnome51-marlin-baseline.md) — GNOME 51 baseline on
   TunaOS Marlin. Decided.
 - [0008](adr/0008-v1-beta-track-and-release-scope.md) — beta track and v1
@@ -360,7 +360,8 @@ format. Architecture decisions are recorded there, not in other documents.
   messages are named features in their own files, not protocol minors.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
   GTK shell once its password handling, accessibility, coverage and performance
-  conditions hold. Decided.
+  conditions hold. Decided. Until then the GTK shell is deprecated and takes
+  fixes only.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
