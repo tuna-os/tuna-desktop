@@ -1527,6 +1527,11 @@ window.tuna-end-session.tuna-welcome-aside {
   background-image: none;
 }
 
+/* The welcome's buttons: 25px at 11pt, growing with the text (#3590). */
+.tuna-end-session.tuna-welcome .modal-dialog-button {
+  min-height: 1.704em;
+}
+
 .tuna-welcome-aside .modal-dialog {
   border-radius: 0;
   box-shadow: none;
