@@ -2369,12 +2369,14 @@ impl OverviewMotion {
     pub fn snap_back_opacity(&self) -> Option<(u64, u8)> {
         let id = self.snap_back?;
         let scene = self.last_scene.as_ref()?;
-        // Before the glide's first frame, the last scene is the drag's.
+        // The gliding preview is the slot's, so active, wherever it is
+        // drawn; the strip's miniature is not. Before the glide's first
+        // frame the last scene is the drag's, which holds it inactive.
         let held = self.pending == Some(MorphCause::SnapBack);
         let preview = scene
             .previews
             .iter()
-            .rfind(|p| p.id == id && (held || !in_thumbnail(scene, p)))?;
+            .rfind(|p| p.id == id && (held || p.active))?;
         let alpha = (f64::from(preview.alpha) * 255.0).floor() as u8;
         (alpha < u8::MAX).then_some((id, alpha))
     }
@@ -8648,6 +8650,66 @@ mod tests {
                 assert_eq!(alpha, (f64::from(drawn) * 255.0).floor() as u8, "{t} ms");
             } else {
                 assert_eq!(ours, None, "{t} ms");
+            }
+        }
+    }
+
+    /// A preview gliding home over the workspace strip is still the
+    /// snapping-back one: its icon keeps fading there.
+    #[test]
+    fn the_snap_back_icon_stays_faded_over_the_workspace_strip() {
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0, 1, 2], 0, &windows);
+        let strip = base.thumbnails[1].rect;
+        let slot = base.previews.iter().find(|p| p.active).unwrap().rect;
+        let start = Point::from((
+            f64::from(slot.loc.x + slot.size.w / 2),
+            f64::from(slot.loc.y + slot.size.h / 2),
+        ));
+        // Dropped on the panel above the strip, and held by its lower
+        // edge so that it lies on a thumbnail the pointer is below.
+        let low = Point::from((start.x, f64::from(slot.loc.y + slot.size.h - 1)));
+        let below = Point::from((
+            f64::from(strip.loc.x + strip.size.w / 2),
+            f64::from(strip.loc.y + strip.size.h + 2),
+        ));
+        let drops = [(560.0, 10.0), (640.0, 10.0), (700.0, 10.0)]
+            .map(|to| (start, Point::from(to)))
+            .into_iter()
+            .chain([(low, below)]);
+        for (grab, away) in drops {
+            assert_eq!(drop_target(&base, away), None, "{away:?}");
+            assert_eq!(insertion_target(&base, away), None, "{away:?}");
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, false), None, grab);
+            motion.drag_begin(FULL);
+            motion.step_scene(
+                DRAG_SCALE_MS,
+                &base,
+                cues(false, false),
+                Some((1, grab)),
+                away,
+            );
+            let held = motion.scene(&base, Some((1, grab)), away, output(), 32, &windows);
+            let held = held.previews.iter().rfind(|p| p.id == 1).unwrap().rect;
+            motion.drag_snap_back(FULL);
+            let mut at = 0.0;
+            for t in (0..16).map(|i| f64::from(i) * 16.0) {
+                motion.step_scene(t - at, &base, cues(false, false), None, away);
+                at = t;
+                let scene = motion.scene(&base, None, away, output(), 32, &windows);
+                let drawn = scene.previews.iter().find(|p| p.id == 1 && p.active);
+                let drawn = drawn.unwrap();
+                if t == 0.0 {
+                    assert_eq!(drawn.rect, held, "{away:?}: glides from the drop");
+                }
+                let alpha = (f64::from(drawn.alpha) * 255.0).floor() as u8;
+                assert_eq!(
+                    motion.snap_back_opacity(),
+                    Some((1, alpha)),
+                    "{away:?} at {t} ms"
+                );
             }
         }
     }
