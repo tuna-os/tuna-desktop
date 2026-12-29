@@ -34,9 +34,9 @@ member is the `marlin-vm` artifact.
 On the lifecycle leg the fixture image gets one more layer,
 `packaging/marlin/vm-lane/Containerfile.lifecycle`, which appends
 `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`
-(the integration, autotz, colour, explicit-sync, and `tuna-reference` legs add
-the same flag in their own layers), so the compositor moves the hardware cursor
-on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
+(the integration, autotz, core-apps, colour, explicit-sync, and
+`tuna-reference` legs add the same flag in their own layers), so the
+compositor moves the hardware cursor on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
 integration leg's `--app-integration` boot, which gates its flag through
 `app-hw-cursor`) then fails V-DISPLAY-MANAGER unless that thread exists and no
 cursor-plane call was refused (`hw-cursor.json`). No cursor plane has to be in
@@ -80,6 +80,16 @@ whose `--profile autotz` boot uses the ordinary fixture image without this layer
 `core-apps-image` adds `Containerfile.core-apps` after the ordinary fixture
 layer, with the same build, GDM overlay, inspection and admission steps as
 the lifecycle rows (shared `&vm-…` run blocks in `ci.yml`).
+It also appends `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to
+`/usr/share/tuna-vm/environment.conf`, so every current-build leg's compositor
+moves the hardware cursor on its `tuna-input` thread. After the session
+ownership probe on `--profile core-apps`, `scripts/tuna-vm-lane` calls
+`hw_cursor_problems` with `label=f"core-apps-{a.core_leg}"` and
+`require_flag=True` (reusing `packaging/marlin/vm-lane/tuna-vm-lifecycle`'s
+`hw-cursor` action), writing `hw-cursor.json` and failing
+`V-DISPLAY-MANAGER` (and thus the leg's `core-apps-leg.json` receipt) unless
+the flag reached the compositor, that thread exists, and no cursor-plane call
+was refused. No cursor plane has to be in use.
 Only that layer installs all 28 original applications and their full domain
 dependencies through the guarded installer, with `CORE_APPS=1` and the actual
 `CORE_APPS_SOURCE_COMMIT`. The ordinary fixture layer already creates the

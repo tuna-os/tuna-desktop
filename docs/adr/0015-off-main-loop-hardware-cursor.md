@@ -109,9 +109,9 @@ the thread's boundary runs.
     - (ii) No regression in the performance and pointer lanes with the flag
       on. Partly covered. The flag-on performance run passed and was read
       ([as read](#as-read-the-flag-on-performance-run)). Still open: the DRM
-      lanes that run without the flag (in `marlin-vm`, the report-only
-      `suite-search` leg and `native-core-apps` still run without it;
-      `gnome-reference` is GNOME-only), and CI's confirmation of
+      lanes that run without the flag (in `marlin-vm`, only the report-only
+      `suite-search` leg still runs without it, while `gnome-reference` is
+      GNOME-only), and CI's confirmation of
       `D-CURSOR-PLANE-LANES` ([as built](#as-built-the-flag-on-proof-passes)),
       which no run has recorded yet.
     - (iii) The cursor stays responsive on a physical device under memory
@@ -341,6 +341,22 @@ passes; until it has passed them, they are no evidence.
   and `hw-cursor.json` is the receipt. It does not require a cursor plane in
   use, since `virtio-vga` may offer none. It adds no gate to
   `D-CURSOR-PLANE-LANES`.
+- Added on 2026-12-28: the `native-core-apps` legs of `marlin-vm` (six
+  `core-apps-leg` boots `basic`, `data`, `calendar`, `media`, `system` and
+  `web`, built from `core-apps-image`) run their Tuna sessions with
+  `TUNA_HW_CURSOR=1` too. `packaging/marlin/vm-lane/Containerfile.core-apps`
+  appends it to `/usr/share/tuna-vm/environment.conf`, the same way as the
+  lifecycle and `autotz` legs, and `.github/workflows/ci.yml`'s
+  `core-apps-image` job builds and retags that layer. After the session's
+  ownership probe on each `--profile core-apps` boot, `scripts/tuna-vm-lane`
+  calls `hw_cursor_problems` with `label=f"core-apps-{a.core_leg}"` and
+  `require_flag=True` (reusing `packaging/marlin/vm-lane/tuna-vm-lifecycle`'s
+  `hw-cursor` action). `V-DISPLAY-MANAGER` (and thus the leg's
+  `core-apps-leg.json` receipt) fails unless the flag reached the compositor,
+  the `tuna-input` thread exists, and no refused plane call was logged by
+  then, and `hw-cursor.json` is the receipt. It does not require a cursor
+  plane in use, since `virtio-vga` may offer none. It adds no gate to
+  `D-CURSOR-PLANE-LANES`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).
@@ -348,8 +364,8 @@ passes; until it has passed them, they are no evidence.
 Which lanes build a DRM backend, and so can read the flag at all:
 
 - With the flag, in these passes: `drm-smoke`, `hotplug`, `colour-native` and
-  the integration, colour, explicit-sync, tuna-reference, lifecycle and
-  autotz legs of `marlin-vm`, as above. The fresh-accounts boot inherits the
+  the integration, colour, explicit-sync, tuna-reference, lifecycle, autotz
+  and native-core-apps legs of `marlin-vm`, as above. The fresh-accounts boot inherits the
   flag from the integration leg's image, and the non-gating `--settings-probe`
   boot inherits it from the autotz leg's disk, both without a gate. Other
   sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
@@ -358,7 +374,7 @@ Which lanes build a DRM backend, and so can read the flag at all:
   nightly storm (`.github/workflows/stress.yml`) does not set the flag.
 - Without it: the rest of `scripts/tuna-drm-smoke`, the report-only
   `suite-search` leg of `marlin-vm` (`VM_REPORT_ONLY`, plain `Containerfile`
-  fixture), `native-core-apps` (`Containerfile.core-apps`), `gnome-reference`
+  fixture), `gnome-reference`
   (GNOME-only), the other colour-native passes, the published-image nightly
   (`Containerfile.published`), and the performance samples
   (`.github/workflows/performance-baseline.yml`) unless dispatched with
@@ -382,9 +398,9 @@ GNOME fixture.
 The first such run has been read
 ([as read](#as-read-the-flag-on-performance-run)). `D-CURSOR-COST` still
 records software-rendering figures from vkms without a threshold. (ii) stays
-open for the DRM lanes listed without the flag (in `marlin-vm`, the
-report-only `suite-search` leg and `native-core-apps`, while `gnome-reference`
-is GNOME-only) and the CI confirmation of `D-CURSOR-PLANE-LANES`.
+open for the DRM lanes listed without the flag (in `marlin-vm`, only the
+report-only `suite-search` leg, while `gnome-reference` is GNOME-only) and the
+CI confirmation of `D-CURSOR-PLANE-LANES`.
 
 ### As read: the flag-on performance run
 
@@ -535,9 +551,8 @@ numbers below come from its `perf-gate.json`. The artifact is not committed.
   passed in run 51966505372, and the `tuna-input` thread was confirmed in
   each Tuna session.
 - Open: the rest of (d)(ii) (the DRM lanes without the flag — in `marlin-vm`,
-  the report-only `suite-search` leg and `native-core-apps`, while
-  `gnome-reference` is GNOME-only — and CI's confirmation of
-  `D-CURSOR-PLANE-LANES`), then (iii), the check on a physical
-  device under memory pressure
+  only the report-only `suite-search` leg, while `gnome-reference` is
+  GNOME-only — and CI's confirmation of `D-CURSOR-PLANE-LANES`), then (iii),
+  the check on a physical device under memory pressure
   ([runbook](../hardware-qualification.md#cursor-under-memory-pressure-1931)),
   and (iv).
