@@ -18022,6 +18022,7 @@ mod overlay_planes_tests {
             still: None,
             marker: Id::new(),
             commit: 1,
+            retain: None,
         });
 
         let snap_tex = renderer
