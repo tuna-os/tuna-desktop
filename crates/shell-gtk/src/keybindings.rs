@@ -125,6 +125,11 @@ pub enum Action {
     /// (`org.tuna.shell.keybindings open-agent`, unbound by default;
     /// #1912, docs/default-agent.md).
     OpenAgent,
+    /// Read Aloud: speak the selection, or the focused text
+    /// (`org.tuna.shell.keybindings speak-selection`).
+    SpeakSelection,
+    /// Read Aloud: speak the active window's text (`read-window`).
+    ReadWindow,
     /// One of mutter's other window keys, carried out by the compositor
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),
@@ -806,6 +811,9 @@ impl Action {
             Action::NewWindowOfFocusedApp => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             // Holding the chord blanks once: input meanwhile wakes for good.
             Action::PowerOffMonitors => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
+            Action::SpeakSelection | Action::ReadWindow => {
+                tuna_shell_control::GRAB_IGNORE_AUTOREPEAT
+            }
             // META_KEY_BINDING_IGNORE_AUTOREPEAT in mutter 51's
             // keybindings.c: holding the chord acts once.
             Action::Window(

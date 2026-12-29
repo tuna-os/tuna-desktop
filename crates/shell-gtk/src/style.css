@@ -2172,6 +2172,37 @@ window.tuna-osd .level.after-label {
   margin-bottom: 4px;
 }
 
+/* Read Aloud's controller: the OSD pill with buttons. */
+window.tuna-read-aloud {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-read-aloud .osd-window {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border: 1px solid rgba(255, 255, 255, 0.02);
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+window.tuna-read-aloud .osd-label {
+  font-weight: bold;
+  margin: 0 8px;
+}
+window.tuna-read-aloud button {
+  color: #ffffff;
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 999px;
+}
+window.tuna-read-aloud button:hover,
+window.tuna-read-aloud button:focus-visible {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
 /* GNOME 51's window size while resizing (_osd.scss `.resize-popup`): a plain
    %osd_panel, 12px of padding all round and no bold, unlike .osd-window. */
 window.tuna-resize-popup {
@@ -3339,4 +3370,25 @@ popover.tuna-clipboard textview.clipboard-edit-view {
 }
 .tuna-extension-progress {
   padding: 9px 12px;
+}
+
+window.tuna-webcam {
+  background: none;
+  box-shadow: none;
+}
+
+window.tuna-webcam .tuna-webcam-bubble {
+  border-radius: 9999px;
+  background: black;
+}
+
+window.tuna-screenshot-ui .screenshot-ui-sources {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border-radius: 24px;
+  padding: 6px 12px;
+}
+
+window.tuna-screenshot-ui .screenshot-ui-sources > * {
+  min-height: 48px;
 }

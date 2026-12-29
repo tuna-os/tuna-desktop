@@ -29,10 +29,14 @@ impl Tiles {
             let ids = there.map(|s| s.strv(key).iter().map(ToString::to_string).collect());
             ids.unwrap_or_default()
         };
+        let mut hidden: Vec<String> = list("hidden");
+        if !read_aloud_opted_in() {
+            hidden.push(READ_ALOUD.to_owned());
+        }
         Self {
             editable: settings.is_some_and(|s| has(s, "editable") && s.boolean("editable")),
             layout: list("layout"),
-            hidden: list("hidden"),
+            hidden,
         }
     }
 
@@ -62,7 +66,17 @@ impl Tiles {
     }
 
     pub fn write(&self, settings: &gio::Settings) -> Result<(), glib::BoolError> {
-        for (key, ids) in [("layout", &self.layout), ("hidden", &self.hidden)] {
+        let opted_in = !self.hidden.iter().any(|id| id == READ_ALOUD);
+        if let Some(speech) = tuna_read_aloud::settings::open() {
+            speech.set_boolean(tuna_read_aloud::settings::QUICK_SETTINGS_TOGGLE, opted_in)?;
+        }
+        let hidden: Vec<String> = self
+            .hidden
+            .iter()
+            .filter(|id| *id != READ_ALOUD)
+            .cloned()
+            .collect();
+        for (key, ids) in [("layout", &self.layout), ("hidden", &hidden)] {
             let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             if has(settings, key) && settings.strv(key) != ids[..] {
                 settings.set_strv(key, ids.as_slice())?;
@@ -70,6 +84,12 @@ impl Tiles {
         }
         Ok(())
     }
+}
+
+/// Read Aloud's toggle is not in the default set: the editor's checkbox for it is this setting.
+fn read_aloud_opted_in() -> bool {
+    tuna_read_aloud::settings::open()
+        .is_some_and(|s| s.boolean(tuna_read_aloud::settings::QUICK_SETTINGS_TOGGLE))
 }
 
 /// A toggle that is there: one of the shell's, or an extension's.
@@ -132,8 +152,10 @@ const fn tile(id: &'static str, key: &'static str) -> Known {
     Known { id, key }
 }
 
+pub const READ_ALOUD: &str = "read-aloud";
+
 /// In the order they have until the user changes it.
-const ALL: [Known; 16] = [
+const ALL: [Known; 17] = [
     tile("wifi", "wifi"),
     tile("wired", "wired"),
     tile("bluetooth", "bluetooth"),
@@ -150,6 +172,7 @@ const ALL: [Known; 16] = [
     tile("caffeine", "caffeine"),
     tile("cloud-drives", "cloud-drives"),
     tile("updates", "updates"),
+    tile(READ_ALOUD, READ_ALOUD),
 ];
 
 /// The ids of the toggles this computer has, those of the shell in their usual order first.

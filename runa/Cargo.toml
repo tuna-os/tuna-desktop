@@ -30,6 +30,7 @@ tuna-extension = { path = "../crates/extension" }
 tuna-ibus = { path = "../crates/ibus" }
 tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
+tuna-read-aloud = { path = "../crates/read-aloud", default-features = false }
 tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-ipp = { path = "../crates/ipp" }
 tuna-shell-agents = { path = "../crates/shell-agents" }

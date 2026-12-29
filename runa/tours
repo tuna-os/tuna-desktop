@@ -180,6 +180,17 @@ has "not layer('$tour')" || fail "the tour is offered once"
 echo "ok: the tour is offered once"
 set_key $wm layout-mode windowed
 
+agent click 'toggle button:Activities' >/dev/null
+agent type "scrolling tour" >/dev/null
+check "the overview's search finds the Scrolling Tour" shows 'Scrolling Tour'
+hides 'Mosaic Tour' || fail "the search for scrolling tour lists the Mosaic Tour"
+agent key Return >/dev/null
+step 'Step 1 of'
+check "the tour turned scrolling on" is_set $wm layout-mode "'scrolling'"
+agent click "button:Skip the Scrolling Tour" >/dev/null
+check "Skip puts the layout back" is_set $wm layout-mode "'windowed'"
+check "and the user's windows" as_before
+
 quick_layout "Take the Mosaic Tour"
 step 'Step 1 of 5'
 agent key super+l >/dev/null

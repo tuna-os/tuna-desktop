@@ -4732,6 +4732,13 @@ jobs:
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
           scripts/tuna-gtk-shell-proof --share-prompt-isolation-only --artifacts orca-speech-artifacts/share-prompt-isolation
+      - name: Prove Read Aloud speaks the selection
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          shellcheck -x scripts/tuna-read-aloud-proof
+          cargo build --locked -p tuna-read-aloud
+          scripts/tuna-read-aloud-proof target/debug/tuna-read-aloud orca-speech-artifacts/read-aloud
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -6925,6 +6932,7 @@ jobs:
             --assertions ledger-in/orca-speech/assertions.txt \
             --assertions ledger-in/orca-speech/greeter/assertions.txt \
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/orca-speech/read-aloud/assertions.txt \
             --assertions ledger-in/orca-speech/share-prompt-isolation/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \

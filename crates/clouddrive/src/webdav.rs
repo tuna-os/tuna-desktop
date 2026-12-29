@@ -42,9 +42,12 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 /// For both requests of a search or of the recent files: a person is waiting.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
-/// For one whole `PROPFIND` with its answer, retry included: a stalled or
-/// trickling server must not hold a sync pass or a mount's `open` for minutes.
-const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a `PROPFIND` may go without a byte arriving. A listing that keeps
+/// streaming is not cut by this.
+const METADATA_SILENCE: Duration = Duration::from_secs(30);
+/// For one whole `PROPFIND` and its answer, however steadily it moves, so that
+/// a trickling server cannot hold a sync pass or a mount's `open` for long.
+const METADATA_CAP: Duration = Duration::from_secs(10 * 60);
 /// The largest answer to a listing. It is held in memory.
 const MAX_LISTING: u64 = 64 * 1024 * 1024;
 
@@ -131,6 +134,8 @@ pub struct WebDav {
     origin: String,
     /// The components of the collection's path, decoded.
     collection: Vec<Vec<u8>>,
+    metadata_silence: Duration,
+    metadata_cap: Duration,
 }
 
 /// Says nothing about the account: the name, address and password are private.
@@ -729,6 +734,8 @@ impl WebDav {
             authorization,
             origin: url.origin().ascii_serialization(),
             collection: components(url.path()),
+            metadata_silence: METADATA_SILENCE,
+            metadata_cap: METADATA_CAP,
         })
     }
 
@@ -768,13 +775,14 @@ impl WebDav {
         headers: &[(&str, &str)],
         body: impl AsSendBody,
     ) -> Result<Response<Body>, EngineError> {
-        let sent = self.run(deadline, method, address, headers, body);
+        let sent = self.run(deadline, None, method, address, headers, body);
         sent.map_err(failure)
     }
 
     fn run(
         &self,
         deadline: Option<Instant>,
+        silence: Option<Duration>,
         method: &str,
         address: &str,
         headers: &[(&str, &str)],
@@ -796,6 +804,13 @@ impl WebDav {
                 .timeout_global(Some(left))
                 .build();
         }
+        if let Some(silence) = silence {
+            request = self
+                .agent
+                .configure_request(request)
+                .timeout_per_read(Some(silence))
+                .build();
+        }
         self.agent.run(request)
     }
 
@@ -807,9 +822,10 @@ impl WebDav {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Result<Response<Body>, ureq::Error> {
-        match self.run(Some(deadline), method, address, headers, body) {
+        let silence = Some(self.metadata_silence);
+        match self.run(Some(deadline), silence, method, address, headers, body) {
             Err(error) if worth_repeating(&error) => {
-                self.run(Some(deadline), method, address, headers, body)
+                self.run(Some(deadline), silence, method, address, headers, body)
             }
             result => result,
         }
@@ -837,7 +853,7 @@ impl WebDav {
             ("Depth", depth),
             ("Content-Type", "application/xml; charset=utf-8"),
         ];
-        let deadline = deadline.unwrap_or_else(|| Instant::now() + METADATA_TIMEOUT);
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + self.metadata_cap);
         let response = self
             .run_twice(deadline, "PROPFIND", address, &headers, asked)
             .map_err(failure)?;
@@ -1234,10 +1250,10 @@ impl WebDav {
         let body = form.finish();
         let mut headers = vec![("OCS-APIRequest", "true")];
         let response = if body.is_empty() {
-            self.run(None, method, &address, &headers, ())
+            self.run(None, None, method, &address, &headers, ())
         } else {
             headers.push(("Content-Type", "application/x-www-form-urlencoded"));
-            self.run(None, method, &address, &headers, body.as_str())
+            self.run(None, None, method, &address, &headers, body.as_str())
         };
         let response = match response {
             Ok(response) => response,
@@ -1784,9 +1800,77 @@ mod tests {
         }
     }
 
+    const LISTING: &str = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+
+    fn list_from_server_sending(
+        answer: String,
+        piece: usize,
+        pause: Duration,
+        (silence, cap): (Duration, Duration),
+    ) -> (Result<usize, EngineError>, Duration) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/dav", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            for part in answer.as_bytes().chunks(piece) {
+                if stream.write_all(part).is_err() {
+                    return;
+                }
+                std::thread::sleep(pause);
+            }
+            std::thread::sleep(LONG);
+        });
+        let mut engine = WebDav::new(&url, "alice", "secret").unwrap();
+        engine.metadata_silence = silence;
+        engine.metadata_cap = cap;
+        let started = Instant::now();
+        let listed = engine.list("").map(|items| items.len());
+        (listed, started.elapsed())
+    }
+
+    fn multistatus(length: usize, body: &str) -> String {
+        format!("HTTP/1.1 207 Multi-Status\r\nContent-Length: {length}\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn a_listing_that_keeps_streaming_is_not_cut_by_the_silence_limit() {
+        let (listed, took) = list_from_server_sending(
+            multistatus(LISTING.len(), LISTING),
+            25,
+            Duration::from_millis(100),
+            (Duration::from_millis(400), Duration::from_secs(30)),
+        );
+        assert_eq!(listed.unwrap(), 0);
+        assert!(took > Duration::from_millis(400));
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_is_given_up_after_the_silence_limit() {
+        let (listed, took) = list_from_server_sending(
+            multistatus(LISTING.len(), &LISTING[..40]),
+            40,
+            LONG,
+            (Duration::from_millis(400), Duration::from_secs(30)),
+        );
+        assert!(matches!(listed, Err(EngineError::Offline)));
+        assert!(took < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_trickling_listing_is_given_up_at_the_cap() {
+        let (listed, took) = list_from_server_sending(
+            multistatus(100_000, &"x".repeat(100_000)),
+            1,
+            Duration::from_millis(20),
+            (Duration::from_millis(400), Duration::from_secs(1)),
+        );
+        assert!(matches!(listed, Err(EngineError::Offline)));
+        assert!(took < Duration::from_secs(5));
+    }
+
     #[test]
     fn a_listing_is_repeated_once_after_the_server_drops_the_connection() {
-        const LISTING: &str = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("http://{}/dav", listener.local_addr().unwrap());
         std::thread::spawn(move || {

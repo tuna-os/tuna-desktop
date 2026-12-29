@@ -22,6 +22,8 @@ pub enum Program {
     App(usize),
     /// An extension, which only `ext.rs` asks.
     Extension(String),
+    /// Read Aloud's own results, which `speech_search.rs` makes.
+    Speech,
 }
 
 /// Something a program found.
@@ -288,7 +290,8 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
                     .on_press(move |s: &mut Search| s.cmds.send(Cmd::Launcher(Do::More(program))))
             }
             // It only says whose results these are.
-            Program::Extension(ref id) => {
+            Program::Extension(_) | Program::Speech => {
+                let id = &section.app;
                 let (key, icon) = (format!("from-{id}"), section.icon.as_ref());
                 let tile = shell::app_tile(&key, &section.app, icon, APP_ICON, false);
                 tile.role("heading").focusable(false)
