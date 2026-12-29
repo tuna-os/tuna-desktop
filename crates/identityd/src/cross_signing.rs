@@ -159,7 +159,7 @@ fn own_master_verified(
     Some(master)
 }
 
-fn is_own_device_cross_signed(
+pub(crate) fn is_own_device_cross_signed(
     keys: &KeyQueryResponse,
     own_user_id: &str,
     own_device: &Device,
@@ -277,8 +277,57 @@ fn verify_peer_chain(
     )
 }
 
+/// Checks `binding`'s device signature against `target_user_id`'s self-signed
+/// device keys in `keys`.
+fn verify_binding_from_keys(
+    keys: &KeyQueryResponse,
+    target_user_id: &str,
+    binding: &Binding,
+) -> bool {
+    let Some(device_val) = keys
+        .device_keys
+        .get(target_user_id)
+        .and_then(|devices| devices.get(binding.device_id()))
+    else {
+        return false;
+    };
+    let Some(device_ed25519) =
+        parse_device_ed25519(target_user_id, binding.device_id(), device_val)
+    else {
+        return false;
+    };
+    let Ok(device_verifying) = VerifyingKey::from_bytes(device_ed25519.as_bytes()) else {
+        return false;
+    };
+    binding.verify_device_signature(&device_verifying).is_ok()
+}
+
+/// Whether `binding` (for `own_user_id`) carries a valid device signature
+/// from `own_device` itself or from another device of `own_user_id` that is
+/// cross-signed under a master key `own_device` signed.
+pub(crate) fn verify_own_binding(
+    keys: Option<&KeyQueryResponse>,
+    own_user_id: &str,
+    own_device: &Device,
+    binding: &Binding,
+) -> bool {
+    if binding.user_id() != own_user_id {
+        return false;
+    }
+    if binding.device_id() == own_device.device_id() {
+        return binding
+            .verify_device_signature(&own_device.verifying_key())
+            .is_ok();
+    }
+    keys.is_some_and(|keys| {
+        verify_binding_from_keys(keys, own_user_id, binding)
+            && is_own_device_cross_signed(keys, own_user_id, own_device, binding.device_id())
+    })
+}
+
 /// Whether our own identity device is cross-signed under a master key
 /// that our device itself signed.
+#[cfg(test)]
 pub(crate) async fn own_device_cross_signed(
     api: &impl MatrixApi,
     session: &Session,
@@ -449,31 +498,7 @@ pub(crate) async fn resolve_user(
         vec![&session.user_id, target_user_id]
     };
     let keys = api.query_keys(session, &query_users).await?;
-    let Some(device_val) = keys
-        .device_keys
-        .get(target_user_id)
-        .and_then(|devices| devices.get(binding.device_id()))
-    else {
-        return Ok(ResolvedUser {
-            keys: Vec::new(),
-            verified: false,
-        });
-    };
-    let Some(device_ed25519) =
-        parse_device_ed25519(target_user_id, binding.device_id(), device_val)
-    else {
-        return Ok(ResolvedUser {
-            keys: Vec::new(),
-            verified: false,
-        });
-    };
-    let Ok(device_verifying) = VerifyingKey::from_bytes(device_ed25519.as_bytes()) else {
-        return Ok(ResolvedUser {
-            keys: Vec::new(),
-            verified: false,
-        });
-    };
-    if binding.verify_device_signature(&device_verifying).is_err() {
+    if !verify_binding_from_keys(&keys, target_user_id, &binding) {
         return Ok(ResolvedUser {
             keys: Vec::new(),
             verified: false,
@@ -870,6 +895,104 @@ pub(crate) mod tests {
                 !resolved.verified,
                 "Bob's device never signed Bob's master key, so the chain must not verify"
             );
+        });
+    }
+
+    #[test]
+    fn own_binding_verifies_for_cross_signed_own_device_and_rejects_untrusted() {
+        zbus::block_on(async {
+            let server = MemoryHomeserver::default();
+            let alice_a = session("@alice:example.org", "TUNAA");
+            let alice_b = session("@alice:example.org", "TUNAB");
+            let alice_c = session("@alice:example.org", "TUNAC");
+
+            let rec = backup::set_up_secret_storage(&server, &alice_a)
+                .await
+                .unwrap();
+            let _cs = set_up_cross_signing(&server, &alice_a, &rec).await;
+
+            let store_a = MemoryStore::default();
+            let store_b = MemoryStore::default();
+            let store_c = MemoryStore::default();
+            let dev_a = ready(
+                device::establish(
+                    &store_a,
+                    &server,
+                    &alice_a.user_id,
+                    &alice_a.device_id,
+                    Some(&alice_a),
+                )
+                .await
+                .unwrap(),
+            );
+            let dev_b = ready(
+                device::establish(
+                    &store_b,
+                    &server,
+                    &alice_b.user_id,
+                    &alice_b.device_id,
+                    Some(&alice_b),
+                )
+                .await
+                .unwrap(),
+            );
+            let dev_c = ready(
+                device::establish(
+                    &store_c,
+                    &server,
+                    &alice_c.user_id,
+                    &alice_c.device_id,
+                    Some(&alice_c),
+                )
+                .await
+                .unwrap(),
+            );
+
+            let key = backup::unlock(&server, &alice_a, &rec).await.unwrap();
+            sign_own_identity_from_4s(&server, &alice_a, &key, &dev_a)
+                .await
+                .unwrap();
+            sign_own_identity_from_4s(&server, &alice_b, &key, &dev_b)
+                .await
+                .unwrap();
+
+            let p2p = SigningKey::generate();
+            let mut binding_a =
+                Binding::issue(&p2p, 1_733_390_000, &alice_a.user_id, "TUNAA").unwrap();
+            binding_a.sign_as_device(&dev_a);
+
+            let keys = server
+                .query_keys(&alice_b, &[&alice_b.user_id])
+                .await
+                .unwrap();
+            assert!(verify_own_binding(
+                Some(&keys),
+                &alice_b.user_id,
+                &dev_b,
+                &binding_a
+            ));
+            assert!(verify_own_binding(
+                None,
+                &alice_a.user_id,
+                &dev_a,
+                &binding_a
+            ));
+            // Device C was never cross-signed, so it neither trusts A nor is trusted by B.
+            assert!(!verify_own_binding(
+                Some(&keys),
+                &alice_c.user_id,
+                &dev_c,
+                &binding_a
+            ));
+            let mut binding_c =
+                Binding::issue(&p2p, 1_733_390_000, &alice_c.user_id, "TUNAC").unwrap();
+            binding_c.sign_as_device(&dev_c);
+            assert!(!verify_own_binding(
+                Some(&keys),
+                &alice_b.user_id,
+                &dev_b,
+                &binding_c
+            ));
         });
     }
 }
