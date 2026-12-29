@@ -929,7 +929,8 @@ jobs:
     # every proof lane does.
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey') }}
-    timeout-minutes: 40
+    # The package holds two shells.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
         with:

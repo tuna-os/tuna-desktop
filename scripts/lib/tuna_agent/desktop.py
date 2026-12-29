@@ -56,6 +56,19 @@ def role_of(role):
     return ROLE_ALIASES.get(role, role)
 
 
+TARGET_ROLES = {role_of(role) for role in ACTIONABLE | QUIET | {
+    "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}}
+
+
+def role_and_name(target):
+    """The role, if any, and the name of a target; the name may have colons in it."""
+    target = str(target)
+    role, colon, name = target.partition(":")
+    if colon and role_of(role) in TARGET_ROLES:
+        return role, name
+    return "", target.removeprefix(":")
+
+
 def one_line(text, limit=120):
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -309,10 +322,7 @@ class Desktop:
                 raise AgentError(f"{target} ({entry['role']} {entry['name']!r}) is no longer on "
                                  "screen; take a new snapshot")
             return node
-        role, _, name = target.rpartition(":")
-        if role and role_of(role) not in ACTIONABLE | QUIET | {
-                "label", "window", "dialog", "alert", "menu", "image", "heading", "list", "frame"}:
-            role, name = "", target  # a name with a colon in it
+        role, name = role_and_name(target)
         found = []
 
         def one():
@@ -580,7 +590,7 @@ class Desktop:
     # -- waiting and evidence -------------------------------------------------
 
     def wait(self, target, gone=False, app=None, timeout=TIMEOUT):
-        role, _, name = str(target).rpartition(":")
+        role, name = role_and_name(target)
 
         def there():
             return bool(self.find(role or None, name, app))
@@ -643,7 +653,7 @@ class Desktop:
 
         if wait_for(check, timeout, 0.2):
             return f"ok: {target}" + (f" is {state}" if state else "") + (f" shows {text!r}" if text else "")
-        excerpt = [l for l in self.snapshot(app).splitlines() if target.split(":")[-1].lower() in l.lower()]
+        excerpt = [l for l in self.snapshot(app).splitlines() if role_and_name(target)[1].lower() in l.lower()]
         raise AgentError("expectation failed: " + "; ".join(problems) + "\nsnapshot excerpt:\n"
                          + "\n".join((excerpt or self.snapshot(app).splitlines())[:25]))
 
