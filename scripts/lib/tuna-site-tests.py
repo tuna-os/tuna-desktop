@@ -334,12 +334,19 @@ class Parsing(unittest.TestCase):
         self.assertEqual(ratio.count('class="now"'), 1)
         self.assertIn("8.37×", ratio)
 
-    def test_hero_cpu_clause_follows_the_measurement(self):
-        self.assertEqual(S.perf_clause(None), "")
-        lower = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 5.0}})
-        self.assertIn("5.0% of a core where GNOME used 15.0%", lower)
-        higher = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 30.0}})
-        self.assertIn("still used more CPU than GNOME", higher)
+    def test_the_shell_status_follows_the_packaging(self):
+        self.assertIn("still start the older GTK shell", S.shell_status(False))
+        self.assertIn("starts by default", S.shell_status(True))
+        self.assertEqual(S.runa_is_default(), "runa-tuna" in (ROOT / "packaging/arch/PKGBUILD").read_text())
+
+    def test_runa_cost_follows_the_measurement(self):
+        def row(shell, mib, cpu):
+            return {"shell": shell, "scale": 1.0, "shell_mib": mib, "overview": {"shell_cpu": cpu}}
+        text = S.runa_cost({"results": [row("gtk", 200, 0.4), row("runa", 150, 0.6)]})
+        self.assertIn("25% less shell memory", text)
+        self.assertIn("50% more shell CPU", text)
+        self.assertEqual(S.runa_cost({"results": [row("gtk", 200, 0), row("runa", 150, 0.6)]}), "")
+        self.assertEqual(S.runa_cost(None), "")
 
     def test_architecture_diagram_is_accessible(self):
         gnome, tuna = S.svg_architecture()
@@ -347,7 +354,7 @@ class Parsing(unittest.TestCase):
             self.assertIn(f'aria-labelledby="{ident}-t {ident}-d"', svg)
             self.assertIn(f'<title id="{ident}-t">', svg)
             self.assertIn(f'<desc id="{ident}-d">', svg)
-        self.assertIn("tuna-shell-gtk", tuna)
+        self.assertIn("runa-tuna", tuna)
         self.assertIn("A compositor crash still ends the session.", tuna)
 
 
@@ -358,7 +365,9 @@ class Build(unittest.TestCase):
             ctx = S.build(Path(tmp) / "no-data", out, built="test")
             page = (out / "index.html").read_text()
             self.assertIn("slop copy", page)
-            for ident in ("different", "crash", "architecture", "tiling", "side-by-side", "motion", "benchmarks",
+            self.assertIn("No current capture: runa-parity from runa.yml", page)
+            self.assertIn("Built with Rune, not GTK", page)
+            for ident in ("rune", "different", "crash", "architecture", "tiling", "side-by-side", "motion", "benchmarks",
                           "compare", "ledger", "verified", "sources", "features", "runa", "differences",
                           "desktops"):
                 self.assertIn(f'id="{ident}"', page)
@@ -437,6 +446,7 @@ class Build(unittest.TestCase):
             S.build(data, out, built="test")
             page = (out / "index.html").read_text()
             self.assertIn('src="img/features/01-desktop-640.jpg"', page)
+            self.assertNotIn("Screens of Runa Tuna taken by CI", page)
             self.assertTrue((out / "img/features/01-desktop.jpg").is_file())
             self.assertNotIn("03-quick-settings-640.jpg", page)
 
