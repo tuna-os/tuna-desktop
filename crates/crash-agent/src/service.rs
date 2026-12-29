@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use tuna_agent::{Agent, Selection};
 
+use crate::brief::flatpak_app_id;
 use crate::journal::{parse_entry, Coredump};
 use crate::limiter::Limiter;
 
@@ -76,7 +77,13 @@ impl Service {
     pub fn on_line(&mut self, line: &str, now: Instant) -> Option<Offer> {
         let agent = self.agent()?;
         let coredump = parse_entry(line, self.uid)?;
-        if !self.limiter.admit(&coredump.exe, now) {
+        // Flatpaks all run from /app: two apps may share a path.
+        let key = format!(
+            "{}:{}",
+            flatpak_app_id(&coredump).unwrap_or_default(),
+            coredump.exe
+        );
+        if !self.limiter.admit(&key, now) {
             return None;
         }
         let app = coredump.app_name();
