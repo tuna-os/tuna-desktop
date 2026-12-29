@@ -14,6 +14,7 @@
 - proof:G-WELCOME-OFFERS
 - proof:G-WELCOME-NO-TOUR
 - cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
+- cargo:a_window_mapping_over_the_welcome_dialog_leaves_it_the_keyboard
 - cargo:versions_compare_like_gnome_shell
 - cargo:dialog_is_due_until_the_shell_has_shown_it
 - cargo:welcome_offers_only_the_tour

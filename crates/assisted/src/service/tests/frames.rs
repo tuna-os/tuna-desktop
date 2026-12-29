@@ -9,7 +9,7 @@ use super::*;
 use crate::frames::FrameSender;
 
 impl Client {
-    async fn open_frames(&self) -> Result<pipe::Receiver, String> {
+    pub(super) async fn open_frames(&self) -> Result<pipe::Receiver, String> {
         let fd: zbus::OwnedFd = self.call("OpenFrames").await?;
         Ok(pipe::Receiver::from_owned_fd(OwnedFd::from(fd)).expect("the read end of a pipe"))
     }

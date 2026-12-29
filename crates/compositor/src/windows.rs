@@ -4598,6 +4598,9 @@ impl WindowManager {
                     }
                     state.sync_selection_focus(Some(&menu));
                 } else {
+                    // The surface no longer holds the keyboard from the
+                    // window that takes it now.
+                    self.exclusive_held = None;
                     let focused = self.model.focused();
                     self.apply_focus(state, focused);
                 }
@@ -6898,7 +6901,14 @@ impl WindowManager {
         // `unlock_input` hand the keyboard over. So does an open shell
         // menu, as gnome-shell's modal grab does: its surface losing the
         // keyboard would close it. The grab's end hands it over.
-        let locked = self.session_locked || state.shell_menu_open();
+        // A layer surface holding the keyboard exclusively (the welcome
+        // dialog a login opens) keeps it as well: a window mapping behind
+        // it, such as Initial Setup, takes the model focus and gets the
+        // keyboard when the surface goes (#3584).
+        let locked = self.session_locked
+            || state.shell_menu_open()
+            || self.exclusive_held.is_some()
+            || self.overview_held.is_some();
         // A locking Xwayland grab keeps the keyboard (and the clipboard
         // that follows it) while the focus window changes under it, as
         // Mutter's grab event handler does.

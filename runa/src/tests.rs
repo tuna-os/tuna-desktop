@@ -1591,7 +1591,7 @@ fn only_what_changed_is_drawn_again() {
         let mut new = old.clone();
         change(&mut new);
         let previews = new.previews.clone();
-        let redraw = new.redraw(&mut old.clone());
+        let redraw = new.redraw(&old);
         assert_eq!(new.previews, previews);
         redraw
     };
