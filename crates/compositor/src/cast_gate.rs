@@ -1,0 +1,217 @@
+use std::time::{Duration, Instant};
+
+use crate::cursor::Pointer;
+
+/// Mutter sends nothing while the scene is still; a slow repeat costs
+/// little and keeps consumers that time out a silent stream (encoders,
+/// WebRTC senders) alive.
+pub const KEEPALIVE: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointerMark {
+    pub at: (u64, u64),
+    pub shown: Pointer,
+}
+
+/// What a cast frame depends on: the frames the outputs presented, and
+/// what changes a cast without a presented frame (a hidden window's
+/// commits, capture exclusion, a pointer on a cursor plane).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SceneMarks {
+    pub presented: u64,
+    pub commits: u64,
+    pub excluded: Vec<u64>,
+    pub pointer: Option<PointerMark>,
+    pub cursor_animating: bool,
+}
+
+impl SceneMarks {
+    /// What one cast watches: window casts also follow client commits (a
+    /// hidden window draws without the output presenting), and only casts
+    /// that show the pointer follow it.
+    pub fn for_cast(&self, window: bool, shows_pointer: bool) -> Self {
+        Self {
+            commits: if window { self.commits } else { 0 },
+            pointer: self.pointer.clone().filter(|_| shows_pointer),
+            cursor_animating: self.cursor_animating && shows_pointer,
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct FrameGate {
+    sent: Option<SceneMarks>,
+    delivered: Option<Instant>,
+    requested: Option<Instant>,
+    deferred: bool,
+}
+
+impl FrameGate {
+    fn changed(&self, marks: &SceneMarks, now: Instant, fresh_buffers: bool) -> bool {
+        fresh_buffers
+            || marks.cursor_animating
+            || self.sent.as_ref() != Some(marks)
+            || self.keepalive_due(now)
+    }
+
+    fn keepalive_due(&self, now: Instant) -> bool {
+        self.next_keepalive().is_none_or(|at| at <= now)
+    }
+
+    pub fn next_keepalive(&self) -> Option<Instant> {
+        self.delivered.map(|at| at + KEEPALIVE)
+    }
+
+    pub fn wants(
+        &mut self,
+        marks: &SceneMarks,
+        now: Instant,
+        fresh_buffers: bool,
+        interval: Duration,
+    ) -> bool {
+        let changed = self.changed(marks, now, fresh_buffers);
+        let spaced = self
+            .requested
+            .is_none_or(|at| now.saturating_duration_since(at) >= interval);
+        self.deferred = changed && !spaced;
+        changed && spaced
+    }
+
+    pub fn requested(&mut self, now: Instant) {
+        self.requested = Some(now);
+    }
+
+    pub fn delivered(&mut self, marks: &SceneMarks, now: Instant) {
+        self.sent = Some(marks.clone());
+        self.delivered = Some(now);
+        self.deferred = false;
+    }
+
+    pub fn failed(&mut self) {
+        self.deferred = true;
+    }
+
+    /// A frame is owed whatever the scene does, so the loop must keep ticking.
+    pub fn overdue(&self, now: Instant, fresh_buffers: bool) -> bool {
+        self.deferred || fresh_buffers || self.sent.is_none() || self.keepalive_due(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTERVAL: Duration = Duration::from_millis(33);
+
+    fn marks(presented: u64) -> SceneMarks {
+        SceneMarks {
+            presented,
+            ..SceneMarks::default()
+        }
+    }
+
+    fn delivered(gate: &mut FrameGate, marks: &SceneMarks, at: Instant) {
+        assert!(gate.wants(marks, at, false, INTERVAL));
+        gate.requested(at);
+        gate.delivered(marks, at);
+    }
+
+    #[test]
+    fn first_frame_is_wanted() {
+        let mut gate = FrameGate::default();
+        assert!(gate.wants(&marks(0), Instant::now(), false, INTERVAL));
+    }
+
+    #[test]
+    fn unchanged_scene_sends_nothing_until_keepalive() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        delivered(&mut gate, &marks(3), start);
+        let later = start + Duration::from_millis(500);
+        assert!(!gate.wants(&marks(3), later, false, INTERVAL));
+        assert!(!gate.overdue(later, false));
+        let keepalive = start + KEEPALIVE;
+        assert!(gate.overdue(keepalive, false));
+        assert!(gate.wants(&marks(3), keepalive, false, INTERVAL));
+    }
+
+    #[test]
+    fn each_mark_change_is_wanted() {
+        let start = Instant::now();
+        let base = marks(1);
+        let changed = [
+            marks(2),
+            SceneMarks {
+                commits: 1,
+                ..base.clone()
+            },
+            SceneMarks {
+                excluded: vec![7],
+                ..base.clone()
+            },
+            SceneMarks {
+                pointer: Some(PointerMark {
+                    at: (1, 2),
+                    shown: Pointer::Hidden,
+                }),
+                ..base.clone()
+            },
+        ];
+        for next in changed {
+            let mut gate = FrameGate::default();
+            delivered(&mut gate, &base, start);
+            let at = start + Duration::from_millis(100);
+            assert!(gate.wants(&next, at, false, INTERVAL), "{next:?}");
+        }
+    }
+
+    #[test]
+    fn animating_cursor_is_always_wanted() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        let spinning = SceneMarks {
+            cursor_animating: true,
+            ..marks(1)
+        };
+        delivered(&mut gate, &spinning, start);
+        assert!(gate.wants(&spinning, start + INTERVAL, false, INTERVAL));
+    }
+
+    #[test]
+    fn new_buffers_force_a_frame() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        delivered(&mut gate, &marks(1), start);
+        let at = start + Duration::from_millis(100);
+        assert!(gate.wants(&marks(1), at, true, INTERVAL));
+        assert!(gate.overdue(at, true));
+    }
+
+    #[test]
+    fn change_inside_the_interval_is_deferred_not_lost() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        gate.requested(start);
+        gate.delivered(&marks(1), start);
+        let soon = start + Duration::from_millis(5);
+        assert!(!gate.wants(&marks(2), soon, false, INTERVAL));
+        assert!(gate.overdue(soon, false));
+        let due = start + INTERVAL;
+        assert!(gate.wants(&marks(2), due, false, INTERVAL));
+    }
+
+    #[test]
+    fn undelivered_frame_stays_owed() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        delivered(&mut gate, &marks(1), start);
+        let at = start + Duration::from_millis(100);
+        assert!(gate.wants(&marks(2), at, false, INTERVAL));
+        gate.requested(at);
+        gate.failed();
+        assert!(gate.overdue(at, false));
+        let retry = at + INTERVAL;
+        assert!(gate.wants(&marks(2), retry, false, INTERVAL));
+    }
+}
