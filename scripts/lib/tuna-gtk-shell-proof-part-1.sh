@@ -2589,10 +2589,11 @@ cstate '.overview_open | not' "drag-fade overview closed" ||
 pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); a drop that changes nothing keeps it dimmed until the 750 ms revert completes, then restores it; Reduced Motion keeps the fade, animations off is instant"
 
 # GNOME 51's post-revert preview hover (`drag-revert`, 750-950 ms): while a
-# 750 ms revert runs, preview hover and chrome overlays stay suppressed; once
+# 750 ms revert runs, preview hover and chrome overlays stay suppressed; after
 # the 750 ms revert completes (`window-drag-end`), hover enables and the shell
-# runs its 200 ms overlay fade and chrome travel (#499). (Same-tick flushing
-# without an extra polling tick is pinned by `runtime.rs` unit tests.)
+# runs its 200 ms overlay fade and chrome travel (#499). This gate polls
+# `cstate` on the frozen proof clock (it does not isolate the single 750 ms
+# tick).
 motion_policy Full
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for drag revert hover" ||
@@ -2677,10 +2678,10 @@ rh_check_revert_hover() {
     log_has "$rh_hover_mark" "grid-anim preview-overlay in" &&
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "preview overlay faded in before 750 ms ($rh_mode)"; }
     dash_after 1
-    cstate ".overview_motion.revert == null and .preview_hovered == $rh_eta_id" "hover returned at 750 ms ($rh_mode)" ||
+    cstate ".overview_motion.revert == null and .preview_hovered == $rh_eta_id" "hover returned after 750 ms revert ($rh_mode)" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "hover did not return after the 750 ms revert ended ($rh_mode)"; }
     log_wait "$rh_hover_mark" "grid-anim preview-overlay in start from=0.0000 ms=200 window=$rh_eta_id" ||
-        { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not start at 750 ms ($rh_mode)"; }
+        { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not start after the 750 ms revert ($rh_mode)"; }
     log_wait "$rh_hover_mark" "grid-anim preview-overlay in done window=$rh_eta_id" ||
         { real_clock; fail G-OV-DRAG-REVERT-HOVER "post-revert preview overlay fade-in did not complete ($rh_mode)"; }
     if [ "$rh_expect_travel" = yes ]; then
@@ -2699,7 +2700,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-revert hover overview closed" ||
     fail G-OV-DRAG-REVERT-HOVER "the overview would not close"
-pass G-OV-DRAG-REVERT-HOVER "hovering another preview during a 750 ms drag revert suppresses preview_hovered and overlays through 749 ms, then restores preview_hovered when the clock reaches 750 ms with 200 ms overlay fade and chrome travel under Full and Reduced Motion"
+pass G-OV-DRAG-REVERT-HOVER "hovering another preview during a 750 ms drag revert suppresses preview_hovered and overlays through 749 ms, then restores preview_hovered after the 750 ms revert completes with 200 ms overlay fade and chrome travel under Full and Reduced Motion"
 
 # GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
 # grid under it the other way (overviewControls.js `_onSearchChanged`,

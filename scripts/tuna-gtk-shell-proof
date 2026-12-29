@@ -282,9 +282,10 @@
 #                  keeps fade, off is instant)
 #   G-OV-DRAG-REVERT-HOVER hovering another preview during a 750 ms drag
 #                  revert suppresses hover through 749 ms and restores
-#                  the hovered preview once the 750 ms revert ends with
-#                  its 200 ms overlay fade and chrome travel (frozen proof
-#                  clock; Full and Reduced Motion)
+#                  the hovered preview after the 750 ms revert completes
+#                  with its 200 ms overlay fade and chrome travel
+#                  (cstate-polled on the frozen proof clock; Full and
+#                  Reduced Motion)
 #   G-PANEL-TRANSITION the top panel fades between #000000 and
 #                  transparent over 250 ms ease-out-quad on overview
 #                  open/close (frozen proof clock, pixel-checked; Reduced

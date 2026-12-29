@@ -278,9 +278,13 @@ for the 750 ms revert and the post-revert 750–950 ms hover scale return, while
 `the_hover_chrome_travel_matches_the_rectangles_gnome_51_drew`) covers the
 200 ms `EASE_OUT_QUAD` caption/close-button fade and chrome travel once hover
 enables at 750 ms,
-`runtime::overview_revert_publish_tests::revert_end_republishes_hovered_preview_and_clears_window_drag_on_the_same_tick`
-verifies the same-tick compositor flush at 750 ms, and `G-OV-DRAG-REVERT-HOVER`
-verifies the live 749/750 ms suppression and return on the frozen proof clock.
+`runtime::overview_revert_publish_tests::republish_after_overview_revert_into_updates_control_hub_and_requests_state_publish`
+exercises the extracted `republish_after_overview_revert_into` helper with
+`ControlHub::flush` across 749 ms, 750 ms, and settled ticks (updating
+`hovered` and `OverviewWindowDrag(false)` and requesting `publish_state` when
+the revert ends), and `G-OV-DRAG-REVERT-HOVER` verifies via `cstate` polling on
+the frozen proof clock that preview hover and overlays stay suppressed through
+749 ms and return after the 750 ms revert completes.
 The capture values are written into the tests; no reference file is committed.
 Still open: paired GNOME 51 panel captures (`docs/parity/P-AN-07.md`).
 
