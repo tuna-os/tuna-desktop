@@ -190,8 +190,8 @@ of scroll mode sat 21 px right of the GTK shell's.
 | clipboard | 6.9 | 6.0 | no-notifications | 0.9 | 0.8 | switcher | 2.6 | 1.8 |
 | dash | 0.2 | 0.0 | on-screen-keyboard | 0.8 | 0.5 | system-button | 0.2 | 0.3 |
 | dash-marks | 1.5 | 1.1 | osd-label | 4.4 | 3.3 | top-bar | 2.0 | 1.8 |
-| days-beside-week-numbers | 1.6 | 2.9 | osd-label-level | 3.8 | 2.5 | tour-offer | 8.0 | 6.6 |
-| desktop-windows | 0.1 | 0.1 | osd-overdrive | 0.0 | 0.0 | tour-step | 8.8 | 7.4 |
+| days-beside-week-numbers | 1.6 | 2.9 | osd-label-level | 3.8 | 2.5 | tour-offer | 7.0 | 6.1 |
+| desktop-windows | 0.1 | 0.1 | osd-overdrive | 0.0 | 0.0 | tour-step | 7.9 | 6.9 |
 | dock | 0.4 | 0.1 | osd-volume | 0.0 | 0.0 | tray-icon | 2.7 | 2.3 |
 | dock-extended | 0.3 | 0.0 | overview | 0.1 | 0.1 | tray-menu | 11.1 | 11.1 |
 | dock-floating | 0.1 | 0.1 | overview-hover | 0.2 | 0.2 | uninstall | 5.1 | 4.5 |

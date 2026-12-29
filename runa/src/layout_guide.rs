@@ -256,10 +256,11 @@ pub fn desktop(model: &ShellModel, apps: bool) -> Desktop {
 }
 
 /// The surface, which the card is in the middle of: how high that is depends on its words.
+/// It is odd, as the card is with ordinary text, or the card would begin at half a point.
 pub fn size() -> (f32, f32) {
     (
         shell::TOUR_CARD,
-        520.0 * shell::look().text_scale.max(1.0) + 40.0,
+        (260.0 * shell::look().text_scale.max(1.0)).ceil() * 2.0 + 41.0,
     )
 }
 
