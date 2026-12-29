@@ -641,6 +641,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_settings.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
+      - run: python3 scripts/tests/test_vm_lock_smartcard_unlock.py
       # The probe for a published marlin digest that carries tunaOS's smart-card login (#3123);
       # the marlin-vm lane runs scripts/tuna-marlin-smartcard-image-proof, the gate the ledger cites.
       - run: python3 scripts/tests/test_marlin_smartcard_image.py
@@ -4447,6 +4448,7 @@ jobs:
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_window::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs (end-session, Run a Command, uninstall, polkit, keyring, network, mount, close, audio device, consent, display change, keyboard accessibility, held files, remove folder, welcome), layout tour cards, quick settings, date menu, clipboard history and shortcuts overlay under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
               ('qs-bounds', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_buttons_are_reported_where_they_are_drawn', 'QS-BOUNDS pass ', 'actual GTK quick-settings popover, its toggle menus and style sheet under private X11 (#3312): each button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
+              ('qs-top-row', 'TUNA_REQUIRE_QS_BOUNDS=1', 'a11y_text_tests::actual_gtk_quick_settings_top_row_fits_the_panel', 'QS-TOP-ROW pass ', 'actual GTK quick-settings popover and style sheet under private X11: the top row stays within the toggle grid at text scale 1 and 1.5 and with a long battery title; the running panel is shown by G-QS-EDIT screenshots'),
               ('dialog-bounds', 'TUNA_REQUIRE_DIALOG_BOUNDS=1', 'a11y_text_tests::actual_gtk_dialog_controls_are_reported_where_they_are_drawn', 'DIALOG-BOUNDS pass ', 'actual GTK shell modal dialogs and style sheet under a private 1920x1080 X11 screen (#3312): each button, entry and check button\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('menu-bounds', 'TUNA_REQUIRE_MENU_BOUNDS=1', 'a11y_text_tests::actual_gtk_menu_controls_are_reported_where_they_are_drawn', 'MENU-BOUNDS pass ', 'actual GTK date menu, clipboard history, layout tour cards, shortcuts overlay, notification banner, tray, dwell, app and window menus, lock screen and parental shield, screenshot UI, dock previews, switchers, dash, app grid, folder dialog, input method candidates, on-screen keyboard and style sheets under a private 1920x1080 X11 screen (#3312): each button, entry, search entry, list row and message card\'s place summed as GTK 4.22 builds accessible bounds, against where it is drawn; no AT-SPI client reads the running shell'),
               ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus, the shortcuts card and the mount processes, end-session, held files and remove folder lists under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
@@ -4724,6 +4726,13 @@ jobs:
           apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'
           $apt install -y --no-install-recommends xdg-dbus-proxy x11-utils x11-apps scrot ffmpeg libpam-wrapper gnome-settings-daemon-common
           scripts/tuna-gtk-shell-proof --share-prompt-isolation-only --artifacts orca-speech-artifacts/share-prompt-isolation
+      - name: Prove Read Aloud speaks the selection
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          shellcheck -x scripts/tuna-read-aloud-proof
+          cargo build --locked -p tuna-read-aloud
+          scripts/tuna-read-aloud-proof target/debug/tuna-read-aloud orca-speech-artifacts/read-aloud
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -5807,6 +5816,22 @@ jobs:
             -t localhost/marlin-tuna-vm:ci .
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
+      - name: Install host smartcard NSS tools and libcacard
+        if: matrix.profile == 'smartcard-unlock'
+        run: scripts/ci-apt-get install -y --no-install-recommends libnss3-tools libcacard0 openssl
+      - name: Build the smart-card unlock VM fixture on pinned marlin:tuna-testing
+        if: matrix.profile == 'smartcard-unlock'
+        run: |
+          shopt -s nullglob
+          packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
+          test "${#packages[@]}" -eq 1
+          cp "${packages[0]}" ./tuna.pkg.tar.zst
+          sudo podman build --platform linux/amd64 -f packaging/marlin/vm-lane/Containerfile.smartcard \
+            --build-arg TUNA_PKG=tuna.pkg.tar.zst \
+            --build-arg "TUNA_PKG_SHA256=$(sha256sum tuna.pkg.tar.zst | cut -d' ' -f1)" \
+            -t localhost/marlin-tuna-vm:ci .
+          printf '%s\n' sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd > /mnt/vm/base-digest
+          sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
         id: build-fixture
         if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -6034,6 +6059,15 @@ jobs:
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
+      - name: Prove smart-card lock-screen unlock with real sssd and emulated card
+        if: matrix.profile == 'smartcard-unlock'
+        run: >-
+          scripts/tuna-vm-lane --profile smartcard-unlock --require-kvm --boots 1
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --meta "base_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
+          --meta "commit=$GITHUB_SHA"
       - name: Observe the actual paired native switcher member
         if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
@@ -6107,8 +6141,6 @@ jobs:
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
       # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
-      # V-SETTINGS-APPS: GNOME Settings' Apps page listing native and Flatpak
-      # apps and toggling Run in Background and Notifications in PermissionStore,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
@@ -6750,6 +6782,10 @@ jobs:
           path: ledger-in/marlin-vm-autotz
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: marlin-vm-smartcard
+          path: ledger-in/marlin-vm-smartcard
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: native-explicit-sync
           path: ledger-in/native-explicit-sync
       - uses: actions/download-artifact@v8.0.2
@@ -6875,6 +6911,7 @@ jobs:
             --assertions ledger-in/gtk-shell/keyring-dialog-entries/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-bounds/assertions.txt \
+            --assertions ledger-in/gtk-shell/qs-top-row/assertions.txt \
             --assertions ledger-in/gtk-shell/dialog-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/menu-bounds/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter-bounds/assertions.txt \
@@ -6889,6 +6926,7 @@ jobs:
             --assertions ledger-in/orca-speech/assertions.txt \
             --assertions ledger-in/orca-speech/greeter/assertions.txt \
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/orca-speech/read-aloud/assertions.txt \
             --assertions ledger-in/orca-speech/share-prompt-isolation/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
@@ -6904,6 +6942,7 @@ jobs:
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
+            --assertions ledger-in/marlin-vm-smartcard/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \

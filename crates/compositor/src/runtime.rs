@@ -1200,6 +1200,11 @@ pub struct Runtime {
     lock_effects_asked: std::rc::Rc<
         std::cell::Cell<Option<tuna_shell_control::features::lock_effects::LockEffects>>,
     >,
+    /// The `strip_scroll` features the shell sent, until the next tick
+    /// applies them in order.
+    strip_scrolls: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -1283,6 +1288,7 @@ pub struct Runtime {
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
     idle_streak: u32,
+    hold_report: crate::hold_report::HoldReport,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -1516,6 +1522,7 @@ pub struct Runtime {
     /// means unknown: the next frame paints complete (first frame,
     /// resize, or any global drawing change), like the native path.
     winit_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    winit_beneath: crate::blur_beneath::BeneathDamage,
     /// Signature of the last presented nested frame; unchanged means
     /// no client, cursor, or effect moved, so the tick submits nothing.
     winit_signature: Option<crate::native_repaint::FrameSignature>,
@@ -2061,6 +2068,17 @@ impl Runtime {
             asked.set(Some(effects));
             tuna_shell_control::CommandStatus::Applied
         });
+        let strip_scrolls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = strip_scrolls.clone();
+        control.on_feature(move |scroll, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(scroll);
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2449,6 +2467,7 @@ impl Runtime {
             refraction_lighting_asked,
             refraction_shape_asked,
             lock_effects_asked,
+            strip_scrolls,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -2513,6 +2532,7 @@ impl Runtime {
             loop_handle,
             loop_timers: 0,
             idle_streak: 0,
+            hold_report: Default::default(),
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -2551,6 +2571,7 @@ impl Runtime {
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
+            winit_beneath: Default::default(),
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
@@ -5747,12 +5768,10 @@ impl Runtime {
             output: (size.w, size.h),
             axis,
         };
-        let settings = self.manager.mode_animation_settings();
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.set_switch_animation(settings.workspace_switch, settings.time);
         slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
@@ -5766,10 +5785,10 @@ impl Runtime {
     /// switches now so focus and input never wait for it.
     fn workspace_swipe_end(&mut self, time: u32, cancelled: bool) {
         let now = self.animation_clock.now();
-        let settings = self.manager.mode_animation_settings();
-        let slide = self.manager.workspace_slide_mut();
-        slide.set_switch_animation(settings.workspace_switch, settings.time);
-        let target = slide.end_swipe(cancelled, time, now);
+        let target = self
+            .manager
+            .workspace_slide_mut()
+            .end_swipe(cancelled, time, now);
         if let Some(target) = target {
             // The strip's snap points include GNOME's trailing empty
             // workspace, so the target always exists (#596).
@@ -8423,18 +8442,27 @@ impl Runtime {
         None
     }
 
-    fn trace_tick_holds(&self, idle: bool, arrived: bool) {
-        if !crate::grid_trace::enabled() {
+    fn report_tick_holds(&mut self, idle: bool, arrived: bool) {
+        let held = !idle && !arrived;
+        let hold_due = self
+            .hold_report
+            .due(Instant::now(), held, self.stats.frames);
+        if !hold_due && !crate::grid_trace::enabled() {
             return;
         }
         let motion = self.first_motion_term(Instant::now(), self.animation_clock.now());
         let owed = self.control.first_owed(self.manager.model());
+        let wake = self.producer_wake();
+        if hold_due {
+            eprintln!(
+                "tuna-compositor: tick held at the frame budget with no frame presented: motion={motion:?} owed={owed:?} wake={wake:?}"
+            );
+        }
         crate::grid_trace::event(
             &self.state,
             "tick_holds",
             format_args!(
-                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={:?}",
-                self.producer_wake()
+                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={wake:?}"
             ),
         );
     }
@@ -9109,6 +9137,10 @@ impl Runtime {
                 eprintln!("tuna-compositor: lock blur: {blur:?}");
             }
         }
+        let scrolls = std::mem::take(&mut *self.strip_scrolls.borrow_mut());
+        for scroll in scrolls {
+            self.manager.strip_scroll(&mut self.state, scroll);
+        }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
                 // The lock screen may be showing with nothing moving.
@@ -9658,7 +9690,7 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
-        self.trace_tick_holds(idle, arrived);
+        self.report_tick_holds(idle, arrived);
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown
@@ -10252,12 +10284,7 @@ impl Runtime {
                         );
                     }
                     self.manager.set_animation_settings(settings);
-                    let mode_settings = self.manager.mode_animation_settings();
-                    self.manager
-                        .workspace_slide_mut()
-                        .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
                     self.animation_keys = Some(keys);
-                    self.publish_state();
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 let fingers = strip
@@ -10396,10 +10423,6 @@ impl Runtime {
                 self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
             }
             self.manager.set_layout_mode(&mut self.state, raw.mode);
-            let mode_settings = self.manager.mode_animation_settings();
-            self.manager
-                .workspace_slide_mut()
-                .set_switch_animation(mode_settings.workspace_switch, mode_settings.time);
             self.active_at = now;
             self.publish_state();
         }
@@ -11076,18 +11099,29 @@ impl Runtime {
                                 Transform::Normal,
                             )
                         });
-                        let damage = crate::native_repaint::damage_region(
-                            tracker,
-                            if reset { 0 } else { age },
+                        let frame_age = if reset { 0 } else { age };
+                        let damage =
+                            crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let beneath = elements.beneath_blurs(
+                            &mut self.winit_beneath,
                             &passes,
-                        )
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            frame_age,
+                            crate::blur_beneath::Output {
+                                size,
+                                transform: Transform::Normal,
+                                scale: view.scale,
+                            },
+                            renderer,
+                        );
                         // A magnified frame repaints whole: any change
                         // moves under the zoom.
                         let damage = if zoom_plan.is_some() {
+                            elements.retain_blurs(&[]);
                             vec![Rectangle::from_size(size)]
                         } else {
-                            elements.blur_damage(damage, Rectangle::from_size(size))
+                            elements.retain_blurs(&beneath);
+                            elements.blur_damage(damage, Rectangle::from_size(size), &beneath)
                         };
                         self.winit_signature = Some(signature);
                         let zoom_program = zoom_plan
@@ -11805,17 +11839,27 @@ impl Runtime {
                             output_transform,
                         )
                     });
-                    let damage = crate::native_repaint::damage_region(
-                        tracker,
-                        if reset { 0 } else { usize::from(age) },
+                    let frame_age = if reset { 0 } else { usize::from(age) };
+                    let damage = crate::native_repaint::damage_region(tracker, frame_age, &passes)
+                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let beneath = elements.beneath_blurs(
+                        &mut out.beneath,
                         &passes,
-                    )
-                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        frame_age,
+                        crate::blur_beneath::Output {
+                            size,
+                            transform: output_transform,
+                            scale: view.scale,
+                        },
+                        renderer,
+                    );
                     // A magnified frame repaints whole.
                     let damage = if zoom_plan.is_some() || hdr {
+                        elements.retain_blurs(&[]);
                         vec![Rectangle::from_size(logical)]
                     } else {
-                        elements.blur_damage(damage, Rectangle::from_size(logical))
+                        elements.retain_blurs(&beneath);
+                        elements.blur_damage(damage, Rectangle::from_size(logical), &beneath)
                     };
                     let zoom_program = zoom_plan
                         .as_ref()
@@ -12781,6 +12825,8 @@ struct Scene {
     owners: Vec<Option<u64>>,
     /// Surfaces with an ext-background-effect blur region, by element.
     blur: Vec<crate::background_blur::Behind>,
+    /// The elements of each blurred window, parallel to `blur`.
+    blur_own: Vec<Vec<smithay::backend::renderer::element::Id>>,
     /// The same for the window clones drawn with this scene, by element:
     /// the overview's previews and `top` (the switcher's thumbnails).
     preview_blur: Vec<crate::background_blur::Behind>,
@@ -12864,6 +12910,7 @@ fn blur_behind(
         still: None,
         marker: surface.marker.clone(),
         commit: surface.commit,
+        retain: None,
     }
 }
 
@@ -12914,6 +12961,7 @@ impl Scene {
             dim_program: None,
             owners: vec![None; above],
             blur: Vec::new(),
+            blur_own: Vec::new(),
             preview_blur: Vec::new(),
             top_blur: Vec::new(),
             blur_markers: Vec::new(),
@@ -12954,6 +13002,8 @@ impl Scene {
             };
             self.blur_markers.push(mark);
             self.blur.push(behind);
+            self.blur_own
+                .push(surface.tree.iter().chain([element.id()]).cloned().collect());
         }
         self
     }
@@ -12983,6 +13033,7 @@ impl Scene {
     /// Draw no blur: the renderer cannot.
     fn clear_blur(&mut self) {
         self.blur.clear();
+        self.blur_own.clear();
         self.preview_blur.clear();
         self.top_blur.clear();
     }
@@ -13059,18 +13110,64 @@ impl Scene {
             .collect()
     }
 
-    /// The frame's damage with every blur sample area it touches.
+    /// What lies beneath each live window blur, from the frame's `passes`.
+    fn beneath_blurs(
+        &self,
+        beneath: &mut crate::blur_beneath::BeneathDamage,
+        passes: &[Vec<crate::native_repaint::Tracked<'_>>],
+        age: usize,
+        output: crate::blur_beneath::Output,
+        renderer: &GlesRenderer,
+    ) -> Vec<crate::blur_beneath::Beneath> {
+        let watched: Vec<_> = self
+            .blur
+            .iter()
+            .zip(&self.blur_own)
+            .filter(|(blur, _)| blur.still.is_none())
+            .filter(|_| crate::blur_beneath::windows_only(passes))
+            .map(|(blur, own)| crate::blur_beneath::Watched { blur, own })
+            .collect();
+        let without_cursor = &passes[..passes.len() - 2];
+        let now = std::time::Instant::now();
+        beneath.settle(
+            &watched,
+            without_cursor,
+            age,
+            output,
+            now,
+            |marker, epoch| crate::background_blur::holds(renderer.egl_context(), marker, epoch),
+        )
+    }
+
+    /// Keep the blurred results of the windows whose beneath is `beneath`.
+    fn retain_blurs(&mut self, beneath: &[crate::blur_beneath::Beneath]) {
+        for blur in &mut self.blur {
+            blur.retain = beneath
+                .iter()
+                .find(|known| known.marker == blur.marker)
+                .map(|known| known.epoch);
+        }
+    }
+
+    /// The frame's damage with every blur sample area it touches, except
+    /// where only the blurred window itself changed.
     fn blur_damage(
         &self,
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
+        beneath: &[crate::blur_beneath::Beneath],
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
         if !self.blurs_live() {
             return damage;
         }
+        let unchanged = |blur: &&crate::background_blur::Behind| {
+            !beneath
+                .iter()
+                .any(|known| known.unchanged && known.marker == blur.marker)
+        };
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
             damage,
-            self.all_blurs(),
+            self.all_blurs().filter(unchanged),
             output,
         ))
     }
@@ -14944,6 +15041,7 @@ fn scene_elements(
         snapshot_corners,
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
+        blur_own: Vec::new(),
         preview_blur: Vec::new(),
         top_blur: Vec::new(),
         blur_markers: Vec::new(),

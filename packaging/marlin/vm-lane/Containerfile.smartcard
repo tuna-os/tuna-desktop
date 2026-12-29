@@ -1,0 +1,63 @@
+# Pinned published marlin:tuna-testing test layer for V-LOCK-SMARTCARD-UNLOCK
+# (#3123, P-LK-02).
+#
+# Base digest selected by scripts/check-marlin-smartcard-image (probe date
+# 2026-12-28): ships tunaOS's /etc/pam.d/gdm-smartcard (pam_sss.so
+# require_cert_auth allow_missing_name), sssd 2.13.3-1, opensc 0.27.1-3,
+# pcsclite 2.5.5-1, ccid 1.8.4-1, gdm 51.2-1, and enabled pcscd.socket, with
+# tuna-desktop 1.0.0beta.4-1 (predating lock-screen smart-card unlock commit
+# be364d4bde4eabffb03025877076677b0decfd74).
+#
+# This layer upgrades tuna-desktop alone from arch-artifacts without modifying
+# /etc/pam.d/gdm-smartcard, sssd, opensc, pcsclite, ccid, gdm, or pcscd.socket,
+# and records both the shipped and tested tuna-desktop versions for the gate.
+FROM ghcr.io/tuna-os/marlin@sha256:29a62068724c87d5c8bcbe54a3058d26a0b0c7dec5c6f020970ebbfda25b85fd
+
+ARG TUNA_PKG
+ARG TUNA_PKG_SHA256
+COPY ${TUNA_PKG} /tmp/tuna.pkg.tar.zst
+
+COPY --chmod=0755 packaging/marlin/vm-lane/tuna-vm-lifecycle /usr/libexec/tuna-vm-lifecycle
+COPY --chmod=0755 packaging/marlin/vm-lane/tuna-vm-health /usr/libexec/tuna-vm-health
+COPY packaging/marlin/vm-lane/tuna-vm-health.service /usr/lib/systemd/system/tuna-vm-health.service
+COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
+COPY packaging/marlin/vm-lane/tuna-greeter-trace.conf /usr/lib/systemd/user/tuna-greeter.service.d/90-tuna-vm-lane.conf
+COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
+COPY packaging/marlin/vm-lane/kargs.toml /usr/lib/bootc/kargs.d/90-tuna-vm-lane.toml
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,target=/run/tuna-vm-published-pacman \
+    echo "${TUNA_PKG_SHA256}  /tmp/tuna.pkg.tar.zst" | sha256sum -c - \
+    && mkdir -p /usr/share/tuna-vm \
+    && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
+    && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
+    && pacman -Q sssd opensc pcsclite ccid gdm > /usr/share/tuna-vm/shipped-smartcard-packages.txt \
+    && test -f /etc/pam.d/gdm-smartcard \
+    && grep -Eq '^[[:space:]]*auth[[:space:]]+(requisite|required)[[:space:]].*pam_sss\.so.*require_cert_auth' /etc/pam.d/gdm-smartcard \
+    && test "$(systemctl is-enabled pcscd.socket)" = "enabled" \
+    && sha256sum /etc/pam.d/gdm-smartcard /usr/lib/systemd/system/pcscd.socket /etc/gdm/custom.conf /usr/lib/systemd/system/gdm.service > /usr/share/tuna-vm/shipped-smartcard.sha256 \
+    && test "$(readlink -f /etc/systemd/system/display-manager.service)" = /usr/lib/systemd/system/gdm.service \
+    && ! grep -Eiq '^[[:space:]]*(AutomaticLoginEnable|TimedLoginEnable)[[:space:]]*=[[:space:]]*(true|yes|y|1)[[:space:]]*$' /etc/gdm/custom.conf \
+    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject libnotify libarchive \
+    && bsdtar -xOf /tmp/tuna.pkg.tar.zst .PKGINFO > /tmp/tuna-package-info \
+    && mapfile -t dependencies < <(awk '$1 == "depend" && $2 == "=" {print $3}' /tmp/tuna-package-info) \
+    && bash /run/tuna-vm-published-pacman "${dependencies[@]}" \
+    && pacman -U --noconfirm /tmp/tuna.pkg.tar.zst \
+    && rm -f /tmp/tuna.pkg.tar.zst /tmp/tuna-package-info \
+    && diff -u /usr/share/tuna-vm/shipped-smartcard-packages.txt <(pacman -Q sssd opensc pcsclite ccid gdm) \
+    && sha256sum --check /usr/share/tuna-vm/shipped-smartcard.sha256 \
+    && test "$(systemctl is-enabled pcscd.socket)" = "enabled" \
+    && pacman -Q tuna-desktop > /usr/share/tuna-vm/tested-package.txt \
+    && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt \
+    && useradd -M -d /home/tuna-test -s /bin/bash -U tuna-test \
+    && echo 'tuna-test:tuna' | chpasswd \
+    && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\nLC_ALL=C.UTF-8\nLANGUAGE=C\nTUNA_FORCE_ANIMATIONS=1\n' \
+         "$(id -u tuna-test)" > /usr/share/tuna-vm/environment.conf \
+    && systemctl enable tuna-vm-health.service \
+    && systemctl add-wants multi-user.target qemu-guest-agent.service \
+    && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \
+    && systemctl --global mask podman-auto-update.timer podman-auto-update.service \
+    && sha256sum /usr/bin/tuna-compositor /usr/bin/tuna-greeter /usr/bin/tuna-auth-prompt /usr/bin/tuna-shell-gtk \
+         /etc/pam.d/gdm-smartcard /etc/gdm/custom.conf /usr/lib/systemd/system/gdm.service > /usr/share/tuna-vm/shipped-payload.sha256 \
+    && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256

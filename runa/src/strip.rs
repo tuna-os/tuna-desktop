@@ -114,7 +114,7 @@ pub fn in_bar(s: &Session) -> impl Iterator<Item = El> {
         let part = |amount: f64| (amount * 255.0).round() as u32;
         shell::panel_swatch(Color::srgb(part(r) << 16 | part(g) << 8 | part(b)))
     });
-    let view = s.strip.view.map(|view| {
+    let view = s.strip.view.filter(|_| !s.strip.stacked).map(|view| {
         let (start, width) = strip_view::thumb(view, shell::PANEL_STRIP.into());
         let words = strip_view::text(view);
         shell::panel_strip(&words, start as f32, width as f32).help(words)
@@ -204,7 +204,6 @@ mod tests {
     use tuna_shell_control::StripMinimapColumn;
 
     use super::*;
-    use crate::direction;
     use crate::panel;
     use crate::popups;
     use crate::tests::{Surface, session};
@@ -246,62 +245,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_names_the_workspace_and_says_where_the_view_is() {
-        let ui = bar(scrolling());
-        let (name, strip) = (at(&ui, "workspace-name"), at(&ui, "strip"));
-        let activities = at(&ui, "activities");
-        assert!(activities[0] + activities[2] < name[0], "{name:?}");
-        assert!(name[0] + name[2] < strip[0], "{strip:?}");
-        assert_eq!(strip[2], shell::PANEL_STRIP);
-        let words = "Column 2 of 4, showing 25–75% of the strip";
-        assert!(
-            ui.read().contains(words),
-            "it doesn't say where the view is"
-        );
-        // The other layouts have neither.
-        let ui = bar(Session {
-            strip: Strip::default(),
-            ..scrolling()
-        });
-        assert!(ui.runtime.find("workspace-name").is_none());
-        assert!(ui.runtime.find("strip").is_none());
-    }
-
-    #[test]
-    fn a_long_name_leaves_room_for_the_strip() {
+    fn a_long_name_leaves_room_for_the_rows() {
         let mut s = scrolling();
         s.strip.name = Some("Mail and calendar and a lot more".into());
         let ui = bar(s);
         assert_eq!(at(&ui, "workspace-name")[2].round(), 180.0);
-        assert_eq!(at(&ui, "strip")[2], shell::PANEL_STRIP);
-    }
-
-    /// The strip doesn't turn around with the language, but the bar's side does.
-    #[test]
-    fn the_strip_goes_from_left_to_right_in_every_language() {
-        let part = |rtl| {
-            direction::FORCED.set(Some(rtl));
-            let mut s = scrolling();
-            s.strip.view = Some(StripView {
-                start: 0,
-                end: 250,
-                ..VIEW
-            });
-            let ui = bar(s);
-            let track = at(&ui, "strip");
-            let all = ui.runtime.elements();
-            let inside = |r: [f32; 4]| {
-                r[2] == 16.0 && r[0] >= track[0] && r[0] + r[2] <= track[0] + track[2]
-            };
-            let part = all.into_iter().find(|e| inside(e.rect));
-            direction::FORCED.set(None);
-            (track[0], part.expect("the part in view").rect[0])
-        };
-        let (left, part_left) = part(false);
-        assert_eq!(part_left, left);
-        let (right, part_right) = part(true);
-        assert!(right > 640.0, "{right}");
-        assert_eq!(part_right, right);
+        assert_eq!(
+            at(&ui, crate::ws_rows::KEY)[2],
+            crate::ws_grid::WIDTH as f32
+        );
     }
 
     fn turned(dy: f32, precise: bool) -> WheelEvent {

@@ -57,7 +57,7 @@ fn session() -> Session {
         clock: "Wed 13:37".into(),
         workspaces: vec![1],
         active_workspace: 1,
-        access: vec![Access::Switch(false); 11],
+        access: vec![Access::Switch(false); 12],
         ..Session::default()
     }
 }
@@ -75,7 +75,7 @@ fn menu(
         open_notices: Default::default(),
         heights: Default::default(),
         unfolded: None,
-        editing: false,
+        edit: Default::default(),
         tray: None,
         ext: Default::default(),
         clip: Default::default(),
@@ -134,6 +134,7 @@ fn the_accessibility_menu_flips_what_is_there() {
         "High Contrast",
         "Large Text",
         "Screen Reader",
+        "Read Aloud",
         "Color Filter",
     ] {
         assert!(read.contains(name), "{name} is missing from {read}");

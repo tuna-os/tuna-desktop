@@ -141,6 +141,12 @@ window.tuna-panel {
   margin: 0 3px;
 }
 
+.tuna-panel .ws-rows:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
 .tuna-panel .ws-pill {
   background-color: #ffffff;
   border-radius: 999px;
@@ -204,9 +210,16 @@ popover.tuna-qs.qs-dimmed > contents {
   filter: brightness(60%);
 }
 
-/* A Move button at the end of its group: focusable, but unavailable. */
-.tuna-qs .qs-move-unavailable {
-  opacity: 0.5;
+.tuna-qs .qs-tray {
+  min-height: 48px;
+  margin-top: 12px;
+  padding: 6px 12px 12px;
+  border: 1px dashed alpha(#ffffff, 0.3);
+  border-radius: 16px;
+}
+
+.tuna-qs .qs-held {
+  opacity: 0.9;
 }
 
 .tuna-qs .qs-round {
@@ -1002,9 +1015,16 @@ window.tuna-banners {
   font-size: 11pt;
 }
 
+/* gnome-shell 51.0 draws `.notification-banner` with `margin: 4px` and
+   `box-shadow: 0 2px 4px 2px rgba(0, 0, 0, 0.2)`; St's blur falls off
+   over 8 px at the sides and 10 px below the card, GTK's over fewer for
+   the same numbers. `0 2px 6px 4px` matches GNOME's measured falloff
+   under GTK's cairo renderer (P-NT-03). The surface clips a shadow at its
+   edge, so the sides and bottom margins hold all of it; the top keeps 4px
+   under the bar, where GNOME's shadow also ends. */
 .message.banner {
-  margin: 4px;
-  box-shadow: 0 2px 4px 2px rgba(0, 0, 0, 0.2);
+  margin: 4px 10px 12px;
+  box-shadow: 0 2px 6px 4px rgba(0, 0, 0, 0.2);
 }
 
 /* A banner's actions span the card, 11px in from its sides and bottom
@@ -2150,6 +2170,37 @@ window.tuna-osd .level {
 }
 window.tuna-osd .level.after-label {
   margin-bottom: 4px;
+}
+
+/* Read Aloud's controller: the OSD pill with buttons. */
+window.tuna-read-aloud {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-read-aloud .osd-window {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border: 1px solid rgba(255, 255, 255, 0.02);
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+window.tuna-read-aloud .osd-label {
+  font-weight: bold;
+  margin: 0 8px;
+}
+window.tuna-read-aloud button {
+  color: #ffffff;
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 999px;
+}
+window.tuna-read-aloud button:hover,
+window.tuna-read-aloud button:focus-visible {
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 /* GNOME 51's window size while resizing (_osd.scss `.resize-popup`): a plain

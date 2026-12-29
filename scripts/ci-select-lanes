@@ -153,6 +153,7 @@ VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
+    {"profile": "smartcard-unlock", "artifact": "marlin-vm-smartcard"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
@@ -321,9 +322,8 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis and spring
-    # swipe release there G-SCROLL-VERTICAL-SLIDE and G-SCROLL-SWIPE-SPRING
-    # in gtk-shell.
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis there
+    # G-SCROLL-VERTICAL-SLIDE in gtk-shell.
     ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
@@ -706,6 +706,8 @@ OWNED = [
     # reach Orca only in orca-speech's G-GREETER-ORCA. An OWNED match
     # replaces the code rule, so code keeps CORE.
     ("crates/greeter/*", [*CORE, "orca-speech"]),
+    ("crates/read-aloud/*", [*CORE, "orca-speech"]),
+    ("scripts/tuna-read-aloud-proof", ["orca-speech"]),
     ("crates/compositor/src/login_services.rs", [*CORE, "orca-speech"]),
     # The login screen's org.gnome.ScreenSaver (G-GREETER-SERVICES in the
     # greeter proof, gtk-shell and journey): only marlin-vm's real GDM
@@ -1164,6 +1166,7 @@ OWNED = [
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_smartcard_unlock.py", ["marlin-vm"]),
     ("scripts/lib/marlin_smartcard_image.py", ["marlin-vm"]),
     ("scripts/check-marlin-smartcard-image", ["marlin-vm"]),
     ("scripts/tuna-marlin-smartcard-image-proof", ["marlin-vm"]),

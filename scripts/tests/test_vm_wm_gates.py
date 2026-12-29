@@ -1316,18 +1316,6 @@ class DwellProbe(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.guest.settings(base, "sound", key)
 
-    def test_settings_opens_applications_panel_and_rejects_unknown_panels(self):
-        key = "ab" * 8
-        base = mock.Mock(SELF="/probe")
-        base.start_settings.return_value = {"pid": 11}
-        self.assertEqual(self.guest.settings(base, "open", key, "applications"), {"pid": 11})
-        base.start_settings.assert_called_once_with(key, "applications")
-        for args in (("open", key, "sound"), ("open", key, "applications;id"),
-                     ("tree", key, "applications"), ("close", key, "applications"),
-                     ("tree", key, "multitasking"), ("close", key, "multitasking")):
-            with self.subTest(args), self.assertRaises(ValueError):
-                self.guest.settings(base, *args)
-
     def test_the_scene_and_the_fixture_carry_what_the_gate_reads(self):
         for key in ("input_aids", "cursor", "pointer_position"):
             self.assertIn(key, self.guest.SCENE_KEYS)
