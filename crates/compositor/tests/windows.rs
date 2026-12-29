@@ -7188,6 +7188,102 @@ fn both_workspaces_keep_their_focus_mark_during_a_key_switch() {
     }
 }
 
+/// Focus a window on the upper workspace of [`two_marked_workspaces`]
+/// with `focus_it`, which returns it. The window marked there must then be
+/// the same at rest, while the workspace slides away, while a swipe slides
+/// it back in and after arrival: `marked` of that window for `paperwm`,
+/// the window itself for `ring`.
+fn assert_upper_mark_is_stable(focus_it: fn(&mut ThreeFixture, u64) -> u64, marked: bool) {
+    for indicator in [FocusIndicator::PaperWm, FocusIndicator::Ring] {
+        let (mut f, upper, lower) = two_marked_workspaces();
+        f.manager.set_focus_indicator(indicator);
+        let window = focus_it(&mut f, upper);
+        let expected = (marked || indicator == FocusIndicator::Ring).then_some(window);
+        let settle = |f: &mut ThreeFixture| {
+            for _ in 0..400 {
+                f.manager.step_strip_view(0.016);
+            }
+        };
+        let upper_mark = |f: &ThreeFixture| {
+            f.manager
+                .focus_marks()
+                .iter()
+                .find(|mark| mark.workspace == 0)
+                .map(|mark| mark.window)
+        };
+        let on = tuna_shell_control::MotionPolicy::default();
+        let mut now = Duration::from_secs(10);
+        settle(&mut f);
+        observe_stack(&mut f, on, now);
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} at rest");
+
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 1));
+        observe_stack(&mut f, on, now);
+        f.manager.step_strip_view(0.016);
+        now += Duration::from_millis(50);
+        assert!(f.manager.workspace_slide_mut().step(now));
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} leaving");
+        now += Duration::from_secs(5);
+        assert!(!f.manager.workspace_slide_mut().step(now));
+        settle(&mut f);
+        assert_eq!(f.manager.model().focused(), Some(lower));
+
+        let workspaces = f.manager.model().workspaces().to_vec();
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(1, &workspaces, STACK, on, 1000, now);
+        slide.update_swipe(150.0, 1010);
+        assert!(slide.step(now));
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} swiping in");
+
+        f.manager.workspace_slide_mut().end_swipe(true, 1020, now);
+        now += Duration::from_secs(5);
+        f.manager.workspace_slide_mut().step(now);
+        assert!(f.manager.switch_to_workspace(&mut f.comp.state, 0));
+        observe_stack(&mut f, on, now);
+        now += Duration::from_secs(5);
+        f.manager.workspace_slide_mut().step(now);
+        settle(&mut f);
+        assert!(!f.manager.workspace_slide().running());
+        assert_eq!(upper_mark(&f), expected, "{indicator:?} after arrival");
+    }
+}
+
+#[test]
+fn a_focused_floating_window_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, upper| {
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, upper));
+            assert_eq!(f.manager.model().focused(), Some(upper));
+            upper
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_focused_attached_dialog_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, _| {
+            assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+            let (dialog, ..) = map_strip_dialog(f, "attached");
+            assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+            dialog
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_focused_fullscreen_column_keeps_its_workspaces_focus_mark() {
+    assert_upper_mark_is_stable(
+        |f, upper| {
+            assert!(f.manager.set_fullscreen(&mut f.comp.state, upper, true));
+            upper
+        },
+        false,
+    );
+}
+
 #[test]
 fn an_empty_incoming_workspace_has_no_focus_mark() {
     let mut f = three_windows();

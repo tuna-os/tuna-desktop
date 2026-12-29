@@ -14514,8 +14514,10 @@ impl WindowManager {
     }
 
     /// The focus marks drawn this frame: the focused workspace's, and
-    /// while a workspace slide runs, one on the last focused column of
-    /// each other workspace in view, as niri rings every workspace. Each
+    /// while a workspace slide runs, one for each other workspace in view,
+    /// as niri rings every workspace. It marks what arriving there would
+    /// mark, so nothing pops when the slide ends: the window the switch
+    /// focuses, which `paperwm` marks only if it is a column. Each mark
     /// is shifted and faded with its workspace.
     pub fn focus_marks(&self) -> Vec<DrawnMark> {
         if self.mode != SessionMode::Scroll
@@ -14557,15 +14559,22 @@ impl WindowManager {
             return marks;
         }
         let active = self.model.active_workspace();
+        let hidden = self.hidden_by_minimize();
         for &workspace in self.model.workspaces() {
             if workspace == active {
                 continue;
             }
             let Some(window) = self
-                .strip_last_focused(&self.strip_key(workspace))
-                .map(|id| self.strip_anchor(id))
-                // A strip shown on every workspace has its one mark.
-                .filter(|id| !self.on_all_workspaces(*id))
+                .topmost_on(workspace, &hidden)
+                // A modal dialog takes its parent's focus.
+                .map(|id| self.modal_target(id))
+                .filter(|&id| {
+                    // A window on every workspace has its one mark.
+                    !self.on_all_workspaces(id)
+                        && self.strip_key_on(id, workspace) == self.strip_key(workspace)
+                        && (self.focus_indicator != FocusIndicator::PaperWm
+                            || self.window_layout(id) == Some(WindowLayout::Strip))
+                })
             else {
                 continue;
             };
@@ -14582,8 +14591,8 @@ impl WindowManager {
         marks
     }
 
-    /// The colour of the ring on `window`, the column of a workspace that
-    /// is not focused, and the gradient that replaces it, if one is set.
+    /// The colour of the ring on `window`, on a workspace that is not
+    /// focused, and the gradient that replaces it, if one is set.
     pub fn unfocused_ring_look(&self, window: u64) -> ([f32; 3], Option<Gradient>) {
         let urgent = self.is_urgent(window) || self.demands_attention(window);
         (
@@ -17701,7 +17710,24 @@ impl WindowManager {
     /// never restacks the strip, so scroll mode takes the window focused
     /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
-        let hidden = self.hidden_by_minimize();
+        let topmost = self.topmost_on(workspace, &self.hidden_by_minimize());
+        // In the overview a workspace switch moves the activated look
+        // and the window restored on close; the keys stay with the
+        // overview.
+        if self.overview_held.is_some() {
+            self.focus_parked(topmost);
+            if let Some(id) = topmost {
+                self.focus_output_of(id);
+            }
+            self.sync_focused_output(state);
+            return;
+        }
+        self.apply_focus(state, topmost);
+    }
+
+    /// The window [`Self::focus_topmost`] picks on `workspace`, passing
+    /// over the `hidden` ones.
+    fn topmost_on(&self, workspace: u32, hidden: &HashSet<u64>) -> Option<u64> {
         let on_ws = |id: &u64| {
             (self
                 .model
@@ -17711,8 +17737,7 @@ impl WindowManager {
                 && self.windows.contains_key(id)
                 && !hidden.contains(id)
         };
-        let topmost = self
-            .strip_preview
+        self.strip_preview
             .iter()
             .copied()
             .find(on_ws)
@@ -17728,19 +17753,7 @@ impl WindowManager {
                     .copied()
                     .find(|id| on_ws(id) && !self.is_launcher(*id))
             })
-            .or_else(|| self.stacking.iter().rev().copied().find(on_ws));
-        // In the overview a workspace switch moves the activated look
-        // and the window restored on close; the keys stay with the
-        // overview.
-        if self.overview_held.is_some() {
-            self.focus_parked(topmost);
-            if let Some(id) = topmost {
-                self.focus_output_of(id);
-            }
-            self.sync_focused_output(state);
-            return;
-        }
-        self.apply_focus(state, topmost);
+            .or_else(|| self.stacking.iter().rev().copied().find(on_ws))
     }
 
     /// Geometry of one window, for frame production and tests.
