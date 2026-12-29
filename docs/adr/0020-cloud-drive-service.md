@@ -617,11 +617,34 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
   there are only Open in Browser and Copy Link (above). The roots have symlinks
   resolved, so a folder opened through one, such as `/home` where it links to
   `/var/home`, gets no items. The folders are read
-  once each time the service appears. The dialog does not list the versions
+  when the service appears and again at each `StatusChanged`. The dialog does not list the versions
   again after a restore. No dialog is tied to the Files window. Send to Cloud
   Drive needs a file system with hard links, cannot send folders, and the chooser
   shows only folders that are on disk. The plugin, its dialogs and the chooser
   have not been tested inside a running Nautilus.
+
+**Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
+shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
+
+- It asks `GetState`, without blocking and for at most 10 seconds, only about a
+  local regular file strictly below a root from `ListFolders`. Anything else is
+  complete at once with no call: other paths, folders, symlinks and addresses
+  that are not `file:`.
+- `synced` is `object-select-symbolic`, `syncing` `view-refresh-symbolic`,
+  `online-only` `weather-overcast-symbolic`, `web-only` `web-browser-symbolic`
+  and `error` `dialog-warning-symbolic`. A file that the drive does not know,
+  such as one it never uploads, and any failed call give no emblem and no log
+  line.
+- `ItemStateChanged` has Files ask again about that file. When the folders
+  change, or the service leaves, it asks again about the files below them. No
+  signal tells that the folders changed, so they are read again at each
+  `StatusChanged`; an account change that leaves the status as it was is
+  noticed at the next one.
+- Limits: only the last 10,000 files that Files asked about are refreshed.
+  `GetState` reads and hashes a downloaded file, and Files waits for one answer
+  before it asks about the next, so emblems in a large folder appear slowly. A
+  file on a drive's GVfs location has none. This has **not been tried inside a
+  running Nautilus**, so how the emblems look and refresh there is unconfirmed.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,
 and `RestoreVersion` restores one.
@@ -1591,7 +1614,8 @@ open call, not a file on disk.
    The service mounts drive folders only with `--placeholders` (the packaged
    unit is unchanged; runtime VM observations in `3g-2b` remain *unverified*
    until CI's `marlin-vm-integration` run records them).
-4. Emblems and conflict notifications in Files.
+4. Emblems and conflict notifications in Files. Done: the emblems (above) and
+   the shell's notifications of conflicts.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
@@ -2363,7 +2387,7 @@ For the service itself:
 - Each sync walks the whole folder, and reads and hashes every file in it. So the
   delay between two grows with what a sync takes.
 - `GetState` reads and hashes a downloaded file. Emblems for large folders
-  will need a cheaper check first.
+  need a cheaper check.
 - The overall status goes through all records after each file event. Large
   drives will need a running count first.
 - The exchange rename needs `RENAME_EXCHANGE` from the file system. Without
