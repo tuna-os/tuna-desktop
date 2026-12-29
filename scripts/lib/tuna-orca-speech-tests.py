@@ -589,13 +589,17 @@ class Failures(unittest.TestCase):
 
     def mouse_review(self, gamma=None, activities=None, panel_rect=None, speaks_when=("true",),
                      shell_child="777", showing=True, gsettings_set=0, reads_back=None,
-                     no_reload=None, hup=0, reader_after=None, reader_dies=False):
+                     no_reload=False, hup=0, reader_after=None, reader_dies=False,
+                     stuck_on=False, restarts=True, listens=True, focus_after="org.tuna.ProbeGamma",
+                     startup_value=None, extra=""):
         """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca.
 
         The Orca stands for 50.3: `gsettings set` only stores the value, which
-        the reader applies when SIGHUP reloads it (`no_reload` names a value
-        whose reload is lost). Activation takes the focused Gamma button as
-        already under the pointer, so it is not read until another item was."""
+        a reader applies when it starts or when SIGHUP reloads it (`no_reload`
+        loses the reload). A process survives one SIGHUP; the second kills it
+        without a word. A reload takes the focused Gamma button as already
+        under the pointer, so it is not read until another item was; a startup
+        has no focus yet. Super+Alt+S stops the reader and starts the next."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
         gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
@@ -606,12 +610,14 @@ class Failures(unittest.TestCase):
             "focused_rect": [400, 256, 480, 320],
             "screen_reader_state": "active",
             "screen_reader_pid": 4242,
+            "a11y_keyboard": {"owner": ":1.5"},
             "layers": [{"namespace": "tuna-panel", "rect": panel}],
         })
         tree_doc = json.dumps([
             {"role": "frame", "name": "Top Bar", "showing": True, "bounds": [0, 0, 1280, 32]},
             {"role": "toggle button", "name": "Activities", "showing": showing, "bounds": [4, 2, 60, 28]},
         ])
+        loaded = startup_value or '"$(cat "$ARTIFACTS/mr-stored")"'
         after = f'jq \'{reader_after}\' "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"' if reader_after else ":"
         setup = (
             'ROOT="$ARTIFACTS/root"\n'
@@ -624,26 +630,48 @@ class Failures(unittest.TestCase):
             f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
             'PYDUMP\n'
             'COMPOSITOR_PID=555; WID=999; READER_PID=4242\n'
+            'echo 4242 >"$ARTIFACTS/reader"; echo true >"$ARTIFACTS/enabled"\n'
+            'state() { jq "$@" "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"; }\n'
             'cstate() { jq -e "$1" "$CSTATE" >/dev/null; }\n'
             f'pgrep() {{ echo {shell_child}; }}\n'
             'gsettings() {\n'
             '  echo "gsettings:$*" >>"$ARTIFACTS/actions.log"\n'
+            '  if [ "$2" = org.gnome.desktop.a11y.applications ]; then cat "$ARTIFACTS/enabled"; return 0; fi\n'
             '  [ "$2" = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/" ] && [ "$3" = enabled ] || return 1\n'
             f'  if [ "$1" = get ]; then {f"echo {reads_back}" if reads_back else 'cat "$ARTIFACTS/mr-stored"'}; return 0; fi\n'
             f'  [ {gsettings_set} = 0 ] || return 1\n'
             '  echo "$4" >"$ARTIFACTS/mr-stored"\n'
             '}\n'
             'kill() {\n'
-            f'  if [ "$1" = -0 ]; then [ {int(reader_dies)} = 0 ]; return; fi\n'
+            '  if [ "$1" = -0 ]; then\n'
+            f'    [ {int(reader_dies)} = 0 ] || [ ! -e "$ARTIFACTS/hupped-$2" ] || return 1\n'
+            '    [ "$2" = "$(cat "$ARTIFACTS/reader")" ]; return\n'
+            '  fi\n'
             '  echo "kill:$*" >>"$ARTIFACTS/actions.log"\n'
             f'  [ {hup} = 0 ] || return 1\n'
-            '  [ "$*" = "-HUP 4242" ] || return 1\n'
+            '  [ "$1" = -HUP ] && [ "$2" = "$(cat "$ARTIFACTS/reader")" ] || return 1\n'
+            '  if [ -e "$ARTIFACTS/hupped-$2" ]; then echo dead >"$ARTIFACTS/reader"; return 0; fi\n'
+            '  : >"$ARTIFACTS/hupped-$2"\n'
+            f'  [ {int(no_reload)} = 0 ] || return 0\n'
             '  value="$(cat "$ARTIFACTS/mr-stored")"\n'
-            f'  [ "$value" != "{no_reload}" ] || return 0\n'
             '  echo "$value" >"$ARTIFACTS/mr-live"\n'
             '  echo gamma >"$ARTIFACTS/mr-item"\n'
             '  echo "Screen reader settings reloaded." >>"$SPOKEN"\n'
             f'  [ "$value" != false ] || {{ {after}; }}\n'
+            '}\n'
+            'toggle_reader() {\n'
+            '  if [ "$(cat "$ARTIFACTS/enabled")" = true ]; then\n'
+            f'    [ {int(stuck_on)} = 0 ] || return 0\n'
+            '    echo false >"$ARTIFACTS/enabled"; echo none >"$ARTIFACTS/reader"; rm -f "$ARTIFACTS/mr-live"\n'
+            '    state \'.screen_reader_state = "disabled" | .screen_reader_pid = null\'\n'
+            '  else\n'
+            '    echo true >"$ARTIFACTS/enabled"\n'
+            f'    [ {int(restarts)} = 1 ] || return 0\n'
+            '    echo 5151 >"$ARTIFACTS/reader"\n'
+            f'    echo {loaded} >"$ARTIFACTS/mr-live"\n'
+            '    echo nothing >"$ARTIFACTS/mr-item"\n'
+            f'    state \'.screen_reader_state = "active" | .screen_reader_pid = 5151 | .focused_app_id = "{focus_after}"\'\n'
+            '  fi\n'
             '}\n'
             '# hover ITEM LINE...: speak LINE when mouse review is on and ITEM is new.\n'
             'hover() {\n'
@@ -656,12 +684,18 @@ class Failures(unittest.TestCase):
             '}\n'
             'xdotool() {\n'
             '  echo "xdotool:$*" >>"$ARTIFACTS/actions.log"\n'
+            '  case "$*" in\n'
+            '  "key --clearmodifiers super+alt+s") toggle_reader; return 0 ;;\n'
+            f'  "key --clearmodifiers Insert+h") [ {int(listens)} = 0 ] || echo "Entering learn mode." >>"$SPOKEN"; return 0 ;;\n'
+            '  "key --clearmodifiers Escape") echo "Exiting learn mode." >>"$SPOKEN"; return 0 ;;\n'
+            '  esac\n'
             f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then hover gamma {" ".join(map(repr, gamma_lines))}; fi\n'
             f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then hover activities {" ".join(map(repr, act_lines))}; fi\n'
             '}\n'
         )
+        functions = "".join(self.function(name) for name in ("mark", "step", "said", "gone", "new_reader", "ask"))
         body = (
-            f"{self.function('mark')}{self.function('said')}{setup}{block}\n"
+            f"{functions}{setup}{extra}\n{block}\n"
             'sed "s/^/ACTION:/" "$ARTIFACTS/actions.log" >&2\n'
         )
         status, err, assertions = self.shell(body)
@@ -675,7 +709,7 @@ class Failures(unittest.TestCase):
         self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
         self.assertIn(reason, assertions)
 
-    def test_the_mouse_review_gate_reloads_orca_and_reads_activities_then_gamma(self):
+    def test_the_mouse_review_gate_restarts_orca_and_reloads_the_new_one_once(self):
         status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
         self.assertEqual((status, assertions.splitlines()), (
             0,
@@ -686,25 +720,42 @@ class Failures(unittest.TestCase):
         park = "xdotool:mousemove --window 999 10 400"
         moves = ["xdotool:mousemove --window 999 134 36", "xdotool:mousemove --window 999 640 416"]
         setting = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled"
+        enabled = "gsettings:get org.gnome.desktop.a11y.applications screen-reader-enabled"
+        toggle = "xdotool:key --clearmodifiers super+alt+s"
 
-        def apply(value):
-            return [f"gsettings:set {setting} {value}", f"gsettings:get {setting}", "kill:-HUP 4242"]
+        def write(value):
+            return [f"gsettings:set {setting} {value}", f"gsettings:get {setting}"]
 
         # The same moves with mouse review off, before and after, are the controls.
         self.assertEqual(actions, [
             park, *moves,
-            park, *apply("true"), *moves,
-            *apply("false"),
+            *write("true"), toggle, enabled, toggle, enabled,
+            "xdotool:key --clearmodifiers Insert+h", "xdotool:key --clearmodifiers Escape",
+            park, *moves,
+            *write("false"), "kill:-HUP 5151",
             park, *moves,
         ])
-        for mark in ("mouse-off-before", "mouse-reload-true", "mouse-reload-false", "mouse-off-after"):
+        for mark in ("mouse-off-before", "mouse-reload", "mouse-off-after"):
             self.assertIn(f"=== {mark}\n", self.spoken)
 
+    def test_a_second_reload_of_the_same_reader_fails_the_mouse_review_gate(self):
+        # Orca 50.3 dies on it, so one SIGHUP before the gate's own is too many.
+        self.assert_mouse_review_fails("after 'mouse-reload' Orca never said", extra=(
+            'mark() { echo "=== $1" >>"$SPOKEN"; [ "$1" != mouse-activities ] || kill -HUP "$READER_PID"; }'))
+
+    def test_the_mouse_review_gate_fails_if_orca_does_not_restart(self):
+        for kwargs, reason in (
+                ({"stuck_on": True}, "did not stop Orca for the restart"),
+                ({"restarts": False}, "no new Orca (was pid 4242)"),
+                ({"listens": False}, "after 'mouse-learn-8' Orca never said"),
+                ({"focus_after": "org.tuna.Other"}, "Gamma lost the keyboard"),
+                ({"startup_value": "false"}, "after 'mouse-activities' Orca never said")):
+            with self.subTest(kwargs):
+                self.assert_mouse_review_fails(reason, **kwargs)
+
     def test_the_mouse_review_gate_fails_if_orca_does_not_reload(self):
-        for value in ("true", "false"):
-            with self.subTest(value):
-                self.assert_mouse_review_fails(f"after 'mouse-reload-{value}' Orca never said", no_reload=value)
-        self.assert_mouse_review_fails("could not signal Orca (pid 4242)", hup=1)
+        self.assert_mouse_review_fails("after 'mouse-reload' Orca never said", no_reload=True)
+        self.assert_mouse_review_fails("could not signal Orca (pid 5151)", hup=1)
 
     def test_the_mouse_review_gate_fails_if_a_target_is_spoken_with_mouse_review_off(self):
         for speaks_when, step in ((("unset", "true"), "before"), (("true", "false"), "after")):
@@ -715,7 +766,7 @@ class Failures(unittest.TestCase):
         for kwargs in ({"reader_dies": True}, {"reader_after": ".screen_reader_pid = 4343"},
                        {"reader_after": '.screen_reader_state = "unavailable"'}):
             with self.subTest(kwargs):
-                self.assert_mouse_review_fails("Orca (pid 4242) did not stay active", **kwargs)
+                self.assert_mouse_review_fails("Orca (pid 5151) did not stay active", **kwargs)
 
     def test_the_mouse_review_gate_names_what_is_missing(self):
         for kwargs, reason in (
