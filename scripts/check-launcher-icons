@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""check-launcher-icons — no visible Tuna launcher may show a monochrome glyph.
+
+Usage:
+  scripts/check-launcher-icons SHARE_DIR
+
+Reads SHARE_DIR/applications/*.desktop (a source tree's share/, or a package's
+usr/share/). A launcher without NoDisplay=true is in the app grid and dock, so
+its Icon must not be a -symbolic one, and an icon named after a Tuna app id
+must ship in SHARE_DIR's hicolor theme (tuna-desktop#3728).
+"""
+import configparser
+import pathlib
+import sys
+
+
+def problems(share):
+    share = pathlib.Path(share)
+    launchers = sorted((share / "applications").glob("*.desktop"))
+    if not launchers:
+        return [f"no launchers in {share / 'applications'}"]
+    found = []
+    for launcher in launchers:
+        entry = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+        entry.optionxform = str
+        entry.read(launcher, encoding="utf-8")
+        section = entry["Desktop Entry"]
+        if section.get("NoDisplay") == "true":
+            continue
+        icon = section.get("Icon", "")
+        if not icon:
+            found.append(f"{launcher.name}: no Icon")
+        elif icon.endswith("-symbolic"):
+            found.append(f"{launcher.name}: symbolic icon {icon}")
+        elif icon.startswith(("org.tuna.", "org.tunaos.")):
+            path = share / "icons/hicolor/scalable/apps" / f"{icon}.svg"
+            if not path.is_file():
+                found.append(f"{launcher.name}: icon {icon} is not shipped")
+    return found
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: scripts/check-launcher-icons SHARE_DIR")
+    errors = problems(sys.argv[1])
+    for error in errors:
+        print(f"check-launcher-icons: {error}", file=sys.stderr)
+    sys.exit(1 if errors else 0)

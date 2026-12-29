@@ -894,6 +894,10 @@ OWNED = [
     ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
+    # The launcher icons (#3728) and their check, which journey runs on the
+    # built .deb; the Arch package ships them too.
+    ("share/icons/*", ["journey", "arch-package"]),
+    ("scripts/check-launcher-icons", ["journey"]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
     # images ship it, and the lock screen authenticates through it.

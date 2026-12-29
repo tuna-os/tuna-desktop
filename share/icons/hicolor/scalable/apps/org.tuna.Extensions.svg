@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Extensions: a jigsaw piece on a blue tile. Original Tuna Desktop art. -->
+  <rect x="8" y="12" width="112" height="112" rx="24" fill="#1a5fb4"/>
+  <rect x="8" y="6" width="112" height="112" rx="24" fill="#3584e4"/>
+  <path id="piece" fill="#1c71d8" transform="translate(0 5)"
+        d="M36 46h16c-8-20 24-20 16 0h16v16c20-8 20 24 0 16v16H36V78c20 8 20-24 0-16z"/>
+  <path fill="#f8e45c"
+        d="M36 46h16c-8-20 24-20 16 0h16v16c20-8 20 24 0 16v16H36V78c20 8 20-24 0-16z"/>
+</svg>

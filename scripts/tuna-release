@@ -96,6 +96,8 @@ done
 install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
 install -Dm0644 share/applications/org.tuna.Extensions.desktop \
     "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
+install -Dm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
+    "$STAGE/usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg"
 install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
 # Cloud drive files in overview search (#1978). No activation file: nothing

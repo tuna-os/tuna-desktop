@@ -138,6 +138,7 @@ install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_dat
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
+install -Dpm0644 share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
 install -Dpm0644 share/applications/org.tuna.CloudDrive.Open.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.Open.desktop
 install -Dpm0644 share/mime/packages/org.tuna.CloudDrive.xml %{buildroot}%{_datadir}/mime/packages/org.tuna.CloudDrive.xml
@@ -206,6 +207,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tuna.Extensions.desktop
+%{_datadir}/icons/hicolor/scalable/apps/org.tuna.Extensions.svg
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
 %{_datadir}/applications/org.tuna.CloudDrive.Open.desktop
 %{_datadir}/mime/packages/org.tuna.CloudDrive.xml
