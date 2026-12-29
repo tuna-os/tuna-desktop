@@ -5906,6 +5906,11 @@ jobs:
               -t localhost/marlin-tuna-vm-autotz:ci .
             sudo podman tag localhost/marlin-tuna-vm-autotz:ci localhost/marlin-tuna-vm:ci
           fi
+          if [[ "$MATRIX_PROFILE" == suite-search ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.suite-search \
+              -t localhost/marlin-tuna-vm-suite-search:ci .
+            sudo podman tag localhost/marlin-tuna-vm-suite-search:ci localhost/marlin-tuna-vm:ci
+          fi
           if [[ "$MATRIX_PROFILE" == colour ]]; then
             sudo podman build -f packaging/marlin/vm-lane/Containerfile.colour \
               -t localhost/marlin-tuna-vm-colour:ci .
