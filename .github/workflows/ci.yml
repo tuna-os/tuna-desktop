@@ -259,14 +259,14 @@ jobs:
           else
             scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"
           fi
-      # Which reusable workflows a pull request runs
+      # Which reusable workflows a pull request or merge group runs
       # (scripts/ci-select-workflows): the jobs before ci-gate that call
-      # them. Other events run none here; those workflows trigger on push,
-      # schedule and dispatch themselves.
+      # them, each saying on which of the two. Other events run none here;
+      # those workflows trigger on push, schedule and dispatch themselves.
       - name: Select reusable workflows
         id: workflows
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           if [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
@@ -7068,16 +7068,18 @@ jobs:
       contents: read
     uses: $/.github/workflows/ratchet.yml
 
+  # coverage and visual-capture run once per queued pull request, not on
+  # every push; no ruleset requires them (#3670, docs/testing/ci-lanes.md).
   coverage:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
     permissions:
       contents: read
     uses: $/.github/workflows/measured-coverage.yml
 
   visual-capture:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
     permissions:
       contents: read
     uses: $/.github/workflows/visual-capture.yml

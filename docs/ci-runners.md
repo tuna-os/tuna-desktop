@@ -441,15 +441,21 @@ and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
 
+A group also calls `coverage` and `visual-capture`, on GitHub-hosted
+runners, when its diff selects them
+([why](testing/ci-lanes.md#where-coverage-and-visual-capture-run)). The
+required `ci-gate` does not wait for them.
+
 Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
 each group and each pull request, on GitHub-hosted runners.
 
-A group therefore takes about as long as `check` (10 to 20 minutes) and
-holds no self-hosted slot instead of about twenty jobs. Every other lane
-runs on the push to `main` the group becomes, and nightly; push, schedule
-and dispatch never select `gtk-shell-smoke`, since their full `gtk-shell`
-job proves every gate it does. A pull request runs it when it runs every
-lane (a shared CI input) or edits its job.
+A group's required check therefore takes about as long as `check` (10 to
+20 minutes), and the group holds no self-hosted slot instead of about
+twenty jobs. Every other lane runs on the push to `main` the group
+becomes, and nightly; push, schedule and dispatch never select
+`gtk-shell-smoke`, since their full `gtk-shell` job proves every gate it
+does. A pull request runs it when it runs every lane (a shared CI input)
+or edits its job.
 
 ## Queue supersession and closed pull requests
 
