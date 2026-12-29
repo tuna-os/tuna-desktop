@@ -230,6 +230,7 @@ mod lock_options;
 mod lock_swipe;
 #[cfg(test)]
 mod lock_tests;
+mod matrix_setup;
 /// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
 /// shell's `lockdown.rs`.
 mod lockdown {

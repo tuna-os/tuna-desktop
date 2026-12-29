@@ -1,8 +1,8 @@
 # ADR 0031: KMS overlay planes extend the `GbmBufferedSurface` path
 
 - Status: Accepted for the first slice (#3503); revisable. The decision is by
-  reading the pinned Smithay and the direct-scanout code. No overlay frame has
-  been measured, on vkms or on a GPU.
+  reading the pinned Smithay and the direct-scanout code. No overlay frame's cost
+  has been measured; drm-smoke's `D-OVERLAY-PLANES` shows placement on vkms.
 - Date: 2026-12-28
 - Owner: project
 - Related: [#3503](https://github.com/tuna-os/tuna-desktop/issues/3503),

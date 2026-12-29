@@ -25,6 +25,8 @@
 - proof:G-SEARCH-ACTIVATE
 - proof:G-SEARCH-VIEW
 - proof:G-SYSTEM-ACTIONS-SEARCH
+- proof:G-SEARCH-NO-RESULTS
+- cargo:no_results_is_said_only_once_a_query_has_found_nothing
 - cargo:keywords_find_the_actions_gnome_does
 - cargo:an_unavailable_action_is_not_found
 - proof:G-APP-INSTALLED
@@ -46,3 +48,5 @@ On the installed published image, the Corral `daily-driver` journey run 2 on bet
 Corral step IDs are not `tuna-ledger` inputs, so they are cited here rather than in Tests
 
 System actions (`system_actions.rs`, shared with Runa) have GNOME 51's titles, icons and keywords, in its translations, and show after the apps while the power menu, the lock button, Switch User and Auto Rotate offer them. G-SYSTEM-ACTIONS-SEARCH types `screenshot`, sees Take a Screenshot and opens the screenshot UI with Return once the overview is gone.
+
+A query that finds nothing says GNOME Shell's "No results.", once every search provider has answered (`search_status.rs`); G-SEARCH-NO-RESULTS types one, clears it and checks the message is gone.

@@ -375,6 +375,7 @@ gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
 gtk-shell	assertions.txt	G-SEARCH-FADE
+gtk-shell	assertions.txt	G-SEARCH-NO-RESULTS
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER-RELOAD
 gtk-shell	assertions.txt	G-SEARCH-PROVIDER-SETTINGS
@@ -1393,6 +1394,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-FADE
+tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-NO-RESULTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER-RELOAD
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-PROVIDER-SETTINGS
