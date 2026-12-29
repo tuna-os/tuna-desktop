@@ -150,9 +150,17 @@ The compositor applies the login screen's restrictions: no lock, overview,
 Super, hot corner or shell gestures. It also refuses a `ToggleOverview` from
 its client. It supervises `tuna-greeter` with `TUNA_GREETER_MODE=initial-setup`,
 and the greeter then draws only the panel of GNOME Shell's `initial-setup`
-mode (`crates/greeter/src/initial_setup.rs`). The greeter does not talk to
-GDM in this mode. A full shell would give the privileged user a launcher and
+mode (`crates/greeter/src/initial_setup.rs`). A full shell would give the privileged user a launcher and
 a terminal, which GNOME's mode does not give.
+
+gnome-initial-setup does the login itself: it opens a GDM channel when it
+starts, and "Start Using" verifies the new account's password there and
+calls `StartSessionWhenReady`. The panel opens no channel. It does call
+`RegisterSession` and `RegisterDisplay` when it maps, as GNOME Shell does in
+every mode. Without the registration, GDM 51 marks the initial-setup display
+failed when it reaps it ("Session never registered") and starts a login
+screen over the new user's session, which asks for the password again
+(#3586).
 
 The panel follows gnome-initial-setup 51.1's
 [`data/initial-setup.json`](https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/blob/51.1/data/initial-setup.json).
