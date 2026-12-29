@@ -313,6 +313,7 @@ async fn portal_refusal_on_control_sends_refused_and_keeps_view() {
         ("SelectDevices", Answer::Respond(2), Some(3)),
         ("Start", Answer::Respond(1), Some(3)),
         ("Start", Answer::Respond(0), Some(0)),
+        ("Start", Answer::Respond(0), None),
     ] {
         let mut pair = paired_viewing(Desktop::start().await, Desktop::start().await).await;
         pair.host_desktop.portal.remote_answer(method, answer);
@@ -563,8 +564,10 @@ async fn control_cooldown_refuses_without_prompt_until_it_passes() {
     pair.host.end().await.unwrap();
     drain_pipe(pair.frames).await;
 
-    // With a short cooldown, requests within it are refused and a request after it prompts and can grant.
-    let host_desktop = Desktop::controlling(CONTROL_ANSWER, Duration::from_millis(600)).await;
+    // With a shorter cooldown, requests within it are refused and a request after it prompts and
+    // can grant. It is long enough that a loaded runner is still within it at the first request.
+    let cooldown = Duration::from_secs(5);
+    let host_desktop = Desktop::controlling(CONTROL_ANSWER, cooldown).await;
     let mut pair = paired_viewing(host_desktop, Desktop::start().await).await;
     grant_control(&mut pair).await;
     pair.host.stop_control().await.unwrap();
@@ -572,7 +575,7 @@ async fn control_cooldown_refuses_without_prompt_until_it_passes() {
     assert_eq!(pair.host.control_changed().await, why("host", "ended"));
     assert_eq!(pair.helper.control_changed().await, why("helper", "ended"));
 
-    // Within 600 ms -> refused without prompting.
+    // Within the cooldown -> refused without prompting.
     pair.helper.request_control().await.unwrap();
     assert_eq!(
         pair.helper.control_changed().await,
@@ -581,7 +584,7 @@ async fn control_cooldown_refuses_without_prompt_until_it_passes() {
     assert!(pair.host.heard_nothing().await);
 
     // After cooldown passes -> prompts and grants again.
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(cooldown).await;
     grant_control(&mut pair).await;
     pair.host.end().await.unwrap();
     drain_pipe(pair.frames).await;

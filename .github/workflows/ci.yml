@@ -2715,7 +2715,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/assist"
           if cargo test --locked -p tuna-assisted --lib -- --exact \
-            portal::tests::remote_desktop_requires_keyboard_and_pointer_when_devices_reported \
+            portal::tests::remote_desktop_requires_reported_keyboard_and_pointer \
             service::tests::control_state_machines_enforce_valid_transitions \
             service::tests::control::only_the_session_owners_may_request_answer_and_stop_control \
             service::tests::control::no_remote_desktop_portal_call_before_allow_and_only_devices_asked \
