@@ -554,6 +554,11 @@ class ContainerfileAndLaneContract(unittest.TestCase):
         self.assertTrue(hashed)
         self.assertEqual(hashed - installed, set())
 
+    def test_containerfile_smartcard_records_the_session_binary_in_the_payload(self):
+        cf = (ROOT / "packaging/marlin/vm-lane/Containerfile.smartcard").read_text()
+        receipt = re.search(r"&& sha256sum ((?:(?!&&).)*?)> /usr/share/tuna-vm/shipped-payload\.sha256", cf, re.S)
+        self.assertIn("/usr/bin/tuna-session", receipt.group(1).split())
+
     def test_lane_wires_smartcard_unlock_profile_and_qemuccid(self):
         lane = (ROOT / "scripts/tuna-vm-lane").read_text()
         self.assertIn("smartcard-unlock", lane)
