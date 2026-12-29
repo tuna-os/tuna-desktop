@@ -1172,10 +1172,14 @@ impl Assist1 {
                 owner.clone(),
                 reply,
                 cancelled,
-                ran_send,
-                said,
-                Arc::clone(&control),
-                control_cmds,
+                InvitationStatus {
+                    ran: ran_send,
+                    said,
+                },
+                HostControlChannel {
+                    control: Arc::clone(&control),
+                    cmds: control_cmds,
+                },
             );
             slots.slot = Some(Slot {
                 id,
@@ -1575,19 +1579,35 @@ async fn left(connection: &zbus::Connection, owner: &OwnedUniqueName) {
     let _ = watch.await;
 }
 
+/// The live status channels for one invitation: the sender reporting its
+/// status and the receiver carrying what the helper said.
+struct InvitationStatus {
+    ran: watch::Sender<Option<Status>>,
+    said: watch::Receiver<Say>,
+}
+
+/// The host-side control channel for one invitation: the shared control
+/// state plus the commands the helper's answers arrive on.
+struct HostControlChannel {
+    control: Arc<HostControl>,
+    cmds: mpsc::UnboundedReceiver<HostControlCmd>,
+}
+
 /// One invitation, from its start until its caller leaves the bus.
-#[allow(clippy::too_many_arguments)]
 async fn invitation(
     shared: Arc<Shared>,
     id: u64,
     owner: OwnedUniqueName,
     reply: oneshot::Sender<Started>,
     cancelled: oneshot::Receiver<()>,
-    ran: watch::Sender<Option<Status>>,
-    said: watch::Receiver<Say>,
-    control: Arc<HostControl>,
-    control_cmds: mpsc::UnboundedReceiver<HostControlCmd>,
+    status: InvitationStatus,
+    control: HostControlChannel,
 ) {
+    let InvitationStatus { ran, said } = status;
+    let HostControlChannel {
+        control,
+        cmds: control_cmds,
+    } = control;
     {
         let mut left = pin!(left(&shared.connection, &owner));
         let (leave, gone) = watch::channel(false);
