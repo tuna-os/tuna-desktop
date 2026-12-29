@@ -25,6 +25,7 @@ use crate::frames::FrameReceiver;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
+const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 /// The streams of a grant; `None` is the stand-in's one monitor.
 type Streams = Option<&'static [(u32, u32)]>;
 /// The node the stand-in grants.
@@ -108,6 +109,28 @@ pub(super) enum Answer {
     Error,
 }
 
+struct RemoteState {
+    answers: HashMap<&'static str, Answer>,
+    calls: Vec<(String, Vec<(String, String)>)>,
+    closed: Vec<&'static str>,
+    caller: String,
+    session: String,
+    devices: Option<u32>,
+}
+
+impl Default for RemoteState {
+    fn default() -> Self {
+        Self {
+            answers: HashMap::new(),
+            calls: Vec::new(),
+            closed: Vec::new(),
+            caller: String::new(),
+            session: String::new(),
+            devices: Some(3),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     answers: HashMap<&'static str, Answer>,
@@ -123,6 +146,7 @@ struct State {
     streams: Option<Vec<(u32, u32)>>,
     /// The other end of the remote last given out.
     remote: Option<UnixStream>,
+    remote_desktop: RemoteState,
 }
 
 #[derive(Clone)]
@@ -172,31 +196,47 @@ impl Portal {
             } else {
                 "session"
             };
-            self.state.lock().unwrap().closed.push(what);
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.remote_desktop.caller == sender {
+                    state.remote_desktop.closed.push(what);
+                } else {
+                    state.closed.push(what);
+                }
+            }
             let _ = self.connection.reply(&header, &()).await;
             return;
         }
-        assert_eq!(interface, CAST, "{member}");
         let body = message.body();
-        let options = match member.as_str() {
-            "CreateSession" => body.deserialize::<HashMap<String, OwnedVariant>>().unwrap(),
-            "SelectSources" => {
+        let is_remote = match interface.as_str() {
+            CAST => false,
+            REMOTE => true,
+            other => panic!("the portal was asked on {other} for {member}"),
+        };
+        let options = match (is_remote, member.as_str()) {
+            (_, "CreateSession") => body.deserialize::<HashMap<String, OwnedVariant>>().unwrap(),
+            (false, "SelectSources") => {
                 let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
                     body.deserialize().unwrap();
                 options
             }
-            "Start" => {
+            (true, "SelectDevices") => {
+                let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
+                    body.deserialize().unwrap();
+                options
+            }
+            (_, "Start") => {
                 let (_, parent, options): (OwnedObjectPath, String, HashMap<String, OwnedVariant>) =
                     body.deserialize().unwrap();
                 assert_eq!(parent, "");
                 options
             }
-            "OpenPipeWireRemote" => {
+            (false, "OpenPipeWireRemote") => {
                 let (_, options): (OwnedObjectPath, HashMap<String, OwnedVariant>) =
                     body.deserialize().unwrap();
                 options
             }
-            other => panic!("the portal was asked to {other}"),
+            (_, other) => panic!("the portal ({interface}) was asked to {other}"),
         };
         let token = |name: &str| {
             options
@@ -212,13 +252,41 @@ impl Portal {
         let request = at("request", &token("handle_token"));
         let answer = {
             let mut state = self.state.lock().unwrap();
-            state.caller = sender.clone();
-            if member == "CreateSession" {
-                state.session = at("session", &token("session_handle_token"));
-            }
-            state.calls.push((member.clone(), text(&options)));
-            let answer = state.answers.get(member.as_str()).copied();
-            let answer = answer.unwrap_or(Answer::Respond(0));
+            let answer = if is_remote {
+                assert_ne!(
+                    state.caller, sender,
+                    "RemoteDesktop shared ScreenCast's bus connection"
+                );
+                state.remote_desktop.caller = sender.clone();
+                if member == "CreateSession" {
+                    state.remote_desktop.session = at("session", &token("session_handle_token"));
+                }
+                state
+                    .remote_desktop
+                    .calls
+                    .push((member.clone(), text(&options)));
+                state
+                    .remote_desktop
+                    .answers
+                    .get(member.as_str())
+                    .copied()
+                    .unwrap_or(Answer::Respond(0))
+            } else {
+                assert_ne!(
+                    state.remote_desktop.caller, sender,
+                    "ScreenCast shared RemoteDesktop's bus connection"
+                );
+                state.caller = sender.clone();
+                if member == "CreateSession" {
+                    state.session = at("session", &token("session_handle_token"));
+                }
+                state.calls.push((member.clone(), text(&options)));
+                state
+                    .answers
+                    .get(member.as_str())
+                    .copied()
+                    .unwrap_or(Answer::Respond(0))
+            };
             if answer == Answer::Silent {
                 state.held.push(message.clone());
             }
@@ -237,7 +305,7 @@ impl Portal {
                 let _ = self.connection.reply(&header, &path).await;
             }
             // Its reply is the descriptor, with no `Response`.
-            Answer::Respond(_) if member == "OpenPipeWireRemote" => {
+            Answer::Respond(_) if !is_remote && member == "OpenPipeWireRemote" => {
                 let (given, kept) = UnixStream::pair().unwrap();
                 kept.set_nonblocking(true).unwrap();
                 self.state.lock().unwrap().remote = Some(kept);
@@ -246,14 +314,21 @@ impl Portal {
             }
             Answer::Respond(code) => {
                 let _ = self.connection.reply(&header, &path).await;
-                let session = self.state.lock().unwrap().session.clone();
+                let (session, streams_opt, devices_opt) = {
+                    let state = self.state.lock().unwrap();
+                    let session = if is_remote {
+                        state.remote_desktop.session.clone()
+                    } else {
+                        state.session.clone()
+                    };
+                    (session, state.streams.clone(), state.remote_desktop.devices)
+                };
                 let mut results: HashMap<&str, Variant<'_>> = HashMap::new();
                 if member == "CreateSession" {
                     results.insert("session_handle", Variant::from(session.as_str()));
                 }
-                if member == "Start" {
-                    let streams = self.state.lock().unwrap().streams.clone();
-                    let streams: Vec<(u32, HashMap<&str, Variant<'_>>)> = streams
+                if !is_remote && member == "Start" {
+                    let streams: Vec<(u32, HashMap<&str, Variant<'_>>)> = streams_opt
                         .unwrap_or_else(|| vec![(NODE, 1)])
                         .into_iter()
                         .map(|(node, kind)| {
@@ -261,6 +336,11 @@ impl Portal {
                         })
                         .collect();
                     results.insert("streams", Variant::from(streams));
+                }
+                if is_remote && member == "Start" {
+                    if let Some(devices) = devices_opt {
+                        results.insert("devices", Variant::from(devices));
+                    }
                 }
                 self.connection
                     .emit_signal(
@@ -299,17 +379,17 @@ impl Portal {
         until_true(move || matches!(remote.read(&mut [0; 1]), Ok(0))).await;
     }
 
-    fn closed(&self) -> Vec<&'static str> {
+    pub(super) fn closed(&self) -> Vec<&'static str> {
         self.state.lock().unwrap().closed.clone()
     }
 
     /// Until the `method` call has arrived.
-    async fn asked(&self, method: &str) {
+    pub(super) async fn asked(&self, method: &str) {
         until_true(|| self.methods().iter().any(|m| m == method)).await;
     }
 
     /// The person's Stop, or a lost backend: the portal closes the session.
-    async fn close_session(&self) {
+    pub(super) async fn close_session(&self) {
         let (caller, session) = {
             let state = self.state.lock().unwrap();
             (state.caller.clone(), state.session.clone())
@@ -343,6 +423,82 @@ impl Portal {
             let path = zbus::ObjectPath::try_from("/late").unwrap();
             let _ = self.connection.reply(&message.header(), &path).await;
         }
+    }
+
+    pub(super) fn remote_answer(&self, method: &'static str, answer: Answer) {
+        self.state
+            .lock()
+            .unwrap()
+            .remote_desktop
+            .answers
+            .insert(method, answer);
+    }
+
+    pub(super) fn remote_devices(&self, devices: Option<u32>) {
+        self.state.lock().unwrap().remote_desktop.devices = devices;
+    }
+
+    pub(super) fn remote_methods(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .remote_desktop
+            .calls
+            .iter()
+            .map(|(method, _)| method.clone())
+            .collect()
+    }
+
+    pub(super) fn remote_calls(&self) -> Vec<(String, Vec<(String, String)>)> {
+        self.state.lock().unwrap().remote_desktop.calls.clone()
+    }
+
+    pub(super) fn remote_desktop_closed(&self) -> Vec<&'static str> {
+        self.state.lock().unwrap().remote_desktop.closed.clone()
+    }
+
+    pub(super) fn remote_caller(&self) -> String {
+        self.state.lock().unwrap().remote_desktop.caller.clone()
+    }
+
+    pub(super) fn cast_caller(&self) -> String {
+        self.state.lock().unwrap().caller.clone()
+    }
+
+    pub(super) async fn remote_asked(&self, method: &str) {
+        until_true(|| self.remote_methods().iter().any(|m| m == method)).await;
+    }
+
+    pub(super) async fn close_remote_session(&self) {
+        let (caller, session) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.remote_desktop.caller.clone(),
+                state.remote_desktop.session.clone(),
+            )
+        };
+        let details: HashMap<&str, Variant<'_>> = HashMap::new();
+        self.connection
+            .emit_signal(
+                Some(caller.as_str()),
+                session.as_str(),
+                "org.freedesktop.portal.Session",
+                "Closed",
+                &details,
+            )
+            .await
+            .unwrap();
+    }
+
+    pub(super) async fn remote_asker_stays(&self) -> bool {
+        let caller = self.state.lock().unwrap().remote_desktop.caller.clone();
+        if caller.is_empty() {
+            return false;
+        }
+        let bus = zbus::fdo::DBusProxy::new(&self.connection).await.unwrap();
+        bus.name_has_owner(caller.as_str().try_into().unwrap())
+            .await
+            .unwrap()
     }
 }
 
@@ -386,7 +542,7 @@ impl Desk {
         }
     }
 
-    async fn lock(&self) {
+    pub(super) async fn lock(&self) {
         *self.locked.lock().unwrap() = true;
         self.connection
             .emit_signal(
@@ -427,7 +583,7 @@ async fn until_true(mut done: impl FnMut() -> bool) {
 }
 
 /// Until the asking connection has left the bus.
-async fn gone(portal: &Portal) {
+pub(super) async fn gone(portal: &Portal) {
     timeout(PROMPT, async {
         while portal.asker_stays().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -437,8 +593,18 @@ async fn gone(portal: &Portal) {
     .expect("the portal's client leaves");
 }
 
+pub(super) async fn remote_gone(portal: &Portal) {
+    timeout(PROMPT, async {
+        while portal.remote_asker_stays().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the remote desktop portal's client leaves");
+}
+
 /// A claimed invitation whose pairing has been reported.
-async fn hosting(desktop: &Desktop) -> (Client, Session) {
+pub(super) async fn hosting(desktop: &Desktop) -> (Client, Session) {
     let mut caller = desktop.client().await;
     let (_, session) = claimed(desktop, &caller).await;
     assert_eq!(caller.signal().await.0, "paired");
@@ -453,7 +619,7 @@ const ALL: [&str; 4] = [
 ];
 
 /// Allowed, and the portal has been asked for all of it.
-async fn granted(desktop: &Desktop) -> (Client, Session) {
+pub(super) async fn granted(desktop: &Desktop) -> (Client, Session) {
     let (caller, session) = hosting(desktop).await;
     caller.allow().await.unwrap();
     desktop.portal.asked("Start").await;
@@ -461,20 +627,20 @@ async fn granted(desktop: &Desktop) -> (Client, Session) {
 }
 
 /// The helper is told it is viewing.
-async fn viewed(session: &mut Session) {
+pub(super) async fn viewed(session: &mut Session) {
     let event = timeout(WAIT, session.event()).await.expect("an event");
     assert_eq!(event, SessionEvent::Viewing);
 }
 
 /// Allowed, and the grant has been taken: no request is left to close.
-async fn answered(desktop: &Desktop) -> (Client, Session) {
+pub(super) async fn answered(desktop: &Desktop) -> (Client, Session) {
     let (caller, mut session) = granted(desktop).await;
     viewed(&mut session).await;
     (caller, session)
 }
 
 /// Allowed, granted, and a frame has arrived.
-async fn viewing(desktop: &Desktop) -> (Client, Session, FrameReceiver) {
+pub(super) async fn viewing(desktop: &Desktop) -> (Client, Session, FrameReceiver) {
     let (caller, mut session) = granted(desktop).await;
     viewed(&mut session).await;
     let mut frames = session.take_frames().unwrap();

@@ -27,6 +27,7 @@ use crate::{
     PairingHost, RunError, SignError, Subnet,
 };
 
+mod control;
 mod frames;
 mod screen;
 
@@ -175,6 +176,8 @@ impl Mdns {
         let browser = self.clone();
         Lan {
             answer: ANSWER,
+            control_answer: CONTROL_ANSWER,
+            control_cooldown: CONTROL_COOLDOWN,
             timing: Timing::default(),
             screen_bus: Arc::new(|| Box::pin(zbus::Connection::session())),
             source: Video::default().source(),
@@ -317,6 +320,27 @@ impl Desktop {
     }
 
     async fn timed(addresses: Vec<Subnet>, answer: Duration, timing: Timing) -> Self {
+        Self::configured(addresses, answer, CONTROL_ANSWER, CONTROL_COOLDOWN, timing).await
+    }
+
+    async fn controlling(control_answer: Duration, control_cooldown: Duration) -> Self {
+        Self::configured(
+            vec![loopback()],
+            ANSWER,
+            control_answer,
+            control_cooldown,
+            Timing::default(),
+        )
+        .await
+    }
+
+    async fn configured(
+        addresses: Vec<Subnet>,
+        answer: Duration,
+        control_answer: Duration,
+        control_cooldown: Duration,
+        timing: Timing,
+    ) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
             .stdout(Stdio::piped())
@@ -366,6 +390,8 @@ impl Desktop {
         let video = Video::default();
         lan.source = video.source();
         lan.answer = answer;
+        lan.control_answer = control_answer;
+        lan.control_cooldown = control_cooldown;
         lan.timing = timing;
         let served = service.clone();
         let service = tokio::spawn(serve_on(service, lan));
@@ -519,6 +545,31 @@ impl Client {
 
     async fn end(&self) -> Result<(), String> {
         self.call("End").await
+    }
+
+    async fn request_control(&self) -> Result<(), String> {
+        self.call("RequestControl").await
+    }
+
+    async fn answer_control(&self, allow: bool) -> Result<(), String> {
+        self.call_with("AnswerControl", &(allow,)).await
+    }
+
+    async fn stop_control(&self) -> Result<(), String> {
+        self.call("StopControl").await
+    }
+
+    async fn control_changed(&mut self) -> (String, String) {
+        let message = timeout(WAIT, self.signals.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            message.header().member().unwrap().as_str(),
+            "ControlChanged"
+        );
+        message.body().deserialize().unwrap()
     }
 
     /// The side and the reason of `SessionEnded`.
@@ -1557,7 +1608,61 @@ async fn the_hosts_end_is_told_to_the_helper() {
 fn the_installed_service_has_the_adrs_answer_time_and_session_timing() {
     let lan = Lan::installed();
     assert_eq!(lan.answer, Duration::from_secs(60));
+    assert_eq!(lan.control_answer, Duration::from_secs(60));
+    assert_eq!(lan.control_cooldown, Duration::from_secs(10));
     assert_eq!(lan.timing, Timing::default());
+}
+
+#[test]
+fn control_state_machines_enforce_valid_transitions() {
+    let (host, _host_rx) = HostControl::new();
+    // Cannot answer or stop before a request arrives.
+    assert!(host.begin_answer(true).is_err());
+    assert!(host.begin_answer(false).is_err());
+    assert!(host.begin_stop().is_none());
+    assert!(!host.take_requested());
+    assert!(!host.end_if_active());
+
+    // Request -> Allow -> On -> Stop -> Off.
+    host.set_phase(HostControlPhase::Requested);
+    assert!(host.begin_stop().is_none());
+    assert!(host.begin_answer(true).unwrap().is_none());
+    // Duplicate answer or stop while Authorizing fails.
+    assert!(host.begin_answer(false).is_err());
+    assert!(host.begin_stop().is_none());
+    host.set_phase(HostControlPhase::On);
+    assert!(host.begin_stop().is_some());
+    // Duplicate stop while Stopping fails.
+    assert!(host.begin_stop().is_none());
+    assert!(host.end_if_active());
+    assert!(!host.end_if_active());
+
+    // Timeout consumes Requested once.
+    host.set_phase(HostControlPhase::Requested);
+    assert!(host.take_requested());
+    assert!(!host.take_requested());
+
+    // Ended host control refuses everything.
+    host.set_phase(HostControlPhase::Requested);
+    host.mark_ended();
+    assert!(host.begin_answer(true).is_err());
+    assert!(!host.take_requested());
+
+    let (helper, _helper_rx) = HelperControl::new();
+    assert!(helper.begin_stop().is_none());
+    assert!(helper.begin_request().is_ok());
+    // Duplicate request while Requested fails; failure resets to Off.
+    assert!(helper.begin_request().is_err());
+    assert!(helper.begin_stop().is_none());
+    helper.finish_request_failed();
+    assert!(helper.begin_request().is_ok());
+    helper.set_phase(HelperControlPhase::On);
+    assert!(helper.begin_request().is_err());
+    assert!(helper.begin_stop().is_some());
+    assert!(helper.begin_stop().is_none());
+    helper.mark_ended();
+    assert!(helper.begin_request().is_err());
+    assert!(helper.begin_stop().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
