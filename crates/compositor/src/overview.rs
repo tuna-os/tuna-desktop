@@ -854,8 +854,13 @@ impl Tween {
     }
 }
 
-/// Whether `preview` is a miniature in the thumbnails strip.
+/// Whether `preview` is a miniature in the thumbnails strip. Position
+/// alone does not tell: a held or gliding preview crosses the strip too,
+/// but only a miniature is both inactive and clipped to its card.
 pub(crate) fn in_thumbnail(layout: &OverviewLayout, preview: &Preview) -> bool {
+    if preview.active || preview.clip.is_none() {
+        return false;
+    }
     let center = preview.rect.loc
         + Point::<i32, Logical>::from((preview.rect.size.w / 2, preview.rect.size.h / 2));
     layout.thumbnails.iter().any(|t| t.rect.contains(center))
@@ -8654,48 +8659,65 @@ mod tests {
         }
     }
 
+    /// Whether `rect`'s center lies on a workspace thumbnail.
+    fn over_strip(layout: &OverviewLayout, rect: Rectangle<i32, Logical>) -> bool {
+        let center = rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2));
+        layout.thumbnails.iter().any(|t| t.rect.contains(center))
+    }
+
+    /// Three workspaces, window 1 held by the point `down` its slot's
+    /// height, carried to `away`; with the held preview's rectangle.
+    fn held_over_strip(
+        base: &OverviewLayout,
+        windows: &[OverviewWindow],
+        down: f64,
+        away: Point<f64, Logical>,
+    ) -> (OverviewMotion, Rectangle<i32, Logical>) {
+        let slot = base.previews.iter().find(|p| p.active).unwrap().rect;
+        let grab = Point::from((
+            f64::from(slot.loc.x + slot.size.w / 2),
+            f64::from(slot.loc.y) + down * f64::from(slot.size.h),
+        ));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, base, cues(false, false), None, grab);
+        motion.drag_begin(FULL);
+        let drag = Some((1, grab));
+        motion.step_scene(DRAG_SCALE_MS, base, cues(false, false), drag, away);
+        let held = motion.scene(base, drag, away, output(), 32, windows);
+        let held = held.previews.iter().rfind(|p| p.id == 1).unwrap().rect;
+        (motion, held)
+    }
+
     /// A preview gliding home over the workspace strip is still the
-    /// snapping-back one: its icon keeps fading there.
+    /// snapping-back one, not a miniature: it glides from the drop and it
+    /// and its icon fade in along GNOME's curve.
     #[test]
     fn the_snap_back_icon_stays_faded_over_the_workspace_strip() {
+        const TIMES: [f64; 7] = [0.0, 50.0, 100.0, 125.0, 150.0, 200.0, 250.0];
+        const OPACITY: [u8; 7] = [100, 155, 199, 216, 230, 248, 255];
         let windows = [win(1, 0, 320, 182, 640, 420)];
         let base = layout(output(), 32, &[0, 1, 2], 0, &windows);
-        let strip = base.thumbnails[1].rect;
-        let slot = base.previews.iter().find(|p| p.active).unwrap().rect;
-        let start = Point::from((
-            f64::from(slot.loc.x + slot.size.w / 2),
-            f64::from(slot.loc.y + slot.size.h / 2),
-        ));
-        // Dropped on the panel above the strip, and held by its lower
-        // edge so that it lies on a thumbnail the pointer is below.
-        let low = Point::from((start.x, f64::from(slot.loc.y + slot.size.h - 1)));
-        let below = Point::from((
-            f64::from(strip.loc.x + strip.size.w / 2),
-            f64::from(strip.loc.y + strip.size.h + 2),
-        ));
-        let drops = [(560.0, 10.0), (640.0, 10.0), (700.0, 10.0)]
-            .map(|to| (start, Point::from(to)))
-            .into_iter()
-            .chain([(low, below)]);
-        for (grab, away) in drops {
+        // Above the strip; and held low, the pointer just below the strip
+        // and the preview's center on a thumbnail.
+        let drops = [
+            (0.5, (560.0, 10.0), false),
+            (0.5, (640.0, 10.0), false),
+            (0.5, (700.0, 10.0), false),
+            (0.7, (640.0, 138.0), true),
+        ];
+        for (down, to, lands_on_strip) in drops {
+            let away = Point::from(to);
             assert_eq!(drop_target(&base, away), None, "{away:?}");
             assert_eq!(insertion_target(&base, away), None, "{away:?}");
-            let mut motion = OverviewMotion::default();
-            opened(&mut motion);
-            motion.step_scene(0.0, &base, cues(false, false), None, grab);
-            motion.drag_begin(FULL);
-            motion.step_scene(
-                DRAG_SCALE_MS,
-                &base,
-                cues(false, false),
-                Some((1, grab)),
-                away,
-            );
-            let held = motion.scene(&base, Some((1, grab)), away, output(), 32, &windows);
-            let held = held.previews.iter().rfind(|p| p.id == 1).unwrap().rect;
+            let (mut motion, held) = held_over_strip(&base, &windows, down, away);
+            if lands_on_strip {
+                assert!(over_strip(&base, held), "{away:?}: {held:?}");
+            }
             motion.drag_snap_back(FULL);
+            assert_eq!(motion.snap_back_opacity(), Some((1, 100)), "{away:?}");
             let mut at = 0.0;
-            for t in (0..16).map(|i| f64::from(i) * 16.0) {
+            for (t, gnome) in TIMES.into_iter().zip(OPACITY) {
                 motion.step_scene(t - at, &base, cues(false, false), None, away);
                 at = t;
                 let scene = motion.scene(&base, None, away, output(), 32, &windows);
@@ -8705,13 +8727,84 @@ mod tests {
                     assert_eq!(drawn.rect, held, "{away:?}: glides from the drop");
                 }
                 let alpha = (f64::from(drawn.alpha) * 255.0).floor() as u8;
+                assert!(
+                    alpha.abs_diff(gnome) <= 1,
+                    "{away:?} at {t} ms: {alpha}, GNOME {gnome}"
+                );
                 assert_eq!(
                     motion.snap_back_opacity(),
-                    Some((1, alpha)),
+                    (t < SNAP_BACK_MS).then_some((1, alpha)),
                     "{away:?} at {t} ms"
                 );
             }
         }
+    }
+
+    /// Wherever on or around the strip a preview is let go, and however
+    /// it was held, it glides from there at the drag's opacity.
+    #[test]
+    fn a_snap_back_starts_where_it_was_dropped_all_over_the_strip() {
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0, 1, 2], 0, &windows);
+        let mut on_strip = 0;
+        for down in [0.05, 0.3, 0.5, 0.7, 0.95] {
+            for x in (400..=880).step_by(40) {
+                for y in (40..=220).step_by(7) {
+                    let away = Point::from((f64::from(x), f64::from(y)));
+                    if drop_target(&base, away).is_some() || insertion_target(&base, away).is_some()
+                    {
+                        continue;
+                    }
+                    let (mut motion, held) = held_over_strip(&base, &windows, down, away);
+                    on_strip += usize::from(over_strip(&base, held));
+                    motion.drag_snap_back(FULL);
+                    motion.step_scene(0.0, &base, cues(false, false), None, away);
+                    let scene = motion.scene(&base, None, away, output(), 32, &windows);
+                    let drawn = scene.previews.iter().find(|p| p.id == 1 && p.active);
+                    assert_eq!(drawn.unwrap().rect, held, "{down} {away:?}");
+                    let icon = motion.snap_back_opacity();
+                    assert_eq!(icon, Some((1, 100)), "{down} {away:?}");
+                }
+            }
+        }
+        assert!(on_strip > 0, "no drop landed on the strip");
+    }
+
+    /// Whatever reads the gliding preview while it is over the strip takes
+    /// it for the window, not a miniature: a morph that starts then, the
+    /// search fade and a client drag's hover.
+    #[test]
+    fn a_preview_gliding_over_the_strip_is_not_a_miniature() {
+        let windows = [win(1, 0, 320, 182, 640, 420)];
+        let base = layout(output(), 32, &[0, 1, 2], 0, &windows);
+        let away = Point::from((640.0, 138.0));
+        let (mut motion, held) = held_over_strip(&base, &windows, 0.7, away);
+        motion.drag_snap_back(FULL);
+        motion.step_scene(0.0, &base, cues(false, false), None, away);
+        let gliding = |motion: &OverviewMotion| {
+            let scene = motion.scene(&base, None, away, output(), 32, &windows);
+            let preview = scene.previews.iter().find(|p| p.id == 1 && p.active);
+            (*preview.unwrap(), scene)
+        };
+        let (before, scene) = gliding(&motion);
+        assert!(over_strip(&base, before.rect), "{held:?}");
+
+        let at = before.exact.loc + Point::from((2.0, before.exact.size.h - 2.0));
+        let hover = crate::dnd_overview::Hover::in_overview(&scene, at, false);
+        assert_eq!(hover.window, Some(1), "a client drag's hover");
+
+        motion.pending = Some(MorphCause::Windows);
+        motion.step_scene(0.0, &base, cues(false, false), None, away);
+        let (after, _) = gliding(&motion);
+        assert_eq!(
+            (after.rect, after.alpha),
+            (before.rect, before.alpha),
+            "morph"
+        );
+
+        motion.search = Tween::settled(0.5);
+        let (searching, _) = gliding(&motion);
+        assert_eq!(searching.alpha, after.alpha * 0.25, "search fades it twice");
     }
 
     /// Everything that ends the snap-back, or runs none, leaves no icon
