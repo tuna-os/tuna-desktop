@@ -176,7 +176,7 @@ struct Core {
     control: Option<ControlClient>,
     session: Session,
     /// What the surfaces have.
-    drawn: Option<Session>,
+    drawn: Option<Arc<Session>>,
     sink: Sink,
     entries: Vec<AppEntry>,
     center: Arc<Mutex<NotificationCenter>>,
@@ -1121,13 +1121,14 @@ fn refresh(core: &Shared) {
     tell_icons(c);
     tell_activities(c);
     show_dialogs(c);
-    let redraw = match &mut c.drawn {
+    let redraw = match &c.drawn {
         Some(drawn) => c.session.redraw(drawn),
         None => Redraw::All,
     };
-    c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
-        (c.sink)(Arc::new(c.session.clone()), redraw);
+        let shown = Arc::new(c.session.clone());
+        c.drawn = Some(shown.clone());
+        (c.sink)(shown, redraw);
     }
 }
 
