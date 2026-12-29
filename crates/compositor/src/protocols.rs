@@ -470,33 +470,21 @@ pub fn renderer_import_check(
     Box::new(move |dmabuf| dmabuf.handles().all(is_dmabuf_fd) && importable(dmabuf))
 }
 
-/// Whether the CPU can read `fd`'s whole buffer through a shared mapping.
-fn is_cpu_readable(fd: std::os::fd::BorrowedFd<'_>) -> bool {
-    use std::os::fd::AsRawFd;
-    let Some(len) = rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0))
-        .ok()
-        .and_then(|size| usize::try_from(size).ok())
-        .filter(|size| *size > 0)
-    else {
-        return false;
-    };
-    // SAFETY: a new mapping at an address the kernel picks; it is never
-    // accessed and is unmapped at once.
-    unsafe {
-        let map = libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            fd.as_raw_fd(),
-            0,
-        );
-        if map == libc::MAP_FAILED {
+/// Whether the CPU can read each plane's whole buffer through a shared mapping.
+fn is_cpu_readable(dmabuf: &Dmabuf) -> bool {
+    use smithay::backend::allocator::dmabuf::DmabufMappingMode;
+    dmabuf.handles().all(|fd| {
+        let Ok(fd) = fd.try_clone_to_owned() else {
             return false;
-        }
-        libc::munmap(map, len);
-    }
-    true
+        };
+        // Mapped from offset 0: `map_plane` maps from the plane's offset, which
+        // need not be page-aligned and may lie beyond the buffer.
+        let mut whole = Dmabuf::builder_from_buffer(dmabuf, dmabuf.flags());
+        whole.add_plane(fd, 0, 0, 0);
+        whole
+            .build()
+            .is_some_and(|whole| whole.map_plane(0, DmabufMappingMode::READ).is_ok())
+    })
 }
 
 /// Imports the buffer as an EGL image on `renderer`'s display and drops the
@@ -515,7 +503,7 @@ pub fn renderer_buffer_check(
         .is_some_and(tuna_shell_control::gl::is_software_renderer);
     let display = renderer.egl_context().display().clone();
     Box::new(move |dmabuf| {
-        if software && !dmabuf.handles().all(is_cpu_readable) {
+        if software && !is_cpu_readable(dmabuf) {
             return false;
         }
         match display.create_image_from_dmabuf(dmabuf) {
