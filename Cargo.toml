@@ -114,5 +114,5 @@ reis = { path = "third-party/reis" }
 smithay = { path = "third-party/smithay" }
 
 # Pinned until tirr-c/jxl-oxide#548 (render_frame_rgb8) is released.
-jxl-oxide = { git = "https://github.com/hanthor/jxl-oxide", rev = "aeedcd3" }
-jxl-render = { git = "https://github.com/hanthor/jxl-oxide", rev = "aeedcd3" }
+jxl-oxide = { git = "https://github.com/hanthor/jxl-oxide", rev = "50092d2" }
+jxl-render = { git = "https://github.com/hanthor/jxl-oxide", rev = "50092d2" }

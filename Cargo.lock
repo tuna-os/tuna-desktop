@@ -3569,7 +3569,7 @@ dependencies = [
 [[package]]
 name = "jxl-bitstream"
 version = "1.1.0"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "tracing",
 ]
@@ -3577,7 +3577,7 @@ dependencies = [
 [[package]]
 name = "jxl-coding"
 version = "1.0.1"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
  "tracing",
@@ -3586,7 +3586,7 @@ dependencies = [
 [[package]]
 name = "jxl-color"
 version = "0.11.0"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
@@ -3600,7 +3600,7 @@ dependencies = [
 [[package]]
 name = "jxl-frame"
 version = "0.13.3"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
@@ -3616,7 +3616,7 @@ dependencies = [
 [[package]]
 name = "jxl-grid"
 version = "0.6.2"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "tracing",
 ]
@@ -3624,9 +3624,10 @@ dependencies = [
 [[package]]
 name = "jxl-image"
 version = "0.13.0"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
+ "jxl-grid",
  "jxl-oxide-common",
  "tracing",
 ]
@@ -3634,7 +3635,7 @@ dependencies = [
 [[package]]
 name = "jxl-jbr"
 version = "0.2.1"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "brotli-decompressor",
  "jxl-bitstream",
@@ -3651,7 +3652,7 @@ dependencies = [
 [[package]]
 name = "jxl-modular"
 version = "0.11.3"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
@@ -3664,7 +3665,7 @@ dependencies = [
 [[package]]
 name = "jxl-oxide"
 version = "0.12.6"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "brotli-decompressor",
  "jxl-bitstream",
@@ -3676,14 +3677,14 @@ dependencies = [
  "jxl-oxide-common",
  "jxl-render",
  "jxl-threadpool",
- "moxcms 0.9.3",
+ "moxcms 0.8.2",
  "tracing",
 ]
 
 [[package]]
 name = "jxl-oxide-common"
 version = "1.0.0"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
 ]
@@ -3691,7 +3692,7 @@ dependencies = [
 [[package]]
 name = "jxl-render"
 version = "0.12.4"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "bytemuck",
  "jxl-bitstream",
@@ -3710,7 +3711,7 @@ dependencies = [
 [[package]]
 name = "jxl-threadpool"
 version = "1.0.0"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "rayon",
  "rayon-core",
@@ -3720,7 +3721,7 @@ dependencies = [
 [[package]]
 name = "jxl-vardct"
 version = "0.11.1"
-source = "git+https://github.com/hanthor/jxl-oxide?rev=aeedcd3#aeedcd3ebb32e24bf552ae3fe87e78c3736c1ba4"
+source = "git+https://github.com/hanthor/jxl-oxide?rev=50092d2#50092d2a0fe61731de96b50004ebc5b1d7a76a7b"
 dependencies = [
  "jxl-bitstream",
  "jxl-coding",
