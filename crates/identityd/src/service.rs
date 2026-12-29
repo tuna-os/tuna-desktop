@@ -1185,10 +1185,16 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             Error::Failed(format!("cannot withdraw the app's consent: {error}"))
         };
         // No store, or no row, means there is no consent to withdraw.
-        let absent = |error: &zbus::Error| {
-            matches!(error, zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.portal.Error.NotFound"
-                    || name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown")
+        // zbus reports the bus's own errors as `FDO`, others as `MethodError`.
+        let absent = |error: &zbus::Error| match error {
+            zbus::Error::MethodError(name, _, _) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotFound"
+                    || name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+            }
+            zbus::Error::FDO(error) => {
+                matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
+            }
+            _ => false,
         };
         let store = zbus::Proxy::new(
             self.connection,
