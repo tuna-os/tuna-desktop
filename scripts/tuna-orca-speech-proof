@@ -81,10 +81,10 @@
 #                         password entry, and typing speaks neither the
 #                         password nor any of its characters
 #   G-ORCA-SPEECH-MOUSE-REVIEW with Orca mouse review enabled, moving the
-#                         pointer onto Gamma's button and onto the separate
-#                         tuna-shell-gtk top bar's Activities button speaks
-#                         each target; the same moves with mouse review off,
-#                         before and after, speak neither
+#                         pointer onto the separate tuna-shell-gtk top bar's
+#                         Activities button and then onto Gamma's button
+#                         speaks each target; the same moves with mouse review
+#                         off, before and after, speak neither
 # The top bar, search, window previews, app grid tiles, quick settings,
 # Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
 # session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
@@ -1010,7 +1010,8 @@ pass G-ORCA-SPEECH-DIALOG-SECRET "gnome-keyring's unlock prompt: 'Password', 'pa
 # ---- G-ORCA-SPEECH-MOUSE-REVIEW: Orca's mouse review reads both an
 # ordinary client window and the separate tuna-shell-gtk top bar through
 # PointerLocator.
-cstate '.focused_app_id == "org.tuna.ProbeGamma" and .focused_rect != null and .screen_reader_state == "active"' \
+cstate ".focused_app_id == \"org.tuna.ProbeGamma\" and .focused_rect != null
+    and .screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" \
     "Gamma focused and Orca active" ||
     fail G-ORCA-SPEECH-MOUSE-REVIEW "Gamma is not focused or Orca is not active before mouse review"
 shell_pid="$(pgrep -P "$COMPOSITOR_PID" -f tuna-shell-gtk | head -1 || true)"
@@ -1041,33 +1042,47 @@ mouse_silent() {
     xdotool mousemove --window "$WID" 10 400
     sleep 1
     mark "mouse-off-$1"
-    xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
-    sleep 3
     xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
+    sleep 3
+    xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
     sleep 3
     "$PY" "$LIB" never "$SPOKEN" "mouse-off-$1" "Gamma button" "Activities" 2>"$ARTIFACTS/mouse-silent.txt" ||
         fail G-ORCA-SPEECH-MOUSE-REVIEW "Orca spoke with mouse review off $1 the gate: $(tr '\n' ' ' <"$ARTIFACTS/mouse-silent.txt")"
 }
+# mouse_review_set true|false: Orca 50 reads the key only when it loads its
+# settings, at startup and on SIGHUP; a write alone changes nothing in a
+# running Orca. Reload the same process and wait until it says it has.
+mouse_review_set() {
+    gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled "$1" ||
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to set Orca mouse review to $1"
+    mouse_review_enabled="$(gsettings get org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled || true)"
+    [ "$mouse_review_enabled" = "$1" ] ||
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "mouse review reads '$mouse_review_enabled' after setting it to $1"
+    # Orca hears of the write from the keyfile's monitor, before the signal.
+    sleep 1
+    mark "mouse-reload-$1"
+    kill -HUP "$READER_PID" ||
+        fail G-ORCA-SPEECH-MOUSE-REVIEW "could not signal Orca (pid $READER_PID) to reload its settings"
+    said G-ORCA-SPEECH-MOUSE-REVIEW "mouse-reload-$1" "Screen reader settings reloaded."
+}
 mouse_silent before
 xdotool mousemove --window "$WID" 10 400
-sleep 0.5
-gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled true ||
-    fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to enable Orca mouse review"
-# keyfile GSettings notifies Orca via file monitor before QueryPointer arms.
-sleep 1
-mark mouse-gamma
-xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
-said G-ORCA-SPEECH-MOUSE-REVIEW mouse-gamma "Gamma button" "button."
+mouse_review_set true
+# Activities first: on activation Orca takes the focused object, Gamma's
+# button, as the one already under the pointer and would not read it.
 mark mouse-activities
 xdotool mousemove --window "$WID" "$activities_x" "$activities_y"
 said G-ORCA-SPEECH-MOUSE-REVIEW mouse-activities "Activities" "toggle button not pressed."
-gsettings set org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled false ||
-    fail G-ORCA-SPEECH-MOUSE-REVIEW "failed to reset Orca mouse review"
-mouse_review_enabled="$(gsettings get org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled || true)"
-[ "$mouse_review_enabled" = false ] ||
-    fail G-ORCA-SPEECH-MOUSE-REVIEW "mouse review still reads '$mouse_review_enabled' after the reset"
-sleep 1
+mark mouse-gamma
+xdotool mousemove --window "$WID" "$gamma_x" "$gamma_y"
+said G-ORCA-SPEECH-MOUSE-REVIEW mouse-gamma "Gamma button" "button."
+mouse_review_set false
 mouse_silent after
+# A reader that crashed or was replaced would be silent too.
+if ! kill -0 "$READER_PID" 2>/dev/null ||
+    ! cstate ".screen_reader_state == \"active\" and .screen_reader_pid == $READER_PID" "the same Orca still active"; then
+    fail G-ORCA-SPEECH-MOUSE-REVIEW "Orca (pid $READER_PID) did not stay active through the check with mouse review off"
+fi
 pass G-ORCA-SPEECH-MOUSE-REVIEW "mouse review read Gamma ('Gamma button', 'button.') and tuna-shell-gtk's top bar ('Activities', 'toggle button not pressed.') through PointerLocator, and the same moves with mouse review off spoke neither"
 
 # ---- G-ORCA-SPEECH-TOGGLE (off)

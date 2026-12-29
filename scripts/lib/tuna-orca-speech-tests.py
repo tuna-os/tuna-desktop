@@ -588,8 +588,14 @@ class Failures(unittest.TestCase):
         self.assertEqual((status, assertions), (0, "G-X pass alive\n"), err)
 
     def mouse_review(self, gamma=None, activities=None, panel_rect=None, speaks_when=("true",),
-                     shell_child="777", showing=True, gsettings_set=0, reads_back="false"):
-        """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca."""
+                     shell_child="777", showing=True, gsettings_set=0, reads_back=None,
+                     no_reload=None, hup=0, reader_after=None, reader_dies=False):
+        """Run G-ORCA-SPEECH-MOUSE-REVIEW with scripted CSTATE, a11y dump and Orca.
+
+        The Orca stands for 50.3: `gsettings set` only stores the value, which
+        the reader applies when SIGHUP reloads it (`no_reload` names a value
+        whose reload is lost). Activation takes the focused Gamma button as
+        already under the pointer, so it is not read until another item was."""
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-MOUSE-REVIEW")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
         gamma_lines = ["Gamma", "frame", "Gamma button", "button."] if gamma is None else gamma
@@ -599,12 +605,14 @@ class Failures(unittest.TestCase):
             "focused_app_id": "org.tuna.ProbeGamma",
             "focused_rect": [400, 256, 480, 320],
             "screen_reader_state": "active",
+            "screen_reader_pid": 4242,
             "layers": [{"namespace": "tuna-panel", "rect": panel}],
         })
         tree_doc = json.dumps([
             {"role": "frame", "name": "Top Bar", "showing": True, "bounds": [0, 0, 1280, 32]},
             {"role": "toggle button", "name": "Activities", "showing": showing, "bounds": [4, 2, 60, 28]},
         ])
+        after = f'jq \'{reader_after}\' "$CSTATE" >"$CSTATE.new" && mv "$CSTATE.new" "$CSTATE"' if reader_after else ":"
         setup = (
             'ROOT="$ARTIFACTS/root"\n'
             'mkdir -p "$ROOT/scripts/lib"\n'
@@ -615,25 +623,43 @@ class Failures(unittest.TestCase):
             'assert sys.argv[sys.argv.index("--pid") + 1] == "777"\n'
             f'open(sys.argv[2], "w", encoding="utf-8").write({tree_doc!r})\n'
             'PYDUMP\n'
-            'COMPOSITOR_PID=555; WID=999\n'
+            'COMPOSITOR_PID=555; WID=999; READER_PID=4242\n'
+            'cstate() { jq -e "$1" "$CSTATE" >/dev/null; }\n'
             f'pgrep() {{ echo {shell_child}; }}\n'
             'gsettings() {\n'
             '  echo "gsettings:$*" >>"$ARTIFACTS/actions.log"\n'
-            f'  [ "$1" != get ] || {{ echo {reads_back}; return 0; }}\n'
+            '  [ "$2" = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/" ] && [ "$3" = enabled ] || return 1\n'
+            f'  if [ "$1" = get ]; then {f"echo {reads_back}" if reads_back else 'cat "$ARTIFACTS/mr-stored"'}; return 0; fi\n'
             f'  [ {gsettings_set} = 0 ] || return 1\n'
-            '  [ "$1" = set ] && [ "$2" = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/" ] && '
-            '[ "$3" = enabled ] && echo "$4" >"$ARTIFACTS/mr-enabled"\n'
+            '  echo "$4" >"$ARTIFACTS/mr-stored"\n'
+            '}\n'
+            'kill() {\n'
+            f'  if [ "$1" = -0 ]; then [ {int(reader_dies)} = 0 ]; return; fi\n'
+            '  echo "kill:$*" >>"$ARTIFACTS/actions.log"\n'
+            f'  [ {hup} = 0 ] || return 1\n'
+            '  [ "$*" = "-HUP 4242" ] || return 1\n'
+            '  value="$(cat "$ARTIFACTS/mr-stored")"\n'
+            f'  [ "$value" != "{no_reload}" ] || return 0\n'
+            '  echo "$value" >"$ARTIFACTS/mr-live"\n'
+            '  echo gamma >"$ARTIFACTS/mr-item"\n'
+            '  echo "Screen reader settings reloaded." >>"$SPOKEN"\n'
+            f'  [ "$value" != false ] || {{ {after}; }}\n'
+            '}\n'
+            '# hover ITEM LINE...: speak LINE when mouse review is on and ITEM is new.\n'
+            'hover() {\n'
+            '  item="$1"; shift\n'
+            '  state="$(cat "$ARTIFACTS/mr-live" 2>/dev/null || echo unset)"\n'
+            f'  case " {" ".join(speaks_when)} " in *" $state "*) ;; *) return 0 ;; esac\n'
+            '  [ "$state" != true ] || [ "$(cat "$ARTIFACTS/mr-item")" != "$item" ] || return 0\n'
+            '  echo "$item" >"$ARTIFACTS/mr-item"\n'
+            '  printf "%s\\n" "$@" >>"$SPOKEN"\n'
             '}\n'
             'xdotool() {\n'
             '  echo "xdotool:$*" >>"$ARTIFACTS/actions.log"\n'
-            '  state="$(cat "$ARTIFACTS/mr-enabled" 2>/dev/null || echo unset)"\n'
-            f'  case " {" ".join(speaks_when)} " in *" $state "*) ;; *) return 0 ;; esac\n'
-            f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then printf "%s\\n" {" ".join(map(repr, gamma_lines))} >>"$SPOKEN"; fi\n'
-            f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then printf "%s\\n" {" ".join(map(repr, act_lines))} >>"$SPOKEN"; fi\n'
+            f'  if [ "$4" = 640 ] && [ "$5" = 416 ]; then hover gamma {" ".join(map(repr, gamma_lines))}; fi\n'
+            f'  if [ "$4" = {panel[0] + 34} ] && [ "$5" = {panel[1] + 16} ]; then hover activities {" ".join(map(repr, act_lines))}; fi\n'
             '}\n'
         )
-        # Keep the shell's actions log in stderr via tail or inspect in a temp file?
-        # Read actions.log inside the same sh invocation to return via assertions or stderr.
         body = (
             f"{self.function('mark')}{self.function('said')}{setup}{block}\n"
             'sed "s/^/ACTION:/" "$ARTIFACTS/actions.log" >&2\n'
@@ -642,7 +668,14 @@ class Failures(unittest.TestCase):
         actions = [line[len("ACTION:"):] for line in err.splitlines() if line.startswith("ACTION:")]
         return status, err, assertions, actions
 
-    def test_the_mouse_review_gate_reads_gamma_and_activities_and_resets_setting(self):
+    def assert_mouse_review_fails(self, reason, **kwargs):
+        status, _, assertions, _ = self.mouse_review(**kwargs)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
+        self.assertIn(reason, assertions)
+
+    def test_the_mouse_review_gate_reloads_orca_and_reads_activities_then_gamma(self):
         status, err, assertions, actions = self.mouse_review(panel_rect=[100, 20, 1280, 32])
         self.assertEqual((status, assertions.splitlines()), (
             0,
@@ -651,38 +684,48 @@ class Failures(unittest.TestCase):
              "and the same moves with mouse review off spoke neither"],
         ), err)
         park = "xdotool:mousemove --window 999 10 400"
-        moves = ["xdotool:mousemove --window 999 640 416", "xdotool:mousemove --window 999 134 36"]
+        moves = ["xdotool:mousemove --window 999 134 36", "xdotool:mousemove --window 999 640 416"]
         setting = "org.gnome.Orca.MouseReview:/org/gnome/orca/default/mouse-review/ enabled"
+
+        def apply(value):
+            return [f"gsettings:set {setting} {value}", f"gsettings:get {setting}", "kill:-HUP 4242"]
+
         # The same moves with mouse review off, before and after, are the controls.
         self.assertEqual(actions, [
-            park, *moves, park,
-            f"gsettings:set {setting} true", *moves,
-            f"gsettings:set {setting} false", f"gsettings:get {setting}",
+            park, *moves,
+            park, *apply("true"), *moves,
+            *apply("false"),
             park, *moves,
         ])
-        for mark in ("mouse-off-before", "mouse-off-after"):
+        for mark in ("mouse-off-before", "mouse-reload-true", "mouse-reload-false", "mouse-off-after"):
             self.assertIn(f"=== {mark}\n", self.spoken)
+
+    def test_the_mouse_review_gate_fails_if_orca_does_not_reload(self):
+        for value in ("true", "false"):
+            with self.subTest(value):
+                self.assert_mouse_review_fails(f"after 'mouse-reload-{value}' Orca never said", no_reload=value)
+        self.assert_mouse_review_fails("could not signal Orca (pid 4242)", hup=1)
 
     def test_the_mouse_review_gate_fails_if_a_target_is_spoken_with_mouse_review_off(self):
         for speaks_when, step in ((("unset", "true"), "before"), (("true", "false"), "after")):
             with self.subTest(step=step):
-                status, _, assertions, _ = self.mouse_review(speaks_when=speaks_when)
-                self.assertEqual(status, 1)
-                self.assertTrue(assertions.startswith(
-                    f"G-ORCA-SPEECH-MOUSE-REVIEW fail Orca spoke with mouse review off {step}"), assertions)
-                self.assertEqual(len(assertions.splitlines()), 1)
+                self.assert_mouse_review_fails(f"Orca spoke with mouse review off {step}", speaks_when=speaks_when)
+
+    def test_the_mouse_review_gate_needs_the_same_reader_after_the_silence(self):
+        for kwargs in ({"reader_dies": True}, {"reader_after": ".screen_reader_pid = 4343"},
+                       {"reader_after": '.screen_reader_state = "unavailable"'}):
+            with self.subTest(kwargs):
+                self.assert_mouse_review_fails("Orca (pid 4242) did not stay active", **kwargs)
 
     def test_the_mouse_review_gate_names_what_is_missing(self):
         for kwargs, reason in (
                 ({"shell_child": ""}, "no tuna-shell-gtk child"),
                 ({"showing": False}, "Activities has no showing bounds"),
-                ({"gsettings_set": 1}, "failed to enable Orca mouse review"),
-                ({"reads_back": "true"}, "mouse review still reads 'true'")):
+                ({"gsettings_set": 1}, "failed to set Orca mouse review to true"),
+                ({"reads_back": "false"}, "mouse review reads 'false' after setting it to true"),
+                ({"reads_back": "true"}, "mouse review reads 'true' after setting it to false")):
             with self.subTest(kwargs):
-                status, _, assertions, _ = self.mouse_review(**kwargs)
-                self.assertEqual(status, 1)
-                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-MOUSE-REVIEW fail "), assertions)
-                self.assertIn(reason, assertions)
+                self.assert_mouse_review_fails(reason, **kwargs)
 
     def test_the_mouse_review_gate_requires_each_spoken_line(self):
         for kwargs, missing in (
