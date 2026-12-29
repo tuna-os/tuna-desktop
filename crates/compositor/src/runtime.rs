@@ -1288,6 +1288,7 @@ pub struct Runtime {
     /// Consecutive idle ticks: ticks after a wait that nothing ended
     /// (see [`idle_fallback`]).
     idle_streak: u32,
+    hold_report: crate::hold_report::HoldReport,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -2488,6 +2489,7 @@ impl Runtime {
             loop_handle,
             loop_timers: 0,
             idle_streak: 0,
+            hold_report: Default::default(),
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -8423,18 +8425,27 @@ impl Runtime {
         None
     }
 
-    fn trace_tick_holds(&self, idle: bool, arrived: bool) {
-        if !crate::grid_trace::enabled() {
+    fn report_tick_holds(&mut self, idle: bool, arrived: bool) {
+        let held = !idle && !arrived;
+        let hold_due = self
+            .hold_report
+            .due(Instant::now(), held, self.stats.frames);
+        if !hold_due && !crate::grid_trace::enabled() {
             return;
         }
         let motion = self.first_motion_term(Instant::now(), self.animation_clock.now());
         let owed = self.control.first_owed(self.manager.model());
+        let wake = self.producer_wake();
+        if hold_due {
+            eprintln!(
+                "tuna-compositor: tick held at the frame budget with no frame presented: motion={motion:?} owed={owed:?} wake={wake:?}"
+            );
+        }
         crate::grid_trace::event(
             &self.state,
             "tick_holds",
             format_args!(
-                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={:?}",
-                self.producer_wake()
+                "idle={idle} arrived={arrived} motion={motion:?} owed={owed:?} wake={wake:?}"
             ),
         );
     }
@@ -9662,7 +9673,7 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
-        self.trace_tick_holds(idle, arrived);
+        self.report_tick_holds(idle, arrived);
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown
