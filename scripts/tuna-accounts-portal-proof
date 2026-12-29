@@ -190,6 +190,7 @@ class Proof:
         self.store_binary = args.permission_store
         self.children, self.logs = [], []
         self.dialogs, self.opened, self.identity_calls = [], [], []
+        self.askers = []  # per dialog, whether the portal's name asked
         self.answer = 1  # AccessDialog's response: 0 allows, 1 refuses
         self.calls = []
         self.added, self.removed = [], []
@@ -255,10 +256,11 @@ class Proof:
     def owned(self, name):
         return self.daemon("NameHasOwner", "(s)", name)
 
-    def serve(self, _bus, _sender, _path, _interface, method, parameters, invocation):
+    def serve(self, _bus, sender, _path, _interface, method, parameters, invocation):
         """Every stand-in's methods."""
         arguments = parameters.unpack()
         if method == "AccessDialog":
+            self.askers.append(sender == self.daemon("GetNameOwner", "(s)", PORTAL))
             self.dialogs.append(arguments)
             reply = GLib.Variant("(ua{sv})", (self.answer, {}))
         elif method == "OpenURI":
@@ -322,6 +324,7 @@ class Proof:
         require(first.get("reply") == [IDENTITY], f"GetIdentity answered {first}")
         require(len(self.dialogs) == 1, f"{len(self.dialogs)} dialogs, not one")
         require(self.dialogs[0][1] == APP, f"the dialog names {self.dialogs[0][1]!r}")
+        require(self.askers == [True], "the dialog was not asked by the portal's own connection")
         second = self.call(APP, "GetIdentity")
         require(second.get("reply") == [IDENTITY], f"the second GetIdentity answered {second}")
         require(len(self.dialogs) == 1, "the app was asked again")
