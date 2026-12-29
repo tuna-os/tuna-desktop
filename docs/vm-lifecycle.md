@@ -1544,8 +1544,8 @@ is recorded and does not fail its boot. `native-reference-context` runs
 `vm_a11y_prefs.py compare`, which writes `a11y-prefs-pair.json`:
 
 - **PASS** accepts three differences
-  ([accessibility-shell.md](accessibility-shell.md)): Tuna Desktop's extra Color
-  Filter row; the focus fill at a timeout of 2, if GNOME keeps it lit at both
+  ([accessibility-shell.md](accessibility-shell.md)): Tuna Desktop's extra Read
+  Aloud and Color Filter rows; the focus fill at a timeout of 2, if GNOME keeps it lit at both
   values while Tuna Desktop clears it at 2 and keeps it at 0; and the overview at
   `reduce`, if GNOME still animates it while Tuna Desktop snaps.
 - **INCONCLUSIVE** means that only motion is undecided. Either captures were too
@@ -1577,7 +1577,14 @@ of `0.5116` total pixel change) while `tuna-shell-gtk`'s `search` and `dash`
 surfaces (`1.65%` / `3.06%` of sampled pixels) were still mapping or unmapping.
 `motion_result` in `scripts/lib/vm_a11y_prefs.py` now distinguishes that
 sub-`RESOLVED_SECONDS` surface-sync skew from a multi-frame overview animation
-or slow fade; a post-merge `main` run is still required to confirm.
+or slow fade. On commit `c051141cc809f1ba8ec45cab9215e404c8721013`, main run
+[52440082438](https://github.com/tuna-os/tuna-desktop/actions/runs/52440082438)
+confirmed it: Tuna's overview showed no in-between frame at `reduce`, focus
+differed only as documented and GNOME's motion was again unmeasured. The pair
+still reported FAIL because Read Aloud's menu row (`org.tuna.speech
+shortcuts-enabled`, on by default) showed checked and was not an accepted
+difference. The sequence now turns that key off with the other menu features and
+accepts the row; a `main` run has yet to confirm it.
 
 The fixed route
 `GuestAgent.run("gnome-reference", OP, JSON)` executes only
