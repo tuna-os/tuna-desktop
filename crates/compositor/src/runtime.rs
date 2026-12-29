@@ -16869,8 +16869,10 @@ impl AuthOwnerProbe<'_> {
     /// would sleep now, and how long until it is due.
     pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
         let due = self.runtime.manager.touch_retire_deadline()?;
+        // Before the sleep is worked out: a stall after it is no late wake.
+        let now = Instant::now();
         let sleep = self.runtime.next_wake().after;
-        Some((sleep, due.saturating_duration_since(Instant::now())))
+        Some((sleep, due.saturating_duration_since(now)))
     }
 
     pub fn request_exit(&mut self) {
