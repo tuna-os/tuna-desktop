@@ -204,6 +204,7 @@ gtk-shell	assertions.txt	G-MOSAIC-TOUR-END
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-OFFER
 gtk-shell	assertions.txt	G-MOSAIC-TOUR-POINTER
 gtk-shell	assertions.txt	G-MOUNT-HANDLER
+gtk-shell	assertions.txt	G-NET-OFFLINE
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
@@ -1225,6 +1226,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-END
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-OFFER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
+tuna-deb-installed-proof	controls/assertions.txt	G-NET-OFFLINE
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
