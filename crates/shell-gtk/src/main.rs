@@ -2238,7 +2238,8 @@ impl QsGrid {
 
     /// Pick up the pressed toggle if `travelled` is enough for that
     /// (`quick_settings_picks_up`). Only then is `gesture` claimed: any
-    /// other press is left to the widget under it, a slider say.
+    /// other press, on a fixed grid or off the toggles, is left to the
+    /// widget under it.
     fn claim_and_pick_up(
         &self,
         gesture: &impl IsA<gtk::Gesture>,
@@ -7477,11 +7478,149 @@ mod qs_grid_tests {
     /// Let GTK paint: it moves the focus off a removed widget, and lays
     /// a moved row out, only in a frame.
     fn paint() {
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        pump(200);
+    }
+
+    /// Run the main loop for `millis`.
+    fn pump(millis: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
         while std::time::Instant::now() < until {
             glib::MainContext::default().iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// The pointer of the private X server, moved by XTEST so that presses
+    /// go through GTK's own gestures.
+    struct Pointer {
+        x: x11rb::rust_connection::RustConnection,
+        root: u32,
+    }
+
+    impl Pointer {
+        fn new() -> Self {
+            use x11rb::connection::Connection;
+            let (x, screen) = x11rb::connect(None).expect("the private X server");
+            let root = x.setup().roots[screen].root;
+            Self { x, root }
+        }
+
+        fn send(&self, kind: u8, button: u8, x: f64, y: f64) {
+            use x11rb::protocol::xtest::ConnectionExt;
+            self.x
+                .xtest_fake_input(kind, button, 0, self.root, x as i16, y as i16, 0)
+                .unwrap()
+                .check()
+                .unwrap();
+            pump(30);
+        }
+
+        fn move_to(&self, (x, y): (f64, f64)) {
+            self.send(x11rb::protocol::xproto::MOTION_NOTIFY_EVENT, 0, x, y);
+        }
+
+        fn press(&self) {
+            self.send(x11rb::protocol::xproto::BUTTON_PRESS_EVENT, 1, 0.0, 0.0);
+        }
+
+        fn release(&self) {
+            self.send(x11rb::protocol::xproto::BUTTON_RELEASE_EVENT, 1, 0.0, 0.0);
+        }
+
+        /// Where the middle of `widget` is on the screen, measured with a
+        /// motion over its window.
+        fn middle_of(&self, window: &gtk::Window, widget: &gtk::Widget) -> (f64, f64) {
+            let seen = Rc::new(Cell::new(None));
+            let motion = gtk::EventControllerMotion::new();
+            motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+            {
+                let seen = seen.clone();
+                motion.connect_motion(move |_, x, y| seen.set(Some((x, y))));
+            }
+            window.add_controller(motion.clone());
+            self.move_to((31.0, 31.0));
+            self.move_to((30.0, 30.0));
+            window.remove_controller(&motion);
+            let (x, y) = seen.get().expect("the window saw the pointer");
+            let bounds = widget.compute_bounds(window).unwrap();
+            (
+                30.0 - x + f64::from(bounds.x() + bounds.width() / 2.0),
+                30.0 - y + f64::from(bounds.y() + bounds.height() / 2.0),
+            )
+        }
+    }
+
+    /// What a press does to the widget under it.
+    #[derive(Clone, Copy, Debug)]
+    enum Press {
+        Click,
+        /// Move past the drag distance, staying on the widget.
+        Drag,
+        /// Stay still past the long-press time.
+        Hold,
+    }
+
+    /// Through the panel's own gestures: whether the widget pressed still
+    /// gets its click, and whether a toggle was picked up. Editing is on
+    /// if `editable`, and the press is on toggle `a`, else on a button of
+    /// the panel that is no toggle.
+    fn press_in_panel(editable: bool, on_toggle: bool, press: Press) -> (bool, bool) {
+        let fixture = DragFixture::new(&[("a", "A"), ("b", "B")]);
+        fixture.settings.set_boolean("editable", editable).unwrap();
+        let overlay = fixture.window.child().and_downcast::<gtk::Overlay>();
+        let overlay = overlay.unwrap();
+        let other = gtk::Button::with_label("Not a toggle");
+        overlay
+            .child()
+            .and_downcast::<gtk::Box>()
+            .unwrap()
+            .append(&other);
+        fixture.grid.take_drags_in(&overlay);
+        paint();
+        let button = if on_toggle {
+            fixture.tiles[0].button.clone().upcast::<gtk::Button>()
+        } else {
+            other
+        };
+        let clicked = Rc::new(Cell::new(false));
+        {
+            let clicked = clicked.clone();
+            button.connect_clicked(move |_| clicked.set(true));
+        }
+        let pointer = Pointer::new();
+        let (x, y) = pointer.middle_of(&fixture.window, button.upcast_ref());
+        pointer.move_to((x, y));
+        pointer.press();
+        match press {
+            Press::Click => {}
+            Press::Drag => pointer.move_to((x + QS_DRAG_DISTANCE + 4.0, y)),
+            // GTK's long press takes 500 ms.
+            Press::Hold => pump(700),
+        }
+        let held = fixture.grid.is_held();
+        pointer.release();
+        fixture.window.destroy();
+        (clicked.get(), held)
+    }
+
+    /// Only a toggle that is picked up takes the pointer from the widget
+    /// under it.
+    fn only_a_picked_up_toggle_takes_the_pointer() {
+        for (editable, on_toggle, press) in [
+            (false, true, Press::Drag),
+            (false, false, Press::Drag),
+            (true, false, Press::Drag),
+            (true, false, Press::Hold),
+        ] {
+            assert_eq!(
+                press_in_panel(editable, on_toggle, press),
+                (true, false),
+                "{press:?}, editable {editable}, on a toggle {on_toggle}"
+            );
+        }
+        assert_eq!(press_in_panel(true, true, Press::Click), (true, false));
+        assert_eq!(press_in_panel(true, true, Press::Drag), (false, true));
+        assert_eq!(press_in_panel(true, true, Press::Hold), (false, true));
     }
 
     /// A toggle dropped after another takes its place, the others move
@@ -7772,6 +7911,8 @@ mod qs_grid_tests {
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::default());
+        // First: the others leave their windows open over its pointer.
+        only_a_picked_up_toggle_takes_the_pointer();
         dropping_a_toggle_reorders_the_grid();
         a_cancelled_drag_changes_nothing();
         the_others_move_aside_while_a_toggle_is_held();
