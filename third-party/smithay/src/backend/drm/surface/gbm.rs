@@ -41,185 +41,6 @@ impl ScanoutFb {
     }
 }
 
-/// A client's framebuffer placed on a KMS overlay plane alongside the primary plane.
-#[derive(Debug)]
-pub struct OverlayPlane {
-    /// Handle of the overlay plane.
-    pub handle: plane::Handle,
-    /// Source rectangle in buffer coordinates.
-    pub src: Rectangle<f64, crate::utils::Buffer>,
-    /// Destination rectangle on the CRTC.
-    pub dst: Rectangle<i32, Physical>,
-    /// Transform of the framebuffer.
-    pub transform: Transform,
-    /// Opacity of the plane.
-    pub alpha: f32,
-    /// Framebuffer to scan out on the plane.
-    pub fb: Arc<GbmFramebuffer>,
-    /// Dropped once another flip replaces it on the plane or frames are discarded/reset.
-    pub keep_alive: Box<dyn Any + Send>,
-}
-
-#[derive(Debug)]
-struct SharedFb(Arc<GbmFramebuffer>);
-
-impl AsRef<framebuffer::Handle> for SharedFb {
-    fn as_ref(&self) -> &framebuffer::Handle {
-        (*self.0).as_ref()
-    }
-}
-
-#[derive(Debug)]
-struct OverlayEntry<F> {
-    handle: plane::Handle,
-    src: Rectangle<f64, crate::utils::Buffer>,
-    dst: Rectangle<i32, Physical>,
-    transform: Transform,
-    alpha: f32,
-    fb: F,
-    _keep_alive: Box<dyn Any + Send>,
-}
-
-impl From<OverlayPlane> for OverlayEntry<SharedFb> {
-    fn from(plane: OverlayPlane) -> Self {
-        Self {
-            handle: plane.handle,
-            src: plane.src,
-            dst: plane.dst,
-            transform: plane.transform,
-            alpha: plane.alpha,
-            fb: SharedFb(plane.fb),
-            _keep_alive: plane.keep_alive,
-        }
-    }
-}
-
-impl<F: AsRef<framebuffer::Handle>> OverlayEntry<F> {
-    fn as_plane_state(&self) -> PlaneState<'_> {
-        PlaneState {
-            handle: self.handle,
-            config: Some(PlaneConfig {
-                src: self.src,
-                dst: self.dst,
-                transform: self.transform,
-                alpha: self.alpha,
-                damage_clips: None,
-                fb: *self.fb.as_ref(),
-                fence: None,
-            }),
-        }
-    }
-}
-
-/// Tracks placed overlay framebuffers and their keep-alives across pending,
-/// active and reset states, and clears previously active planes when unplaced.
-#[derive(Debug)]
-struct OverlayState<F> {
-    current: Vec<OverlayEntry<F>>,
-    pending: Vec<OverlayEntry<F>>,
-    retired: Vec<plane::Handle>,
-}
-
-impl<F> Default for OverlayState<F> {
-    fn default() -> Self {
-        Self {
-            current: Vec::new(),
-            pending: Vec::new(),
-            retired: Vec::new(),
-        }
-    }
-}
-
-impl<F: AsRef<framebuffer::Handle>> OverlayState<F> {
-    fn has_active_or_retired(&self) -> bool {
-        !self.current.is_empty() || !self.pending.is_empty() || !self.retired.is_empty()
-    }
-
-    fn push_cleared<'a>(
-        &self,
-        states: &mut Vec<PlaneState<'a>>,
-        handles: impl Iterator<Item = plane::Handle>,
-    ) {
-        for handle in handles {
-            if !states.iter().any(|state| state.handle == handle) {
-                states.push(PlaneState { handle, config: None });
-            }
-        }
-    }
-
-    fn test_plane_states<'a>(
-        &self,
-        primary: PlaneState<'a>,
-        overlays: impl IntoIterator<Item = PlaneState<'a>>,
-    ) -> Vec<PlaneState<'a>> {
-        let mut states = vec![primary];
-        for overlay in overlays {
-            if !states.iter().any(|state| state.handle == overlay.handle) {
-                states.push(overlay);
-            }
-        }
-        self.push_cleared(
-            &mut states,
-            self.current
-                .iter()
-                .map(|entry| entry.handle)
-                .chain(self.pending.iter().map(|entry| entry.handle))
-                .chain(self.retired.iter().copied()),
-        );
-        states
-    }
-
-    fn commit_plane_states<'a>(
-        &'a self,
-        primary: PlaneState<'a>,
-        overlays: &'a [OverlayEntry<F>],
-    ) -> Vec<PlaneState<'a>> {
-        let mut states = Vec::with_capacity(1 + overlays.len() + self.current.len() + self.retired.len());
-        states.push(primary);
-        for overlay in overlays {
-            states.push(overlay.as_plane_state());
-        }
-        self.push_cleared(
-            &mut states,
-            self.current
-                .iter()
-                .map(|entry| entry.handle)
-                .chain(self.retired.iter().copied()),
-        );
-        states
-    }
-
-    fn mark_submitted(&mut self, overlays: Vec<OverlayEntry<F>>) {
-        self.pending = overlays;
-        self.retired.clear();
-    }
-
-    fn frame_submitted(&mut self) {
-        let previous = std::mem::replace(&mut self.current, std::mem::take(&mut self.pending));
-        drop(previous);
-    }
-
-    fn retire_entries(&mut self, entries: impl IntoIterator<Item = OverlayEntry<F>>) {
-        for entry in entries {
-            if !self.retired.contains(&entry.handle) {
-                self.retired.push(entry.handle);
-            }
-        }
-    }
-
-    fn discard_pending(&mut self) {
-        let pending = std::mem::take(&mut self.pending);
-        self.retire_entries(pending);
-    }
-
-    fn reset(&mut self) {
-        let pending = std::mem::take(&mut self.pending);
-        let current = std::mem::take(&mut self.current);
-        self.retire_entries(pending);
-        self.retire_entries(current);
-    }
-}
-
 /// A frame that [`GbmBufferedSurface::flip_framebuffer_async`] did not submit, handed back whole.
 #[derive(Debug)]
 pub struct RefusedFlip<U, E: std::error::Error + Send + Sync + 'static> {
@@ -238,7 +59,6 @@ struct QueuedFb<U> {
     fb: ScanoutFb,
     sync: Option<SyncPoint>,
     damage: Option<Vec<Rectangle<i32, Physical>>>,
-    overlays: Vec<OverlayEntry<SharedFb>>,
     user_data: U,
 }
 
@@ -249,7 +69,6 @@ pub struct GbmBufferedSurface<A: Allocator<Buffer = GbmBuffer> + 'static, U> {
     pending_fb: Option<(ScanoutFb, U)>,
     queued_fb: Option<QueuedFb<U>>,
     next_fb: Option<Slot<GbmBuffer>>,
-    overlays: OverlayState<SharedFb>,
     swapchain: Swapchain<A>,
     drm: Arc<DrmSurface>,
     is_opaque: bool,
@@ -306,7 +125,6 @@ where
                         pending_fb: None,
                         queued_fb: None,
                         next_fb: None,
-                        overlays: OverlayState::default(),
                         swapchain,
                         drm,
                         is_opaque,
@@ -533,41 +351,6 @@ where
             .map_err(Error::DrmError)
     }
 
-    /// Test an atomic plane configuration combining the primary plane's next (or current)
-    /// framebuffer with the given overlay `PlaneState` entries, clearing any previously active
-    /// overlay planes not listed in `overlays`.
-    ///
-    /// *Note*: The legacy drm api has no such test; this always fails for legacy surfaces.
-    pub fn test_planes<'a>(
-        &self,
-        overlays: impl IntoIterator<Item = PlaneState<'a>>,
-    ) -> Result<(), Error<A::Error>> {
-        if self.drm.is_legacy() {
-            return Err(Error::NoSupportedPlaneFormat);
-        }
-        let fb = self
-            .next_fb
-            .as_ref()
-            .and_then(|slot| slot.userdata().get::<GbmFramebuffer>())
-            .map(|fb| *fb.as_ref())
-            .unwrap_or_else(|| self.current_fb.handle());
-        let (w, h) = self.pending_mode().size();
-        let primary = PlaneState {
-            handle: self.drm.plane(),
-            config: Some(PlaneConfig {
-                src: Rectangle::from_size((i32::from(w), i32::from(h)).into()).to_f64(),
-                dst: Rectangle::from_size((i32::from(w), i32::from(h)).into()),
-                transform: Transform::Normal,
-                alpha: 1.0,
-                damage_clips: None,
-                fb,
-                fence: None,
-            }),
-        };
-        let states = self.overlays.test_plane_states(primary, overlays);
-        self.drm.test_state(states, false).map_err(Error::DrmError)
-    }
-
     /// Queues the current buffer for rendering.
     ///
     /// Returns [`Error::NoBuffer`] in case [`GbmBufferedSurface::next_buffer`] has not been called
@@ -585,27 +368,8 @@ where
         damage: Option<Vec<Rectangle<i32, Physical>>>,
         user_data: U,
     ) -> Result<(), Error<A::Error>> {
-        self.queue_buffer_with_overlays(sync, damage, Vec::new(), user_data)
-    }
-
-    /// Queues the current buffer for rendering together with placed overlay planes.
-    ///
-    /// Each [`OverlayPlane`]'s framebuffer and keep-alive are retained until the next flip replaces
-    /// them or frames are discarded/reset. Any previously active overlay planes absent from
-    /// `overlays` are cleared in the same atomic commit/page-flip.
-    #[profiling::function]
-    pub fn queue_buffer_with_overlays(
-        &mut self,
-        sync: Option<SyncPoint>,
-        damage: Option<Vec<Rectangle<i32, Physical>>>,
-        overlays: Vec<OverlayPlane>,
-        user_data: U,
-    ) -> Result<(), Error<A::Error>> {
         if !self.drm.is_active() {
             return Err(Error::<A::Error>::DrmError(DrmError::DeviceInactive));
-        }
-        if !overlays.is_empty() && self.drm.is_legacy() {
-            return Err(Error::NoSupportedPlaneFormat);
         }
 
         let next_fb = self.next_fb.take().ok_or(Error::<A::Error>::NoBuffer)?;
@@ -616,7 +380,6 @@ where
             fb: ScanoutFb::Swapchain(next_fb),
             sync,
             damage,
-            overlays: overlays.into_iter().map(OverlayEntry::from).collect(),
             user_data,
         });
         if self.pending_fb.is_none() {
@@ -653,7 +416,6 @@ where
             },
             sync: None,
             damage: None,
-            overlays: Vec::new(),
             user_data,
         });
         if self.pending_fb.is_none() {
@@ -677,11 +439,7 @@ where
         keep_alive: Box<dyn Any + Send>,
         user_data: U,
     ) -> Result<(), Box<RefusedFlip<U, A::Error>>> {
-        let flip = if self.pending_fb.is_some()
-            || self.queued_fb.is_some()
-            || self.overlays.has_active_or_retired()
-            || self.drm.commit_pending()
-        {
+        let flip = if self.pending_fb.is_some() || self.queued_fb.is_some() || self.drm.commit_pending() {
             Err(None)
         } else {
             let (w, h) = self.drm.pending_mode().size();
@@ -731,7 +489,6 @@ where
     pub fn discard_pending_frames(&mut self) -> Vec<U> {
         let mut discarded = Vec::with_capacity(2);
         self.next_fb = None;
-        self.overlays.discard_pending();
         if let Some((_fb, user_data)) = self.pending_fb.take() {
             discarded.push(user_data);
         }
@@ -753,7 +510,6 @@ where
     pub fn frame_submitted(&mut self) -> Result<Option<U>, Error<A::Error>> {
         if let Some((mut pending, user_data)) = self.pending_fb.take() {
             std::mem::swap(&mut pending, &mut self.current_fb);
-            self.overlays.frame_submitted();
             if self.queued_fb.is_some() {
                 self.submit()?;
             }
@@ -770,7 +526,6 @@ where
             fb,
             sync,
             damage,
-            overlays,
             user_data,
         } = self.queued_fb.take().unwrap();
         let mode = self.drm.pending_mode();
@@ -817,23 +572,20 @@ where
             }),
         };
 
-        let plane_states = self.overlays.commit_plane_states(plane_state, &overlays);
         let flip = if self.drm.commit_pending() {
-            self.drm.commit(plane_states, true)
+            self.drm.commit([plane_state], true)
         } else {
-            self.drm.page_flip(plane_states, true)
+            self.drm.page_flip([plane_state], true)
         };
         if flip.is_ok() {
             self.pending_fb = Some((fb, user_data));
-            self.overlays.mark_submitted(overlays);
         }
         flip.map_err(Error::DrmError)
     }
 
-    /// Reset the underlying buffers and drop any retained overlay framebuffers.
+    /// Reset the underlying buffers
     pub fn reset_buffers(&mut self) {
-        self.swapchain.reset_buffers();
-        self.overlays.reset();
+        self.swapchain.reset_buffers()
     }
 
     /// Reset the age for all buffers.
@@ -1005,225 +757,5 @@ impl<E: std::error::Error + Send + Sync + 'static> From<Error<E>> for SwapBuffer
             Error::GbmError(err) => SwapBuffersError::ContextLost(Box::new(err)),
             Error::AsDmabufError(err) => SwapBuffersError::ContextLost(Box::new(err)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::num::NonZeroU32;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[derive(Debug)]
-    struct DropCounter(Arc<AtomicUsize>);
-
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[derive(Debug)]
-    struct FakeFb {
-        handle: framebuffer::Handle,
-        drops: Arc<AtomicUsize>,
-    }
-
-    impl AsRef<framebuffer::Handle> for FakeFb {
-        fn as_ref(&self) -> &framebuffer::Handle {
-            &self.handle
-        }
-    }
-
-    impl Drop for FakeFb {
-        fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    fn plane_handle(id: u32) -> plane::Handle {
-        NonZeroU32::new(id).unwrap().into()
-    }
-
-    fn fb_handle(id: u32) -> framebuffer::Handle {
-        NonZeroU32::new(id).unwrap().into()
-    }
-
-    fn primary_state(fb: framebuffer::Handle) -> PlaneState<'static> {
-        PlaneState {
-            handle: plane_handle(1),
-            config: Some(PlaneConfig {
-                src: Rectangle::from_size((1280.0, 800.0).into()).to_f64(),
-                dst: Rectangle::from_size((1280, 800).into()),
-                transform: Transform::Normal,
-                alpha: 1.0,
-                damage_clips: None,
-                fb,
-                fence: None,
-            }),
-        }
-    }
-
-    fn overlay_entry(
-        plane: u32,
-        fb_id: u32,
-        fb_drops: &Arc<AtomicUsize>,
-        ka_drops: &Arc<AtomicUsize>,
-    ) -> OverlayEntry<FakeFb> {
-        OverlayEntry {
-            handle: plane_handle(plane),
-            src: Rectangle::from_size((300.0, 200.0).into()),
-            dst: Rectangle::new((100, 100).into(), (300, 200).into()),
-            transform: Transform::Normal,
-            alpha: 1.0,
-            fb: FakeFb {
-                handle: fb_handle(fb_id),
-                drops: Arc::clone(fb_drops),
-            },
-            _keep_alive: Box::new(DropCounter(Arc::clone(ka_drops))),
-        }
-    }
-
-    #[test]
-    fn overlay_state_carries_placed_overlays_and_clears_unplaced_planes() {
-        let mut state: OverlayState<FakeFb> = OverlayState::default();
-        let fb_drops = Arc::new(AtomicUsize::new(0));
-        let ka_drops = Arc::new(AtomicUsize::new(0));
-
-        let o10 = overlay_entry(10, 100, &fb_drops, &ka_drops);
-        let test_with_10 = state.test_plane_states(primary_state(fb_handle(50)), [o10.as_plane_state()]);
-        assert_eq!(test_with_10.len(), 2);
-        assert_eq!(test_with_10[0].handle, plane_handle(1));
-        assert!(test_with_10[0].config.is_some());
-        assert_eq!(test_with_10[1].handle, plane_handle(10));
-        assert_eq!(test_with_10[1].config.as_ref().unwrap().fb, fb_handle(100));
-
-        let commit_10 = state.commit_plane_states(primary_state(fb_handle(50)), std::slice::from_ref(&o10));
-        assert_eq!(commit_10.len(), 2);
-        drop(test_with_10);
-        drop(commit_10);
-        state.mark_submitted(vec![o10]);
-        state.frame_submitted();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 0);
-
-        // Next frame moves placement to plane 11 and leaves plane 10 unplaced:
-        // both test_plane_states and commit_plane_states must clear plane 10.
-        let o11 = overlay_entry(11, 101, &fb_drops, &ka_drops);
-        let test_with_11 = state.test_plane_states(primary_state(fb_handle(51)), [o11.as_plane_state()]);
-        assert_eq!(test_with_11.len(), 3);
-        assert_eq!(test_with_11[1].handle, plane_handle(11));
-        assert!(test_with_11[1].config.is_some());
-        assert_eq!(test_with_11[2].handle, plane_handle(10));
-        assert!(test_with_11[2].config.is_none());
-        drop(test_with_11);
-
-        let commit_11 = state.commit_plane_states(primary_state(fb_handle(51)), std::slice::from_ref(&o11));
-        assert_eq!(commit_11.len(), 3);
-        assert_eq!(commit_11[2].handle, plane_handle(10));
-        assert!(commit_11[2].config.is_none());
-        drop(commit_11);
-
-        state.mark_submitted(vec![o11]);
-        // Frame 10's buffer stays alive until frame_submitted completes the flip.
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 0);
-        state.frame_submitted();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 1);
-
-        // Next frame places nothing: plane 11 must be cleared alongside primary.
-        let commit_none = state.commit_plane_states(primary_state(fb_handle(52)), &[]);
-        assert_eq!(commit_none.len(), 2);
-        assert_eq!(commit_none[0].handle, plane_handle(1));
-        assert_eq!(commit_none[1].handle, plane_handle(11));
-        assert!(commit_none[1].config.is_none());
-        drop(commit_none);
-
-        state.mark_submitted(Vec::new());
-        state.frame_submitted();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 2);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 2);
-        assert!(!state.has_active_or_retired());
-    }
-
-    #[test]
-    fn overlay_keep_alive_is_retained_until_replaced_discarded_or_reset() {
-        let mut state: OverlayState<FakeFb> = OverlayState::default();
-        let fb_drops = Arc::new(AtomicUsize::new(0));
-        let ka_drops = Arc::new(AtomicUsize::new(0));
-
-        // Frame 1 becomes current.
-        state.mark_submitted(vec![overlay_entry(10, 100, &fb_drops, &ka_drops)]);
-        state.frame_submitted();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 0);
-
-        // Frame 2 is pending; discard_pending drops Frame 2 while retaining Frame 1.
-        state.mark_submitted(vec![overlay_entry(11, 101, &fb_drops, &ka_drops)]);
-        state.discard_pending();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 1);
-
-        // Reset drops current Frame 1 and retires plane 10 alongside discarded pending plane 11.
-        state.reset();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 2);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 2);
-        assert!(state.has_active_or_retired());
-
-        // A failed commit does not clear retired planes 10 and 11.
-        let commit_none = state.commit_plane_states(primary_state(fb_handle(52)), &[]);
-        assert_eq!(commit_none.len(), 3);
-        assert_eq!(commit_none[1].handle, plane_handle(11));
-        assert!(commit_none[1].config.is_none());
-        assert_eq!(commit_none[2].handle, plane_handle(10));
-        assert!(commit_none[2].config.is_none());
-        drop(commit_none);
-        assert!(state.has_active_or_retired());
-
-        // Once submitted successfully, retired planes 10 and 11 are cleared.
-        state.mark_submitted(Vec::new());
-        state.frame_submitted();
-        assert!(!state.has_active_or_retired());
-    }
-
-    #[test]
-    fn overlay_discard_and_reset_retire_pending_planes_so_next_commit_clears_them() {
-        let mut state: OverlayState<FakeFb> = OverlayState::default();
-        let fb_drops = Arc::new(AtomicUsize::new(0));
-        let ka_drops = Arc::new(AtomicUsize::new(0));
-
-        // A pending flip on plane 11 (without a current overlay) discarded by
-        // discard_pending must retire plane 11 so the next test and commit clear it.
-        state.mark_submitted(vec![overlay_entry(11, 101, &fb_drops, &ka_drops)]);
-        state.discard_pending();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 1);
-        assert!(state.has_active_or_retired());
-        let commit_after_discard = state.commit_plane_states(primary_state(fb_handle(52)), &[]);
-        assert_eq!(commit_after_discard.len(), 2);
-        assert_eq!(commit_after_discard[1].handle, plane_handle(11));
-        assert!(commit_after_discard[1].config.is_none());
-        drop(commit_after_discard);
-
-        state.mark_submitted(Vec::new());
-        state.frame_submitted();
-        assert!(!state.has_active_or_retired());
-
-        // A pending flip on plane 12 retired by reset must also be cleared on the next commit.
-        state.mark_submitted(vec![overlay_entry(12, 102, &fb_drops, &ka_drops)]);
-        state.reset();
-        assert_eq!(fb_drops.load(Ordering::SeqCst), 2);
-        assert_eq!(ka_drops.load(Ordering::SeqCst), 2);
-        assert!(state.has_active_or_retired());
-        let test_after_reset = state.test_plane_states(primary_state(fb_handle(53)), []);
-        assert_eq!(test_after_reset.len(), 2);
-        assert_eq!(test_after_reset[1].handle, plane_handle(12));
-        assert!(test_after_reset[1].config.is_none());
-        drop(test_after_reset);
-        let commit_after_reset = state.commit_plane_states(primary_state(fb_handle(53)), &[]);
-        assert_eq!(commit_after_reset.len(), 2);
-        assert_eq!(commit_after_reset[1].handle, plane_handle(12));
-        assert!(commit_after_reset[1].config.is_none());
     }
 }

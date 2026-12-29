@@ -345,7 +345,7 @@ fn found(s: &Search, height: f32) -> El {
     if !others {
         return page;
     }
-    let above = if tiles_shown > 0 {
+    let above = if apps > 0 {
         results_height()
     } else {
         entry_height()

@@ -31,7 +31,6 @@ use crate::notices::{Icon, Notice, Player};
 use crate::pad_osd::{Pad, PadAsk};
 use crate::parts;
 use crate::pie::Wait;
-use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
 use crate::sensors::Follow;
 use crate::services::Ask;
@@ -888,6 +887,8 @@ pub enum Cmd {
     CloseOverview,
     /// Goes to the column on the right of the strip, or with -1 to the one on the left.
     Column(i32),
+    StripScroll(tuna_shell_control::features::strip_scroll::StripScroll),
+    FocusWorkspace(u32),
     LayoutTour(crate::layout_guide::Answer),
     CloseShortcuts,
     /// The same, and takes a layout's tour once the list is gone.
@@ -943,10 +944,8 @@ pub enum Cmd {
     /// Quick settings have been opened.
     QuickOpened,
     QuickClosed,
-    /// Hides this toggle of quick settings, or shows it again.
-    HideTile(String, bool),
-    /// Moves it within its group.
-    MoveTile(String, QsMove),
+    /// The order and the hidden toggles of quick settings, as the user made them.
+    ArrangeTiles(Tiles),
     /// The slider of the volume (true) or the microphone was let go.
     Slid(bool),
     /// Ends all sharing of the screen.

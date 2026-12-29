@@ -78,7 +78,6 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | battery-pill | – | 1.5 | 2.5 |
 | days-beside-week-numbers | – | 1.1 | 1.9 |
 | own-quick-settings | – | 2.7 | 4.0 |
-| quick-settings-editor | – | 6.3 | 8.7 |
 | clipboard | – | 4.2 | 6.0 |
 | store-pages | – | 3.3 | 3.7 |
 | uninstall | – | 5.2 | 7.3 |
@@ -143,7 +142,7 @@ Measured in CI run 51709523915, % of visibly different pixels:
 | dash | 0.0 | input-switcher | 2.0 | dock-floating | 0.1 |
 | search-results | 1.2 | on-screen-keyboard | 0.5 | days-beside-week-numbers | 2.9 |
 | app-grid | 1.9 | polkit | 2.2 | own-quick-settings | 2.1 |
-| desktop-windows | 0.0 | polkit-wrong | 2.6 | quick-settings-editor | 5.4 |
+| desktop-windows | 0.0 | polkit-wrong | 2.6 | | |
 | switcher | 1.8 | keyring | 4.9 | window-ready | 2.9 |
 | overview-windows | 0.1 | app-menu | 2.6 | network-login | 2.3 |
 | overview-hover | 0.1 | app-grid-page | 0.9 | drive | 2.9 |

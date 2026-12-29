@@ -185,9 +185,6 @@ pub struct DrmOutput {
     /// Scans out fullscreen client buffers, with `TUNA_DIRECT_SCANOUT=1`
     /// (#1045).
     pub(crate) direct_scanout: Option<direct_scanout::DirectScanout>,
-    /// Scans out non-fullscreen client buffers onto KMS overlay planes,
-    /// with `TUNA_OVERLAY_PLANES=1` (#3503, ADR 0031).
-    pub(crate) overlay_planes: Option<overlay_planes::OverlayPlanes>,
     /// Variable refresh rate, with `TUNA_VRR=1` (#2659).
     pub(crate) vrr: Option<vrr::Vrr>,
     /// The surface trees of the last frame queued with it on.
@@ -339,34 +336,6 @@ impl DrmOutput {
             .frame(surface, gbm, renderer, conditions, scene)
     }
 
-    /// Decide and atomically test KMS overlay plane placements for `elements`
-    /// ([`overlay_planes`]), when `TUNA_OVERLAY_PLANES=1`.
-    #[expect(clippy::too_many_arguments)]
-    pub(crate) fn overlay_planes_frame(
-        &mut self,
-        gbm: &GbmDevice<DrmDeviceFd>,
-        renderer: &mut GlesRenderer,
-        magnifier: bool,
-        tinted: bool,
-        signature: &crate::native_repaint::FrameSignature,
-        pass: usize,
-        elements: &[crate::scaled_surface::ScaledSurface],
-        scale: f64,
-        colors: &crate::color_render::ColorFrame,
-        blurred: &[crate::background_blur::Behind],
-    ) -> Option<overlay_planes::FramePlan> {
-        let surface = self.surface.as_ref()?;
-        let conditions = direct_scanout::Conditions {
-            crtc_lit: self.last_frame.is_some() && !surface.surface().commit_pending(),
-            magnifier,
-            hdr: self.color_mode == crate::display_config::ColorMode::Bt2100,
-            tinted,
-        };
-        Some(self.overlay_planes.as_mut()?.frame(
-            surface, gbm, renderer, conditions, signature, pass, elements, scale, colors, blurred,
-        ))
-    }
-
     /// Decide variable refresh rate ([`vrr`]) for the frame about to be
     /// queued, whose pass `scene` shows only `window`.
     pub(crate) fn vrr_frame(
@@ -451,9 +420,6 @@ impl DrmOutput {
         if let Some(direct) = &mut self.direct_scanout {
             direct.stopped();
         }
-        if let Some(overlays) = &mut self.overlay_planes {
-            overlays.stopped();
-        }
     }
 
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
@@ -473,9 +439,6 @@ impl DrmOutput {
             eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
         }
         self.surface_mut().reset_buffers();
-        if let Some(overlays) = &mut self.overlay_planes {
-            overlays.release_claims();
-        }
         self.enabled = false;
         self.mirror_of = None;
         self.rollback_mode = None;
@@ -800,7 +763,6 @@ fn discover_output(
             &surface.surface().plane_info().formats,
         )
     });
-    let overlay_planes = overlay_planes::OverlayPlanes::from_env(&name, &surface);
     let vrr = vrr::Vrr::from_env(&name, &surface, handle);
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
@@ -872,7 +834,6 @@ fn discover_output(
         tint_fallback: false,
         cursor_plane: None,
         direct_scanout,
-        overlay_planes,
         vrr,
         vrr_shows: Vec::new(),
     }))
@@ -949,9 +910,6 @@ pub struct DrmBackend {
     privacy_write: Option<bool>,
     /// Connectors `TUNA_DEBUG_LEASE_CONNECTORS` keeps off the desktop for lease.
     lease_names: Vec<String>,
-    /// A deferred `frame_submitted()` -> `submit()` failed and dropped its frame,
-    /// so the runtime owes a repaint on the next tick.
-    deferred_frame_owed: bool,
 }
 
 /// Connectors a hotplug rescan found connected or gone, by name.
@@ -1221,9 +1179,6 @@ impl DrmBackend {
                         },
                     )?;
                     output.surface = Some(scanout);
-                    if let Some(overlays) = &mut output.overlay_planes {
-                        overlays.reclaim(output.surface.as_ref().expect("just set"));
-                    }
                     if output.recovery_hdr {
                         let size = (output.size.w, output.size.h).into();
                         let hdr = crate::color_output::HdrBuffer::new(renderer, size)
@@ -1285,9 +1240,6 @@ impl DrmBackend {
                     flip.discarded();
                 }
                 drop(surface);
-            }
-            if let Some(overlays) = &mut output.overlay_planes {
-                overlays.release_claims();
             }
             output.recovery_hdr |= output.hdr_buffer.take().is_some();
             output.pending = false;
@@ -1536,7 +1488,6 @@ impl DrmBackend {
             privacy_read_pending: None,
             privacy_write: None,
             lease_names,
-            deferred_frame_owed: false,
         };
         // With every connector for lease there is no layout to apply.
         if backend.outputs.is_empty() {
@@ -1887,10 +1838,6 @@ impl DrmBackend {
             out.reset_cursor_plane();
             if !out.enabled {
                 out.surface_mut().reset_buffers();
-                if let Some(overlays) = &mut out.overlay_planes {
-                    let surface = out.surface.as_ref().expect("DRM surface is available");
-                    overlays.reclaim(surface);
-                }
                 out.pending = false;
                 out.reset_scanout();
             }
@@ -2606,22 +2553,9 @@ impl DrmBackend {
                 let index = self.outputs.iter().position(|o| o.crtc == crtc)?;
                 let out = &mut self.outputs[index];
                 let flip = match out.surface_mut().frame_submitted() {
-                    Ok(flip) => {
-                        if let Some(overlays) = &mut out.overlay_planes {
-                            overlays.frame_submitted();
-                        }
-                        flip
-                    }
+                    Ok(flip) => flip,
                     Err(e) => {
                         eprintln!("tuna-compositor: drm: frame_submitted: {e}");
-                        recover_deferred_overlay_failure(
-                            out.overlay_planes.as_mut(),
-                            &mut out.last_frame,
-                            &mut out.damage_tracker,
-                            &mut self.deferred_frame_owed,
-                            &e,
-                        );
-                        out.vrr_commit_failed(&e.to_string());
                         if let Some(renderer) = self.renderer.as_mut() {
                             let mut probe = crate::gpu_reset::RendererResetProbe::new(
                                 renderer,
@@ -3119,24 +3053,6 @@ impl DrmBackend {
         (!outputs.is_empty()).then_some(outputs)
     }
 
-    /// Whether a deferred flip failed inside `on_drm_event` (`frame_submitted()`),
-    /// requiring a repaint on the next tick.
-    pub fn take_frame_owed(&mut self) -> bool {
-        std::mem::take(&mut self.deferred_frame_owed)
-    }
-
-    /// Each output's overlay planes for the state file, `None` without
-    /// `TUNA_OVERLAY_PLANES=1`.
-    pub fn overlay_planes(&self) -> Option<Vec<serde_json::Value>> {
-        let outputs: Vec<_> = self
-            .outputs
-            .iter()
-            .filter_map(|out| out.overlay_planes.as_ref())
-            .map(|overlays| overlays.snapshot())
-            .collect();
-        (!outputs.is_empty()).then_some(outputs)
-    }
-
     /// Each output's variable refresh rate for the state file, `None`
     /// without `TUNA_VRR=1`.
     pub fn vrr(&self) -> Option<Vec<serde_json::Value>> {
@@ -3171,26 +3087,6 @@ impl DrmBackend {
     fn sync_shared_outputs(&self) {
         self.shared_pointer.set_outputs(self.output_rects());
     }
-}
-
-/// Recover overlay state and force a full repaint when a deferred
-/// `frame_submitted()` -> `submit()` fails after `queue_buffer_with_overlays`
-/// already skipped placed elements from the primary composite.
-fn recover_deferred_overlay_failure<
-    Fb: AsRef<smithay::reexports::drm::control::framebuffer::Handle>,
->(
-    overlay_planes: Option<&mut overlay_planes::OverlayPlanes<Fb>>,
-    last_frame: &mut Option<crate::native_repaint::FrameSignature>,
-    damage_tracker: &mut Option<smithay::backend::renderer::damage::OutputDamageTracker>,
-    frame_owed: &mut bool,
-    error: &direct_scanout::SurfaceError,
-) {
-    if let Some(overlays) = overlay_planes {
-        let _ = overlays.deferred_commit_failed(error);
-    }
-    *last_frame = None;
-    *damage_tracker = None;
-    *frame_owed = true;
 }
 
 /// Reset KMS, then retire the completions of flips submitted before it:
@@ -3547,88 +3443,5 @@ mod tests {
             "Mesa Intel(R) Graphics (ADL GT2)"
         )));
         assert!(!scanout_keep_mapped(None));
-    }
-
-    #[test]
-    fn deferred_frame_submitted_error_recovers_overlays_and_marks_frame_owed() {
-        use smithay::backend::allocator::{Format, Fourcc, Modifier};
-        use smithay::backend::renderer::damage::OutputDamageTracker;
-        use smithay::backend::renderer::Color32F;
-        use smithay::reexports::drm::control::framebuffer;
-        use smithay::utils::Transform;
-
-        #[derive(Debug)]
-        struct FakeFb(framebuffer::Handle);
-        impl AsRef<framebuffer::Handle> for FakeFb {
-            fn as_ref(&self) -> &framebuffer::Handle {
-                &self.0
-            }
-        }
-
-        let argb = Format {
-            code: Fourcc::Argb8888,
-            modifier: Modifier::Linear,
-        };
-        let mut overlays: overlay_planes::OverlayPlanes<FakeFb> =
-            overlay_planes::OverlayPlanes::for_test(
-                "DP-1",
-                vec![overlay_planes::Plane {
-                    id: 11,
-                    formats: [argb].into_iter().collect(),
-                }],
-            );
-        overlays.queued(
-            vec![overlay_planes::Placement {
-                element: 0,
-                plane: 11,
-            }],
-            vec![(0, 11, argb)],
-            vec![(1, overlay_planes::Reason::NoFreePlane)],
-        );
-
-        let mut last_frame = Some(crate::native_repaint::FrameSignature {
-            effects: Vec::new(),
-            size: (1280, 800),
-            location: (0, 0),
-            scale: 1.0,
-            transform: 0,
-            locked: false,
-            background: Color32F::BLACK,
-            blank_alpha: 0.0,
-            accent: [0.0; 3],
-            decor: Vec::new(),
-            under_tile: 0,
-            dimmed: Vec::new(),
-            groups: Vec::new(),
-        });
-        let mut damage_tracker = Some(OutputDamageTracker::new(
-            (1280, 800),
-            1.0,
-            Transform::Normal,
-        ));
-        let mut frame_owed = false;
-        let err =
-            direct_scanout::SurfaceError::GbmError(std::io::Error::from_raw_os_error(libc::EINVAL));
-
-        super::recover_deferred_overlay_failure(
-            Some(&mut overlays),
-            &mut last_frame,
-            &mut damage_tracker,
-            &mut frame_owed,
-            &err,
-        );
-
-        assert!(frame_owed);
-        assert!(last_frame.is_none());
-        assert!(damage_tracker.is_none());
-        let snap = overlays.snapshot();
-        assert_eq!(snap["in_use"], false);
-        assert_eq!(
-            snap["composited"],
-            serde_json::json!([
-                {"element": 0, "reason": "Refused"},
-                {"element": 1, "reason": "NoFreePlane"},
-            ])
-        );
     }
 }

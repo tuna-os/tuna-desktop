@@ -29,6 +29,11 @@
 - cargo:strip_position_bar_draws_the_part_in_view
 - cargo:strip_position_bar_names_the_column_and_the_range
 - proof:G-SCROLL-PANEL-WHEEL
+- proof:G-SCROLL-STRIP-SCROLLBAR
+- cargo:the_position_indicator_scrolls_the_strip_like_a_scrollbar
+- cargo:rows_shrink_to_fit_the_bar
+- cargo:pressing_the_thumb_drags_it_one_to_one
+- cargo:dragging_the_thumb_scrolls_the_strip_and_letting_go_settles_it
 - cargo:panel_wheel_steps_focus_the_neighbouring_column
 - cargo:panel_wheel_steps_along_a_strip_of_several_columns
 - cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
@@ -128,9 +133,6 @@
 - cargo:scroll_floating_window_is_in_the_overview_and_the_window_list
 - cargo:scroll_mode_windows_offer_float_or_tile
 - proof:G-SCROLL-SWIPE
-- proof:G-SCROLL-SWIPE-SPRING
-- cargo:a_vertical_swipe_releases_on_the_switch_spring_with_finger_velocity
-- cargo:a_vertical_swipe_release_crossfades_under_reduced_motion_and_horizontal_keeps_gnome
 - proof:G-SCROLL-SWIPE-FINGERS
 - proof:G-SCROLL-SWIPE-TUNING
 - proof:G-SCROLL-WORKSPACE-SWIPE-FINGERS
@@ -354,7 +356,7 @@ Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window bet
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
-in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces (releasing on the `workspace-switch-animation` spring or `off` from the fingers' velocity, while `easing` keeps GNOME's release; `G-SCROLL-SWIPE-SPRING`) and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
+in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
 on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, with a mark before it in the colour `org.tuna.shell.strip workspace-colors` (empty by default) gives that name, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there, and `open-on-workspace` (empty by default) opens an app on its named workspace without focus, and `workspace-backgrounds` (empty by default) shows a named workspace's own desktop picture instead of GNOME's while it is active, with the lock screen unchanged, and `workspace-directories` (empty by default) starts programs from the overview, the dash, app menus and the Run dialog in the active named workspace's directory, and `workspaces-without-top-bar` (empty by default) hides the top bar on the workspaces it names, where Super+Ctrl+B brings it back for that name only (#2006; G-SCROLL-WS-BACKGROUND, G-SCROLL-WS-DIRECTORY and G-SCROLL-WS-TOP-BAR, which no cited run has passed yet);
 GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);

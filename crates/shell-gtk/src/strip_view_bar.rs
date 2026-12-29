@@ -23,6 +23,7 @@ const TRACK_ALPHA: f64 = 0.35;
 pub struct Bar {
     area: gtk::DrawingArea,
     view: Rc<Cell<Option<StripView>>>,
+    folded: Rc<Cell<bool>>,
 }
 
 impl Bar {
@@ -45,7 +46,11 @@ impl Bar {
                 }
             });
         }
-        Self { area, view }
+        Self {
+            area,
+            view,
+            folded: Rc::default(),
+        }
     }
 
     pub fn widget(&self) -> &gtk::DrawingArea {
@@ -55,6 +60,12 @@ impl Bar {
     /// The view last shown: `None` unless there are columns to move between.
     pub fn view(&self) -> Option<StripView> {
         self.view.get()
+    }
+
+    /// Whether the workspace indicator shows the view in its own rows, so the bar hides.
+    pub fn fold(&self, folded: bool) {
+        self.folded.set(folded);
+        self.area.set_visible(self.view.get().is_some() && !folded);
     }
 
     /// Show `view`, or hide the bar.
@@ -70,7 +81,7 @@ impl Bar {
                 .update_property(&[gtk::accessible::Property::Label(&text)]);
             self.area.queue_draw();
         }
-        self.area.set_visible(view.is_some());
+        self.area.set_visible(view.is_some() && !self.folded.get());
     }
 }
 

@@ -39,7 +39,7 @@ mod tools;
 
 type Sent = async_channel::Receiver<Cmd>;
 
-fn app(id: &str, name: &str) -> App {
+pub fn app(id: &str, name: &str) -> App {
     App {
         id: id.into(),
         name: name.into(),
@@ -221,6 +221,14 @@ impl<T: 'static> Surface<T> {
 }
 
 pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
+    sized_menu(view, s, (766.0, 489.0))
+}
+
+pub fn sized_menu(
+    view: fn(&MenuState, &mut Cx<MenuState>) -> El,
+    s: Session,
+    size: (f32, f32),
+) -> Surface<MenuState> {
     let make = |session, cmds| MenuState {
         session,
         cmds,
@@ -230,7 +238,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         open_notices: Default::default(),
         heights: Default::default(),
         unfolded: None,
-        editing: false,
+        edit: Default::default(),
         tray: None,
         ext: Default::default(),
         clip: Default::default(),
@@ -238,7 +246,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         keyboard: false,
         sender: None,
     };
-    Surface::new(make, view, (766.0, 489.0), s)
+    Surface::new(make, view, size, s)
 }
 
 /// The parts of quick settings that need services.

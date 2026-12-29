@@ -27,8 +27,13 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use tuna_shell_control::MotionPolicy;
+use tuna_shell_control::{MotionPolicy, StripView};
 
+use crate::ws_grid;
+use tuna_shell_control::features::strip_scroll::StripScroll;
+
+/// The height the rows of scroll mode have in the 32px bar.
+const ROOM: f64 = 24.0;
 /// The `.workspace-dot` size.
 const DOT: f64 = 8.0;
 /// `INACTIVE_WORKSPACE_DOT_SCALE`.
@@ -231,6 +236,18 @@ impl Dots {
         self.position.to
     }
 
+    /// How far each workspace is the active one at `now`, for the rows of
+    /// scroll mode: 1 for the active, 0 for the others, between while the
+    /// highlight moves.
+    pub fn expansions(&self, now: f64) -> Vec<f64> {
+        let position = self.position(now);
+        self.dots
+            .iter()
+            .enumerate()
+            .map(|(i, dot)| (1.0 - (i as f64 - position).abs()).clamp(0.0, 1.0) * dot.value(now))
+            .collect()
+    }
+
     /// Every dot as drawn at `now` (`_updateExpansion`).
     pub fn looks(&self, now: f64) -> Vec<DotLook> {
         let live = self.dots.iter().filter(|dot| !Self::removing(dot)).count();
@@ -273,9 +290,23 @@ fn clock_name() -> &'static str {
     }
 }
 
-/// The dots in the Activities button.
+/// What the vertical indicator of scroll mode draws.
+#[derive(Default)]
+struct Rows {
+    expansions: Vec<f64>,
+    active: usize,
+    view: Option<StripView>,
+}
+
+/// The dots in the Activities button: GNOME's horizontal ones, or in scroll
+/// mode one row per workspace, stacked as niri stacks them.
 pub struct Indicator {
     row: gtk::Box,
+    pills: gtk::Box,
+    rows_area: gtk::DrawingArea,
+    rows: Rc<RefCell<Rows>>,
+    request: Rc<RefCell<Option<RequestSink>>>,
+    scrolling: Cell<bool>,
     dots: RefCell<Dots>,
     ticking: Cell<bool>,
     /// The last frame traced.
@@ -284,12 +315,62 @@ pub struct Indicator {
 
 impl Indicator {
     pub fn new(row: gtk::Box) -> Rc<Self> {
+        let pills = gtk::Box::new(gtk::Orientation::Horizontal, row.spacing());
+        pills.set_valign(gtk::Align::Center);
+        row.set_spacing(0);
+        row.append(&pills);
+        let rows = Rc::new(RefCell::<Rows>::default());
+        let rows_area = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::Slider)
+            .focusable(true)
+            .content_width(ws_grid::WIDTH as i32)
+            .content_height(ROOM as i32)
+            .valign(gtk::Align::Fill)
+            .visible(false)
+            .build();
+        rows_area.add_css_class("ws-rows");
+        let request = Rc::<RefCell<Option<RequestSink>>>::default();
+        attach_controls(&rows_area, &rows, &request);
+        {
+            let rows = rows.clone();
+            rows_area.set_draw_func(move |area, cr, w, h| {
+                draw_rows(cr, area.color(), f64::from(w), f64::from(h), &rows.borrow());
+            });
+        }
+        row.append(&rows_area);
         Rc::new(Self {
             row,
+            pills,
+            rows_area,
+            rows,
+            request,
+            scrolling: Cell::new(false),
             dots: RefCell::default(),
             ticking: Cell::new(false),
             last_trace: RefCell::default(),
         })
+    }
+
+    /// Where the indicator sends what the user does to it.
+    pub fn connect_request(&self, sink: impl Fn(ws_grid::Request) + 'static) {
+        self.request.replace(Some(Rc::new(sink)));
+    }
+
+    /// Scroll mode stacks the workspaces: draw them as rows.
+    pub fn set_scrolling(self: &Rc<Self>, scrolling: bool) {
+        if self.scrolling.replace(scrolling) != scrolling {
+            self.rows_area
+                .set_margin_start(if scrolling { ws_grid::GUTTER as i32 } else { 0 });
+            self.apply(now_ms());
+        }
+    }
+
+    /// The strip's view, which the rows of scroll mode show and name.
+    pub fn set_view(&self, view: Option<StripView>) {
+        if self.rows.borrow().view != view {
+            self.rows.borrow_mut().view = view;
+            self.apply(now_ms());
+        }
     }
 
     /// Show the workspaces `pills` describes (`true` the active one).
@@ -348,13 +429,43 @@ impl Indicator {
         });
     }
 
+    fn apply_rows(&self, now: f64) {
+        let expansions = self.dots.borrow().expansions(now);
+        let active = self.dots.borrow().target().round() as usize;
+        let view = self.rows.borrow().view;
+        let name = ws_grid::text(active, expansions.len(), view);
+        let (column, columns) = ws_grid::column_value(view).unwrap_or((1, 1));
+        let value = format!("column {column} of {columns}");
+        self.rows_area.update_property(&[
+            gtk::accessible::Property::ValueMin(1.0),
+            gtk::accessible::Property::ValueMax(f64::from(columns)),
+            gtk::accessible::Property::ValueNow(f64::from(column)),
+            gtk::accessible::Property::ValueText(&value),
+        ]);
+        {
+            let mut rows = self.rows.borrow_mut();
+            rows.expansions = expansions;
+            rows.active = active;
+        }
+        self.rows_area.set_tooltip_text(Some(&name));
+        self.rows_area
+            .update_property(&[gtk::accessible::Property::Label(&name)]);
+        self.rows_area.queue_draw();
+    }
+
     /// Lay the dots out for `now`; returns whether any still move.
     fn apply(&self, now: f64) -> bool {
         let moving = self.dots.borrow_mut().prune(now);
+        self.pills.set_visible(!self.scrolling.get());
+        self.rows_area.set_visible(self.scrolling.get());
+        if self.scrolling.get() {
+            self.apply_rows(now);
+            return moving;
+        }
         let looks = self.dots.borrow().looks(now);
         let position = self.dots.borrow().position(now);
         let active = self.dots.borrow().target().round() as usize;
-        let mut child = self.row.first_child();
+        let mut child = self.pills.first_child();
         for (i, look) in looks.iter().enumerate() {
             let pill = match child.take() {
                 Some(widget) => widget,
@@ -363,7 +474,7 @@ impl Indicator {
                     pill.add_css_class("ws-pill");
                     pill.set_valign(gtk::Align::Center);
                     pill.set_halign(gtk::Align::Center);
-                    self.row.append(&pill);
+                    self.pills.append(&pill);
                     pill.upcast()
                 }
             };
@@ -387,7 +498,7 @@ impl Indicator {
         }
         while let Some(extra) = child {
             child = extra.next_sibling();
-            self.row.remove(&extra);
+            self.pills.remove(&extra);
         }
         if traced() {
             let join =
@@ -405,6 +516,155 @@ impl Indicator {
             }
         }
         moving
+    }
+}
+
+type RequestSink = Rc<dyn Fn(ws_grid::Request)>;
+
+fn attach_controls(
+    area: &gtk::DrawingArea,
+    rows: &Rc<RefCell<Rows>>,
+    request: &Rc<RefCell<Option<RequestSink>>>,
+) {
+    let send = {
+        let request = request.clone();
+        move |what: ws_grid::Request| {
+            let sink = request.borrow().clone();
+            if let Some(sink) = sink {
+                sink(what);
+            }
+        }
+    };
+    let held: Rc<Cell<Option<ws_grid::Drag>>> = Rc::default();
+    let drag = gtk::GestureDrag::new();
+    {
+        let (area, rows, held, send) = (area.clone(), rows.clone(), held.clone(), send.clone());
+        drag.connect_drag_begin(move |gesture, x, y| {
+            let (width, height) = (f64::from(area.width()), f64::from(area.height()));
+            let state = rows.borrow();
+            let layout = ws_grid::rows(state.expansions.len(), state.active, height);
+            let left = (width - ws_grid::WIDTH) / 2.0;
+            let press = ws_grid::press(&layout, height, state.active, state.view, x - left, y);
+            area.grab_focus();
+            match press {
+                ws_grid::Press::Nothing => {}
+                ws_grid::Press::Workspace(index) => {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    send(ws_grid::Request::Workspace(index));
+                }
+                ws_grid::Press::Track(jump) => {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    send(ws_grid::Request::Scroll(jump));
+                }
+                ws_grid::Press::Thumb(thumb) => {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    held.set(Some(thumb));
+                    send(ws_grid::Request::Scroll(StripScroll::Grab));
+                }
+            }
+        });
+    }
+    {
+        let (held, send) = (held.clone(), send.clone());
+        drag.connect_drag_update(move |gesture, dx, _| {
+            let (Some(thumb), Some((x, _))) = (held.get(), gesture.start_point()) else {
+                return;
+            };
+            let width = f64::from(gesture.widget().map_or(0, |area| area.width()));
+            let left = (width - ws_grid::WIDTH) / 2.0;
+            send(ws_grid::Request::Scroll(thumb.to(x + dx - left)));
+        });
+    }
+    {
+        let (held, send) = (held.clone(), send.clone());
+        drag.connect_drag_end(move |_, _, _| {
+            if held.take().is_some() {
+                send(ws_grid::Request::Scroll(StripScroll::Release));
+            }
+        });
+    }
+    area.add_controller(drag.clone());
+
+    let keys = gtk::EventControllerKey::new();
+    {
+        let (rows, held, send, drag) = (rows.clone(), held, send.clone(), drag);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let view = rows.borrow().view;
+            if key == gtk::gdk::Key::Escape && held.take().is_some() {
+                drag.reset();
+                send(ws_grid::Request::Scroll(StripScroll::Cancel));
+                return glib::Propagation::Stop;
+            }
+            let key = match key {
+                gtk::gdk::Key::Left => ws_grid::Key::Left,
+                gtk::gdk::Key::Right => ws_grid::Key::Right,
+                gtk::gdk::Key::Home => ws_grid::Key::Home,
+                gtk::gdk::Key::End => ws_grid::Key::End,
+                _ => return glib::Propagation::Proceed,
+            };
+            match ws_grid::key(key, view) {
+                Some(what) => {
+                    send(what);
+                    send(ws_grid::Request::KeepKeyboard);
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+    }
+    area.add_controller(keys);
+
+    let scroll = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    {
+        let (rows, send) = (rows.clone(), send);
+        scroll.connect_scroll(move |_, dx, dy| {
+            let by = if dy != 0.0 { dy } else { dx };
+            match crate::strip_view::wheel_step(by, rows.borrow().view) {
+                Some(step) => {
+                    send(ws_grid::Request::Column(step));
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+    }
+    area.add_controller(scroll);
+}
+
+fn draw_rows(cr: &gtk::cairo::Context, color: gtk::gdk::RGBA, w: f64, h: f64, rows: &Rows) {
+    let fill = |x: f64, y: f64, width: f64, height: f64, alpha: f64| {
+        let r = height.min(width) / 2.0;
+        let quarter = std::f64::consts::FRAC_PI_2;
+        cr.new_sub_path();
+        cr.arc(x + r, y + r, r, quarter, 3.0 * quarter);
+        cr.arc(x + width - r, y + r, r, -quarter, quarter);
+        cr.close_path();
+        cr.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            f64::from(color.alpha()) * alpha,
+        );
+        let _ = cr.fill();
+    };
+    let layout = ws_grid::rows(rows.expansions.len(), rows.active, h);
+    let top = (h - layout.total_height()) / 2.0;
+    let left = (w - ws_grid::WIDTH) / 2.0;
+    for (i, open) in rows
+        .expansions
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| layout.shown(*i))
+    {
+        let y = top + layout.top(i);
+        fill(left, y, ws_grid::WIDTH, layout.height, ws_grid::TRACK_ALPHA);
+        let (x, width) = rows
+            .view
+            .and_then(|view| crate::strip_view::shown(Some(view)))
+            .map_or((0.0, ws_grid::WIDTH), ws_grid::thumb);
+        fill(left + x, y, width, layout.height, *open);
     }
 }
 

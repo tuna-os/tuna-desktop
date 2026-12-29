@@ -1,6 +1,6 @@
 # P-EX-15
 
-**Behavior:** Editable Quick Settings (Tuna addition ahead of GNOME 51, opt-in): the accessible editor groups toggles, hides and restores them, reorders them, and keeps saved choices across shell restarts; new extension toggles append in registration order
+**Behavior:** Editable Quick Settings (Tuna addition ahead of GNOME 51, opt-in): toggles are edited in place by dragging (reorder in the grid, hide on the tray below, drag back to restore, Escape cancels) and by each toggle's context menu (Move Earlier, Move Later, Hide/Show), and saved choices survive shell restarts; new extension toggles append in registration order
 
 **Status:** deviation
 
@@ -14,13 +14,18 @@
 - proof:G-EXTENSIONS
 - cargo:configured_layout_reorders_known_items_and_appends_unknown_items
 - cargo:stored_layout_applies_only_while_editable
-- cargo:a_move_steps_over_other_categories
+- proof:QS-TOP-ROW
+- cargo:a_move_swaps_with_the_next_shown_toggle
 - cargo:a_move_keeps_an_absent_toggles_place
-- cargo:a_move_past_the_end_of_a_category_changes_nothing
+- cargo:a_move_past_either_end_changes_nothing
+- cargo:a_drop_puts_the_toggle_before_the_slot
+- cargo:a_drop_keeps_hidden_and_absent_toggles_in_place
+- cargo:a_held_toggle_sits_at_the_slot_or_leaves_over_the_tray
+- cargo:hiding_adds_once_and_showing_removes
 
 **Evidence:**
 
 `org.tuna.shell.quick-settings` (`editable` defaults false; `layout` is the ordered ID list; `hidden` is the hidden ID list);
 the GTK shell applies settings live and extension IDs use `extension:<id>:<key>`, one per toggle.
-Nested proofs exercise the editor, restart persistence, and an extension toggle appearing and disappearing.
-The QS-DIM GTK test covers the open editor: it opens with every menu closed, follows toggles and settings that change under it, keeps the keyboard focus and the moved row in view, marks a move with nowhere to go unavailable, shows and hides a toggle through its check box's accessible toggle action, and gives way to the grid when the panel closes.
+Nested proofs drag toggles with real pointer input: Escape cancels, a drop before another toggle saves the order, a drop on the hidden tray hides it, and a drag back from the tray restores it; the order and hidden toggle survive a restart, and an extension toggle comes and goes.
+The QS-DIM GTK test covers the grid's drag and context-menu paths (pick-up closes every menu, the others move aside, cancel saves nothing, a fixed grid has neither) and its dimming. QS-TOP-ROW checks that the top row fits the panel at text scale 1 and 1.5 now that the Edit button is gone.

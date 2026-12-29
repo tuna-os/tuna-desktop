@@ -6132,6 +6132,66 @@ fn panel_wheel_steps_focus_the_neighbouring_column() {
     assert_eq!(f.manager.model().focused(), Some(b));
 }
 
+/// The top bar's position indicator as a scrollbar: a drag moves the view
+/// with the pointer and leaves focus alone, a release settles on a column
+/// and focuses one shown there, Cancel gives the view back, and a jump to
+/// either end focuses the column there.
+#[test]
+fn the_position_indicator_scrolls_the_strip_like_a_scrollbar() {
+    use tuna_shell_control::features::strip_scroll::StripScroll as S;
+    use tuna_shell_control::STRIP_VIEW_SCALE;
+    let mut f = three_windows();
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.set_motion_allowed(false);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Drag { start: 250 }));
+    let halfway = f.manager.strip_offset();
+    assert!(halfway > 0.0 && halfway < 632.0, "{halfway}");
+    assert_eq!(f.manager.strip_view(), halfway, "the view follows at once");
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Cancel));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+    assert!(f.manager.strip_scroll(
+        &mut f.comp.state,
+        S::Drag {
+            start: STRIP_VIEW_SCALE
+        }
+    ));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.strip_scroll(&mut f.comp.state, S::Release));
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.strip_scroll(
+        &mut f.comp.state,
+        S::Jump {
+            start: STRIP_VIEW_SCALE
+        }
+    ));
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert!(f
+        .manager
+        .strip_scroll(&mut f.comp.state, S::Jump { start: 0 }));
+    assert_eq!(f.manager.model().focused(), Some(a));
+
+    f.manager.set_overview_open(true);
+    assert!(!f.manager.strip_scroll(&mut f.comp.state, S::Grab));
+}
+
 /// Super+wheel down/up focuses the workspace below/above, at most once
 /// per niri's 150 ms cooldown.
 #[test]
