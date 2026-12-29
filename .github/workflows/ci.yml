@@ -259,14 +259,15 @@ jobs:
           else
             scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"
           fi
-      # Which reusable workflows a pull request runs
+      # Which reusable workflows a pull request or merge group runs
       # (scripts/ci-select-workflows): the jobs before ci-gate that call
-      # them. Other events run none here; those workflows trigger on push,
-      # schedule and dispatch themselves.
+      # them. A merge group runs runa from this list; the others are pull
+      # request only. Other events run none here; those workflows trigger
+      # on push, schedule and dispatch themselves.
       - name: Select reusable workflows
         id: workflows
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           if [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
@@ -7132,9 +7133,11 @@ jobs:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml
 
+  # In the merge queue only: once per queued change instead of on every push
+  # of a pull request. No ruleset requires it, so the queue does not wait.
   runa:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'runa') }}
     permissions:
       contents: read
     uses: $/.github/workflows/runa-gpu.yml

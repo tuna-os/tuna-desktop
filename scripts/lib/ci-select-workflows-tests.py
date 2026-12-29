@@ -114,6 +114,9 @@ class WorkflowSync(unittest.TestCase):
         for name, job in self.callers.items():
             selected = ("github.event_name == 'pull_request' && "
                         f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}')")
+            if name == "runa":
+                # Once per queued change, not on every pull request push.
+                selected = selected.replace("'pull_request'", "'merge_group'")
             if name == "ratchet":
                 # Every merge group counts too (#2744).
                 selected = f"(github.event_name == 'merge_group' || {selected})"
@@ -316,6 +319,17 @@ class PinnedRust(unittest.TestCase):
                 with self.subTest(workflow=path.name, event=event):
                     self.assertTrue(m.matches("rust-toolchain.toml", patterns))
         self.assertIn(("measured-coverage.yml", "push"), checked)
+
+
+class RunaInTheMergeQueue(unittest.TestCase):
+    """runa runs once per queued change, not on every pull request push."""
+
+    def setUp(self):
+        self.jobs = load("ci.yml")["jobs"]
+
+    def test_a_merge_group_selects_from_its_own_diff(self):
+        step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "workflows")
+        self.assertIn("github.event.merge_group.base_sha", step["env"]["BASE_SHA"])
 
 
 class RunaSettings(unittest.TestCase):

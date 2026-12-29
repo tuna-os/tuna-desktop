@@ -2567,7 +2567,8 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         # select-lanes, check, the smoke and the two gates run, and none of
         # them waits on a job
         # the group skips (a skipped need skips the job).
-        # The reusable workflows ci.yml calls run on pull requests only.
+        # Of the reusable workflows ci.yml calls, only runa runs in a merge
+        # group; the others run on pull requests only.
         lanes = m.select("merge_group", 0, 2, [])[0]
         pattern = r"contains\(fromJSON\(needs\.select-lanes\.outputs\.lanes\), '([^']+)'\)"
         running = set()
@@ -2575,8 +2576,12 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
             if name == "gate":
                 running.add(name)  # every event (ScheduleGate)
                 continue
+            if name == "runa":
+                self.assertIn("github.event_name == 'merge_group'", job["if"])
+                self.assertEqual(job["needs"], "select-lanes")
+                continue
             if "uses" in job:
-                # Called workflows run on pull requests only (their own
+                # The other called workflows run on pull requests only (their own
                 # tests are in ci-select-workflows-tests.py).
                 self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
                 continue
