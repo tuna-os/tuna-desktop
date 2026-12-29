@@ -1,7 +1,8 @@
 # Taildrive lists peers that cannot share
 
-For the Tailscale issue tracker (github.com/tailscale/tailscale). Not filed
-yet. Found in #3599; the user-facing explanation is in
+For the Tailscale issue tracker (github.com/tailscale/tailscale). Filed as
+[tailscale/tailscale#23481](https://github.com/tailscale/tailscale/issues/23481).
+Found in #3599; the user-facing explanation is in
 [troubleshooting](../troubleshooting.md#tailnet-files).
 
 ## Summary
