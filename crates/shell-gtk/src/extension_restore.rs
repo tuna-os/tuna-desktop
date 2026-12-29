@@ -327,10 +327,7 @@ pub fn run_at_session_start() {
     }
     if done.len() != before {
         if let Err(e) = save(&path, &done) {
-            eprintln!(
-                "extension settings: {}: {e}",
-                path.display()
-            );
+            eprintln!("extension settings: {}: {e}", path.display());
         }
     }
 }

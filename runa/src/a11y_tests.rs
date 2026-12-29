@@ -270,8 +270,8 @@ fn switches_have_a_shape_when_the_user_wants_them_to() {
             shapes,
             ..Look::default()
         });
-        let make = |_: Cmds| ();
-        let view = move |_: &(), _: &mut Cx<()>| el().child(shell::quick_switch(on, None));
+        let make = |_: Cmds| on;
+        let view = |on: &bool, _: &mut Cx<bool>| rune::el().child(shell::quick_switch(*on, None));
         let count = surface(make, view, (64.0, 32.0)).0.elements().len();
         shell::set_look(Look::default());
         count

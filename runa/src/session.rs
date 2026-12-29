@@ -448,6 +448,8 @@ pub struct Session {
     pub tours: bool,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// The round webcam bubble while a recording has one on screen.
+    pub webcam: Option<crate::webcam_bubble::SessionWebcam>,
     /// The dash outside of the overview, when the user has turned that on.
     pub dock: Option<dock::View>,
     /// Ctrl+Alt+Tab.

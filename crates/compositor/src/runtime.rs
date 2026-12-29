@@ -2332,7 +2332,7 @@ impl Runtime {
                 Backend::Drm(drm) => (
                     drm.renderer().dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(drm.renderer()),
-                    crate::protocols::renderer_import_check(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer_mut()),
                 ),
             };
             state.set_dmabuf_import_check(import_check);

@@ -68,7 +68,7 @@ fn drawn(size: u32, (r, g, b): Rgb) -> Option<(u32, u32, Vec<u8>)> {
     let (w, h, mut rgba) = svg_rgba(ICON, size).ok()?;
     let width = w as f32;
     let (x, y, radius) = (DISC.0 * width, DISC.1 * width, DISC.2 * width);
-    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let at = (i as u32 % w, i as u32 / w);
         let away = (at.0 as f32 + 0.5 - x).hypot(at.1 as f32 + 0.5 - y);
         // Smooth at its edge.
@@ -177,7 +177,7 @@ mod tests {
         assert!(h <= w);
         assert_eq!(at(DISC.0, DISC.1), [255, 0, 0, 255]);
         // None of the icon's green is left.
-        let green = |p: &[u8]| p[3] > 200 && p[1] > p[0].saturating_add(40);
-        assert!(!rgba.chunks_exact(4).any(green));
+        let green = |p: &[u8; 4]| p[3] > 200 && p[1] > p[0].saturating_add(40);
+        assert!(!rgba.as_chunks::<4>().0.iter().any(green));
     }
 }
