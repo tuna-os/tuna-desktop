@@ -3,8 +3,8 @@
 Tuna Desktop is a slop reimplementation of GNOME Shell for
 [TunaOS](https://github.com/tuna-os/tunaOS): the shell only, not the apps.
 A Rust compositor built on
-[Smithay](https://github.com/Smithay/smithay) supervises a GTK4/libadwaita
-shell: overview, app grid and search, quick settings, notifications,
+[Smithay](https://github.com/Smithay/smithay) supervises its
+shell, [drawn with Rune](docs/adr/0027-rune-shell.md): overview, app grid and search, quick settings, notifications,
 calendar, lock screen, portals and accessibility. Apps are stock GNOME/GTK
 apps run unchanged; Tuna does not reimplement them. The goal is to do
 everything GNOME 51's shell does and respond faster at the same CPU and memory

@@ -1,6 +1,6 @@
 # RFC 0001: Runa Tuna, the shell on Rune
 
-- Status: Proof of concept built; continues on `main` as the new shell
+- Status: Proof of concept built; is the default shell on `main`
   ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
   [ADR 0029](../adr/0029-runa-tuna-proof-of-concept.md)); goes to Ohio as an extra, experimental session
 - Date: 2026-12-23

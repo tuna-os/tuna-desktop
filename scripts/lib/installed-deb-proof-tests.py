@@ -148,7 +148,7 @@ class InstalledPolicy(unittest.TestCase):
                 return ''
             if args[0] == 'git':
                 return 'a' * 40
-            if args[0].startswith('/usr/bin/tuna-'):
+            if args[0].startswith(('/usr/bin/tuna-', '/usr/bin/runa-')):
                 return Path(args[0]).name + ' 0.1.0'
             return '0.1.0'
         with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': '0.1.0'}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value={'commit': 'b' * 40, 'pr_head': 'c' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}):
@@ -163,7 +163,7 @@ class InstalledPolicy(unittest.TestCase):
                 return ''
             if args[0] == 'git':
                 return 'a' * 40
-            if args[0].startswith('/usr/bin/tuna-'):
+            if args[0].startswith(('/usr/bin/tuna-', '/usr/bin/runa-')):
                 return Path(args[0]).name + ' ' + reported
             return deb_version
         with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': deb_version}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value=companion):
@@ -305,7 +305,7 @@ class PackagePolicy(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.tools) + ':' + os.environ['PATH'], FIXTURE=str(self.stage))
         self.tool('dpkg-deb', '''case "$1" in
 -c) find "$FIXTURE" -type f | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
--f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
+-f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
 -x) cp -pR "$FIXTURE/." "$3/" ;;
 --ctrl-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./conffiles ;;
 --fsys-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./usr ./etc ;;
@@ -643,7 +643,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -692,8 +692,14 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
             # tuna-extensions (the Extensions window) is built with
             # tuna-shell-gtk and reports no version of its own.
+            setup = root / 'runa/setup'
+            setup.parent.mkdir()
+            setup.write_text('#!/bin/sh\n')
+            setup.chmod(0o755)
             for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
-                path = root / 'target/release' / name
+                # Runa is a workspace of its own, built beside the others.
+                runa = name in ('runa-tuna', 'tuna-settings')
+                path = root / ('target/runa/release' if runa else 'target/release') / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
@@ -732,6 +738,8 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             self.assertIn(field + ': roost\n', control)  # tuna-rename: keep
         depends = next(line.removeprefix('Depends: ') for line in control.splitlines() if line.startswith('Depends: ')).split(', ')
         self.assertIn('libpam0g', depends)
+        # Runa opens it by name; without a driver behind it the GTK shell starts.
+        self.assertIn('libvulkan1', depends)
         self.assertIn('gsettings-desktop-schemas', depends)
         self.assertIn('gnome-settings-daemon-common', depends)
         self.assertNotIn('libpam0', depends)
@@ -751,6 +759,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
         self.assertIn('geoclue-2.0', recommends)
         # So is FUSE, which only the cloud drive's opt-in placeholders need.
         self.assertIn('fuse3', recommends)
+        self.assertIn('mesa-vulkan-drivers', recommends)
         self.assertFalse([field for field in depends if field.split()[0] == 'fuse3'])
         self.assertFalse([field for field in depends if field.split()[0].startswith('geoclue')])
 

@@ -61,7 +61,7 @@ jobs:
           cargo build --release --locked -p tuna-portal-accounts
           mkdir -p bin/examples
           cp target/release/examples/shortcut-inhibit-client bin/examples/
-          cp target/release/tuna-compositor target/release/tuna-portal-accounts target/release/tuna-shell-gtk target/release/tuna-ibus-bridge target/release/tuna-extension-hello target/release/tuna-ext-{valent,command-menu,budslink,tailscale,power-status,agent-quota} target/release/tuna-extensions target/release/tuna-dictation-engine /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
+          cp target/release/tuna-compositor target/release/tuna-session target/release/tuna-portal-accounts target/release/tuna-shell-gtk target/release/tuna-ibus-bridge target/release/tuna-extension-hello target/release/tuna-ext-{valent,command-menu,budslink,tailscale,power-status,agent-quota} target/release/tuna-extensions target/release/tuna-dictation-engine /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
       - if: matrix.shell == 'runa'
         run: |
           mkdir bin
@@ -133,7 +133,7 @@ jobs:
           mkdir -p session-report; s=0
           /usr/bin/python3 scripts/lib/runa-parity-tests.py >session-report/parity.log 2>&1 || s=$?
           cat session-report/parity.log; exit "$s"
-      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/tuna-ext* bin/tuna-dictation-engine bin/tuna-portal-accounts bin/examples/*
+      - run: chmod +x bin/tuna-compositor bin/tuna-session bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/tuna-ext* bin/tuna-dictation-engine bin/tuna-portal-accounts bin/examples/*
       - name: Without Vulkan
         env: &programs
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin

@@ -2,8 +2,8 @@
 
 - Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface);
   amended 2026-11-20: the `tuna-shell-host` fallback shell is retired;
-  amended 2026-12-24: the shell moves to Rune ([0027](0027-rune-shell.md)).
-  This record holds until that switch
+  superseded 2026-12-26: the shell is Runa ([0027](0027-rune-shell.md)), and
+  the GTK shell is deprecated
 - Date: 2026-10-01
 - Owner: project
 - Dependent issues: #53 (decision), #54 overview, #55 panel and quick settings,

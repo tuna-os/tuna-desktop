@@ -1,14 +1,13 @@
 # Runa Tuna
 
 Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
-[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It will replace
-the GTK shell ([ADR 0027](../docs/adr/0027-rune-shell.md)). Until then it is an experiment to opt in to: no package
-installs it, and the GTK shell looks and works as before.
+[rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It is the default
+shell ([ADR 0027](../docs/adr/0027-rune-shell.md)); the GTK shell is deprecated and starts where Runa can't draw.
 
 > **An agent has reviewed its lock screen and password dialogs for security, in nested and headless
 > sessions only** ([what it found](../docs/adr/0025-runa-lock-screen.md#what-the-review-found); what
 > holds: [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
-> Run it nested or in `tuna-agent`, or as the extra session below on a machine you can reinstall.
+> A person's audit, and a graphics card reset on real hardware while it is locked (#3197), are still open.
 
 It has the top bar, quick settings with sound, networks, Bluetooth and the power menu, the calendar
 with notifications, banners, the overview with search, dash, app grid and window previews, Alt+Tab,
@@ -32,15 +31,13 @@ cd runa && cargo build && cd ..
 TUNA_SHELL_BIN=$PWD/runa/target/debug/runa-tuna target/debug/tuna-compositor
 ```
 
-As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna` and
-`tuna-settings` beside `tuna-session`, and [`data/runa.desktop`](data/runa.desktop) in
-`/usr/share/wayland-sessions`. It is called "Runa Tuna (experimental)". On a computer without a
-Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
-in its place (`src/guard.rs`).
+The packages install `runa-tuna` and `tuna-settings` beside `tuna-session`, which starts them. On a
+computer without a Vulkan driver, or when Runa fails three times before it has drawn its top bar, the
+GTK shell starts in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
 
-An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.desktop) instead, in the
-place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
-`FallbackSession` and automatic logins that name `tuna` go on working.
+An image whose Tuna Desktop package is older than that can add Runa as a second session with
+[`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
+[`data/tuna.desktop`](data/tuna.desktop).
 
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:

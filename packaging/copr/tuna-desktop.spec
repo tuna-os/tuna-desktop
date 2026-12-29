@@ -29,6 +29,8 @@ Conflicts:      roost
 
 BuildRequires:  cargo
 BuildRequires:  rust
+# runa/setup fetches Rune and patches it.
+BuildRequires:  git-core
 BuildRequires:  clang-devel
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  libseat-devel
@@ -62,6 +64,10 @@ Requires:       colord
 Requires:       seatd
 Requires:       pipewire
 Requires:       libcanberra-gtk3
+# Draws Runa, the shell, with a driver of the next. Without one the deprecated
+# GTK shell starts.
+Requires:       vulkan-loader
+Recommends:     mesa-vulkan-drivers
 # Only recommended by libcanberra since Fedora 45. Without it event sounds
 # miss the sound server and the System Sounds level in GNOME Settings.
 Requires:       libcanberra-backend-pulse
@@ -88,7 +94,7 @@ Suggests:       gdm
 
 %description
 Tuna Desktop is a GNOME-style Wayland desktop session: a Smithay
-compositor, a GTK4/libadwaita shell and a login screen, written in Rust.
+compositor, a shell drawn with Rune, and a login screen, written in Rust.
 
 %prep
 %autosetup -n tuna-desktop-%{semver}
@@ -99,15 +105,19 @@ cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
     -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+# The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
+runa/setup
+cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
+install -m0755 target/runa/release/runa-tuna target/runa/release/tuna-settings target/release/
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -198,6 +208,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %license LICENSE
 %doc %{_docdir}/%{name}/nested-session.md
 %{_bindir}/tuna-*
+%{_bindir}/runa-tuna
 %{_datadir}/wayland-sessions/tuna.desktop
 # tuna-rename: keep-begin
 %{_datadir}/wayland-sessions/roost.desktop

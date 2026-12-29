@@ -4,13 +4,14 @@
 Builds selected components (`compositor`, `shell-gtk`, `runa-tuna`, `schemas`),
 unlocks `/usr` with `bootc usr-overlay` when `/usr` is read-only, installs the
 updated binaries and GSettings schemas, compiles `/usr/share/glib-2.0/schemas`,
-restarts only the current user's supervised `tuna-shell-gtk` shell (spending
-one of the compositor's five shell restarts and also killing any nested
-session's `tuna-shell-gtk` for the same user; `runa-tuna` is not supervised by
-default and is not restarted automatically), and reports when a logout/re-login
+restarts the current user's shell of a patched component, `runa-tuna` or the
+deprecated `tuna-shell-gtk` (spending one of the compositor's five shell
+restarts and also killing the same shell of any nested session of that user;
+a session pointed at `runa/target/...` does not pick up `/usr/bin/runa-tuna`),
+and reports when a logout/re-login
 is required for compositor changes.
 
-Default components (when none are specified): compositor, shell-gtk, schemas.
+Default components (when none are specified): compositor, runa-tuna, schemas.
 """
 import argparse
 import os
@@ -22,7 +23,7 @@ import sys
 from pathlib import Path
 
 COMPONENTS = ("compositor", "shell-gtk", "runa-tuna", "schemas")
-DEFAULT_COMPONENTS = ("compositor", "shell-gtk", "schemas")
+DEFAULT_COMPONENTS = ("compositor", "runa-tuna", "schemas")
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -226,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         "components",
         nargs="*",
         metavar="COMPONENT",
-        help="components to patch: compositor, shell-gtk, runa-tuna, schemas (default: compositor shell-gtk schemas)",
+        help="components to patch: compositor, shell-gtk, runa-tuna, schemas (default: compositor runa-tuna schemas)",
     )
     parser.add_argument(
         "-c",
@@ -286,14 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             if "shell-gtk" in selected:
                 restart_shell_process("tuna-shell-gtk", user, args.dry_run)
             if "runa-tuna" in selected:
-                print(
-                    "tuna-hot-patch: runa-tuna is not supervised by default (the compositor only "
-                    "supervises tuna-shell-gtk unless started with TUNA_SHELL_BIN or --shell-bin), "
-                    "so it was not killed automatically. If your session was started with "
-                    "TUNA_SHELL_BIN=runa-tuna (or /usr/bin/runa-tuna), run "
-                    f"`pkill -u {user} -x runa-tuna` to restart it; sessions pointed at "
-                    "runa/target/... will not pick up /usr/bin/runa-tuna."
-                )
+                restart_shell_process("runa-tuna", user, args.dry_run)
         if "compositor" in selected:
             print(
                 "tuna-hot-patch: tuna-compositor was replaced; live re-exec is not supported yet, "

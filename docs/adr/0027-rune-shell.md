@@ -1,12 +1,12 @@
 # ADR 0027: Tuna Desktop's shell moves to Rune
 
-- Status: Decided by the owner (#2569): the shell will use Rune. The order of
-  work and the conditions for the switch below are proposed with this record
+- Status: Decided by the owner (#2569), and in effect: on 2026-12-26 the owner
+  [made Runa the default](#the-switch) and deprecated the GTK shell
 - Date: 2026-12-24
 - Owner: project
 - Supersedes: [ADR 0018](0018-rune-ui-framework-evaluation.md) for the shell
   and the Rune dependency; [ADR 0006](0006-gtk4-libadwaita-shell.md) once the
-  switch below has happened
+  switch, which has happened
 - Related: [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
   [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570) (the Runa epic),
   [ADR 0024](0024-runa-polkit-keyring-consent.md) (password and consent
@@ -39,6 +39,7 @@ takes over, not whether.
 1. **Runa comes to `main`,** as `runa/`, its own Cargo workspace with its own
    lock file and toolchain. ADR 0018's rule against a Rune dependency on `main`
    ends with that. The rest of the repository builds as before.
+   Points 2 and 3 were for the time until [the switch](#the-switch).
 2. **The GTK shell stays the default until the switch.** It keeps getting
    fixes. New shell features go to Runa first, unless they are needed before
    the switch.
@@ -47,9 +48,36 @@ takes over, not whether.
    a patch only until that is possible.
 5. The applet contract stays toolkit-neutral, as ADR 0018 decided.
 
-### When Runa becomes the default
+### The switch
 
-When all of these hold:
+On 2026-12-26 the owner decided: Runa is the default now, and the GTK shell is
+deprecated. This went before the conditions below were all met.
+
+- `tuna-compositor` and `tuna-session` start `runa-tuna`. The Arch, Fedora and
+  Debian packages install it with `tuna-settings`.
+- The packages keep `tuna-shell-gtk`. It starts when Runa fails three times
+  before it has drawn, as without a Vulkan driver, or when `TUNA_SHELL_BIN`
+  names it. It gets fixes, and no new features.
+- The Nix flake still builds the GTK shell only. Its package can't fetch and
+  patch Rune while it builds.
+- `runa.yml`, `runa-gpu.yml` and `runa-vm.yml` test Runa, the last one with the
+  Arch package's own session. The other lanes still drive the GTK shell, by
+  name.
+
+What was open at the switch:
+
+- a graphics card reset on real hardware while the screen is locked (#3197);
+- the switch brings Runa's lock screen and password dialogs to real logins. The
+  owner's sign-off of the dialogs named nested and headless sessions with test
+  credentials, and
+  [ADR 0024](0024-runa-polkit-keyring-consent.md#security-review-outcome) asks
+  for a new one before wider use. The security reviews were an agent's, not a
+  person's independent audit;
+- frame times and CPU time on real hardware against the GTK shell's.
+
+### The conditions set on 2026-12-24
+
+Runa was to become the default when all of these hold:
 
 - the password-handling gaps in #2643 are closed. The owner reports that the
   lock screen (#2671) passed its security review on 2026-12-24. The password and
@@ -74,7 +102,7 @@ it.
 
 ## Where Runa stands
 
-It is on `main`, in `runa/`. No package or image installs it, and the GTK shell is the default. Its
+It is on `main`, in `runa/`, and is [the default](#the-switch). Its
 [proof lanes](../testing/parity-and-performance.md#runa-against-the-gtk-shell) run there.
 
 On a Radeon 8060S on 2026-12-24, over ten openings of the overview

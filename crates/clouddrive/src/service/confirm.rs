@@ -52,11 +52,12 @@ pub enum Role {
 }
 
 impl Role {
-    /// The file beside the service's own executable that it must run.
-    fn executable(self) -> &'static str {
+    /// The files beside the service's own executable, one of which it must
+    /// run. The prompter is either shell: Runa, or the GTK one it falls back to.
+    fn executables(self) -> &'static [&'static str] {
         match self {
-            Role::Compositor => "tuna-compositor",
-            Role::Prompter => "tuna-shell-gtk",
+            Role::Compositor => &["tuna-compositor"],
+            Role::Prompter => &["runa-tuna", "tuna-shell-gtk"],
         }
     }
 }
@@ -92,13 +93,15 @@ impl Default for Confirmation {
     }
 }
 
-/// The `tuna-compositor` or `tuna-shell-gtk` beside this process's own
+/// The `tuna-compositor` or a shell of Tuna Desktop beside this process's own
 /// executable, owned by root and not writable by group or others.
 fn installed(role: Role, credentials: &ConnectionCredentials) -> bool {
     let Ok(own) = std::env::current_exe() else {
         return false;
     };
-    runs(credentials, &own.with_file_name(role.executable()), 0)
+    role.executables()
+        .iter()
+        .any(|name| runs(credentials, &own.with_file_name(name), 0))
 }
 
 /// Whether the process of a connection runs `installed`, a file of the user
@@ -564,6 +567,15 @@ mod tests {
         }
         // Not beside this test, whoever owns it.
         assert!(!super::installed(Role::Compositor, &credentials));
+    }
+
+    #[test]
+    fn either_shell_may_ask_and_only_the_compositor_names_it() {
+        assert_eq!(Role::Compositor.executables(), ["tuna-compositor"]);
+        assert_eq!(
+            Role::Prompter.executables(),
+            ["runa-tuna", "tuna-shell-gtk"]
+        );
     }
 
     #[test]

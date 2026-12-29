@@ -388,7 +388,7 @@ pub struct NestedSession {
     pub scale: f64,
     /// Shell binary to supervise. `None` selects
     /// [`resolve_shell_bin`]: `TUNA_SHELL_BIN`, then the
-    /// `tuna-shell-gtk` sibling of this binary, then `PATH`.
+    /// [`SHELL_BINARIES`] beside this binary, then on `PATH`.
     pub shell_bin: Option<std::path::PathBuf>,
     /// Opt in to X11 compatibility: records the first X11 need at
     /// launch so the supervisor may spawn the server on demand.
@@ -625,8 +625,9 @@ impl View {
 /// session (`hardware`).
 pub const SESSION_KIND_ENV: &str = "TUNA_SESSION_KIND";
 
-/// The supervised shell binary (ADR 0006: `tuna-shell-gtk` is the only shell).
-pub const SHELL_BINARIES: [&str; 1] = ["tuna-shell-gtk"];
+/// The supervised shell binaries, the default first: Runa (ADR 0027), then
+/// the deprecated GTK shell where Runa is not installed.
+pub const SHELL_BINARIES: [&str; 2] = ["runa-tuna", "tuna-shell-gtk"];
 
 /// Shell binary for a session: explicit config, then `TUNA_SHELL_BIN`,
 /// then the [`SHELL_BINARIES`] sibling of this binary, then on `PATH`,
@@ -837,6 +838,28 @@ mod shell_bin_tests {
         // Sibling of the compositor wins over PATH.
         touch(exe.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), exe.path().join("tuna-shell-gtk"));
+    }
+
+    #[test]
+    fn runa_is_the_default_and_the_gtk_shell_only_without_it() {
+        let exe = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let exe_dir = Some(exe.path().to_owned());
+        let path_var = Some(path.path().as_os_str().to_owned());
+        let resolve = |env: Option<&str>| {
+            resolve_shell_bin_in(None, env.map(Into::into), exe_dir.clone(), path_var.clone())
+        };
+        touch(path.path(), "tuna-shell-gtk");
+        touch(path.path(), "runa-tuna");
+        assert_eq!(resolve(None), path.path().join("runa-tuna"));
+        // What is beside the compositor belongs to it, so it comes first.
+        touch(exe.path(), "tuna-shell-gtk");
+        assert_eq!(resolve(None), exe.path().join("tuna-shell-gtk"));
+        touch(exe.path(), "runa-tuna");
+        assert_eq!(resolve(None), exe.path().join("runa-tuna"));
+        // The GTK shell can still be asked for.
+        let asked = "/usr/bin/tuna-shell-gtk";
+        assert_eq!(resolve(Some(asked)), std::path::PathBuf::from(asked));
     }
 
     #[test]
