@@ -349,22 +349,31 @@ class FakeCompositor(threading.Thread):
     """The server side of what the paint client uses. It answers each commit
     with a release and a frame callback, and keeps what was committed."""
 
-    def __init__(self, path, size=(320, 200), commits=5):
+    def __init__(self, path, size=(320, 200), commits=5, resize=None, starve=False):
+        """RESIZE: (N, size) sends a second configure with the Nth commit.
+        STARVE holds every buffer until then, and sends that configure only
+        once the client has its frame callback and waits for a free one."""
         super().__init__(daemon=True)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(str(path))
         self.listener.listen(1)
         self.size, self.want = size, commits
+        self.resize, self.starve, self.sizes = resize, starve, []
         self.fullscreen, self.damage, self.done = False, [], threading.Event()
 
     def run(self):
         conn, _ = self.listener.accept()
         ids, buf, fds = {1: "wl_display"}, b"", []
         frame = attached = damage = None
+        buffers, held = {}, []
         configured = False
 
         def send(oid, opcode, payload=b""):
             conn.sendall(struct.pack("<II", oid, (8 + len(payload)) << 16 | opcode) + payload)
+
+        def configure(size):
+            send(top, 0, struct.pack("<iiII", *size, 4, 2))
+            send(xdg, 0, struct.pack("<I", 1))
 
         while True:
             chunk, got, *_ = socket.recv_fds(conn, 65536, 8)
@@ -401,6 +410,7 @@ class FakeCompositor(threading.Thread):
                     ids[new] = "wl_shm_pool"
                 elif kind == "wl_shm_pool" and op == 0:
                     ids[new] = "wl_buffer"
+                    buffers[new] = struct.unpack_from("<ii", body, 8)
                 elif kind == "wl_surface" and op == 1:
                     attached = new
                 elif kind == "wl_surface" and op == 3:
@@ -410,12 +420,23 @@ class FakeCompositor(threading.Thread):
                 elif kind == "wl_surface" and op == 6:
                     if not configured:
                         configured = True
-                        send(top, 0, struct.pack("<iiII", *self.size, 4, 2))
-                        send(xdg, 0, struct.pack("<I", 1))
+                        configure(self.size)
                     elif len(self.damage) < self.want:
                         self.damage.append(damage)
-                        send(attached, 0)
+                        self.sizes.append(buffers[attached])
+                        held.append(attached)
+                        resize = self.resize and len(self.damage) == self.resize[0]
+                        if resize and not self.starve:
+                            configure(self.resize[1])
+                        if not self.starve:
+                            send(held.pop(), 0)
                         send(frame, 0, struct.pack("<I", 0))
+                        if resize and self.starve:
+                            time.sleep(0.5)
+                            configure(self.resize[1])
+                            self.starve = False
+                            while held:
+                                send(held.pop(), 0)
                     else:
                         self.done.set()
         conn.close()
@@ -424,9 +445,9 @@ class FakeCompositor(threading.Thread):
 
 
 class Paint(unittest.TestCase):
-    def client(self, mode):
+    def client(self, mode, **server_args):
         with tempfile.TemporaryDirectory() as d:
-            server = FakeCompositor(Path(d) / "wayland-9")
+            server = FakeCompositor(Path(d) / "wayland-9", **server_args)
             server.start()
             marker = Path(d) / "mark"
             env = {**os.environ, "XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": "wayland-9"}
@@ -456,6 +477,17 @@ class Paint(unittest.TestCase):
                 self.assertTrue(result["fullscreen"])
                 self.assertEqual(len(result["updates"]), 5)
                 self.assertTrue(all(done >= commit for commit, done in result["updates"]))
+
+    def test_client_damages_the_whole_surface_after_a_resize(self):
+        # The configure arrives while the client waits for the frame callback,
+        # or for a free buffer.
+        for starve in (False, True):
+            with self.subTest(starve=starve):
+                server, result = self.client("small_damage", commits=7, resize=(3, (640, 400)), starve=starve)
+                self.assertEqual(server.sizes, [(320, 200)] * 3 + [(640, 400)] * 4)
+                self.assertEqual(server.damage, [(0, 0, 320, 200)] + [(130, 70, 60, 60)] * 2
+                                 + [(0, 0, 640, 400)] + [(290, 170, 60, 60)] * 3)
+                self.assertEqual(result["size"], [640, 400])
 
     def test_figures_count_only_the_window(self):
         # 20 acknowledged updates in 2 s with latencies of 1..20 ms, and one
@@ -487,19 +519,29 @@ class Paint(unittest.TestCase):
         self.assertEqual((out["mapped"], out["updates_per_s"], out["desktop_cpu_ms_per_update"],
                           out["frame_callback_p95_ms"], out["size"]), (True, 2.0, 250.0, 16.0, [1920, 1080]))
 
-    def test_report_table_leaves_out_a_window_that_did_not_map(self):
-        def run(mapped, rate):
+    def test_report_leaves_out_a_window_that_was_not_mapped_or_fullscreen(self):
+        def run(mapped, fullscreen, rate, size):
             return {"label": "ohio", "complete": True, "phases": [
-                {"name": p, "desktop": {}, "system": {},
-                 "workload": {"mapped": mapped, "updates_per_s": rate, "frame_callback_p95_ms": 17.5,
-                              "desktop_cpu_ms_per_update": 8.25}} for p in ("scroll", "repaint", "small_damage")]}
+                {"name": p, "desktop": {"cpu_s": rate, "wakeups_per_s": rate}, "system": {"cpu_busy_s": rate},
+                 "workload": {"mapped": mapped, "fullscreen": fullscreen, "size": size, "updates_per_s": rate,
+                              "frame_callback_p95_ms": 17.5, "desktop_cpu_ms_per_update": 8.25}}
+                for p in ("scroll", "repaint", "small_damage")]}
         with tempfile.TemporaryDirectory() as d:
-            write(Path(d) / "ohio-1/summary.json", json.dumps(run(True, 59.5)))
-            write(Path(d) / "ohio-2/summary.json", json.dumps(run(False, 0.0)))
+            write(Path(d) / "ohio-1/summary.json", json.dumps(run(True, True, 59.5, [1920, 1080])))
+            write(Path(d) / "ohio-2/summary.json", json.dumps(run(False, True, 1.0, [1920, 1080])))
+            write(Path(d) / "ohio-3/summary.json", json.dumps(run(True, False, 3.0, [1280, 720])))
             out = subprocess.run([sys.executable, str(HERE / "bench_report.py"), d], capture_output=True,
                                  text=True, check=True).stdout
         for name in ("scroll", "repaint", "small_damage"):
-            self.assertIn(f"| Ohio Tuna | {name} | 59.5 | 17.5 | 8.25 |", out)
+            self.assertIn(f"| Ohio Tuna | {name} | 1920×1080 | 59.5 | 17.5 | 8.25 |", out)
+        # Nor do they count in the per-phase CPU and wakeup tables.
+        rows = [line for line in out.splitlines()
+                if line.startswith("| Ohio Tuna |") and line.count("|") == len(wl.PHASES) + 2]
+        self.assertEqual(len(rows), 3, out)
+        for row in rows:
+            self.assertEqual(row.count("59.5") + row.count("| 60 "), 3, row)
+        self.assertIn("ohio-2 client window not mapped", out)
+        self.assertIn("ohio-3 client window not fullscreen", out)
 
 
 class Regression(unittest.TestCase):

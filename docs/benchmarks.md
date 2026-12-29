@@ -47,6 +47,8 @@ table says. It commits a frame, waits for that frame's callback and commits
 the next, so a desktop that is slow to let it draw shows as fewer updates.
 Its buffer has the window's logical size (scale 1) on both desktops.
 `summary.json` records the size and whether the window was fullscreen. The
+report shows the size, and leaves out a paint phase whose window did not map or
+was not fullscreen, or whose screen blanked. The
 method (updates, callback latency and CPU per update under scrolling and full
 repaint) follows the one [Strata Shell](https://github.com/GlitchSlayed/Strata-Shell)
 published; the code is our own.

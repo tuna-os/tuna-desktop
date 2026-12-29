@@ -883,8 +883,9 @@ class PaintClient:
         self.inbox = b""
         self.globals = {}
         self.size, self.fullscreen, self.configured = (1280, 720), False, False
-        self.buffers = []  # [wl_buffer, offset, free, full frame still to damage]
+        self.buffers = []  # [wl_buffer, offset, free]
         self.memory, self.drawn_size = None, None
+        self.full_damage = False  # the next commit is the first at its size
 
     def new(self, handler=None):
         oid = next(self.ids)
@@ -985,11 +986,12 @@ class PaintClient:
         os.close(fd)
         self.buffers = []
         for i in range(3):
-            buf = [self.new(), i * self.frame_bytes, True, True]
+            buf = [self.new(), i * self.frame_bytes, True]
             self.handlers[buf[0]] = lambda op, _body, b=buf: b.__setitem__(2, True)  # release
             self.send(pool, 0, struct.pack("<IiiiiI", buf[0], buf[1], width, height, stride, 1))  # XRGB8888
             self.buffers.append(buf)
         self.send(pool, 1)  # destroy; the buffers keep the memory
+        self.full_damage = True
         if self.mode == "scroll":
             self.page = memoryview(scroll_page(width, height))
         elif self.mode == "repaint":
@@ -1020,17 +1022,21 @@ class PaintClient:
         """Commit frames until stopped, appending [commit, callback] times
         (CLOCK_MONOTONIC, microseconds) to UPDATES."""
         for n in itertools.count():
-            if self.drawn_size != self.size:
-                self.allocate()
-            while not self.stop and not any(b[2] for b in self.buffers):
+            # A configure can arrive while waiting for a buffer, so the size
+            # is checked again after every wait.
+            while not self.stop:
+                if self.drawn_size != self.size:
+                    self.allocate()
+                if any(b[2] for b in self.buffers):
+                    break
                 self.dispatch()
             if self.stop:
                 return
             buf = next(b for b in self.buffers if b[2])
             damage = self.draw(buf, n)
-            if buf[3] and n == 0:
+            if self.full_damage:
                 damage = (0, 0, *self.drawn_size)
-            buf[2] = buf[3] = False
+            buf[2] = self.full_damage = False
             done = []
             callback = self.new(lambda *_: done.append(monotonic_us()))
             self.send(self.surface, 1, struct.pack("<Iii", buf[0], 0, 0))  # attach
