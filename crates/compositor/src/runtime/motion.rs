@@ -17,6 +17,7 @@ impl Runtime {
     /// delivers the pending motion first, so a click never lands at a
     /// stale position nor ahead of the motion that preceded it.
     pub(super) fn on_manager_input(&mut self, input: ManagerInput) {
+        self.input_since_tick = true;
         let Some(input) = self.motion_queue.absorb(input) else {
             return;
         };

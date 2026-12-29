@@ -3371,3 +3371,24 @@ popover.tuna-clipboard textview.clipboard-edit-view {
 .tuna-extension-progress {
   padding: 9px 12px;
 }
+
+window.tuna-webcam {
+  background: none;
+  box-shadow: none;
+}
+
+window.tuna-webcam .tuna-webcam-bubble {
+  border-radius: 9999px;
+  background: black;
+}
+
+window.tuna-screenshot-ui .screenshot-ui-sources {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border-radius: 24px;
+  padding: 6px 12px;
+}
+
+window.tuna-screenshot-ui .screenshot-ui-sources > * {
+  min-height: 48px;
+}

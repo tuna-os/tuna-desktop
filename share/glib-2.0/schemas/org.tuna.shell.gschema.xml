@@ -1948,6 +1948,16 @@
         off, so GNOME 51 reopens no apps.
       </description>
     </key>
+    <key name="restore-windows" type="b">
+      <default>false</default>
+      <summary>Bring windows back after logout and reboot</summary>
+      <description>
+        Reopen the apps that were open and put their windows where they
+        were, also for apps with no session support of their own. Needs
+        org.gnome.desktop.session save-restore. What a window showed is
+        for its app to restore.
+      </description>
+    </key>
   </schema>
   <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
        which has none (gnome-shell#6569, gnome-control-center#2416 are
@@ -1995,6 +2005,30 @@
         screenshot opens the screenshot UI, and gets the picture only if
         the user captures one, as in GNOME Shell 51. Off: such requests
         fail without showing anything.
+      </description>
+    </key>
+    <key name="webcam-device" type="s">
+      <default>''</default>
+      <summary>Camera shown while recording the screen</summary>
+      <description>
+        The camera's name. Empty, or not plugged in: a plugged-in camera,
+        else the built-in one.
+      </description>
+    </key>
+    <key name="microphone-device" type="s">
+      <default>''</default>
+      <summary>Microphone recorded with the screen</summary>
+      <description>
+        The audio source's name. Empty, or not there: the default source.
+      </description>
+    </key>
+    <key name="recording-indicator" type="b">
+      <default>true</default>
+      <summary>Show the recording timer in the top bar</summary>
+      <description>
+        The red timer and stop button shown while the screen is recorded,
+        which also appear in the recording. Off: the recording is stopped
+        with the screen recording shortcut.
       </description>
     </key>
   </schema>

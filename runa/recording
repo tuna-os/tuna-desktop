@@ -37,11 +37,11 @@ check() {
 shows() { agent snapshot | grep -qF -- "$1"; }
 hides() { ! shows "$1"; }
 BUTTON='button "Stop Screencast"'
-files() { find "$videos" -name '*.webm' 2>/dev/null | wc -l; }
+files() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) 2>/dev/null | wc -l; }
 count() { [ "$(files)" = "$1" ]; }
 encoding() { pgrep -f "gst-launch-1.0.*$videos" >/dev/null; }
 idle() { ! encoding; }
-newest() { find "$videos" -name '*.webm' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
+newest() { find "$videos" \( -name '*.webm' -o -name '*.mp4' \) -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
 
 # Opens the tool for a recording and starts one of the whole screen.
 begin() {
