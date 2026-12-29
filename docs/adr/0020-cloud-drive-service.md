@@ -1335,18 +1335,21 @@ presses the button, and a compositor on the headless backend not taking the name
   5. `up-to-date`.
 - The number of files is given in every state. Neither member names a file or
   an account, or repeats an engine's error text.
-- `GetStatus` uses the states last reported for the files. It reads no file,
-  asks the engine nothing and answers during a transfer. So a local change or a
-  new file is not counted until an operation notices it, and after a start
-  nothing is counted before the first one. A held file counts as waiting if
-  the remote has its name too, as `GetState` says `syncing` for it.
+- `GetStatus` uses the states last reported for the files, plus local changes
+  the file watch has seen and no sync has taken. A pending path counts only if
+  a sync would upload it, so what a sync wrote itself, ignored files and
+  stand-ins do not count. An overflow of watch events counts as one waiting
+  change. It reads only those pending paths, not the whole tree, asks the
+  engine nothing and answers during a transfer. After a start, nothing is
+  counted before the first sync. A held file counts as waiting if the remote
+  has its name too, as `GetState` says `syncing` for it.
 - An answer from the service ends `offline`. Only a listing that works ends the
   error of a failed one. A new file that failed before it had a record is an
   error until a later sync gets through without such a failure.
 - `StatusChanged` is sent only if the state or the number differs from the last
   one sent, or, for the first, from that at the start. The service checks after
-  each file event, at the end of each call about a file, after `SetPaused` and
-  when an automatic pause starts or ends.
+  each file event, at the end of each call about a file, after `SetPaused`, when
+  an automatic pause starts or ends, and when the file watch reports a change.
 - `SetPaused` does not wait for a transfer, and repeating a value is not an
   error. While paused, a sync contacts no engine, and says so in
   `SyncReport::paused`. A sync that is running finishes its current file and
