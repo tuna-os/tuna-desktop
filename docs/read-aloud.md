@@ -23,23 +23,30 @@ it commands (`Do(command)`, `Speak(text)`); the same code serves the GTK
 shell and Runa. It has no network access
 (`share/systemd/user/tuna-read-aloud.service`, `PrivateNetwork=yes`).
 
-- Text: the primary selection, else the selected text of the focused
-  accessible (AT-SPI `Text`), else its whole text. Reading a window walks the
+- Text: the selected text of an accessible (AT-SPI `Text`), the active
+  window's first, else the whole text of the focused accessible. Wayland gives
+  the primary selection only to the focused client, so it is not read. Reading a window walks the
   active window's accessibles, bounded at 3000 nodes and 2.5 s, off the main loop.
 - Speech: libspiel, loaded at run time, so the service starts without it and
   quits with a message when it is missing. Each sentence is one utterance, so
   skip, pause and the controller work on sentence boundaries.
-- Voice: `provider` and `voice` when set, else Piper's `en_US-ljspeech-high`,
-  else any Piper voice, else eSpeak NG.
-- Controller: a small overlay at the bottom of the screen styled as the OSD, with pause,
-  stop, slower, faster and skip sentence buttons, and Escape to stop.
+- Voice: `provider` and `voice` when set, else the voice Settings >
+  Accessibility > Speech chose for every Spiel client (`org.monotonous.libspiel
+  default-voice`), else Piper's `en_US-ljspeech-high`, else any Piper voice,
+  else eSpeak NG.
+- Controller: the service announces each reading with the `Changed(state,
+  sentence, show_sentence)` signal, and each shell draws an OSD-styled pill at
+  the bottom of the screen with slower, pause, skip sentence, faster and stop
+  buttons; Escape stops. Only the shell may place surfaces above the windows.
 - Orca: no speech while `org.gnome.desktop.a11y.applications
   screen-reader-enabled` is on or a process named `orca` runs.
 
 ## Settings: `org.tuna.speech`
 
-The Settings > Accessibility > Speech page of Ohio writes these keys; the
-names are stable.
+Ohio's Settings > Accessibility > Speech page (ohio#448) sets the voice of
+every Spiel client, Read Aloud included, through libspiel's `default-voice`.
+The keys below are Read Aloud's own, and their names are stable: `voice` and
+`provider` override that voice for Read Aloud only.
 
 | Key | Type, default | Meaning |
 |---|---|---|
@@ -57,7 +64,6 @@ names are stable.
 
 - Speaking what is under the pointer is not built: the compositor has no
   pointer-position request for clients.
-- The primary selection reaches the service only if the compositor lets an
-  unfocused client read it; otherwise AT-SPI answers (GTK, Qt, Firefox).
+- Apps without AT-SPI text (some Electron and Java apps) have nothing to read.
 - No Spiel in the build container: the nested proof records utterances
   (`TUNA_READ_ALOUD_RECORD=<file>`) instead of playing them.

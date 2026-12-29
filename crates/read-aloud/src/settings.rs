@@ -16,9 +16,21 @@ pub const MAX_RATE: f64 = 3.0;
 pub const RATE_STEP: f64 = 0.25;
 
 pub fn open() -> Option<gio::Settings> {
+    open_schema(SCHEMA)
+}
+
+pub const SPIEL_SCHEMA: &str = "org.monotonous.libspiel";
+
+fn open_schema(id: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;
-    source.lookup(SCHEMA, true)?;
-    Some(gio::Settings::new(SCHEMA))
+    source.lookup(id, true)?;
+    Some(gio::Settings::new(id))
+}
+
+/// The voice Settings > Accessibility > Speech chose for every Spiel client.
+pub fn spiel_default_voice() -> Option<(String, String)> {
+    let value = open_schema(SPIEL_SCHEMA)?.value("default-voice");
+    value.as_maybe()?.get::<(String, String)>()
 }
 
 pub fn stepped_rate(rate: f64, faster: bool) -> f64 {
@@ -52,7 +64,7 @@ impl Default for Preferences {
 impl Preferences {
     pub fn read(settings: Option<&gio::Settings>) -> Preferences {
         let Some(s) = settings else {
-            return Preferences::default();
+            return Preferences::default().or_spiel_default(spiel_default_voice());
         };
         Preferences {
             provider: s.string(PROVIDER).to_string(),
@@ -62,12 +74,39 @@ impl Preferences {
             highlight_words: s.boolean(HIGHLIGHT_WORDS),
             shortcuts_enabled: s.boolean(SHORTCUTS_ENABLED),
         }
+        .or_spiel_default(spiel_default_voice())
+    }
+
+    fn or_spiel_default(mut self, spiel: Option<(String, String)>) -> Preferences {
+        if let Some((provider, voice)) = spiel.filter(|_| self.voice.is_empty()) {
+            if self.provider.is_empty() {
+                self.provider = provider;
+            }
+            self.voice = voice;
+        }
+        self
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_speech_pages_spiel_voice_applies_unless_read_aloud_has_its_own() {
+        let spiel = Some((
+            "ai.piper.Speech.Provider".to_owned(),
+            "en_US-ljspeech-high".to_owned(),
+        ));
+        let followed = Preferences::default().or_spiel_default(spiel.clone());
+        assert_eq!(followed.voice, "en_US-ljspeech-high");
+        assert_eq!(followed.provider, "ai.piper.Speech.Provider");
+        let own = Preferences {
+            voice: "en-us".into(),
+            ..Preferences::default()
+        };
+        assert_eq!(own.or_spiel_default(spiel).voice, "en-us");
+    }
 
     #[test]
     fn rate_steps_stay_inside_the_range() {
@@ -99,7 +138,10 @@ mod tests {
     fn reading_aloud_is_opt_in_everywhere_but_the_shortcuts() {
         let schema = include_str!("../../../share/glib-2.0/schemas/org.tuna.speech.gschema.xml");
         for key in [READ_NOTIFICATIONS, READ_CLIPBOARD, QUICK_SETTINGS_TOGGLE] {
-            let after = schema.split(&format!(r#"<key name="{key}""#)).nth(1).unwrap();
+            let after = schema
+                .split(&format!(r#"<key name="{key}""#))
+                .nth(1)
+                .unwrap();
             assert!(after.contains("<default>false</default>"), "{key}");
         }
     }

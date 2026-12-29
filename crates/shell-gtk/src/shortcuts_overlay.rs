@@ -1180,14 +1180,20 @@ pub(crate) mod tests {
                 .find(|b| b.action == action)
                 .map(|b| b.accelerator)
         };
-        assert_eq!(chord(Action::SpeakSelection).as_deref(), Some("<Super><Alt>v"));
+        assert_eq!(
+            chord(Action::SpeakSelection).as_deref(),
+            Some("<Super><Alt>v")
+        );
         assert_eq!(chord(Action::ReadWindow).as_deref(), Some("<Super><Alt>w"));
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
         for (key, accelerator) in [
             (SPEAK_SELECTION_KEY, "&lt;Super&gt;&lt;Alt&gt;v"),
             (READ_WINDOW_KEY, "&lt;Super&gt;&lt;Alt&gt;w"),
         ] {
-            let schema_key = xml.split(&format!(r#"<key name="{key}" type="as">"#)).nth(1).unwrap();
+            let schema_key = xml
+                .split(&format!(r#"<key name="{key}" type="as">"#))
+                .nth(1)
+                .unwrap();
             assert!(schema_key.contains(&format!("<default>['{accelerator}']</default>")));
         }
     }

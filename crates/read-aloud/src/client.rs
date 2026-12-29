@@ -1,6 +1,7 @@
 use gio::prelude::*;
 
 use crate::command::Command;
+use crate::reading::State;
 use crate::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
 fn call(method: &'static str, argument: String) {
@@ -32,4 +33,24 @@ pub fn send(command: Command) {
 
 pub fn speak(text: &str) {
     call("Speak", text.to_owned());
+}
+
+/// Calls `changed` with each reading's state, sentence and whether to show it; the shells draw
+/// the controller, as only they may place a surface above the windows.
+pub fn watch(changed: impl Fn(State, &str, bool) + 'static) -> Option<gio::SignalSubscription> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    Some(bus.subscribe_to_signal(
+        Some(BUS_NAME),
+        Some(INTERFACE),
+        Some("Changed"),
+        Some(OBJECT_PATH),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            if let Some((state, sentence, show)) = signal.parameters.get::<(String, String, bool)>()
+            {
+                changed(State::parse(&state), &sentence, show);
+            }
+        },
+    ))
 }

@@ -3,8 +3,6 @@ pub mod atspi;
 pub mod client;
 pub mod command;
 #[cfg(feature = "daemon")]
-pub mod controller;
-#[cfg(feature = "daemon")]
 pub mod daemon;
 pub mod orca;
 pub mod reading;

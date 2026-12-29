@@ -12,8 +12,7 @@ pub fn orca_running_in(proc_dir: &Path) -> bool {
     entries.flatten().any(|entry| {
         let name = entry.file_name();
         name.to_string_lossy().bytes().all(|b| b.is_ascii_digit())
-            && fs::read_to_string(entry.path().join("comm"))
-                .is_ok_and(|comm| comm.trim() == "orca")
+            && fs::read_to_string(entry.path().join("comm")).is_ok_and(|comm| comm.trim() == "orca")
     })
 }
 

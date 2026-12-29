@@ -150,7 +150,12 @@ impl Extras {
             updates,
             printers: Printers::default(),
         });
-        for s in extras.layout.iter().chain(&extras.strip).chain(&extras.speech) {
+        for s in extras
+            .layout
+            .iter()
+            .chain(&extras.strip)
+            .chain(&extras.speech)
+        {
             let changed = extras.changed.clone();
             s.connect_changed(None, move |_, _| changed());
         }
@@ -458,7 +463,7 @@ impl Extras {
             }
             Extra::ReadingSpeed(faster) => {
                 let key = tuna_read_aloud::settings::RATE;
-                for s in &self.speech {
+                if let Some(s) = &self.speech {
                     let rate = tuna_read_aloud::settings::stepped_rate(s.double(key), faster);
                     let _ = s.set_double(key, rate);
                 }
@@ -504,10 +509,12 @@ impl Extras {
         let updates = self.updates.as_ref().and_then(|u| updates(u.waiting.get()));
         let reviews = self.cloud.reviews();
         let cloud = cloud(&self.cloud.state.service.borrow(), &reviews);
-        [keyboard, airplane, layout, caffeine, cloud, updates, reading]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            keyboard, airplane, layout, caffeine, cloud, updates, reading,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     pub fn strip_choices(&self) -> BTreeMap<&'static str, String> {

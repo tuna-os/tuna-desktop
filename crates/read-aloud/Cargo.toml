@@ -8,7 +8,7 @@ description = "Tuna Desktop's Read Aloud: speaks the selection, the focused wind
 [features]
 default = ["daemon"]
 # The speaking service; the shells ask for the client without it.
-daemon = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:libloading", "dep:zbus", "dep:serde"]
+daemon = ["dep:libloading", "dep:zbus", "dep:serde"]
 
 [[bin]]
 name = "tuna-read-aloud"
@@ -18,8 +18,6 @@ required-features = ["daemon"]
 [dependencies]
 gio.workspace = true
 glib.workspace = true
-gtk4 = { workspace = true, features = ["v4_14"], optional = true }
-gtk4-layer-shell = { workspace = true, optional = true }
 libloading = { version = "0.9", optional = true }
 zbus = { workspace = true, optional = true }
 serde = { version = "1", optional = true }

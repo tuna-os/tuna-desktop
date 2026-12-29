@@ -1,31 +1,22 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk4 as gtk;
-use gtk4::prelude::*;
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
+use tuna_read_aloud::command::Command;
+use tuna_read_aloud::reading::State;
 
-use crate::command::Command;
-use crate::reading::State;
+use crate::gtk;
+use gtk::prelude::*;
 
 const HIDE_AFTER: Duration = Duration::from_millis(1500);
 const BOTTOM_MARGIN: i32 = 59;
 const MAX_SENTENCE_CHARS: i32 = 60;
 
-const STYLE: &str = "
-window.tuna-read-aloud { background: none; font-family: \"Adwaita Sans\", \"Cantarell\", sans-serif; font-size: 11pt; }
-window.tuna-read-aloud .osd-window { color: #ffffff; background-color: #2e2e33; border: 1px solid rgba(255, 255, 255, 0.02); border-radius: 999px; padding: 8px 14px; }
-window.tuna-read-aloud .osd-label { font-weight: bold; margin: 0 8px; }
-window.tuna-read-aloud button { color: #ffffff; background: none; border: none; box-shadow: none; min-width: 32px; min-height: 32px; border-radius: 999px; }
-window.tuna-read-aloud button:hover, window.tuna-read-aloud button:focus-visible { background-color: rgba(255, 255, 255, 0.12); }
-";
-
 pub struct Controller {
     window: gtk::Window,
     sentence: gtk::Label,
     pause: gtk::Button,
-    show_sentence: Cell<bool>,
     hide: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
@@ -38,16 +29,10 @@ fn icon_button(icon: &str, label: &str, on_click: impl Fn() + 'static) -> gtk::B
 }
 
 impl Controller {
-    pub fn new(send: Rc<dyn Fn(Command)>) -> Option<Rc<Controller>> {
-        gtk::init().ok()?;
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(STYLE);
-        gtk::style_context_add_provider_for_display(
-            &gtk::gdk::Display::default()?,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+    pub fn new(app: &gtk::Application) -> Rc<Controller> {
+        let send: Rc<dyn Fn(Command)> = Rc::new(tuna_read_aloud::client::send);
         let window = gtk::Window::new();
+        window.set_application(Some(app));
         window.add_css_class("tuna-read-aloud");
         window.set_title(Some("Read Aloud"));
         window.set_decorated(false);
@@ -69,7 +54,9 @@ impl Controller {
         row.add_css_class("osd-window");
         let pause = {
             let send = send.clone();
-            icon_button("media-playback-pause-symbolic", "Pause", move || send(Command::TogglePause))
+            icon_button("media-playback-pause-symbolic", "Pause", move || {
+                send(Command::TogglePause)
+            })
         };
         let buttons = [
             icon_button("go-down-symbolic", "Slower", {
@@ -106,17 +93,24 @@ impl Controller {
         });
         window.add_controller(keys);
 
-        Some(Rc::new(Controller {
+        Rc::new(Controller {
             window,
             sentence,
             pause,
-            show_sentence: Cell::new(true),
             hide: Rc::default(),
-        }))
+        })
+    }
+
+    /// Follows tuna-read-aloud's readings for as long as the shell runs.
+    pub fn start(app: &gtk::Application) {
+        let controller = Controller::new(app);
+        let subscription = tuna_read_aloud::client::watch(move |state, sentence, show| {
+            controller.update(state, sentence, show)
+        });
+        std::mem::forget(subscription);
     }
 
     pub fn update(&self, state: State, sentence: &str, show_sentence: bool) {
-        self.show_sentence.set(show_sentence);
         if let Some(hide) = self.hide.borrow_mut().take() {
             hide.remove();
         }
@@ -132,7 +126,8 @@ impl Controller {
         };
         self.pause.set_icon_name(icon);
         self.pause.set_tooltip_text(Some(label));
-        self.pause.update_property(&[gtk::accessible::Property::Label(label)]);
+        self.pause
+            .update_property(&[gtk::accessible::Property::Label(label)]);
         self.window.set_visible(true);
     }
 

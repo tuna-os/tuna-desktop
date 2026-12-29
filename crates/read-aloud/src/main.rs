@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use tuna_read_aloud::client;
 use tuna_read_aloud::command::Command;
-use tuna_read_aloud::controller::Controller;
 use tuna_read_aloud::daemon::{orca_is_speaking, Daemon};
 use tuna_read_aloud::settings;
 use tuna_read_aloud::speaker::{RecordingSpeaker, Speaker};
@@ -37,12 +36,9 @@ fn run_daemon() {
             },
         };
         let daemon = Daemon::new(settings::open(), speaker, Box::new(orca_is_speaking));
-        let handle = daemon.clone();
-        let send: Rc<dyn Fn(Command)> = Rc::new(move |command| handle.handle(command));
-        daemon.set_controller(Controller::new(send));
         let quit = daemon_loop.clone();
         match daemon.serve(move || quit.quit()) {
-            Ok(owner) => std::mem::forget(owner),
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("tuna-read-aloud: {error}");
                 daemon_loop.quit();

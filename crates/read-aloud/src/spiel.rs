@@ -11,7 +11,9 @@ const LIBRARY_NAMES: [&str; 3] = ["libspiel-1.0.so.1", "libspiel-1.0.so.0", "lib
 
 type TypeFn = unsafe extern "C" fn() -> glib::ffi::GType;
 type SpeakerFn = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject);
-type SpeakFn = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject, *mut glib::gobject_ffi::GObject);
+type FinishedCallback = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type SpeakFn =
+    unsafe extern "C" fn(*mut glib::gobject_ffi::GObject, *mut glib::gobject_ffi::GObject);
 
 pub struct SpielSpeaker {
     speaker: glib::Object,
@@ -21,7 +23,7 @@ pub struct SpielSpeaker {
     resume: SpeakerFn,
     cancel: SpeakerFn,
     current: Rc<RefCell<Option<glib::Object>>>,
-    finished: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    finished: FinishedCallback,
     _library: libloading::Library,
 }
 
@@ -60,13 +62,28 @@ impl SpielSpeaker {
         // SAFETY: the symbols have these C signatures in libspiel's public header.
         let (speaker_type, utterance_type, speak, pause, resume, cancel) = unsafe {
             let symbol = |name: &[u8]| library.get::<*const ()>(name).map(|s| *s);
-            let speaker_type: TypeFn = std::mem::transmute(symbol(b"spiel_speaker_get_type\0").map_err(|e| e.to_string())?);
-            let utterance_type: TypeFn = std::mem::transmute(symbol(b"spiel_utterance_get_type\0").map_err(|e| e.to_string())?);
-            let speak: SpeakFn = std::mem::transmute(symbol(b"spiel_speaker_speak\0").map_err(|e| e.to_string())?);
-            let pause: SpeakerFn = std::mem::transmute(symbol(b"spiel_speaker_pause\0").map_err(|e| e.to_string())?);
-            let resume: SpeakerFn = std::mem::transmute(symbol(b"spiel_speaker_resume\0").map_err(|e| e.to_string())?);
-            let cancel: SpeakerFn = std::mem::transmute(symbol(b"spiel_speaker_cancel\0").map_err(|e| e.to_string())?);
-            (speaker_type(), utterance_type(), speak, pause, resume, cancel)
+            let speaker_type: TypeFn = std::mem::transmute(
+                symbol(b"spiel_speaker_get_type\0").map_err(|e| e.to_string())?,
+            );
+            let utterance_type: TypeFn = std::mem::transmute(
+                symbol(b"spiel_utterance_get_type\0").map_err(|e| e.to_string())?,
+            );
+            let speak: SpeakFn =
+                std::mem::transmute(symbol(b"spiel_speaker_speak\0").map_err(|e| e.to_string())?);
+            let pause: SpeakerFn =
+                std::mem::transmute(symbol(b"spiel_speaker_pause\0").map_err(|e| e.to_string())?);
+            let resume: SpeakerFn =
+                std::mem::transmute(symbol(b"spiel_speaker_resume\0").map_err(|e| e.to_string())?);
+            let cancel: SpeakerFn =
+                std::mem::transmute(symbol(b"spiel_speaker_cancel\0").map_err(|e| e.to_string())?);
+            (
+                speaker_type(),
+                utterance_type(),
+                speak,
+                pause,
+                resume,
+                cancel,
+            )
         };
         // SAFETY: SpielSpeaker implements GAsyncInitable.
         let speaker = unsafe {
@@ -79,7 +96,7 @@ impl SpielSpeaker {
         .map_err(|e: glib::Error| e.to_string())?;
         let speaker: glib::Object = speaker;
         let current: Rc<RefCell<Option<glib::Object>>> = Rc::default();
-        let finished: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+        let finished: FinishedCallback = Rc::default();
         let (watching, notify) = (current.clone(), finished.clone());
         speaker.connect_local("utterance-finished", false, move |args| {
             let done = args.get(1).and_then(|v| v.get::<glib::Object>().ok());

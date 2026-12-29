@@ -3604,7 +3604,10 @@ mod group_tests {
             read_aloud_text("Mail", "New message", "Hi"),
             "Mail. New message. Hi"
         );
-        assert_eq!(read_aloud_text("Mail", "New message", ""), "Mail. New message");
+        assert_eq!(
+            read_aloud_text("Mail", "New message", ""),
+            "Mail. New message"
+        );
     }
 
     #[test]

@@ -176,7 +176,11 @@ pub fn menu() -> gtk::MenuButton {
     {
         Some(settings) => {
             settings
-                .bind(tuna_read_aloud::settings::SHORTCUTS_ENABLED, &read_aloud, "active")
+                .bind(
+                    tuna_read_aloud::settings::SHORTCUTS_ENABLED,
+                    &read_aloud,
+                    "active",
+                )
                 .build();
             retained.push(settings);
         }

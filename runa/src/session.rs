@@ -368,6 +368,7 @@ pub struct Session {
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
+    pub read_aloud: Option<crate::read_aloud::Reading>,
     pub apps: Same<Vec<App>>,
     /// The icon of an app that has none.
     pub no_icon: Same<Option<Pixels>>,

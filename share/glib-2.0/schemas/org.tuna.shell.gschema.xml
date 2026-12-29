@@ -1321,7 +1321,7 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;v']</default>
       <summary>Speak the selection</summary>
       <description>
-        Read Aloud: speak the primary selection, or the focused text when
+        Read Aloud: speak the selected text, or the focused text when
         nothing is selected; pressing it again stops. Super+Alt+V is free in
         GNOME 51. Does nothing while org.tuna.speech shortcuts-enabled is
         off or Orca is running.

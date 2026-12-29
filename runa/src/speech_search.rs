@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use tuna_read_aloud::command::Command;
 
-use crate::results::{Hit, Program, Section};
 use crate::commands::settings_panel;
+use crate::results::{Hit, Program, Section};
 use crate::session::Same;
 
 const KEYWORDS: [&str; 6] = ["speech", "voice", "tts", "read", "narrator", "speak"];
@@ -16,7 +16,11 @@ const SETTINGS_PANEL: &str = "universal-access";
 const AFTER_OVERVIEW: Duration = Duration::from_millis(300);
 
 const RESULTS: [(&str, &str, &str); 3] = [
-    (SPEAK_SELECTION, "Speak Selection", "Read the selected text aloud"),
+    (
+        SPEAK_SELECTION,
+        "Speak Selection",
+        "Read the selected text aloud",
+    ),
     (SETTINGS, "Read Aloud", "Speech settings"),
     (SETTINGS, "Text to Speech", "Speech settings"),
 ];
@@ -55,8 +59,10 @@ fn section(terms: &[String]) -> Option<Section> {
 #[derive(Default)]
 pub struct SpeechSearch {
     section: Option<Section>,
-    merged: Option<(Same<Vec<Section>>, Same<Vec<Section>>)>,
+    merged: Option<Merged>,
 }
+
+type Merged = (Same<Vec<Section>>, Same<Vec<Section>>);
 
 impl SpeechSearch {
     pub fn find(&mut self, terms: &[String]) {
@@ -73,7 +79,9 @@ impl SpeechSearch {
         {
             return merged.clone();
         }
-        let all: Vec<Section> = std::iter::once(own.clone()).chain(others.iter().cloned()).collect();
+        let all: Vec<Section> = std::iter::once(own.clone())
+            .chain(others.iter().cloned())
+            .collect();
         let merged = Same::new(all);
         self.merged = Some((others, merged.clone()));
         merged

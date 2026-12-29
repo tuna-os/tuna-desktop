@@ -78,7 +78,10 @@ impl Node {
     }
 
     fn role(&self) -> Option<u32> {
-        self.call(ACCESSIBLE, "GetRole", &())?.body().deserialize().ok()
+        self.call(ACCESSIBLE, "GetRole", &())?
+            .body()
+            .deserialize()
+            .ok()
     }
 
     fn accessible_name(&self) -> Option<String> {
@@ -105,23 +108,37 @@ impl Node {
     }
 
     fn character_count(&self) -> Option<i32> {
-        let reply = self.call("org.freedesktop.DBus.Properties", "Get", &(TEXT, "CharacterCount"))?;
+        let reply = self.call(
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &(TEXT, "CharacterCount"),
+        )?;
         let value: zbus::OwnedVariant = reply.body().deserialize().ok()?;
         i32::try_from(value).ok()
     }
 
     fn text(&self, start: i32, end: i32) -> Option<String> {
-        self.call(TEXT, "GetText", &(start, end))?.body().deserialize().ok()
+        self.call(TEXT, "GetText", &(start, end))?
+            .body()
+            .deserialize()
+            .ok()
     }
 
     fn selected_text(&self) -> Option<String> {
         if !self.has_text() {
             return None;
         }
-        let count: i32 = self.call(TEXT, "GetNSelections", &())?.body().deserialize().ok()?;
+        let count: i32 = self
+            .call(TEXT, "GetNSelections", &())?
+            .body()
+            .deserialize()
+            .ok()?;
         let selections = (0..count).filter_map(|i| {
-            let (start, end): (i32, i32) =
-                self.call(TEXT, "GetSelection", &(i,))?.body().deserialize().ok()?;
+            let (start, end): (i32, i32) = self
+                .call(TEXT, "GetSelection", &(i,))?
+                .body()
+                .deserialize()
+                .ok()?;
             self.text(start, end)
         });
         sources::join_paragraphs(selections)
@@ -151,16 +168,36 @@ impl Walk {
     }
 }
 
-fn active_window(conn: &zbus::Connection) -> Option<Node> {
+fn windows_active_first(conn: &zbus::Connection) -> Vec<Node> {
     let root = Node {
         conn: conn.clone(),
         name: REGISTRY.into(),
         path: REGISTRY_ROOT.into(),
     };
-    root.children()
+    let (mut active, others): (Vec<Node>, Vec<Node>) = root
+        .children()
         .into_iter()
         .flat_map(|application| application.children())
+        .partition(|window| window.has_state(STATE_ACTIVE));
+    active.extend(others);
+    active
+}
+
+fn active_window(conn: &zbus::Connection) -> Option<Node> {
+    windows_active_first(conn)
+        .into_iter()
         .find(|window| window.has_state(STATE_ACTIVE))
+}
+
+fn find_selection(node: &Node, walk: &mut Walk, depth: usize) -> Option<String> {
+    if depth > MAX_DEPTH || !walk.spend() {
+        return None;
+    }
+    node.selected_text().or_else(|| {
+        node.children()
+            .iter()
+            .find_map(|child| find_selection(child, walk, depth + 1))
+    })
 }
 
 fn find_focused(node: &Node, walk: &mut Walk, depth: usize) -> Option<Node> {
@@ -189,10 +226,14 @@ fn collect_text(node: &Node, walk: &mut Walk, depth: usize, out: &mut Vec<String
     }
 }
 
+/// Wayland gives the primary selection only to the focused client, so the selection is looked
+/// for in the accessibles: the active window's first, then every other window's.
 pub fn selected_text() -> Option<String> {
     let conn = connect().ok()?;
-    let focused = find_focused(&active_window(&conn)?, &mut Walk::new(), 0)?;
-    focused.selected_text()
+    let mut walk = Walk::new();
+    windows_active_first(&conn)
+        .iter()
+        .find_map(|window| find_selection(window, &mut walk, 0))
 }
 
 pub fn focused_text() -> Option<String> {

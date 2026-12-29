@@ -19,8 +19,8 @@ use crate::logic;
 use crate::providers;
 use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
-use crate::speech_search::{self, SpeechSearch};
 use crate::session::{Same, Session, match_app};
+use crate::speech_search::{self, SpeechSearch};
 use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 

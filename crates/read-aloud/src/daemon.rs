@@ -1,28 +1,25 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gio::prelude::*;
-use gtk4::prelude::DisplayExt;
 
 use crate::command::Command;
-use crate::controller::Controller;
 use crate::reading::{Reading, State, Step};
 use crate::settings::{self, Preferences};
 use crate::speaker::{Speaker, Utterance};
 use crate::{atspi, orca, sources, voice};
 use crate::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
-const PRIMARY_TIMEOUT: Duration = Duration::from_millis(400);
 const NODE_XML: &str = r#"<node><interface name="org.tuna.ReadAloud">
   <method name="Do"><arg type="s" direction="in" name="command"/></method>
   <method name="Speak"><arg type="s" direction="in" name="text"/></method>
+  <signal name="Changed"><arg type="s" name="state"/><arg type="s" name="sentence"/><arg type="b" name="show_sentence"/></signal>
 </interface></node>"#;
 
 pub struct Daemon {
     settings: Option<gio::Settings>,
     speaker: Rc<dyn Speaker>,
-    controller: RefCell<Option<Rc<Controller>>>,
+    connection: RefCell<Option<gio::DBusConnection>>,
     reading: RefCell<Reading>,
     defer_to_orca: Box<dyn Fn() -> bool>,
 }
@@ -42,11 +39,8 @@ pub fn orca_is_speaking() -> bool {
     orca::should_defer(screen_reader_enabled(), orca::orca_running())
 }
 
-async fn primary_selection() -> Option<String> {
-    let clipboard = gtk4::gdk::Display::default()?.primary_clipboard();
-    let read = clipboard.read_text_future();
-    let text = glib::future_with_timeout(PRIMARY_TIMEOUT, read).await.ok()?.ok()??;
-    Some(text.to_string())
+fn selected_else_focused() -> Option<String> {
+    sources::first_text(&[&atspi::selected_text, &atspi::focused_text])
 }
 
 async fn blocking_text(read: fn() -> Option<String>) -> Option<String> {
@@ -62,7 +56,7 @@ impl Daemon {
         let daemon = Rc::new(Daemon {
             settings,
             speaker,
-            controller: RefCell::new(None),
+            connection: RefCell::new(None),
             reading: RefCell::new(Reading::default()),
             defer_to_orca,
         });
@@ -73,10 +67,6 @@ impl Daemon {
             }
         }));
         daemon
-    }
-
-    pub fn set_controller(&self, controller: Option<Rc<Controller>>) {
-        *self.controller.borrow_mut() = controller;
     }
 
     fn preferences(&self) -> Preferences {
@@ -116,13 +106,7 @@ impl Daemon {
     }
 
     async fn selection_text(&self) -> Option<String> {
-        if let Some(text) = primary_selection().await.and_then(sources::clean) {
-            return Some(text);
-        }
-        if let Some(text) = blocking_text(atspi::selected_text).await {
-            return Some(text);
-        }
-        blocking_text(atspi::focused_text).await
+        blocking_text(selected_else_focused).await
     }
 
     pub fn speak_notification(self: &Rc<Self>, text: &str) {
@@ -161,7 +145,7 @@ impl Daemon {
             }
             Step::Finished => {}
         }
-        self.refresh_controller();
+        self.announce();
     }
 
     fn sentence_finished(&self) {
@@ -184,7 +168,7 @@ impl Daemon {
     fn stop(&self) {
         self.reading.borrow_mut().stop();
         self.speaker.cancel();
-        self.refresh_controller();
+        self.announce();
     }
 
     fn toggle_pause(&self) {
@@ -193,7 +177,7 @@ impl Daemon {
             State::Speaking => self.speaker.resume(),
             State::Idle => {}
         }
-        self.refresh_controller();
+        self.announce();
     }
 
     fn change_rate(&self, faster: bool) {
@@ -203,24 +187,43 @@ impl Daemon {
         }
     }
 
-    fn refresh_controller(&self) {
-        let Some(controller) = self.controller.borrow().clone() else {
+    fn announce(&self) {
+        let Some(connection) = self.connection.borrow().clone() else {
             return;
         };
         let reading = self.reading.borrow();
         let show = self.preferences().highlight_words;
-        controller.update(reading.state(), reading.current().unwrap_or(""), show);
+        let body = (
+            reading.state().name(),
+            reading.current().unwrap_or(""),
+            show,
+        );
+        if let Err(error) = connection.emit_signal(
+            None,
+            OBJECT_PATH,
+            INTERFACE,
+            "Changed",
+            Some(&body.to_variant()),
+        ) {
+            eprintln!("tuna-read-aloud: cannot announce the reading: {error}");
+        }
     }
 
-    pub fn serve(self: &Rc<Self>, on_name_lost: impl Fn() + 'static) -> Result<gio::OwnerId, glib::Error> {
+    pub fn serve(
+        self: &Rc<Self>,
+        on_name_lost: impl Fn() + 'static,
+    ) -> Result<gio::OwnerId, glib::Error> {
         let info = gio::DBusNodeInfo::for_xml(NODE_XML)?;
-        let interface = info.lookup_interface(INTERFACE).expect("interface in NODE_XML");
+        let interface = info
+            .lookup_interface(INTERFACE)
+            .expect("interface in NODE_XML");
         let daemon = self.clone();
         Ok(gio::bus_own_name(
             gio::BusType::Session,
             BUS_NAME,
             gio::BusNameOwnerFlags::NONE,
             move |connection, _| {
+                *daemon.connection.borrow_mut() = Some(connection.clone());
                 let daemon = daemon.clone();
                 let registered = connection
                     .register_object(OBJECT_PATH, &interface)

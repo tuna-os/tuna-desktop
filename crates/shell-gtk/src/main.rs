@@ -173,8 +173,6 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod kbd_backlight_tile;
-mod read_aloud_tile;
-mod speech_search;
 mod keybindings;
 mod keyring_dialog;
 mod keyring_prompter;
@@ -234,6 +232,8 @@ mod providers;
 mod public_search_diagnostic;
 mod qs_trace;
 mod quick_layout;
+mod read_aloud_controller;
+mod read_aloud_tile;
 mod remote_access;
 mod remote_access_rules;
 mod removable_media;
@@ -262,6 +262,7 @@ mod shortcut_consent;
 mod shortcuts_overlay;
 mod shortcuts_window;
 mod sound_feedback;
+mod speech_search;
 mod startup_animation;
 mod status_shapes;
 mod store;
@@ -4895,6 +4896,7 @@ fn build(app: &adw::Application) {
     // org.gnome.Shell for the rest of GNOME: the OSD gnome-settings-daemon
     // shows for volume and brightness keys, search and the app grid.
     let osd_ui = osd::OsdUi::new(app.upcast_ref());
+    read_aloud_controller::Controller::start(app.upcast_ref());
     {
         let osd = osd_ui.clone();
         caffeine_tile::set_osd(Rc::new(move |icon, label| {
@@ -5451,9 +5453,9 @@ fn build(app: &adw::Application) {
                     }
                     Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
                     Action::OpenAgent => default_agent::open(&notify),
-                    Action::SpeakSelection => {
-                        tuna_read_aloud::client::send(tuna_read_aloud::command::Command::SpeakSelection)
-                    }
+                    Action::SpeakSelection => tuna_read_aloud::client::send(
+                        tuna_read_aloud::command::Command::SpeakSelection,
+                    ),
                     Action::ReadWindow => {
                         tuna_read_aloud::client::send(tuna_read_aloud::command::Command::ReadWindow)
                     }

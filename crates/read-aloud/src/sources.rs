@@ -29,14 +29,17 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn the_primary_selection_wins_and_later_sources_are_not_asked() {
+    fn the_selection_wins_and_the_focused_text_is_not_asked() {
         let asked = Cell::new(false);
         let focused = || {
             asked.set(true);
             Some("focused".to_owned())
         };
-        let primary = || Some("  picked  ".to_owned());
-        assert_eq!(first_text(&[&primary, &focused]).as_deref(), Some("picked"));
+        let selected = || Some("  picked  ".to_owned());
+        assert_eq!(
+            first_text(&[&selected, &focused]).as_deref(),
+            Some("picked")
+        );
         assert!(!asked.get());
     }
 
@@ -45,7 +48,10 @@ mod tests {
         let blank = || Some(" \n".to_owned());
         let none = || None;
         let focused = || Some("focused".to_owned());
-        assert_eq!(first_text(&[&blank, &none, &focused]).as_deref(), Some("focused"));
+        assert_eq!(
+            first_text(&[&blank, &none, &focused]).as_deref(),
+            Some("focused")
+        );
         assert_eq!(first_text(&[&blank, &none]), None);
     }
 

@@ -320,7 +320,10 @@ mod tests {
             let at = does.iter().position(|d| *d == Does::ReadAloud(command));
             at.map(|i| keys[i].0.clone())
         };
-        assert_eq!(chord(Command::SpeakSelection).as_deref(), Some("<Super><Alt>v"));
+        assert_eq!(
+            chord(Command::SpeakSelection).as_deref(),
+            Some("<Super><Alt>v")
+        );
         assert_eq!(chord(Command::ReadWindow).as_deref(), Some("<Super><Alt>w"));
     }
 

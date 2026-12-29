@@ -5,6 +5,24 @@ pub enum State {
     Paused,
 }
 
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Idle => "idle",
+            State::Speaking => "speaking",
+            State::Paused => "paused",
+        }
+    }
+
+    pub fn parse(name: &str) -> State {
+        match name {
+            "speaking" => State::Speaking,
+            "paused" => State::Paused,
+            _ => State::Idle,
+        }
+    }
+}
+
 pub fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut current = String::new();
@@ -108,6 +126,14 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn states_round_trip_and_unknown_names_are_idle() {
+        for state in [State::Idle, State::Speaking, State::Paused] {
+            assert_eq!(State::parse(state.name()), state);
+        }
+        assert_eq!(State::parse("bogus"), State::Idle);
+    }
 
     #[test]
     fn text_splits_at_sentence_ends_and_blank_lines() {

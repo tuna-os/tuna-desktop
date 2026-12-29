@@ -11,7 +11,7 @@
 - cargo:the_shipped_schema_defines_every_key_the_daemon_reads
 - cargo:reading_aloud_is_opt_in_everywhere_but_the_shortcuts
 - cargo:blank_or_missing_selections_fall_back_to_the_focused_text
-- cargo:the_primary_selection_wins_and_later_sources_are_not_asked
+- cargo:the_selection_wins_and_the_focused_text_is_not_asked
 - cargo:the_shortcut_again_stops_the_reading
 - cargo:orca_running_means_nothing_is_spoken
 - cargo:either_the_setting_or_a_running_orca_defers

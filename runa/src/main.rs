@@ -310,6 +310,7 @@ mod practice;
 mod programs;
 mod prompt;
 mod prompts;
+mod read_aloud;
 mod recording;
 mod removal;
 mod restart;
