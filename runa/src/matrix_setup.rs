@@ -494,21 +494,9 @@ impl Setup {
         });
         let (me, serial) = (self.clone(), self.serial.get());
         glib::spawn_future_local(async move {
-            // `SetPublished` acts on whichever account is bound now, so ask again.
-            let read = me.status().await;
-            if me.serial.get() != serial {
-                return;
-            }
-            match &read {
-                Read::Account(a) if a.user_id == account.user_id => {}
-                Read::Unknown => return me.not_saved(),
-                _ => {
-                    me.show(None);
-                    return me.read(&read, false);
-                }
-            }
-            let params = (publish,).to_variant();
-            let result = me.call("SetPublished", Some(params), TIMEOUT).await;
+            // Refused if the service is bound to another account by now.
+            let params = (account.user_id.as_str(), publish).to_variant();
+            let result = me.call("SetPublishedFor", Some(params), TIMEOUT).await;
             if me.serial.get() != serial {
                 return;
             }
@@ -516,6 +504,11 @@ impl Setup {
                 Ok(_) => {
                     me.leave(&account);
                     me.show(None);
+                }
+                Err((name, _)) if name.strip_prefix(ERROR) == Some("AccountChanged") => {
+                    me.show(None);
+                    let read = me.status().await;
+                    me.read(&read, false);
                 }
                 Err(_) => me.not_saved(),
             }

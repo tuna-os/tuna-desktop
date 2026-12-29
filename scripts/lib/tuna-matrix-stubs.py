@@ -30,7 +30,7 @@ IDENTITY = """<node><interface name="org.tunaos.Identity1">
   <method name="WhoAmI"><arg type="a{sv}" direction="out"/></method>
   <method name="ListAccounts"><arg type="as" direction="out"/></method>
   <method name="UseRecoveryKey"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
-  <method name="SetPublished"><arg type="b" direction="in"/></method>
+  <method name="SetPublishedFor"><arg type="s" direction="in"/><arg type="b" direction="in"/></method>
   <signal name="Changed"><arg type="as"/></signal>
 </interface></node>"""
 
@@ -83,8 +83,13 @@ def identity(_bus, _sender, path, interface, method, parameters, invocation):
         state["set_up"] = True
         invocation.return_value(GLib.Variant("(s)", ("backed-up",)))
     else:
-        state["published"] = parameters.unpack()[0]
-        print(method, state["published"], file=log)
+        user_id, publish = parameters.unpack()
+        if user_id != USER:
+            print(method, "refused", user_id, file=log)
+            invocation.return_dbus_error("org.tunaos.Identity1.Error.AccountChanged", "no")
+            return
+        state["published"] = publish
+        print(method, publish, file=log)
         invocation.return_value(None)
     bus.emit_signal(None, path, interface, "Changed", GLib.Variant("(as)", ([USER],)))
 

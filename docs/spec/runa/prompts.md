@@ -169,7 +169,7 @@ the choice to publish the identity key. `org.tuna.Shell.MatrixSetup1.Open` (the 
 | 3. Publishing is off until Publish is pressed; Enter and Escape don't publish, and the dialog says that publishing links the identity key and the apps' keys to the Matrix ID, which shows which apps are used | `matrix_setup.rs`'s tests, `runa/matrix` |
 | 4. Every step can be skipped, and then it does not come back by itself for that account (`$XDG_STATE_HOME/tuna/runa-matrix-setup`) | `matrix_setup.rs`'s tests |
 | 5. A wrong recovery key can be tried again, also when the check was skipped meanwhile. What is being saved can't be refused | `matrix_setup.rs`'s tests, `runa/matrix` |
-| 6. A question goes when another account is bound, and the account is read again before `SetPublished` | `matrix_setup.rs`'s tests, `runa/matrix` |
+| 6. A question goes when another account is bound. Publishing names the account it asked about (`SetPublishedFor`), and `tuna-identityd` refuses it once another is bound | `matrix_setup.rs`'s tests, `runa/matrix`, `publishing_for_an_account_is_refused_once_another_is_bound` |
 | 7. Every other question and dialog shows before it | `prompts.rs`'s tests |
 | 8. An account that isn't verified is never dismissed for good, unless its recovery key is skipped | `matrix_setup.rs`'s tests |
 

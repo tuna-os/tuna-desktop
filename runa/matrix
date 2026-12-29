@@ -121,23 +121,24 @@ echo "ok: nothing is published"
 open
 check "it can be opened again" shows "$publish"
 agent click button:Publish >/dev/null
-check "Publish publishes" heard "SetPublished True"
+check "Publish publishes" heard "SetPublishedFor True"
 check "and closes" hides "$publish"
 open
 check "a published key can be withdrawn" shows "Stop Publishing"
 picture published
 agent click "button:Stop Publishing" >/dev/null
-check "which the service is told" heard "SetPublished False"
+check "which the service is told" heard "SetPublishedFor False"
 
 # Another account is bound while a question is up, without a word of it.
 switch() { call org.tunaos.Identity1 /org/tunaos/Identity1 org.tuna.Proof.Switch.Switch "$@" >/dev/null; }
 open
 check "asked again" shows "$publish"
-before=$(grep -c SetPublished "$dir/identity.txt")
+before=$(grep -cE "^SetPublishedFor (True|False)" "$dir/identity.txt")
 switch "@bob:example.org" false
 agent click button:Publish >/dev/null
 check "the other account is asked about instead" says "recovery key for @bob:example.org"
-[ "$(grep -c SetPublished "$dir/identity.txt")" = "$before" ] || fail "nothing is published for it"
+check "the service refuses the old one" heard "SetPublishedFor refused @ada:example.org"
+[ "$(grep -cE "^SetPublishedFor (True|False)" "$dir/identity.txt")" = "$before" ] || fail "nothing is published for it"
 echo "ok: nothing is published for it"
 # And with a word of it.
 switch "@cara:example.org" true
