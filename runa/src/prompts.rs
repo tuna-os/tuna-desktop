@@ -23,6 +23,7 @@ use crate::access::{self, Access};
 use crate::bus_names::private_session_bus;
 use crate::consent::{self, Choice};
 use crate::location::{self, LocationPrompt};
+use crate::matrix_setup::{self, Dismissed, Setup};
 use crate::mount_handler;
 use crate::mount_rules;
 use crate::secret::Typed;
@@ -38,6 +39,8 @@ enum Source {
     Keyring,
     /// A mount, by a number of its own: there can be several.
     Mount(u64),
+    /// The set up of a Matrix account.
+    Matrix,
 }
 
 /// The user's answer about a mount.
@@ -135,6 +138,23 @@ impl Board {
         if let Some(answered) = answered {
             answered(answer);
         }
+    }
+}
+
+/// Where the Matrix set up asks.
+struct MatrixView(Rc<Board>);
+
+impl matrix_setup::Board for MatrixView {
+    fn put(&self, prompt: Prompt) {
+        self.0.put(Source::Matrix, prompt);
+    }
+
+    fn edit(&self, change: &dyn Fn(&mut Prompt)) {
+        self.0.edit(Source::Matrix, change);
+    }
+
+    fn close(&self) {
+        self.0.remove(Source::Matrix);
     }
 }
 
@@ -528,6 +548,7 @@ pub struct Prompts {
     shortcuts: Rc<shortcut_consent::Consent>,
     location: Rc<LocationAgent>,
     access: Rc<Access>,
+    matrix: Rc<Setup>,
     lockdown: Option<gio::Settings>,
 }
 
@@ -583,6 +604,7 @@ impl Prompts {
         let ask = LocationPrompt::new(permission(Topic::Location));
         location::ask_with(&location, ask);
         let access = access_dialog(&board);
+        let matrix = Setup::new(MatrixView(board.clone()), Dismissed::in_state());
         let lockdown = gsettings::settings("org.gnome.desktop.lockdown");
         if let Some(s) = &lockdown {
             let changed = changed.clone();
@@ -601,6 +623,7 @@ impl Prompts {
             shortcuts,
             location,
             access,
+            matrix,
             lockdown,
         })
     }
@@ -650,6 +673,11 @@ impl Prompts {
         access::serve(&self.access, bus);
     }
 
+    /// Follows the Matrix account and offers to finish its set up.
+    pub fn serve_matrix_setup(&self, bus: &gio::DBusConnection) {
+        self.matrix.serve(bus);
+    }
+
     /// The app the [`permission`](Self::permission) is about.
     pub fn asker(&self) -> Option<String> {
         let permissions = self.board.permissions.borrow();
@@ -667,9 +695,19 @@ impl Prompts {
         self.shortcuts.sync(request);
     }
 
-    /// The question to show.
+    /// The question to show. The Matrix set up is not one: see [`setup`](Self::setup).
     pub fn first(&self) -> Option<Prompt> {
-        self.board.prompts.borrow().first().map(|(_, p)| p.clone())
+        let prompts = self.board.prompts.borrow();
+        let urgent = prompts.iter().find(|(s, _)| *s != Source::Matrix);
+        urgent.map(|(_, p)| p.clone())
+    }
+
+    /// The Matrix set up's question, which shows only when there is no other question or dialog:
+    /// nothing waits for it, and it may need the keyring that another question unlocks.
+    pub fn setup(&self) -> Option<Prompt> {
+        let prompts = self.board.prompts.borrow();
+        let found = prompts.iter().find(|(s, _)| *s == Source::Matrix);
+        found.map(|(_, p)| p.clone())
     }
 
     /// The question to show on the lock screen: only a parent's approval of more screen time.
@@ -742,6 +780,11 @@ impl Prompts {
                 self.network.submit(self.network_view.request.get(), values);
             }
             Some(Source::Keyring) => self.answer_keyring(values, check),
+            Some(Source::Matrix) => {
+                if let Some(key) = values.into_iter().next() {
+                    self.matrix.submit(key);
+                }
+            }
             Some(Source::Mount(mount)) => {
                 let answer = MountAnswer::Typed(values, options.to_vec(), check);
                 self.board.tell_mount(mount, answer);
@@ -805,6 +848,7 @@ impl Prompts {
             Some(Source::Network) => self.network.cancel(self.network_view.request.get()),
             Some(Source::Keyring) => self.end_keyring(keyring::Event::Cancel),
             Some(Source::Mount(mount)) => self.board.tell_mount(mount, MountAnswer::Refused),
+            Some(Source::Matrix) => self.matrix.refuse(),
             None => {}
         }
     }
@@ -816,8 +860,12 @@ impl Prompts {
             let asked = prompts.iter().find(|(_, p)| p.id == id);
             asked.is_some_and(|(_, p)| p.choices.iter().any(|(n, _)| *n == choice))
         };
-        if let Some(Source::Mount(mount)) = self.source(id).filter(|_| offered) {
-            self.board.tell_mount(mount, MountAnswer::Chosen(choice));
+        match self.source(id).filter(|_| offered) {
+            Some(Source::Mount(mount)) => {
+                self.board.tell_mount(mount, MountAnswer::Chosen(choice));
+            }
+            Some(Source::Matrix) => self.matrix.choose(choice),
+            _ => {}
         }
     }
 
@@ -1104,5 +1152,14 @@ pub(crate) mod tests {
         assert_eq!(network_title("Work VPN"), "Work VPN");
         assert_eq!(keyring_cancel("_Abort"), "_Abort");
         assert_eq!(keyring_cancel("Cancel"), "Cancel");
+    }
+
+    #[test]
+    fn every_other_question_goes_before_the_matrix_set_up() {
+        let (p, _) = prompts();
+        matrix_setup::Board::put(&MatrixView(p.board.clone()), Prompt::default());
+        assert!(p.first().is_none() && p.setup().is_some());
+        polkit(&p);
+        assert_ne!(p.first().unwrap().id, p.setup().unwrap().id);
     }
 }
