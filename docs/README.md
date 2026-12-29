@@ -370,7 +370,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0032](adr/0032-live-compositor-replacement.md) — live `tuna-compositor`
   replacement without dropping clients: compares `exec` fd handoff + state
   serialisation, `tuna-session` socket holding, and no live replacement
-  (recommended). Proposed; no code changes.
+  (adopted). Declined for now (#3516), ruled on the maintainer's behalf; no
+  code changes.
 - [0031](adr/0031-kms-overlay-planes.md) — KMS overlay planes for
   non-fullscreen clients extend the `GbmBufferedSurface` path, not
   `DrmCompositor`. Accepted for the first slice; the commit is not built.

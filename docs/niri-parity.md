@@ -357,7 +357,9 @@ without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
 the column full width, as Super+F does, and unmaximize restores its width.
-A full-width column's client is told it is maximized and draws no resize
+Super+F sends the client no maximized state, as niri's `maximize-column`
+does, so GTK and libadwaita keep their rounded corners at full width. A column
+a client or window action maximized is told it is maximized and draws no resize
 border, so the compositor stands in for it in the gap just outside the column,
 up to 10 px and never more than the gap: it takes a drag or double click there
 as one on that edge, and shows the resize cursor on the edges a drag would move.
@@ -877,6 +879,13 @@ there is only room for one row above the icons.
 A three-finger up or down swipe moves the column with the fingers
 (`workspace-swipe-fingers`; see [Touchpad swipes](#touchpad-swipes)). A
 sideways swipe moves nothing, where niri scrolls the hovered workspace's columns.
+
+A vertical mouse wheel or two-finger scroll over the window picker, away from
+the dash, steps the column one workspace per wheel click, or per 60 pixels of
+touchpad scroll, no faster than every 150 ms. The windows stay where they are
+in their cards. The active card lays its previews out left to right in the
+strip's column order, then top to bottom, instead of in GNOME's order of
+opening (`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desktop/issues/3513)).
 
 Changing the layout while the overview is open re-arranges it at once,
 without an animation, and keeps the workspaces' order and windows

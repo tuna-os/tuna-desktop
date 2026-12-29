@@ -2304,6 +2304,271 @@ fn a_strip_size_change_snapshot_is_cut_to_the_strips_output() {
     );
 }
 
+/// The scroll-mode overview's wheel (#3513): [`overview_wheel_step`] with
+/// the real window manager and state. A `Runtime` needs a display, so the
+/// decision it makes for a scroll lives in that function; the gtk-shell
+/// proof G-SCROLL-OVERVIEW-ORDER drives the call site.
+mod overview_wheel {
+    use super::*;
+    use crate::overview::WheelSteps;
+    use crate::windows::{AxisStop, ManagerInput, ScrollSource, SessionMode};
+
+    const OPEN: OverviewWheelGate = OverviewWheelGate {
+        overview_open: true,
+        app_grid: false,
+        search: false,
+        secondary: false,
+    };
+
+    /// A session in scroll mode on four fixed workspaces, the first active.
+    fn scroll_session() -> Session {
+        let mut s = Session::new();
+        s.manager.apply_workspace_policy(
+            &mut s.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                dynamic: false,
+                fixed_count: 4,
+                ..Default::default()
+            },
+        );
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        assert_eq!(s.manager.workspace_popup().0, 0);
+        s
+    }
+
+    fn wheel(vertical: f64, time: u32) -> ManagerInput {
+        ManagerInput::Axis {
+            horizontal: 0.0,
+            vertical,
+            source: ScrollSource::Wheel,
+            inverted: false,
+            stop: AxisStop::NONE,
+            time,
+        }
+    }
+
+    fn scroll(
+        s: &mut Session,
+        wheel_steps: &mut WheelSteps,
+        gate: OverviewWheelGate,
+        input: &ManagerInput,
+    ) -> (bool, u32) {
+        let consumed =
+            overview_wheel_step(wheel_steps, &mut s.manager, &mut s.comp.state, gate, input);
+        (consumed, s.manager.workspace_popup().0)
+    }
+
+    /// A point of the screen, on a coarse grid, where `hit` holds.
+    fn find(s: &Session, hit: impl Fn(&Session, f64, f64) -> bool) -> (f64, f64) {
+        (0..1200)
+            .step_by(8)
+            .flat_map(|y| {
+                (0..1600)
+                    .step_by(8)
+                    .map(move |x| (f64::from(x), f64::from(y)))
+            })
+            .find(|&(x, y)| hit(s, x, y))
+            .expect("a point to scroll over")
+    }
+
+    fn point_at(s: &mut Session, (x, y): (f64, f64)) {
+        s.manager
+            .pointer_motion(&mut s.comp.state, (x, y).into(), 1);
+    }
+
+    #[test]
+    fn a_vertical_scroll_steps_the_open_overviews_column_one_workspace_at_a_time() {
+        let mut s = scroll_session();
+        let mut steps = WheelSteps::default();
+        // Down, one workspace for a detent, and the scroll is the overview's.
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1000)),
+            (true, 1)
+        );
+        // A second detent inside the cooldown is taken and does nothing.
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1010)),
+            (true, 1)
+        );
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1500)),
+            (true, 2)
+        );
+        // Up goes back the same way.
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(-120.0, 2000)),
+            (true, 1)
+        );
+        // Less than a detent waits for the rest.
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(-60.0, 2500)),
+            (true, 1)
+        );
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(-60.0, 2510)),
+            (true, 0)
+        );
+        // The first workspace has nothing above it: consumed, and it stays.
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(-120.0, 3000)),
+            (true, 0)
+        );
+    }
+
+    #[test]
+    fn only_a_scroll_is_the_overviews_wheel() {
+        let mut s = scroll_session();
+        let mut steps = WheelSteps::default();
+        let motion = ManagerInput::Motion {
+            pos: (10.0, 10.0).into(),
+            time: 1000,
+        };
+        assert_eq!(scroll(&mut s, &mut steps, OPEN, &motion), (false, 0));
+        // A sideways scroll is no step but stays out of the clients' way too.
+        let sideways = ManagerInput::Axis {
+            horizontal: 120.0,
+            vertical: 0.0,
+            source: ScrollSource::Wheel,
+            inverted: false,
+            stop: AxisStop::NONE,
+            time: 1000,
+        };
+        assert_eq!(scroll(&mut s, &mut steps, OPEN, &sideways), (true, 0));
+    }
+
+    #[test]
+    fn a_scroll_outside_the_scroll_mode_overview_is_left_alone() {
+        let scroll_closed = OverviewWheelGate {
+            overview_open: false,
+            ..OPEN
+        };
+        let grid = OverviewWheelGate {
+            app_grid: true,
+            ..OPEN
+        };
+        let search = OverviewWheelGate {
+            search: true,
+            ..OPEN
+        };
+        let secondary = OverviewWheelGate {
+            secondary: true,
+            ..OPEN
+        };
+        for (what, gate) in [
+            ("a closed overview", scroll_closed),
+            ("the app grid", grid),
+            ("the search results", search),
+            ("a secondary monitor", secondary),
+        ] {
+            let mut s = scroll_session();
+            let mut steps = WheelSteps::default();
+            assert_eq!(
+                scroll(&mut s, &mut steps, gate, &wheel(120.0, 1000)),
+                (false, 0),
+                "{what}"
+            );
+        }
+        // GNOME's overview scrolls its own way.
+        let mut s = scroll_session();
+        s.manager.set_scroll(&mut s.comp.state, false);
+        let mut steps = WheelSteps::default();
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1000)),
+            (false, 0)
+        );
+    }
+
+    #[test]
+    fn a_scroll_over_a_layer_surface_is_the_surfaces_own() {
+        let mut s = scroll_session();
+        let surface = s.shell.surface();
+        let layer = s
+            .shell
+            .globals
+            .layer_shell
+            .as_ref()
+            .unwrap()
+            .get_layer_surface(
+                &surface,
+                None,
+                Layer::Top,
+                "tuna-overview-wheel".into(),
+                &s.shell.qh,
+                (),
+            );
+        layer.set_size(64, 48);
+        surface.commit();
+        s.pump(|s| s.shell.globals.layer_configured);
+        s.shell.draw(&surface, 64, 48);
+        s.roundtrip();
+        let over = find(&s, |s, x, y| {
+            crate::layer::topmost_layer_at(&s.comp.state, x as i32, y as i32).is_some()
+        });
+        let beside = find(&s, |s, x, y| {
+            crate::layer::topmost_layer_at(&s.comp.state, x as i32, y as i32).is_none()
+        });
+        let mut steps = WheelSteps::default();
+        point_at(&mut s, over);
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1000)),
+            (false, 0)
+        );
+        point_at(&mut s, beside);
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 2000)),
+            (true, 1)
+        );
+    }
+
+    #[test]
+    fn a_scroll_over_a_popup_is_the_popups_own() {
+        let mut s = scroll_session();
+        let (_, _, _, xdg) = s.window();
+        let positioner = s
+            .app
+            .globals
+            .xdg_base
+            .as_ref()
+            .unwrap()
+            .create_positioner(&s.app.qh, ());
+        positioner.set_size(64, 48);
+        positioner.set_anchor_rect(10, 10, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        let popup_surface = s.app.surface();
+        let popup_xdg =
+            s.app
+                .globals
+                .xdg_base
+                .as_ref()
+                .unwrap()
+                .get_xdg_surface(&popup_surface, &s.app.qh, ());
+        let _popup = popup_xdg.get_popup(Some(&xdg), &positioner, &s.app.qh, ());
+        popup_surface.commit();
+        s.pump(|s| s.app.globals.popup_configured);
+        s.app.draw(&popup_surface, 64, 48);
+        s.roundtrip();
+        let over = find(&s, |s, x, y| {
+            s.manager.popup_at(&s.comp.state, (x, y).into()).is_some()
+        });
+        let beside = find(&s, |s, x, y| {
+            s.manager.popup_at(&s.comp.state, (x, y).into()).is_none()
+        });
+        let mut steps = WheelSteps::default();
+        point_at(&mut s, over);
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 1000)),
+            (false, 0)
+        );
+        point_at(&mut s, beside);
+        assert_eq!(
+            scroll(&mut s, &mut steps, OPEN, &wheel(120.0, 2000)),
+            (true, 1)
+        );
+    }
+}
+
 /// The rounded-corner proofs (`G-ROUND-CORNERS`) set
 /// `TUNA_REQUIRE_ROUND_CORNER_GL`, so a runner without surfaceless EGL
 /// cannot pass them by skipping.

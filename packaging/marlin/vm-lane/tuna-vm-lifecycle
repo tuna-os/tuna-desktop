@@ -898,6 +898,13 @@ SMARTCARD_KEY = "/org/gnome/login-screen/enable-smartcard-authentication"
 SMARTCARD_STATE = pathlib.Path("/run/tuna-vm-smartcard.json")
 PAM_MODULE_DIR = pathlib.Path("/usr/lib/security")
 SSSD_CONFIG = pathlib.Path("/etc/sssd")
+# V-LOCK-SMARTCARD-UNLOCK (#3123): temporary sssd + local CA config for the
+# smart-card unlock leg on pinned marlin:tuna-testing; smartcard-unlock-stop
+# removes what start created and stops sssd cleanly.
+SSSD_UNLOCK_STATE = pathlib.Path("/run/tuna-vm-smartcard-unlock.json")
+SSSD_UNLOCK_CONF = SSSD_CONFIG / "sssd.conf"
+SSSD_CA_DB = SSSD_CONFIG / "pki/sssd_auth_ca_db.pem"
+TUNA_VM_DIR = pathlib.Path("/usr/share/tuna-vm")
 # V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
 # service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
 # adds one test item, which keyring-stop deletes; no PAM file or package
@@ -1788,6 +1795,129 @@ def smartcard_stop():
     return {"restored": not errors, "errors": errors}
 
 
+def smartcard_unlock_start(ca_b64):
+    """Configure real sssd (proxy files + certmap) and GNOME login setting for
+    V-LOCK-SMARTCARD-UNLOCK without altering /etc/pam.d/gdm-smartcard or packages."""
+    raw = base64.b64decode(ca_b64.encode("ascii"), validate=True)
+    if len(raw) > 8192:
+        raise ValueError("CA certificate exceeds size bound")
+    ca_pem = raw.decode("ascii")
+    lines = [line for line in ca_pem.splitlines() if line.strip()]
+    if (not lines or lines[0] != "-----BEGIN CERTIFICATE-----"
+            or lines[-1] != "-----END CERTIFICATE-----"
+            or "PRIVATE KEY" in ca_pem):
+        raise ValueError("invalid CA certificate PEM")
+    service = pam_service_file(SMARTCARD_SERVICE)
+    if service is None:
+        raise RuntimeError(f"GDM's {SMARTCARD_SERVICE} PAM service is not installed")
+    pam_text = service.read_text()
+    missing = smartcard_missing_modules()
+    if missing:
+        raise RuntimeError(f"smart-card PAM modules missing: {missing}")
+    if "pam_sss.so" not in pam_text or "require_cert_auth" not in pam_text:
+        raise RuntimeError(f"{service} does not run pam_sss.so require_cert_auth")
+    if (SSSD_UNLOCK_STATE.exists() or SSSD_UNLOCK_CONF.exists()
+            or any(SSSD_CONFIG.glob("conf.d/*.conf")) or SSSD_CA_DB.exists()):
+        raise RuntimeError("smart-card unlock sssd state already exists")
+    pcscd_enabled = call("systemctl", "is-enabled", "pcscd.socket", check=False) == "enabled"
+    pcscd_active = call("systemctl", "is-active", "pcscd.socket", check=False) == "active"
+    if not pcscd_enabled or not pcscd_active:
+        raise RuntimeError(f"pcscd.socket not ready: enabled={pcscd_enabled} active={pcscd_active}")
+    packages = {pkg: call("pacman", "-Q", pkg) for pkg in ("sssd", "opensc", "pcsclite", "ccid", "gdm")}
+    shipped_file = TUNA_VM_DIR / "shipped-package.txt"
+    tested_file = TUNA_VM_DIR / "tested-package.txt"
+    shipped_package = shipped_file.read_text().strip() if shipped_file.is_file() else ""
+    tested_package = tested_file.read_text().strip() if tested_file.is_file() else shipped_package
+    was_sssd_active = call("systemctl", "is-active", "sssd.service", check=False) == "active"
+    previous = call("dconf", "read", SMARTCARD_KEY, user=True)
+    SSSD_UNLOCK_STATE.write_text(json.dumps({"value": previous, "was_sssd_active": was_sssd_active}))
+    SSSD_UNLOCK_CONF.parent.mkdir(parents=True, exist_ok=True)
+    SSSD_CA_DB.parent.mkdir(parents=True, exist_ok=True)
+    SSSD_CA_DB.write_text(ca_pem)
+    os.chmod(SSSD_CA_DB, 0o644)
+    SSSD_UNLOCK_CONF.write_text(
+        "[sssd]\n"
+        "services = nss, pam\n"
+        "domains = shadowutils\n"
+        "certificate_verification = no_ocsp\n\n"
+        "[nss]\n\n"
+        "[pam]\n"
+        "pam_cert_auth = True\n"
+        f"pam_cert_db_path = {SSSD_CA_DB}\n"
+        "pam_p11_allowed_services = +gdm-smartcard\n\n"
+        "[domain/shadowutils]\n"
+        "id_provider = proxy\n"
+        "proxy_lib_name = files\n"
+        "auth_provider = proxy\n"
+        "proxy_pam_target = sssd-shadowutils\n"
+        "proxy_fast_alias = True\n"
+        "local_auth_policy = enable:smartcard\n\n"
+        # For proxy/files local accounts, certmap_local_check expects the
+        # expanded maprule in (...) as the local username rather than an LDAP
+        # attribute filter, so pin both EKU and CN=tuna-test and map CN.
+        "[certmap/shadowutils/tuna-test]\n"
+        "matchrule = KRB5:&&<EKU>clientAuth<SUBJECT>^CN=tuna-test$\n"
+        "maprule = LDAPU1:({subject_dn_component.CN})\n"
+        "domains = shadowutils\n"
+    )
+    os.chmod(SSSD_UNLOCK_CONF, 0o600)
+    call("systemctl", "restart", "sssd.service")
+    sssd_active = call("systemctl", "is-active", "sssd.service", check=False) == "active"
+    call("dconf", "write", SMARTCARD_KEY, "true", user=True)
+    enabled = call("gsettings", "get", "org.gnome.login-screen", "enable-smartcard-authentication", user=True)
+    readers = call("opensc-tool", "-l", check=False)
+    return {
+        "pam_file": str(service),
+        "pam_sha256": hashlib.sha256(pam_text.encode()).hexdigest(),
+        "modules": pam_stack_modules(SMARTCARD_SERVICE),
+        "missing_modules": missing,
+        "packages": packages,
+        "shipped_package": shipped_package,
+        "tested_package": tested_package,
+        "pcscd_socket": {"enabled": pcscd_enabled, "active": pcscd_active},
+        "sssd_service": {"active": sssd_active},
+        "previous": previous,
+        "enabled": enabled == "true",
+        "readers": readers,
+    }
+
+
+def smartcard_unlock_stop():
+    """Undo smartcard-unlock-start cleanly; safe to repeat."""
+    errors = []
+    was_active = False
+    if SSSD_UNLOCK_STATE.exists():
+        try:
+            saved = json.loads(SSSD_UNLOCK_STATE.read_text())
+            value = saved["value"]
+            was_active = bool(saved.get("was_sssd_active"))
+            call("dconf", *(("write", SMARTCARD_KEY, value) if value else ("reset", SMARTCARD_KEY)), user=True)
+            left = call("dconf", "read", SMARTCARD_KEY, user=True)
+            if left != value:
+                errors.append(f"the smart-card setting is {left!r}, not {value!r}")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    if not was_active:
+        try:
+            call("systemctl", "stop", "sssd.service", check=False)
+            if call("systemctl", "is-active", "sssd.service", check=False) == "active":
+                errors.append("sssd.service is still active")
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    for path in (SSSD_UNLOCK_CONF, SSSD_CA_DB):
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    if not errors and SSSD_UNLOCK_STATE.exists():
+        try:
+            SSSD_UNLOCK_STATE.unlink()
+        except OSError as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    return {"restored": not errors, "errors": errors}
+
+
 def pam_module_lines(service, module, kind=None, seen=()):
     """The lines of a PAM service, its includes and substacks resolved, that
     run `module`, with their arguments."""
@@ -2580,6 +2710,8 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
                    "fprint-vanish": fprint_vanish, "fprint-gone": fprint_gone, "fprint-return": fprint_return,
                    "smartcard-start": smartcard_start, "smartcard-stop": smartcard_stop,
+                   "smartcard-unlock-start": smartcard_unlock_start,
+                   "smartcard-unlock-stop": smartcard_unlock_stop,
                    "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
                    "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
                    # V-LOCK-FPRINT's own cleanup: it stores no item, so keyring-stop leaves it alone.
@@ -5588,15 +5720,18 @@ print(json.dumps(result))
         result = FRESH_ACTIONS[action](sys.argv[2])
 
     elif action == "payload":
-        payload = pathlib.Path("/usr/share/tuna-vm/shipped-payload.sha256")
+        payload = TUNA_VM_DIR / "shipped-payload.sha256"
         call("sha256sum", "--check", str(payload))
-        package = pathlib.Path("/usr/share/tuna-vm/shipped-package.txt").read_text().strip()
-        if call("pacman", "-Q", PACKAGE) != package:
+        shipped_package = (TUNA_VM_DIR / "shipped-package.txt").read_text().strip()
+        tested_file = TUNA_VM_DIR / "tested-package.txt"
+        tested_package = tested_file.read_text().strip() if tested_file.is_file() else shipped_package
+        if call("pacman", "-Q", PACKAGE) != tested_package:
             raise RuntimeError("shipped Tuna Desktop package changed")
-        result = {"probe_uid": os.geteuid(), "package": package,
+        result = {"probe_uid": os.geteuid(), "package": tested_package,
+                  "shipped_package": shipped_package, "tested_package": tested_package,
                   "payload_sha256": payload.read_text().splitlines(),
-                  "shipped_packages": pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines(),
-                  "fixture_packages": pathlib.Path("/usr/share/tuna-vm/fixture-packages.txt").read_text().splitlines()}
+                  "shipped_packages": (TUNA_VM_DIR / "shipped-packages.txt").read_text().splitlines(),
+                  "fixture_packages": (TUNA_VM_DIR / "fixture-packages.txt").read_text().splitlines()}
     else:
         raise ValueError("unknown lifecycle action")
     print(json.dumps(result))

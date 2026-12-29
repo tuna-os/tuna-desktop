@@ -194,6 +194,14 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="show-bar-indicators" type="b">
+      <default>false</default>
+      <summary>Show the new-window position and focus mode in the top bar</summary>
+      <description>
+        niri shows neither. When on, the scrolling layout adds two top-bar
+        buttons whose menus set open-window-position and center-focused-column.
+      </description>
+    </key>
     <key name="focus-indicator" enum="org.tuna.shell.FocusIndicator">
       <default>'paperwm'</default>
       <summary>How the focused column is marked</summary>
@@ -2334,10 +2342,11 @@
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
     <key name="editable" type="b">
       <default>false</default>
-      <summary>Show the Quick Settings editor</summary>
+      <summary>Edit Quick Settings in place</summary>
       <description>
-        When true, Quick Settings offers an editor for adding, removing and
-        ordering toggles. False keeps GNOME 51's fixed grid.
+        When true, Quick Settings toggles are reordered by dragging them, and
+        hidden or shown again through the tray that opens below them. False
+        keeps GNOME 51's fixed grid.
       </description>
     </key>
     <key name="layout" type="as">

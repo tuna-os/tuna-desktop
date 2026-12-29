@@ -1032,6 +1032,7 @@ fn refresh(core: &Shared) {
         let status = status.chain(recording);
         let status = status.chain(c.extensions.iter().flat_map(|e| e.status()));
         c.session.status = indicators::arranged(status);
+        c.session.strip_choices = extras.map(|e| e.strip_choices()).unwrap_or_default();
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
         c.session.microphone = services.microphone();
@@ -1637,12 +1638,6 @@ fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
 }
 
 /// Changes the user's toggles as they are stored now.
-fn edit_tiles(c: &Core, edit: impl Fn(&mut Tiles)) {
-    let mut tiles = Tiles::read(c.tiles.as_ref());
-    edit(&mut tiles);
-    c.tiles.iter().for_each(|s| report(tiles.write(s)));
-}
-
 fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
     const KEY: &str = "week-start-day";
     let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
@@ -2642,6 +2637,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
+        (Cmd::StripScroll(scroll), Some(control)) => control.send_feature(&scroll).map(drop),
+        (Cmd::FocusWorkspace(workspace), Some(control)) => {
+            control.focus_workspace(workspace).map(drop)
+        }
         (Cmd::CloseOverview, Some(control)) if open => control.toggle_overview().map(drop),
         (Cmd::AppGrid(show), Some(control)) => {
             let opened = if show && !open {
@@ -2688,6 +2687,10 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.next_click = click;
             control.set_dwell_click_type(click).map(drop)
         }
+        (Cmd::StripChoice(key, nick), _) => {
+            c.extras.iter().for_each(|e| e.choose_strip(key, &nick));
+            Ok(())
+        }
         (Cmd::LeaveBanner, _) => {
             // The banner lets go of itself, unless the pointer is on it.
             c.session.on_banner = false;
@@ -2720,13 +2723,8 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .for_each(|s| report(s.set_boolean("show-banners", !on)));
             Ok(())
         }
-        (Cmd::HideTile(id, hide), _) => {
-            edit_tiles(c, |t| t.hide(&id, hide));
-            Ok(())
-        }
-        (Cmd::MoveTile(id, way), _) => {
-            let extensions = c.session.extensions.clone();
-            edit_tiles(c, |t| t.shift(&id, way, &extensions));
+        (Cmd::ArrangeTiles(tiles), _) => {
+            c.tiles.iter().for_each(|s| report(tiles.write(s)));
             Ok(())
         }
         (Cmd::QuickOpened, _) => {

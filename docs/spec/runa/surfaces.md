@@ -6,7 +6,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, with [their editor](#quick-settings); the toggles of [extensions](#extensions) | |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, edited in place by [dragging](#quick-settings); the toggles of [extensions](#extensions) | |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
@@ -249,8 +249,8 @@ in a slowed down session, and checks that nothing is drawn once they are over.
   Escape leaves it.
 - Arrow keys walk the top bar, quick settings and the days of the calendar. A menu opened with a key
   gives the keyboard to its first control.
-- A day of the calendar says its week when weeks have numbers, and a toggle that is moved in the quick
-  settings editor says its new place. The GTK shell says neither.
+- A day of the calendar says its week when weeks have numbers, which the GTK shell doesn't. A toggle
+  moved in quick settings says its new place in both.
 - High contrast has the colours of GNOME Shell's own high contrast style. The open button of the
   top bar is outlined, as in the GTK shell. Known gap: the compositor still draws the overview's
   background in the usual colour. The on-screen keyboard, the screenshot tool, the monitor labels,
@@ -301,7 +301,7 @@ shell translates.
 - Where the English of the two shells differs, `tr_or` shows the GTK shell's to who reads English and
   looks GNOME's up for everybody else.
 - What GNOME has no text for stays in English, such as Printers, Updates, Caffeine, window layouts
-  and the editor of quick settings.
+  and the menu of a toggle of quick settings.
 
 ## Dictation
 
@@ -319,9 +319,14 @@ that is to be written down.
 
 `org.tuna.shell.quick-settings` has the user's own toggles, with the rules of the GTK shell
 (`crates/shell-gtk/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
-order, `hidden` is what isn't shown, and an Edit button puts the editor (`runa/src/tiles.rs`) in the
-place of the toggles. It shows a change before the settings have it. The order and the
-hidden toggles stay stored, but don't count, while `editable` is off. The toggles of
+order, `hidden` is what isn't shown. A toggle is picked up by holding it for 0.4 s or dragging it
+8 points (`runa/src/tile_drag.rs`); the others move aside, and letting go saves the order. While one
+is dragged, and while any is hidden, a Hidden tray shows under the toggles: letting go on it hides the toggle, and dragging
+one from it back puts it where it lands. Escape cancels, and a plain click still toggles. By keys,
+the menu of each toggle (Shift+F10, the Menu key, a secondary press) has Move Earlier, Move Later
+and Hide, and the tray's entries have Show (or Enter); a move says the new place. It shows a change
+before the settings have it. The order and the hidden toggles stay stored, but don't count, while
+`editable` is off, which also leaves no dragging and no menu. The toggles of
 extensions come after the shell's own until the user moves them. Ids that Runa doesn't know, of
 extensions that are off, keep their place.
 

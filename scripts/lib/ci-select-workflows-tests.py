@@ -412,24 +412,13 @@ class RunaSpeech(unittest.TestCase):
         gtk = install(load("ci.yml")["jobs"]["orca-speech"]["steps"])
         self.assertEqual(install(self.steps), gtk.replace("orca-speech-artifacts", "speech-report"))
 
-    def test_a_moved_toggle_is_counted_among_all_of_its_group(self):
-        """Orca says "Bluetooth, 2 of N": N is every toggle of its group that Runa has."""
-        root = Path(__file__).resolve().parents[2]
-        tiles = (root / "runa/src/tiles.rs").read_text()
-        group = len(re.findall(r'^    tile\("[^"]+", "[^"]+", CONNECTIVITY\),$', tiles, re.M))
-        script = (root / "runa/speech").read_text()
-        steps = re.search(r"^step edit-moves space\n.*?^step edit-close ", script, re.M | re.S).group(0)
-        # Night Light is one of them only where gnome-settings-daemon has its schema.
-        for schema, count in (("org.gnome.settings-daemon.plugins.color", group),
-                              ("org.gnome.desktop.interface", group - 1)):
-            with self.subTest(schema=schema):
-                stubs = (f'gsettings() {{ echo {schema}; }}\n'
-                         'step() { :; }\n'
-                         'said() { echo "$3"; }\n')
-                done = subprocess.run(["sh", "-euc", stubs + steps.rsplit("\n", 1)[0]],
-                                      check=True, capture_output=True, text=True, timeout=30)
-                self.assertEqual(done.stdout.splitlines(),
-                                 [f"Bluetooth, 2 of {count}", f"Bluetooth, 1 of {count}"])
+    def test_an_editable_toggle_opens_its_menu_by_keyboard(self):
+        """Quick settings are edited in place: a toggle's menu opens with the Menu key and Escape leaves it."""
+        script = (ROOT / "runa/speech").read_text()
+        steps = re.search(r"^tab_to edit-tile .*?^step edit-close Escape", script, re.M | re.S)
+        self.assertIsNotNone(steps)
+        self.assertIn("step edit-menu-open Menu", steps.group(0))
+        self.assertNotIn("Edit Quick Settings", script)
 
     def test_the_reply_banner_keeps_its_buttons_on_ubuntu(self):
         """Ubuntu's AppArmor profile for notify-send denies GetCapabilities: it drops every -A."""

@@ -2738,14 +2738,14 @@ position_bar_shows() {
     cstate ".strip_view_position | .columns >= 2 and ($2)" "strip position at its $1" ||
         fail G-SCROLL-POSITION "the reported strip position is not at its $1: $(jq -c .strip_view_position "$CSTATE")"
     snapshot_state "$CSTATE" "$ARTIFACTS/scroll-position-$1.json"
-    position_name="$(jq -r '.strip_view_position | def percent: (. + 5) / 10 | floor;
-        "Column \(.focused + 1) of \(.columns), showing \(.start | percent)–\(.end | percent)% of the strip"' "$ARTIFACTS/scroll-position-$1.json")"
+    position_pattern="$(jq -r '.strip_view_position | "^Workspace [0-9]+ of [0-9]+, column \(.focused + 1) of \(.columns)$"' "$ARTIFACTS/scroll-position-$1.json")"
     a11y_until "$ARTIFACTS/a11y-scroll-position-$1.json" \
-        "any(.[]; .showing and .name == \"$position_name\" and .bounds[2] > 0)" ||
-        fail G-SCROLL-POSITION "the top bar does not show \"$position_name\""
+        "any(.[]; .showing and (.name | test(\"$position_pattern\")) and .bounds[2] > 0)" ||
+        fail G-SCROLL-POSITION "the top bar does not show a workspace indicator matching $position_pattern"
+    # The first workspace's row: the rows are centred in the indicator.
     read -r position_left position_right position_y <<EOF
-$(jq -r --arg name "$position_name" '[.[] | select(.showing and .name == $name)][0].bounds |
-    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
+$(jq -r --arg re "$position_pattern" '[.[] | select(.showing and (.name | test($re)))][0].bounds |
+    "\(.[0] + 4 | floor) \(.[0] + .[2] - 5 | floor) \(.[1] + .[3] / 2 - 3 | floor)"' "$ARTIFACTS/a11y-scroll-position-$1.json")
 EOF
     position_png="$ARTIFACTS/24l-scroll-position-$1.png"
     scrot -o "$position_png" >/dev/null
@@ -2790,7 +2790,7 @@ full_column_from_end() {
 }
 full_column_from_end ||
     fail G-SCROLL-POSITION "focus did not return to column $full_column"
-pass G-SCROLL-POSITION "the top bar's position bar names the focused column and the visible range of a multi-column strip, draws the part in view, and follows both from one end to the other"
+pass G-SCROLL-POSITION "the top bar's workspace indicator names the workspace and the focused column of a multi-column strip, draws the part in view in its row, and follows both from one end to the other"
 # The wheel over the top bar (#2010, PaperWM): down focuses a column to the
 # right and up one to the left, with no key held. As in G-SCROLL-WHEEL one
 # nested click may be several detents, so this checks the direction in strip
@@ -2820,6 +2820,43 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# The workspace indicator is a scrollbar for the strip: dragging its thumb
+# moves the view with the pointer and leaves focus alone, letting go settles on
+# a column and focuses one shown there, and Escape during a drag gives the view
+# back. The thumb is in the first row, at the strip's start.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+position_bar_shows start '.focused == 0 and .start == 0 and .end < 1000'
+thumb_x="$(jq -r --argjson left "$position_left" '.strip_view_position | $left - 4 + ((.start + .end) / 2000 * 40 | floor)' "$ARTIFACTS/scroll-position-start.json")"
+scrollbar_drag() {
+    xdotool mousemove --window "$WID" "$thumb_x" "$position_y"
+    sleep 0.3
+    xdotool mousedown 1
+    sleep 0.3
+    for step in 4 8 12 16; do
+        xdotool mousemove --window "$WID" $((thumb_x + step)) "$position_y"
+        sleep 0.15
+    done
+}
+scrollbar_drag
+cstate ".strip_offset > 0 and .focused == 0 and .strip_view == .strip_offset" "the view follows the dragged thumb" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "dragging the thumb did not move the view with the pointer: $(jq -c '[.focused, .strip_offset, .strip_view]' "$CSTATE")"
+xdotool key Escape
+sleep 0.5
+xdotool mouseup 1
+cstate ".strip_offset == 0 and .focused == 0" "escape gives the view back" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "Escape during the drag did not give the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+scrollbar_drag
+xdotool mouseup 1
+cstate ".focused != 0 and .strip_offset > 0 and (.strip_view == .strip_offset)" "letting go settles on a column" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "letting go of the thumb did not focus a column: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+strip_whole "scrollbar-focused column whole" || fail G-SCROLL-STRIP-SCROLLBAR "the column the thumb settled on is not whole"
+xdotool mousemove --window "$WID" $((position_left + 1)) "$position_y"
+sleep 0.2
+xdotool click 1
+cstate ".focused == 0 and .strip_offset == 0" "a click on the track jumps there" ||
+    fail G-SCROLL-STRIP-SCROLLBAR "a click on the track's start did not bring the view back: $(jq -c '[.focused, .strip_offset]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+pass G-SCROLL-STRIP-SCROLLBAR "dragging the workspace indicator's thumb scrolls the view with the pointer, Escape gives it back, letting go focuses the column it settles on, and a click on the track jumps there"
 # PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
 # under the top bar shows the strip's columns. A failure lets Super go first.
 minimap_fail() {
@@ -3489,6 +3526,89 @@ restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
+# The overview of scroll mode keeps the strip's order: its previews read
+# left to right, top to bottom, as the columns do, and a wheel over the
+# empty card steps the workspace column one workspace without moving a
+# window (#3513).
+cstate '.active_workspace != null and (.overview_open | not) and .session_mode == "scroll"' "scroll overview order start" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview was open before the order check"
+scroll_order_ws="$(jq .active_workspace "$CSTATE")"
+scroll_order_next=$((scroll_order_ws + 1))
+scroll_order_count="$(jq '.windows | length' "$CSTATE")"
+scroll_order_cols_before="$(column_order)"
+# Open two temporary columns so the spread must wrap into at least two
+# rows, and move the newest one to the front so strip order differs from
+# window-id order.
+SCROLL_ORDER_PIDS=""
+for order_n in 1 2; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_APP_ID="tuna-test-overview-order-$order_n" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Overview Order $order_n" '#2ec27e' >"$ARTIFACTS/scroll-overview-order-$order_n.log" 2>&1 &
+    SCROLL_ORDER_PIDS="$SCROLL_ORDER_PIDS $!"
+    cstate "(.windows | length) == $((scroll_order_count + order_n)) and .focused_app_id == \"tuna-test-overview-order-$order_n\"" "overview order column $order_n" ||
+        fail G-SCROLL-OVERVIEW-ORDER "column $order_n for the overview order check did not map"
+done
+order_moved="$(jq .focused "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $order_moved and ${COLUMN_ORDER}[0] == $order_moved and (.strip_animating | not)" "overview order column moved first" ||
+    fail G-SCROLL-OVERVIEW-ORDER "Super+Ctrl+Home did not move column $order_moved to the first place"
+# The strip's order on the active workspace, and the previews' reading
+# order (rows by their bottom edge, which GNOME's spread aligns across
+# two or more rows).
+scroll_order_strip='[.windows[] | select(.workspace == '"$scroll_order_ws"')] | sort_by(.rect[0], .rect[1]) | map(.id)'
+scroll_order_rows='.previews | map({id, b: (.rect[1] + .rect[3]), x: .rect[0]}) | sort_by(.b)
+    | reduce .[] as $p ([]; if length > 0 and ($p.b - .[-1][-1].b) <= 2 then .[-1] += [$p] else . + [[$p]] end)'
+scroll_order_previews="$scroll_order_rows | map(sort_by(.x)) | flatten | map(.id)"
+scroll_order_windows='[.windows[] | [.id, .workspace, .rect]] | sort'
+scroll_order_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and .session_mode == \"scroll\" and .active_workspace == $scroll_order_ws and
+    (.previews | length) >= 2 and $scroll_order_settled and .overview_motion.morph == null" "scroll overview order" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the scroll-mode overview did not open with two or more previews"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread did not wrap into two or more preview rows: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order.json")"
+jq -e "($scroll_order_strip) != ($scroll_order_strip | sort)" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the strip order already matched window-id order: $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews do not follow the strip's order: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")"
+scroll_order_before="$(jq -c "$scroll_order_windows" "$ARTIFACTS/scroll-overview-order.json")"
+# A point on the active card that no preview covers.
+scroll_order_point="$(jq -r '(.workspace_cards[] | select(.active) | .rect) as $c | .previews as $p
+    | [range(0; 9) as $i | range(0; 9) as $j | [($c[0] + 8 + ($c[2] - 16) * $i / 8 | floor), ($c[1] + 8 + ($c[3] - 16) * $j / 8 | floor)]]
+    | map(select(. as $pt | $p | all(.rect as $r | ($pt[0] >= $r[0] and $pt[0] < $r[0] + $r[2] and $pt[1] >= $r[1] and $pt[1] < $r[1] + $r[3]) | not)))
+    | (.[0] // empty) | "\(.[0]) \(.[1])"' "$ARTIFACTS/scroll-overview-order.json")"
+[ -n "$scroll_order_point" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "no empty spot on the active card to scroll over"
+scroll_order_x=${scroll_order_point%% *}
+scroll_order_y=${scroll_order_point##* }
+xdotool mousemove --window "$WID" "$scroll_order_x" "$scroll_order_y"
+sleep 0.3
+xdotool click 5
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_next and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel down" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step down did not move the column one workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+# Clear WheelSteps::COOLDOWN_MS (150 ms) and any duplicate X11 detent before stepping back up.
+sleep 0.5
+xdotool click 4
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
+    $scroll_order_settled and .overview_motion.morph == null and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel up" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a wheel step up did not return the column to the workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-after.json"
+jq -e "($scroll_order_rows | length) >= 2" "$ARTIFACTS/scroll-overview-order-after.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the spread no longer had two or more preview rows after the wheel steps: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order-after.json")"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews lost the strip's order after the wheel steps: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-after.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-after.json")"
+xdotool key Escape
+cstate '.overview_open == false' "scroll overview order closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "the overview did not close after the order check"
+for order_pid in $SCROLL_ORDER_PIDS; do kill "$order_pid" 2>/dev/null || true; done
+SCROLL_ORDER_PIDS=""
+cstate "(.windows | length) == $scroll_order_count and .active_workspace == $scroll_order_ws and .focused != null and
+    $COLUMN_ORDER == $scroll_order_cols_before and (.strip_animating | not)" "overview order columns closed" ||
+    fail G-SCROLL-OVERVIEW-ORDER "closing the gate's columns did not restore $scroll_order_cols_before"
+pass G-SCROLL-OVERVIEW-ORDER "in scroll mode's overview the previews keep the strip's left-to-right order, and a wheel step moves the workspace column one workspace down or up without moving any window"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1

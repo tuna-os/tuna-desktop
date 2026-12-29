@@ -3678,6 +3678,22 @@ mod group_tests {
         assert_eq!(rule.trim(), "margin-top: 2px;");
     }
 
+    /// GNOME 51's `.message-content` sits 6 px inside the left edge of
+    /// `.message-box` and 12 px inside its right edge (396,83,481 inside
+    /// 390,77,499), leaving 481 px rather than 487 px so a collapsed
+    /// banner's body breaks where GNOME's does (P-NT-03). The actual-GTK
+    /// CARD-EXPAND proof measures the laid-out collapsed body width.
+    #[test]
+    fn a_banners_content_matches_gnomes_481_px_width() {
+        let css = include_str!("style.css");
+        let rule = css
+            .split(".message.banner .message-content {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("a rule for the banner's content width");
+        assert_eq!(rule.trim(), "padding-right: 12px;");
+    }
+
     #[test]
     fn a_banners_expand_button_shows_only_under_the_pointer() {
         let banner = ExpandLook::banner(false);
@@ -5106,12 +5122,13 @@ mod gtk_action_lifecycle_tests {
         prove_banner_header_and_actions(&ui, &center);
         window.close();
         ui.banner_window.close();
-        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
+        println!("CARD-EXPAND pass actual GTK banners draw the expand button only under the pointer, put the time on the app name's baseline, size their collapsed body to GNOME's 481 px width and span the card with their actions; message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
     }
 
     /// GNOME 51's banner (P-NT-03's capture): no expand button while the
-    /// pointer is not on it, and its actions share the card's width, 31px
-    /// high and 11px in from its edges (491x31 at 1280x800).
+    /// pointer is not on it, collapsed body laid out at GNOME's 481 px
+    /// width inside the 513 px card, and its actions share the card's
+    /// width, 31px high and 11px in from its edges (491x31 at 1280x800).
     fn prove_banner_header_and_actions(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
         let style = gtk::CssProvider::new();
         style.load_from_string(include_str!("style.css"));
@@ -5123,6 +5140,38 @@ mod gtk_action_lifecycle_tests {
         // An open list would settle the banners as seen (`settle_listed`).
         ui.pane.set_visible(false);
         ui.set_banner_blocked(false);
+        // Collapsed normal banner: body sits at GNOME's 481 px content
+        // width (499 - 6 - 12) inside the 513 px card, single-line and
+        // end-ellipsized.
+        settle(ui);
+        let collapsed_id = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                actions: vec![NotificationAction {
+                    id: "reply".into(),
+                    label: "Reply".into(),
+                }],
+                ..sent(
+                    "mail normal summary",
+                    "mail normal body: a long message that does not fit on the one line a collapsed banner gives it, so the expanded banner shows more of it",
+                    Urgency::Normal,
+                )
+            });
+        ui.refresh();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(collapsed_id));
+        run_for(400);
+        let collapsed_banner = ui.banner_box.first_child().expect("a collapsed banner");
+        assert!(!collapsed_banner.has_css_class("expanded"));
+        let collapsed_body = body_label(&collapsed_banner);
+        assert_eq!(collapsed_body.lines(), 1);
+        assert_eq!(collapsed_body.ellipsize(), gtk::pango::EllipsizeMode::End);
+        assert!(collapsed_body.layout().is_ellipsized());
+        assert_eq!(collapsed_banner.width(), 513);
+        assert_eq!(collapsed_body.width(), 481);
+        ui.remove(&[collapsed_id]);
+        settle(ui);
         // The first two fit in equal shares. The long labels do not: those
         // buttons take what they need and the card stays as wide.
         let mut width = None;

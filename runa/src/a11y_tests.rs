@@ -75,7 +75,7 @@ fn menu(
         open_notices: Default::default(),
         heights: Default::default(),
         unfolded: None,
-        editing: false,
+        edit: Default::default(),
         tray: None,
         ext: Default::default(),
         clip: Default::default(),

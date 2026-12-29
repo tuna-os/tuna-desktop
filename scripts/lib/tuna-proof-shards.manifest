@@ -336,6 +336,7 @@ gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-MINIMAP
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
+gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-ORDER
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-POSITION
@@ -346,6 +347,7 @@ gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
+gtk-shell	assertions.txt	G-SCROLL-STRIP-SCROLLBAR
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-SWIPE-TUNING
@@ -848,6 +850,7 @@ gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB-LOCK
 gtk-shell	qs-bounds/assertions.txt	QS-BOUNDS
 gtk-shell	qs-dim/assertions.txt	QS-DIM
+gtk-shell	qs-top-row/assertions.txt	QS-TOP-ROW
 gtk-shell	remote-access-indicator/assertions.txt	REMOTE-ACCESS-INDICATOR
 gtk-shell	run-dialog-role/assertions.txt	RUN-DIALOG-ROLE
 gtk-shell	scale-1.25/assertions.txt	S-FRACTIONAL
@@ -1347,6 +1350,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-MINIMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-ORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION

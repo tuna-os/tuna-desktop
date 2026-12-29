@@ -153,6 +153,7 @@ VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
+    {"profile": "smartcard-unlock", "artifact": "marlin-vm-smartcard"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
@@ -1163,6 +1164,7 @@ OWNED = [
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_smartcard_unlock.py", ["marlin-vm"]),
     ("scripts/lib/marlin_smartcard_image.py", ["marlin-vm"]),
     ("scripts/check-marlin-smartcard-image", ["marlin-vm"]),
     ("scripts/tuna-marlin-smartcard-image-proof", ["marlin-vm"]),

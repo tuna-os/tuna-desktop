@@ -1200,6 +1200,11 @@ pub struct Runtime {
     lock_effects_asked: std::rc::Rc<
         std::cell::Cell<Option<tuna_shell_control::features::lock_effects::LockEffects>>,
     >,
+    /// The `strip_scroll` features the shell sent, until the next tick
+    /// applies them in order.
+    strip_scrolls: std::rc::Rc<
+        std::cell::RefCell<Vec<tuna_shell_control::features::strip_scroll::StripScroll>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -1494,6 +1499,9 @@ pub struct Runtime {
     /// Overview search is showing results: the workspace card and
     /// previews hide (GNOME). Reset whenever the overview closes.
     overview_search: bool,
+    /// A scroll over the overview's scroll-mode workspace column, on its
+    /// way to a step. Reset whenever the overview closes.
+    overview_wheel: crate::overview::WheelSteps,
     /// The overview shows the app grid: workspaces become thumbnails
     /// along the top (GNOME's app grid state). Reset on close.
     overview_app_grid: bool,
@@ -2016,6 +2024,17 @@ impl Runtime {
             asked.set(Some(effects));
             tuna_shell_control::CommandStatus::Applied
         });
+        let strip_scrolls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = strip_scrolls.clone();
+        control.on_feature(move |scroll, locked| {
+            if locked {
+                return tuna_shell_control::CommandStatus::Denied {
+                    reason: "the session is locked".into(),
+                };
+            }
+            asked.borrow_mut().push(scroll);
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2404,6 +2423,7 @@ impl Runtime {
             refraction_lighting_asked,
             refraction_shape_asked,
             lock_effects_asked,
+            strip_scrolls,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -2499,6 +2519,7 @@ impl Runtime {
             #[cfg(feature = "xwayland")]
             x11_frames: crate::x11_frames::X11Frames::new(),
             overview_search: false,
+            overview_wheel: crate::overview::WheelSteps::default(),
             overview_app_grid: false,
             overview_drag: None,
             overview_close_requests: Vec::new(),
@@ -3708,6 +3729,9 @@ impl Runtime {
                         }
                     }
                 }
+            }
+            if self.overview_wheel_input(&input) {
+                return;
             }
             if self.types_ahead(&input) {
                 return;
@@ -5037,6 +5061,24 @@ impl Runtime {
             }
             self.manager.switch_relative(&mut self.state, 1);
         }
+    }
+
+    /// [`overview_wheel_step`] for the state the runtime holds. Whether the
+    /// scroll was consumed.
+    fn overview_wheel_input(&mut self, input: &ManagerInput) -> bool {
+        let gate = OverviewWheelGate {
+            overview_open: self.control.overview_open(),
+            app_grid: self.overview_app_grid,
+            search: self.overview_search,
+            secondary: self.swipe_over_secondary(),
+        };
+        overview_wheel_step(
+            &mut self.overview_wheel,
+            &mut self.manager,
+            &mut self.state,
+            gate,
+            input,
+        )
     }
 
     /// Whether a key waits for the search entry of an overview that opens
@@ -9067,6 +9109,10 @@ impl Runtime {
                 eprintln!("tuna-compositor: lock blur: {blur:?}");
             }
         }
+        let scrolls = std::mem::take(&mut *self.strip_scrolls.borrow_mut());
+        for scroll in scrolls {
+            self.manager.strip_scroll(&mut self.state, scroll);
+        }
         if let Some(effects) = self.lock_effects_asked.take() {
             if self.wallpaper.set_lock_effects(effects) {
                 // The lock screen may be showing with nothing moving.
@@ -9215,6 +9261,7 @@ impl Runtime {
         if !self.control.overview_open() {
             self.overview_search = false;
             self.overview_app_grid = false;
+            self.overview_wheel.reset();
         }
         // Administrative lockdown (#357): the live key arrives from its
         // settings watch, which wakes the loop when it changes; the shell
@@ -16295,6 +16342,62 @@ fn input_time(input: &ManagerInput) -> u64 {
         | ManagerInput::TouchCancel { time } => u64::from(time),
         ManagerInput::RelativeMotion { utime, .. } => utime / 1000,
     }
+}
+
+/// What the runtime knows of the overview when a scroll arrives
+/// ([`overview_wheel_step`]).
+#[derive(Debug, Clone, Copy)]
+struct OverviewWheelGate {
+    overview_open: bool,
+    /// The overview shows the app grid.
+    app_grid: bool,
+    /// The overview shows search results.
+    search: bool,
+    /// The pointer is over a secondary monitor the workspaces leave alone.
+    secondary: bool,
+}
+
+/// A vertical scroll over the window picker of scroll mode moves its
+/// column of workspaces one at a time, the windows staying where they
+/// are in each card. Not over the dash, a menu or other shell surface
+/// (they scroll themselves), the app grid or the search results.
+/// Whether the scroll was consumed.
+fn overview_wheel_step(
+    wheel: &mut crate::overview::WheelSteps,
+    manager: &mut WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+    input: &ManagerInput,
+) -> bool {
+    let ManagerInput::Axis {
+        vertical,
+        source,
+        stop,
+        time,
+        ..
+    } = *input
+    else {
+        return false;
+    };
+    if !gate.overview_open
+        || manager.session_mode() != crate::windows::SessionMode::Scroll
+        || gate.app_grid
+        || gate.search
+        || gate.secondary
+    {
+        return false;
+    }
+    let pos = manager.pointer_pos();
+    if crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_some()
+        || manager.popup_at(state, pos).is_some()
+    {
+        return false;
+    }
+    let step = wheel.feed(vertical, source, stop.vertical, time);
+    if step != 0 {
+        manager.switch_relative(state, step);
+    }
+    true
 }
 
 #[cfg(test)]
