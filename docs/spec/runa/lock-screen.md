@@ -1,10 +1,10 @@
 # Runa Tuna: lock screen
 
 Built, the default since 2026-12-26 ([ADR 0027](../../adr/0027-rune-shell.md#the-switch)), and reviewed for security by an agent on 2026-12-25
-([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner's sign-off
-of the password dialogs named test credentials, in nested and headless sessions
-([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)). As the default shell Runa takes the
-passwords of real logins. The tests still use test credentials only, in such sessions and in a virtual
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). The owner approved
+real passwords in real login sessions on 2026-12-29
+([sign-off](../../adr/0024-runa-polkit-keyring-consent.md#the-2026-12-29-sign-off)). The tests still use test credentials only,
+in nested and headless sessions and in a virtual
 machine that is thrown away afterwards ([#3197](https://github.com/tuna-os/tuna-desktop/issues/3197)).
 
 ## Who does what

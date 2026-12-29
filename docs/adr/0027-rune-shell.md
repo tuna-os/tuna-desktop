@@ -67,12 +67,10 @@ deprecated. This went before the conditions below were all met.
 What was open at the switch:
 
 - a graphics card reset on real hardware while the screen is locked (#3197);
-- the switch brings Runa's lock screen and password dialogs to real logins. The
-  owner's sign-off of the dialogs named nested and headless sessions with test
-  credentials, and
-  [ADR 0024](0024-runa-polkit-keyring-consent.md#security-review-outcome) asks
-  for a new one before wider use. The security reviews were an agent's, not a
-  person's independent audit;
+- an independent audit by a person. The switch brings Runa's lock screen and
+  password dialogs to real logins, which the owner approved in the
+  [2026-12-29 sign-off](0024-runa-polkit-keyring-consent.md#the-2026-12-29-sign-off).
+  The security reviews before it were an agent's;
 - frame times and CPU time on real hardware against the GTK shell's.
 
 ### The conditions set on 2026-12-24
@@ -86,8 +84,8 @@ Runa was to become the default when all of these hold:
   records, is dated 2026-12-25 (#2642). A later change to the lock screen or the
   dialogs, or to the pinned Rune or rune-adwaita, is reviewed again, as ADR 0025
   says for the lock screen. The sign-off for the #2642 dialogs does not approve
-  real login sessions or real credentials, so that needs a further owner
-  sign-off;
+  real login sessions or real credentials, so that needed a further owner
+  sign-off, given on 2026-12-29;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to
