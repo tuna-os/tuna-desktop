@@ -6980,10 +6980,7 @@ impl Runtime {
             .iter_mut()
             .enumerate()
             .filter_map(|(i, cast)| {
-                let marks = marks.for_cast(
-                    matches!(cast.target, CastTarget::Window(_)),
-                    cast.cursor_mode != CursorMode::Hidden,
-                );
+                let marks = marks.for_cast(cast.cursor_mode != CursorMode::Hidden);
                 cast.wants_frame(&marks)
                     .map(|size| (i, cast.target.clone(), size, cast.cursor_mode, marks))
             })

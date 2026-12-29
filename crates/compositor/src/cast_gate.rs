@@ -14,8 +14,9 @@ pub struct PointerMark {
 }
 
 /// What a cast frame depends on: the frames the outputs presented, and
-/// what changes a cast without a presented frame (a hidden window's
-/// commits, capture exclusion, a pointer on a cursor plane).
+/// what changes a cast without a presented frame (client commits to a
+/// hidden window or a powered-off output, capture exclusion, a pointer on
+/// a cursor plane).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SceneMarks {
     pub presented: u64,
@@ -26,12 +27,9 @@ pub struct SceneMarks {
 }
 
 impl SceneMarks {
-    /// What one cast watches: window casts also follow client commits (a
-    /// hidden window draws without the output presenting), and only casts
-    /// that show the pointer follow it.
-    pub fn for_cast(&self, window: bool, shows_pointer: bool) -> Self {
+    /// Only casts that show the pointer follow it.
+    pub fn for_cast(&self, shows_pointer: bool) -> Self {
         Self {
-            commits: if window { self.commits } else { 0 },
             pointer: self.pointer.clone().filter(|_| shows_pointer),
             cursor_animating: self.cursor_animating && shows_pointer,
             ..self.clone()
@@ -164,6 +162,20 @@ mod tests {
             let at = start + Duration::from_millis(100);
             assert!(gate.wants(&next, at, false, INTERVAL), "{next:?}");
         }
+    }
+
+    #[test]
+    fn hidden_cursor_cast_ignores_the_pointer() {
+        let moved = |x| SceneMarks {
+            pointer: Some(PointerMark {
+                at: (x, 0),
+                shown: Pointer::Hidden,
+            }),
+            cursor_animating: true,
+            ..marks(1)
+        };
+        assert_eq!(moved(1).for_cast(false), moved(2).for_cast(false));
+        assert_ne!(moved(1).for_cast(true), moved(2).for_cast(true));
     }
 
     #[test]
