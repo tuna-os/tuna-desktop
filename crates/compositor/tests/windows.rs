@@ -17237,6 +17237,9 @@ fn scroll_mode_switches_slide_windows_vertically_and_other_layouts_sideways() {
     f.manager.set_motion_allowed(false);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     f.manager.reconcile(&mut f.comp.state);
+    // Timed like the floating switches, to sample the same positions.
+    f.manager
+        .set_animation_settings(tuna_compositor::animation_settings::AnimationSettings::gnome());
     switch(&mut f, now, 1);
     let offset = f.manager.slide_offset(a);
     assert_eq!(offset, (0, along(880.0)).into());
@@ -25493,11 +25496,19 @@ fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
         switch(&mut f, MotionPolicy::new(MotionLevel::Full, 2.0)),
         slide(200.0)
     );
-    // Defaults are unchanged; `animation-time` alone retimes them.
+    // The default is niri's spring (#3540); `easing` is GNOME's slide,
+    // which `animation-time` retimes.
     f.manager.set_animation_settings(Default::default());
+    let (motion, duration) = switch(&mut f, full);
+    assert_eq!(motion, "slide");
+    assert!((300.0..450.0).contains(&duration), "{duration} ms");
+    let gnome = animation_settings(|keys| keys.workspace_switch = "easing".into());
+    f.manager.set_animation_settings(gnome);
     assert_eq!(switch(&mut f, full), slide(250.0));
-    f.manager
-        .set_animation_settings(animation_settings(|keys| keys.time = 0.4));
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        keys.workspace_switch = "easing".into();
+        keys.time = 0.4;
+    }));
     assert_eq!(switch(&mut f, full), slide(400.0));
 
     // niri's spring settles in its own time. Reduced Motion crossfades
@@ -25514,6 +25525,11 @@ fn strip_animation_settings_time_workspace_switches_in_scroll_mode_only() {
     let instant = animation_settings(|keys| keys.workspace_switch = "off".into());
     f.manager.set_animation_settings(instant);
     assert_eq!(switch(&mut f, full).1, 0.0);
+
+    // Back in the floating layout the default stays GNOME's too.
+    f.manager.set_animation_settings(Default::default());
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(switch(&mut f, full), slide(250.0));
 }
 
 #[test]

@@ -302,6 +302,9 @@ brings the tailnet's files to the desktop
   are never touched, and the file is replaced atomically.
   Nautilus's Network view finds machines over mDNS, which does not cross
   Tailscale; this bookmark is the tailnet's equivalent.
+  tailscaled alone decides which machines the folder lists, so a listed
+  machine may show nothing or
+  [fail to open](troubleshooting.md#tailnet-files).
 - **Share Public Folder.** With `drive:share`, a check row shares the
   user's Public folder (`XDG_PUBLICSHARE_DIR`, GNOME's File Sharing
   folder) as the Taildrive share `public` (`PUT` / `DELETE

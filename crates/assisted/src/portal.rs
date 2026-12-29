@@ -434,14 +434,13 @@ pub(crate) async fn remote_desktop<C: Future<Output = zbus::Result<Connection>>>
     }
 }
 
+/// `Start` must report that both keyboard and pointer were granted.
 fn devices_granted(results: &HashMap<String, OwnedVariant>) -> zbus::Result<()> {
-    if let Some(devices) = results.get("devices") {
-        let granted = u32::try_from(&**devices)?;
-        if (granted & 3) != 3 {
-            return Err(zbus::Error::InvalidReply);
-        }
+    let devices = results.get("devices").map(|value| u32::try_from(&**value));
+    match devices {
+        Some(Ok(granted)) if granted & 3 == 3 => Ok(()),
+        _ => Err(zbus::Error::InvalidReply),
     }
-    Ok(())
 }
 
 async fn remote(
@@ -527,9 +526,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_desktop_requires_keyboard_and_pointer_when_devices_reported() {
+    fn remote_desktop_requires_reported_keyboard_and_pointer() {
         let empty = HashMap::new();
-        assert!(devices_granted(&empty).is_ok());
+        assert!(devices_granted(&empty).is_err());
+        let mistyped = HashMap::from([(
+            "devices".to_owned(),
+            OwnedVariant::try_from(Variant::from("3")).unwrap(),
+        )]);
+        assert!(devices_granted(&mistyped).is_err());
         for ok in [3u32, 7u32] {
             let results = HashMap::from([(
                 "devices".to_owned(),
