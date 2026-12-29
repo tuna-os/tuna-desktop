@@ -39,7 +39,27 @@
             pname = "tuna-desktop";
             version = semver;
             src = self;
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              # The jxl crates come from a git pin, not crates.io, so
+              # importCargoLock needs their checkout hash (see #3577).
+              # All thirteen share one checkout, hence one hash.
+              outputHashes = {
+                "jxl-bitstream-1.1.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-coding-1.0.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-color-0.11.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-frame-0.13.3" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-grid-0.6.2" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-image-0.13.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-jbr-0.2.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-modular-0.11.3" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-oxide-0.12.6" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-oxide-common-1.0.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-render-0.12.4" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-threadpool-1.0.0" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+                "jxl-vardct-0.11.1" = "sha256-/Wy3gY9UhGAsqpd6O035P9ShHw8dB2MiQRkFE4ysL3Q=";
+              };
+            };
             inherit buildInputs nativeBuildInputs;
             cargoBuildFlags = [
               "-p" "tuna-compositor" "-p" "tuna-shell-host" "-p" "tuna-shell-gtk"
