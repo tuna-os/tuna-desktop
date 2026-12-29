@@ -329,8 +329,6 @@ impl Recorder {
     /// Record a microphone from the next recording on: a source's name,
     /// empty for the default one. None unless asked, and never while privacy
     /// settings disable it.
-    // Runa has this file and no microphone toggle yet.
-    #[allow(dead_code)]
     pub fn set_microphone(&self, source: Option<String>) {
         self.microphone.replace(source);
     }
