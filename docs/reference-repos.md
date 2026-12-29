@@ -23,7 +23,7 @@ Notes:
 
 ## Projects to watch for ideas
 
-Similar desktop projects, noted 2026-12-29 and 2026-12-30 from their READMEs and a partial
+Similar desktop projects, noted 2026-12-29 from their READMEs and a partial
 read of their source; none was built or run. Look at them again when choosing
 new work. The rule above applies: all Tuna Desktop code stays original.
 
