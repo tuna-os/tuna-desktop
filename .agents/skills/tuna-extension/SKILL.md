@@ -32,7 +32,7 @@ three homes") is the rule:
 | Home | Choose it when |
 |---|---|
 | **Tuna extension** (this skill) | The feature is an indicator, panel menu, Quick Settings toggle, notifications, or hiding an app's tray icon, driven by some daemon, file or command |
-| **Built-in** (`crates/shell-gtk`) | Core desktop behaviour, or anything that needs shell internals: restyling shell widgets, input, window management, search ranking |
+| **Built-in** (`runa/`; the GTK shell in `crates/shell-gtk` is deprecated, fixes only) | Core desktop behaviour, or anything that needs shell internals: restyling shell widgets, input, window management, search ranking |
 | **Not possible in v1** | Input, clipboard, pixels, window contents, layout requests, search providers, layer-shell surfaces. Say so and stop. Don't fake it with a built-in in an extension PR |
 
 API v1 has exactly five capabilities:

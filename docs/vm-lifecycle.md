@@ -34,7 +34,7 @@ member is the `marlin-vm` artifact.
 On the lifecycle leg the fixture image gets one more layer,
 `packaging/marlin/vm-lane/Containerfile.lifecycle`, which appends
 `TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`
-(the integration, autotz, core-apps, colour, explicit-sync, and
+(the integration, autotz, suite-search, core-apps, colour, explicit-sync, and
 `tuna-reference` legs add the same flag in their own layers), so the
 compositor moves the hardware cursor on its `tuna-input` thread. Each of the lifecycle leg's own boots (not the
 integration leg's `--app-integration` boot, which gates its flag through
@@ -403,7 +403,13 @@ dispatch only, never on a pull request, merge group or push, and not on a
 dispatch with `core_apps_only`. Its job sets `continue-on-error`, and the
 parity ledger does not read its artifact: an outage at FlatPark or Flathub, or
 an app's own bug, fails the leg alone. It boots the ordinary fixture image,
-built fresh as the integration leg's is.
+built fresh as the integration leg's is, plus one layer,
+`packaging/marlin/vm-lane/Containerfile.suite-search`, which appends
+`TUNA_HW_CURSOR=1` (#1931, ADR 0015) to `/usr/share/tuna-vm/environment.conf`.
+After the session ownership probe on a current-build boot,
+`scripts/tuna-vm-lane` requires the flag, the compositor's `tuna-input` thread
+and no refused cursor-plane call (`hw-cursor.json`), failing
+`V-DISPLAY-MANAGER` otherwise. No cursor plane has to be in use.
 
 In the booted guest, `packaging/marlin/vm-lane/tuna-vm-suite-search` adds
 FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
@@ -1624,6 +1630,7 @@ feature tour:
 
 | Gate | Actual operation and evidence |
 | --- | --- |
+| V-WELCOME-DIALOG | On each source-built lifecycle boot, before the Escapes that leave the startup overview (`scripts/tuna-vm-lane` `welcome_dialog_gate`, #3584): the first login's welcome dialog (layer `tuna-welcome`) is over the open overview with `Take Tour` focused in the shell's AT-SPI tree; QMP Tab, Up and Down move the focus to `Skip`, `Take Tour` and `Skip`; Return (Escape on the app-integration boot) closes the dialog and leaves the overview open |
 | V-PANEL-LAYOUT | Before the tour starts on the clean desktop (`scripts/lib/vm_shell_gates.py` `run_panel_layout`, reusing `scripts/lib/tuna-panel-dash-check.py`): reads the `Top Bar` AT-SPI tree (`Activities`, `Date and Time`, `System` in LTR order) and moves the QMP HID tablet pointer to each control to capture its hover pill (`screendump`) at 100% scale (`1280x800`) and 125% fractional scale (`1024x640` logical via temporary `DisplayConfig.ApplyMonitorsConfig` through `packaging/marlin/vm-lane/tuna-vm-desktop-gates` `gates-scale`, restored afterward). Asserts Activities within GNOME's 3 px border of the left edge, System within 3 px of the right edge, and the clock's accessible and pill centres within 1 physical px of the output's centre (panel-layout/panel-layout.json, panel-layout-*.png) |
 | V-PANEL-STATUS-CLICK | Right after the tour (`scripts/lib/vm_shell_gates.py` `run_status_click`, #1994). Before each click it closes Quick Settings, parks the pointer mid-screen, presses mute twice and waits for the OSD layer to go. The QMP HID tablet then clicks (1240, 12), points 8 and 16 px either side and `System`'s AT-SPI centre; each must show Quick Settings in the shell's AT-SPI tree. After any miss every point is clicked again, which tells a gap from lost input. Two more clicks at (1240, 12) are reported but not judged: `tour-routing` uses the mouse QEMU had current in the tour, `osd-showing` clicks while the OSD is up. Each row in status-click/status-click.json has the mouse, the OSD state and where the compositor's pointer ended |
 | V-LIFECYCLE-OWNER | Root probe, non-root `gdm-password` login session, three application surfaces/processes |

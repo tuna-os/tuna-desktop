@@ -8,11 +8,12 @@
 #
 #   G-WELCOME-DIALOG   a fresh session shows "Welcome to <OS>" with Take Tour
 #                      and Skip, records the shell's version, holds the keyboard over the
-#                      overview a login opens (Take Tour focused, Tab moves to
-#                      Skip), and Escape is Skip: the overview stays open (#2530)
+#                      overview a login opens (Take Tour focused; Tab, Up and
+#                      Down move between it and Skip), and Escape is Skip: the
+#                      overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
-#   G-WELCOME-TOUR     Take Tour starts the Tuna Tour, not an installed
+#   G-WELCOME-TOUR     Return on Take Tour starts the Tuna Tour, not an installed
 #                      gnome-tour, and the dialog leaves the screen for it
 #   G-TUNA-TOUR        the Tuna Tour goes on by keyboard through the desktop
 #                      part to Scrolling's and Mosaic's on one card; Skip This
@@ -70,6 +71,14 @@ welcome_dump() {
 welcome_offered() {
     a11y_until "$ARTIFACTS/a11y-welcome-offered.json" \
         "any(.[]; .name == \"${2:-Take Tour}\" and .showing) == $1" 10
+}
+
+# Press KEY on the real keyboard: BUTTON alone of the two then has the focus.
+welcome_key_focuses() {
+    xdotool key "$1"
+    a11y_until "$ARTIFACTS/a11y-welcome-key.json" \
+        "[.[] | select(.showing and .focused and (.name == \"Take Tour\" or .name == \"Skip\")) | .name] == [\"$2\"]" 10 ||
+        fail G-WELCOME-DIALOG "$1 did not move the focus to $2"
 }
 
 # Wait for the offer stub NAME to have been run with exactly ARGS.
@@ -178,13 +187,11 @@ welcome_proof() {
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-DIALOG "the key is $(welcome_key), not the shell's version '51.0'"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-DIALOG "the tour launched before it was asked for"
-    # Tab moves the focus along the two buttons (#3584): the dialog has the
-    # keyboard, not a window that mapped after it.
-    xdotool key Tab
-    a11y_until "$ARTIFACTS/a11y-welcome-tab.json" \
-        'any(.[]; .name == "Skip" and .showing and .focused) and
-            all(.[]; (.name == "Take Tour" and .focused) | not)' 10 ||
-        fail G-WELCOME-DIALOG "Tab did not move the focus from Take Tour to Skip"
+    # Tab, Up and Down move the focus between the two buttons (#3584): the
+    # dialog has the keyboard, not a window that mapped after it.
+    welcome_key_focuses Tab Skip
+    welcome_key_focuses Up "Take Tour"
+    welcome_key_focuses Down Skip
     # Escape is the Skip button (addButton key: Clutter.KEY_Escape).
     xdotool key Escape
     welcome_layer_is false || fail G-WELCOME-DIALOG "Escape did not close the dialog"
@@ -217,7 +224,11 @@ welcome_proof() {
     pass G-WELCOME-ONCE "a recorded version stays quiet across restarts; 40.0 is not due and is left alone; 3.38 predates 40.beta, shows it and records 51.0"
 
     # Take Tour (this dialog is still up from the 3.38 session).
-    welcome_dump tour "Take Tour" || fail G-WELCOME-TOUR "could not press Take Tour"
+    # By Return on the focused button, as a keyboard user does (#3584).
+    a11y_until "$ARTIFACTS/a11y-welcome-return.json" \
+        'any(.[]; .name == "Take Tour" and .showing and .focused)' 10 ||
+        fail G-WELCOME-TOUR "Take Tour does not have the focus"
+    xdotool key Return
     tuna_tour_at G-WELCOME-TOUR "Part 1 of 3: Desktop, step 1 of 4" "Open the overview, where you see your windows and search: Super;"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-TOUR "gnome-tour was launched"
     welcome_layer_is false || fail G-WELCOME-TOUR "a layer surface still covers the windows"

@@ -12,6 +12,8 @@ then asserts from outside the guest:
              the DRM/KMS backend ("tuna-compositor: drm: output ...")
   V-SHELL    the GTK shell came up ("tuna-shell-gtk: keybindings: ...")
              and supervision never exhausted its restart budget
+  V-WELCOME-DIALOG  on the source-built lifecycle boots, the first login's
+             welcome dialog takes Tab, Up, Down and Return or Escape
   V-PANEL    after Escape leaves the startup overview, a QMP screendump
              shows the GNOME 51-style pure black top panel across the
              width at y=5, over a non-uniform desktop (not a blank or
@@ -1304,6 +1306,55 @@ def strict_published_repeat(repeat, final_boot, expected_boots=5):
                 or type(outcome.get("returncode")) is not int or outcome["returncode"] != 0):
             return False
     return boots[-1] == final_boot
+
+
+# How long V-WELCOME-DIALOG waits for each step to show in the shell's tree.
+WELCOME_SECONDS = 20
+
+
+def welcome_dialog_gate(qmp, agent_path, record, dismiss):
+    """V-WELCOME-DIALOG (#3584): at first login the welcome dialog is over the
+    startup overview with Take Tour focused, Tab, Up and Down move the focus,
+    and `dismiss` (Return on Skip, or Escape) closes it and only it. Every key
+    is a QMP event on the VM's own keyboard."""
+    agent = None
+
+    def up(value):
+        return (value["scene"]["overview_open"] is True
+                and any(layer.get("namespace") == "tuna-welcome" for layer in value["scene"]["layers"] or []))
+
+    def focused(value):
+        return [node["name"] for node in value["nodes"]
+                if node.get("focused") and node["name"] in ("Take Tour", "Skip")]
+
+    def wait(predicate, message):
+        deadline = time.monotonic() + WELCOME_SECONDS
+        while True:
+            value = agent.run("gates-a11y", "Welcome", timeout=60)
+            if "gates_error" not in value and predicate(value):
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{message}; last seen: {json.dumps(value)[:600]}")
+            time.sleep(0.5)
+
+    try:
+        agent = guest_agent.GuestAgent(agent_path)
+        wait(lambda v: up(v) and focused(v) == ["Take Tour"],
+             "no welcome dialog over the startup overview with Take Tour focused")
+        for key, button in (("tab", "Skip"), ("up", "Take Tour"), ("down", "Skip")):
+            qmp.keys(key)
+            wait(lambda v: up(v) and focused(v) == [button], f"{key} did not move the focus to {button}")
+        qmp.keys(dismiss)
+        wait(lambda v: v["scene"]["overview_open"] is True and not up(v) and not focused(v),
+             f"{dismiss} did not close the dialog over the overview")
+        record("V-WELCOME-DIALOG", True,
+               "the first login's welcome dialog holds the keyboard: Take Tour focused, Tab to Skip, "
+               f"Up and Down between them, and {dismiss} closes it and leaves the overview open")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        record("V-WELCOME-DIALOG", False, str(error))
+    finally:
+        if agent is not None:
+            agent.close()
 
 
 def record_wayland_0(owner, record):
@@ -6760,7 +6811,13 @@ def main():
             # desktop, where the panel is the solid black strip. On a fresh
             # profile the first Escape closes only the welcome dialog over
             # the overview (#2595), so a second one closes the overview.
+            # V-WELCOME-DIALOG has already closed it on the source-built
+            # lifecycle boots, leaving the second Escape nothing to do.
             qmp.frame(os.path.join(out, "V-OVERVIEW.png"))
+            if not a.published and a.profile == "lifecycle":
+                # Both keys that close it get an installed boot: Return here,
+                # Escape on the app-integration one.
+                welcome_dialog_gate(qmp, agent_path, record, "esc" if a.app_integration else "ret")
             for _ in range(2):
                 qmp.keys("esc")
                 time.sleep(2)
@@ -6816,6 +6873,8 @@ def main():
                     hw_cursor_failures = hw_cursor_problems(agent, out)
                 if not a.published and a.profile == "autotz":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label="autotz", require_flag=True)
+                if not a.published and a.profile == "suite-search":
+                    hw_cursor_failures = hw_cursor_problems(agent, out, label="suite-search", require_flag=True)
                 if not a.published and a.profile == "core-apps":
                     hw_cursor_failures = hw_cursor_problems(agent, out, label=f"core-apps-{a.core_leg}", require_flag=True)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -6969,6 +7028,7 @@ def main():
         results.setdefault("V-WAYLAND-0", (False, NotReached("the session's socket was never read")))
     if not a.published and a.profile == "lifecycle":
         results.setdefault("V-WAYLAND-INFO", (False, NotReached("the session's globals were never read")))
+        results.setdefault("V-WELCOME-DIALOG", (False, NotReached("the session never came up to show it")))
     if a.profile == "colour":
         results.setdefault("V-COLOUR", (False, NotReached("native session never admitted; required colour consumer did not run")))
     if a.profile == "explicit-sync":
